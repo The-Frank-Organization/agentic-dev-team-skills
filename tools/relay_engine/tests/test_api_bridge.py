@@ -220,6 +220,38 @@ class TestBridge(unittest.TestCase):
         self.assertEqual(self.exchange()[0].status, 400)
         self.assertEqual(len(self.backends), before)
 
+    def test_unreadable_headers_answer_invalid_envelope(self):
+        host = ('Host', self.context.advertised_host)
+        malformed = ([host], (host, ('Origin', 7)), (host, ('Origin', 'x', 'y')))
+        for path, request_id in (('/api/connect', '1'), ('/api/schema', '2')):
+            for headers in malformed:
+                with self.subTest(path=path, headers=headers):
+                    before = len(self.backends)
+                    result, envelope = self.exchange(self.req(path, headers=headers))
+                    self.assertEqual(result.status, 400)
+                    self.assertEqual(envelope['request_id'], request_id)
+                    self.assertEqual(envelope['error']['cause']['kind'], 'invalid_envelope')
+                    self.assertEqual(len(self.backends), before)
+            self.assertEqual(self.exchange(self.req(path, headers=(host,)))[0].status, 200)
+
+    def test_ipv4_mapped_advertised_origin_refused(self):
+        for name, status in (('[::ffff:127.0.0.1]', 400), ('[::1]', 200)):
+            host = f'{name}:43210'
+            origin = f'http://{host}'
+            self.context = replace(self.context, advertised_host=host, advertised_origin=origin)
+            headers = (('Host', host), ('Origin', origin))
+            for path, request_id in (('/api/connect', '1'), ('/api/schema', '2')):
+                with self.subTest(host=host, path=path):
+                    before = len(self.backends)
+                    result, envelope = self.exchange(self.req(path, headers=headers))
+                    self.assertEqual(result.status, status)
+                    self.assertEqual(envelope['request_id'], request_id)
+                    if status == 400:
+                        self.assertEqual(envelope['error']['cause']['kind'], 'invalid_envelope')
+                        self.assertEqual(len(self.backends), before)
+                    else:
+                        self.assertEqual(len(self.backends), before + 1)
+
     def test_query_encoding_tricks_refuse_without_backend(self):
         good = self.req().raw_query
         cases = [(self.req(query=q), '1') for q in [good + '&%6din_protocol=3.0',
