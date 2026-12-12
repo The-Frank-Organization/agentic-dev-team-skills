@@ -5,6 +5,7 @@ from pathlib import Path
 from importlib import import_module
 from importlib.util import find_spec
 import sqlite3
+import unittest
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from relay_engine import api_writer, approvals, errors, held_relays, queries, restore_cancel, store_layout, strings, submit, xproject
 from relay_engine.api_principals import OperatorPrincipal, ServicePrincipal
 from relay_engine.operator_queue import component, kinds, records, saga
-from relay_engine.tests import records_seal, test_api_writer, test_schema
+from relay_engine.tests import records_seal, test_api_writer, test_schema, test_xproject_admission
 
 
 P = test_api_writer.P
@@ -817,6 +818,117 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.assertTrue(self.project(writer).committed)
         self.assertEqual(self.inbox(writer), projected)
 
+    def get_item(self, writer, item_id):
+        queue = self.queue(component.PlatformJobPort.over_port(writer))
+        return queue.run('queue.get', dict(item_id=item_id, history_page_size=10,
+                         history_continuation=None), OperatorPrincipal('page'))['item']
+
+    def revoke(self, writer):
+        result = self.call_ledger(writer, lambda conn: xproject.revoke_always(
+            conn, Q, 'operator', 8, surface='terminal', apply_key='revoke-q',
+            expected_allow_revision=1, expected_restore_job='', facts=self.facts(True)))
+        self.assertEqual(result.status, 'applied')
+
+    def changed_revision(self, writer):
+        self.allow(writer)
+        self.write_ledger(writer, lambda conn: conn.execute(
+            "UPDATE cross_project_allows SET revision=2,revoked_at=2,revoked_by='operator' "
+            "WHERE receiver_project_id=?", (Q,)).close())
+
+    def test_no_ask_before_next_sweep_after_allow_always(self):
+        writer = self.sealed_pair()
+        SweepTests.seat(self, writer)
+        self.add_pending(writer, [Q, Q])
+        self.assertEqual(self.authority_answer(writer, 'relay-1', 'always').status, 'applied')
+        self.assertEqual(self.states(writer)[1][1], 'held')
+        self.assertTrue(self.project(writer).committed)
+        self.assertEqual(self.catalogue(writer, 'SELECT item_id FROM queue_items'), [])
+        self.assertEqual(self.replay_keys(writer), [])
+        self.assertEqual(self.ask_rows(writer), [])
+        self.sweep(writer)
+        self.assertEqual(self.states(writer)[1], (Q, 'delivered', None))
+
+    def check_pending(self, applying):
+        writer = self.sealed_pair()
+        self.add_pending(writer, [Q, Q])
+        self.assertTrue(self.project(writer).committed)
+        earlier = self.ask_rows(writer), self.replay_keys(writer)
+        item, = (i for i in self.open_items(writer) if i.pins['relay_id'] == 'relay-2')
+        if applying:
+            self.record_answer(writer, item)
+        self.assertEqual(self.authority_answer(writer, 'relay-1', 'always').status, 'applied')
+        report = self.project(writer)
+        self.assertTrue(report.committed)
+        self.assertEqual(report.raised, 0)
+        self.assertEqual(report.deferred, (('relay-2', Q),) if applying else ())
+        self.assertEqual(self.get_item(writer, item.item_id)['state'], 'applying' if applying else 'cleared')
+        self.assertEqual((self.ask_rows(writer), self.replay_keys(writer)), earlier)
+        if applying:
+            self.assertEqual(self.catalogue(writer,
+                'SELECT clear_requested FROM queue_conditions WHERE item_id=?', (item.item_id,)), [(1,)])
+
+    def test_pending_ask_clears_after_allow(self):
+        self.check_pending(False)
+
+    def test_applying_ask_defers_clear_after_allow(self):
+        self.check_pending(True)
+
+    def test_other_direction_still_asks(self):
+        writer = self.sealed_pair()
+        self.make_ledger(R)
+        test_api_writer.serve_for_test(writer, R)
+        self.add_pending(writer, [Q, R])
+        self.assertEqual(self.authority_answer(writer, 'relay-1', 'always').status, 'applied')
+        self.assertTrue(self.project(writer).committed)
+        items = self.open_items(writer)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item.condition_key['receiver_project_id'], R)
+
+    def test_after_revoke_asks_again(self):
+        writer = self.sealed_pair()
+        self.add_pending(writer, [Q, Q])
+        self.assertEqual(self.authority_answer(writer, 'relay-1', 'always').status, 'applied')
+        self.revoke(writer)
+        self.assertTrue(self.project(writer).committed)
+        items = self.open_items(writer)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual((item.pins['relay_id'], item.pins['expected_allow_revision']), ('relay-2', 2))
+
+    def test_operator_sender_has_no_actor(self):
+        writer = self.writer_pair()
+        self.add_pending(writer, [Q])
+        self.assertTrue(self.project(writer).committed)
+        item, = self.open_items(writer)
+        row = self.get_item(writer, item.item_id)
+        self.assertIsNone(row['actor_address'])
+        self.assertEqual(json.loads(row['texts']), {
+            'sentence': 'Allow this cross-project relay?', 'subject': 's', 'recipients': 'team.implementer',
+            'caused_by': f'project-{P} has no standing allow to send relays to project-{Q}.'})
+
+    def test_recipients_cut_keeps_whole_addresses(self):
+        writer = self.writer_pair()
+        self.add_pending(writer, [Q, Q])
+        addresses = [f't{i:02d}'.ljust(41, 'a') + '.planner@receiverteam' for i in range(64)]
+        addresses[-1] = addresses[-1].replace('.planner', 'ab.planner')
+        whole = ', '.join(addresses)
+        self.assertEqual(len(whole.encode()), 4096)
+
+        def seed(conn):
+            conn.execute('DELETE FROM xproject_recipients').close()
+            for relay, values in [('relay-1', addresses), ('relay-2', addresses + ['z.planner@receiverteam'])]:
+                conn.executemany('INSERT INTO xproject_recipients '
+                    '(relay_id,receiver_project_id,seat_id,address,role) VALUES (?,?,?,?,?)',
+                    [(relay, Q, str(i), addr, 'to') for i, addr in enumerate(reversed(values))]).close()
+        self.write_ledger(writer, seed)
+        self.assertTrue(self.project(writer).committed)
+        texts = {i.pins['relay_id']: json.loads(self.get_item(writer, i.item_id)['texts'])
+                 for i in self.open_items(writer)}
+        self.assertEqual(texts['relay-1']['recipients'], whole)
+        self.assertEqual(texts['relay-2']['recipients'], ', '.join(addresses[:-1]) + ', and 2 more')
+        self.assertLessEqual(len(texts['relay-2']['recipients'].encode()), 4096)
+
     def test_old_pins_defer_real_answer_then_raise_and_replay_new_receipt(self):
         writer = self.sealed_pair()
         self.add_pending(writer, [Q])
@@ -829,15 +941,19 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.assertEqual(self.catalogue(writer, 'SELECT clear_requested FROM queue_conditions'), [(1,)])
         self.assertEqual(self.settle_answer(writer, original, key), 'stale')
 
+        self.assertTrue(self.project(writer).committed)
+        self.assertEqual(self.open_items(writer), [])
+        self.assertEqual(self.ask_rows(writer), [('relay-1', 0, original.item_id)])
+        self.revoke(writer)
         raised = []
         self.assertTrue(self.project(writer, make_queue=lambda port: self.capture(port, raised)).committed)
         (fresh,) = self.open_items(writer)
-        self.assertEqual(fresh.pins['expected_allow_revision'], 1)
+        self.assertEqual(fresh.pins['expected_allow_revision'], 2)
         self.assertNotEqual(fresh.item_id, original.item_id)
         self.assertEqual(self.ask_rows(writer), [('relay-1', 1, fresh.item_id)])
         self.assertEqual(self.replay_keys(writer), sorted([
             (held_relays.ask_operation_key(P, 'relay-1', Q, DIGEST, 0, 0),),
-            (held_relays.ask_operation_key(P, 'relay-1', Q, DIGEST, 1, 1),),
+            (held_relays.ask_operation_key(P, 'relay-1', Q, DIGEST, 2, 1),),
         ]))
         self.assert_replays(writer, raised, fresh)
 
@@ -905,7 +1021,7 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.add_pending(writer, [Q])
         self.assertTrue(self.project(writer).committed)
         (stale,) = self.open_items(writer)
-        self.allow(writer)
+        self.changed_revision(writer)
         before = self.ask_rows(writer), self.replay_keys(writer)
         raised = []
 
@@ -931,7 +1047,7 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.assertTrue(self.project(writer, make_queue=capture).committed)
         (fresh,) = self.open_items(writer)
         self.assertNotEqual(fresh.item_id, stale.item_id)
-        self.assertEqual(raised, [held_relays.ask_operation_key(P, 'relay-1', Q, DIGEST, 1, 1)] * 2)
+        self.assertEqual(raised, [held_relays.ask_operation_key(P, 'relay-1', Q, DIGEST, 2, 1)] * 2)
 
     def test_tag_off_commits_clears_and_inbox_without_moving_markers(self):
         writer = self.writer_pair()
@@ -939,7 +1055,7 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.assertTrue(self.project(writer).committed)
         original = self.ask_rows(writer), self.replay_keys(writer)
         self.step(writer, 'relay-1', 'allowed')
-        self.allow(writer)
+        self.changed_revision(writer)
         self.add_pending(writer, [Q], first=3)
 
         run = import_module('relay_engine.api_xproject').xproject_project_pass
@@ -1218,6 +1334,55 @@ class ProjectionTests(test_api_writer.ProjectWriterFixture):
         self.assertEqual(self.inbox(writer), delivered)
         target = queries.ForeignReadTarget('relay-2', DIGEST, P, Q, 'receiver-seat', 'to')
         self.assertTrue(writer.read(P, lambda conn: xproject.release(conn, target)))
+
+
+class SubmittedPermissionTests(test_xproject_admission._SubmitServiceFixture, unittest.TestCase):
+    principal = ProjectionTests.principal
+    queue = ProjectionTests.queue
+    project = ProjectionTests.project
+    open_items = ProjectionTests.open_items
+    get_item = ProjectionTests.get_item
+
+    def check_submission(self, *, stopped=False, unreadable=False):
+        test_xproject_admission.CrossProjectAdmission.seed(self, served=False)
+        with closing(store_layout.open_ledger(self.root, Q)) as conn:
+            conn.executemany("INSERT INTO seats(id,team_instance_id,role,state) "
+                             "VALUES (?,'remote-team',?,'occupied')",
+                             [('planner', 'planner'), ('reviewer', 'reviewer')]).close()
+            conn.commit()
+        test_api_writer.serve_for_test(self.writer, Q)
+        if stopped:
+            self.assertEqual(self.writer.request_project_stop(Q, 'fixture'), 'stopped')
+        draft = test_xproject_admission.draft(
+            to='remote.reviewer@receiver, remote.planner@receiver',
+            cc='remote.implementer@receiver', subject='Check the new route')
+        answer = self.call(draft).response
+        self.assertIn('result', answer)
+        relay = answer['result']['relay_id']
+        if unreadable:
+            test_xproject_admission.CrossProjectAdmission.write(self, lambda conn: conn.execute(
+                "UPDATE team_instances SET closed_at=20000 WHERE id='team'").close())
+        self.assertTrue(self.project(self.writer).committed)
+        item, = self.open_items(self.writer)
+        self.assertEqual(item.pins['relay_id'], relay)
+        row = self.get_item(self.writer, item.item_id)
+        self.assertEqual(row['actor_address'], None if unreadable else 'platform.planner')
+        self.assertEqual(json.loads(row['texts']), {
+            'subject': 'Check the new route',
+            'recipients': 'remote.planner@receiver, remote.reviewer@receiver, remote.implementer@receiver',
+            'caused_by': 'project has no standing allow to send relays to receiver.',
+            'sentence': ('Cross-project relay held: the receiving project is stopped.'
+                         if stopped else 'Allow this cross-project relay?')})
+
+    def test_real_submission(self):
+        self.check_submission()
+
+    def test_stopped_submission(self):
+        test_xproject_admission.CrossProjectAdmission.guarded_setup(self)
+        self.check_submission(stopped=True)
+
+    def test_unreadable_sender(self):
+        self.check_submission(unreadable=True)
 
 
 class NoticeTests(test_api_writer.ProjectWriterFixture):
