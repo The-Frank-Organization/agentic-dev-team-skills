@@ -107,3 +107,44 @@ class TestAlphaEngine(unittest.TestCase):
                                         cwd=ROOT, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)
+
+    def test_documented_command_paths_parse(self):
+        """Check same-line paths after literal adt, not options or wording.
+
+        Implicit commands are invisible. A line break ends the path.
+        The generator check covers plugin copies, so scan only canonical sources.
+        """
+        readmes = [p for p in ROOT.rglob('README.md')
+                   if p.relative_to(ROOT).parts[0] not in ('plugins', 'docs')]
+        groups = {
+            'skills': (ROOT / 'skills').rglob('*.md'),
+            'shared': (ROOT / 'shared').rglob('*.md'),
+            'docs': [*readmes, ROOT / 'tools/TESTING.md'],
+            'texts': [ROOT / 'tools/relay_engine' / name for name in ('errors.py', 'strings.py')],
+        }
+        # Stop before another adt so prose after a leaf cannot hide a second command.
+        command = re.compile(r'''
+            (?<![\w./-])adt
+            (?P<path>(?:
+                [ \t]+ (?!adt(?![\w-]))
+                [a-z][a-z0-9-]* (?![\w-])
+            )+)
+        ''', re.VERBOSE)
+        locations = {}
+        for group, sources in groups.items():
+            found = False
+            for source in sorted(sources):
+                lines = source.read_text(encoding='utf-8').splitlines()
+                for number, line in enumerate(lines, 1):
+                    for match in command.finditer(line):
+                        found = True
+                        path = tuple(match['path'].split())
+                        locations.setdefault(path, []).append(f'{source.relative_to(ROOT)}:{number}')
+            self.assertTrue(found, f'No adt command paths found in {group}')
+
+        for path, places in sorted(locations.items()):
+            with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(places[:3])):
+                result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
+                                        cwd=ROOT, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('usage:', result.stdout)
