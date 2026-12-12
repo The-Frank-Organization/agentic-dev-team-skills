@@ -584,10 +584,10 @@ class TestStoreOperatorItems(unittest.TestCase):
         first = 'A restore command started: <command> for <scope>, run at <time> after the operator check passed.'
         ordinary = 'It will cancel go-aheads and approvals there and grants none; what it did follows in its report.'
         abandon = 'It cancels nothing and grants nothing; <scope> stays held until the step its report names has run.'
-        resolve = ("It answers the question about <project>'s unfinished changes and grants nothing: a no undoes them, "
-                   "with a notice for each, unless the store was put back, when nothing changes and <project> waits "
-                   "for adopt-restored; a yes or not sure starts adopt-restored.")
-        for template, byte_count in ((first, 74), (ordinary, 96), (abandon, 91), (resolve, 237)):
+        resolve = ("It answers No to the question about <project>'s unfinished changes and grants nothing. "
+                   "If it completes, it discards them, with a notice for each part v3 could read; "
+                   "otherwise nothing changes and <project> stays held.")
+        for template, byte_count in ((first, 74), (ordinary, 96), (abandon, 91), (resolve, 198)):
             result = template
             for token in ('<command>', '<scope>', '<time>', '<project>'):
                 result = result.replace(token, '')
@@ -597,7 +597,9 @@ class TestStoreOperatorItems(unittest.TestCase):
             with self.subTest(command=command):
                 row = notice_text.StoreItemRow(1, self.START, P, 'J', None, 0,
                                                {'command':command, 'scope':'project <project>', 'started_at':self.AT})
-                texts, pins = notice_text.store_item_texts(row)
+                rendered = notice_text.store_item_texts(row)
+                self.assertIsInstance(rendered, tuple)
+                texts, pins = rendered
                 self.assertEqual(texts['sentence'],
                                  (first + ' ' + tail).replace('<command>', command).replace('<scope>', 'project <project>'))
                 self.assertEqual(pins['at'], self.AT)

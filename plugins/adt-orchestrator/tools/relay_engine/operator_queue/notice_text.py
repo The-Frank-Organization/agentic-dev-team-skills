@@ -263,9 +263,9 @@ def store_item_texts(row: StoreItemRow) -> tuple[Mapping[str, str], Mapping] | s
         if command == 'resolve-reservation':
             if row.project_id is None:
                 return 'bad_field:project_id'
-            sentence += (" It answers the question about <project>'s unfinished changes and grants nothing: "
-                         'a no undoes them, with a notice for each, unless the store was put back, when nothing '
-                         'changes and <project> waits for adopt-restored; a yes or not sure starts adopt-restored.')
+            sentence += (" It answers No to the question about <project>'s unfinished changes and grants nothing. "
+                         'If it completes, it discards them, with a notice for each part v3 could read; '
+                         'otherwise nothing changes and <project> stays held.')
         elif command.startswith('abandon '):
             sentence += (f' It cancels nothing and grants nothing; {scope} stays held until the step its '
                          'report names has run.')
