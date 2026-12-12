@@ -338,6 +338,92 @@ exec {shlex.quote(GIT)} "$@"
         self.assertEqual(before, (self.snapshot(external), self.snapshot(self.folder),
                                   (self.common / "config").read_bytes()))
 
+    def test_install_cleanup_error_after_publication_is_installed(self):
+        self.install()
+        unlink = os.unlink
+        for vanished in (False, True):
+            with self.subTest(vanished=vanished):
+                attempted = []
+
+                def fail_first_backup(name, *, dir_fd):
+                    attempted.append(name)
+                    if len(attempted) == 1:
+                        if vanished:
+                            unlink(name, dir_fd=dir_fd)
+                        else:
+                            raise PermissionError("backup busy")
+                    unlink(name, dir_fd=dir_fd)
+
+                with mock.patch.object(os, "unlink", fail_first_backup):
+                    result = hooks.install_hooks(self.held)
+                self.assertIsInstance(result, hooks.Installed)
+                self.assertEqual(len(attempted), len(hooks.HOOK_NAMES))
+                self.assertEqual(result.leftover, () if vanished else (attempted[0],))
+                self.assertEqual((self.folder / attempted[0]).exists(), not vanished)
+                self.assertFalse((self.folder / attempted[1]).exists())
+                self.assertEqual(hooks.inspect_hooks(self.held), hooks.HooksState((), ()))
+
+    def test_install_close_error_keeps_the_result(self):
+        self.folder.mkdir()
+        close = os.close
+        name = hooks.HOOK_NAMES[0]
+        saved = name + ".adt-local"
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict):
+                if conflict:
+                    self.executable(self.folder / name, "exit 1")
+                    self.executable(self.folder / saved, "exit 2")
+                before = self.snapshot(self.folder)
+                closed = []
+
+                def fail_folder_close(fd):
+                    is_folder = os.path.samestat(os.fstat(fd), self.folder.stat())
+                    close(fd)
+                    if is_folder:
+                        closed.append(fd)
+                        raise OSError("folder close failed")
+
+                with mock.patch.object(os, "close", fail_folder_close):
+                    result = hooks.install_hooks(self.held)
+                self.assertEqual(len(closed), 1)
+                if conflict:
+                    self.assertEqual(result, hooks.LocalHookConflict(name, (name, saved)))
+                    self.assertEqual(self.snapshot(self.folder), before)
+                else:
+                    self.assertIsInstance(result, hooks.Installed)
+                    self.assertEqual(hooks.inspect_hooks(self.held), hooks.HooksState((), ()))
+
+    def test_install_write_error_names_hooks_folder(self):
+        first, last = hooks.HOOK_NAMES
+        self.executable(self.folder / first, "exit 3")
+        before = self.snapshot(self.folder)
+        rename, fsync = os.rename, os.fsync
+
+        def fail_last_rename(src, dst, **kwargs):
+            if dst == last:
+                raise OSError("rename failed")
+            rename(src, dst, **kwargs)
+
+        def fail_folder_sync(fd):
+            if os.path.samestat(os.fstat(fd), self.folder.stat()):
+                raise OSError("sync failed")
+            fsync(fd)
+
+        for call, fault in (("rename", fail_last_rename), ("fsync", fail_folder_sync)):
+            with self.subTest(call=call):
+                with mock.patch.object(os, call, fault):
+                    result = hooks.install_hooks(self.held)
+                self.assertEqual(self.snapshot(self.folder), before)
+                self.assertIsInstance(result, hooks.HooksUnreadable)
+                self.assertEqual(getattr(result, "source", None), "hooks_folder")
+
+    def test_git_decision_failure_names_git(self):
+        with mock.patch.object(subprocess, "Popen", side_effect=OSError("no git")) as start:
+            result = hooks.install_hooks(self.held)
+        self.assertEqual(start.call_args.args[0][-1], "--version")
+        self.assertIsInstance(result, hooks.HooksUnreadable)
+        self.assertEqual(getattr(result, "source", None), "git")
+
     def test_install_chains_and_is_idempotent(self):
         ref, push = hooks.HOOK_NAMES
         local = self.executable(self.folder / push, "exit 7").read_bytes()

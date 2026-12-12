@@ -8,6 +8,7 @@ import fcntl
 import io
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import time
@@ -352,6 +353,82 @@ class HooksCliTests(unittest.TestCase):
                 self.folder.rmdir()
                 self.common.rmdir()
                 moved.rename(self.common)
+
+    def run_hooks_command(self, action):
+        from tools.adapters import hooks_cli
+        parser = argparse.ArgumentParser(prog="adt")
+        hooks_cli._build(parser.add_subparsers())
+        args = parser.parse_args(["hooks", action, "--checkout", str(self.checkout)])
+        out, err = io.StringIO(), io.StringIO()
+        # The production store normally ignores the scratch HOME.
+        with (patch.object(hooks_cli.store_layout, "production_root", return_value=self.scratch / "store"),
+              redirect_stdout(out), redirect_stderr(err)):
+            code = args.handler(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def fail_git_decision(self):
+        start = subprocess.Popen
+
+        def launch(argv, **kwargs):
+            if argv[-1] == "--version":
+                raise OSError("git unavailable")
+            return start(argv, **kwargs)
+
+        return patch.object(subprocess, "Popen", launch)
+
+    def test_hooks_install_words_by_source(self):
+        with self.fail_git_decision():
+            self.assertEqual(self.run_hooks_command("install"), (
+                1, "", "Git could not read this checkout's hook settings: git unavailable. Nothing changed.\n"))
+        with patch.object(os, "rename", side_effect=OSError("rename failed")):
+            result = self.run_hooks_command("install")
+        self.assertEqual(result, (
+            1, "", "The kit could not finish installing this checkout's hooks: rename failed. "
+            "The hooks may have changed.\n"
+            f"Run `adt hooks status --checkout {shlex.quote(str(self.checkout))}` to see them, "
+            "fix what the message names, then run this again.\n"))
+
+    def test_hooks_status_words_by_source(self):
+        self.install_fixture_hooks()
+        with self.fail_git_decision():
+            code, out, err = self.run_hooks_command("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[1], (
+            f"{self.checkout}  registration unknown, hooks not working: "
+            "Git could not read this checkout's hook settings: git unavailable. Nothing changed."))
+        real_open = os.open
+
+        def fail_read(name, *args, **kwargs):
+            if name == "hooks" and "dir_fd" in kwargs:
+                raise OSError("read failed")
+            return real_open(name, *args, **kwargs)
+
+        with patch.object(os, "open", fail_read):
+            code, out, err = self.run_hooks_command("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"hooks not working: The kit could not read the hooks folder {self.folder}: read failed", out)
+        self.assertNotIn("Nothing changed.", out)
+
+    def test_hooks_install_reports_leftover(self):
+        self.install_fixture_hooks()
+        failed = []
+        unlink = os.unlink
+
+        def fail_backup(name, *args, **kwargs):
+            if str(name).startswith(".adt-hook-") and not failed:
+                failed.append(self.folder / name)
+                raise OSError("backup busy")
+            unlink(name, *args, **kwargs)
+
+        with patch.object(os, "unlink", fail_backup):
+            code, out, err = self.run_hooks_command("install")
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(failed[0].is_file())
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            *(f"{name}: installed" for name in hook_files.HOOK_NAMES),
+            f"note: the kit could not delete its temporary file {failed[0]}; you can delete it",
+        ])
 
     def test_install_results_words(self):
         self.load_lock = Mock(return_value=CheckoutLockStandIn())

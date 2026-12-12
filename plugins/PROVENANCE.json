@@ -464,13 +464,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hook_files.py",
-    "sha256": "6735affb725c9b708eccf4d4b8995f1517ba6da891d582fa8bd6db0f19660e1a",
+    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hooks_cli.py",
-    "sha256": "a7a88c50a7374219708f140badc5daaa1fcd3fe4f1d2f1309266f3552b46a159",
+    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -668,13 +668,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/tests/test_hook_files.py",
-    "sha256": "5fc14bcb5e57515a121d1ffc80a27fc17209a39245724ffb3c3b29c14bd57ff2",
+    "sha256": "4ce70565460425f4987718ab05f2873a019c05d1c0930d02494747b00539a004",
     "source": "tools/adapters/tests/test_hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/tests/test_hooks_cli.py",
-    "sha256": "c17de2fd19b76bb9f729ad7d5b235974a5bbb8b6d01e2e5ef3837c9e352c605b",
+    "sha256": "dbdf5b192a00e8f8669f4a432981ea077323c840600223c4db713e7a0e46519f",
     "source": "tools/adapters/tests/test_hooks_cli.py"
   },
   {
@@ -1958,13 +1958,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hook_files.py",
-    "sha256": "6735affb725c9b708eccf4d4b8995f1517ba6da891d582fa8bd6db0f19660e1a",
+    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hooks_cli.py",
-    "sha256": "a7a88c50a7374219708f140badc5daaa1fcd3fe4f1d2f1309266f3552b46a159",
+    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -2162,13 +2162,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/tests/test_hook_files.py",
-    "sha256": "5fc14bcb5e57515a121d1ffc80a27fc17209a39245724ffb3c3b29c14bd57ff2",
+    "sha256": "4ce70565460425f4987718ab05f2873a019c05d1c0930d02494747b00539a004",
     "source": "tools/adapters/tests/test_hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/tests/test_hooks_cli.py",
-    "sha256": "c17de2fd19b76bb9f729ad7d5b235974a5bbb8b6d01e2e5ef3837c9e352c605b",
+    "sha256": "dbdf5b192a00e8f8669f4a432981ea077323c840600223c4db713e7a0e46519f",
     "source": "tools/adapters/tests/test_hooks_cli.py"
   },
   {
@@ -3356,13 +3356,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hook_files.py",
-    "sha256": "6735affb725c9b708eccf4d4b8995f1517ba6da891d582fa8bd6db0f19660e1a",
+    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hooks_cli.py",
-    "sha256": "a7a88c50a7374219708f140badc5daaa1fcd3fe4f1d2f1309266f3552b46a159",
+    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -3560,13 +3560,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/tests/test_hook_files.py",
-    "sha256": "5fc14bcb5e57515a121d1ffc80a27fc17209a39245724ffb3c3b29c14bd57ff2",
+    "sha256": "4ce70565460425f4987718ab05f2873a019c05d1c0930d02494747b00539a004",
     "source": "tools/adapters/tests/test_hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/tests/test_hooks_cli.py",
-    "sha256": "c17de2fd19b76bb9f729ad7d5b235974a5bbb8b6d01e2e5ef3837c9e352c605b",
+    "sha256": "dbdf5b192a00e8f8669f4a432981ea077323c840600223c4db713e7a0e46519f",
     "source": "tools/adapters/tests/test_hooks_cli.py"
   },
   {
