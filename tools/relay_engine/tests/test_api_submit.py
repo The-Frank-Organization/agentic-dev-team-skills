@@ -1335,7 +1335,7 @@ class SubmitServiceTests(unittest.TestCase):
     def test_platform_is_one_component(self):
         components = api_platform.platform_components()
         self.assertCountEqual([component.owner for component in components],
-                              ['platform', 'console', 'authority', 'terminal', 'act', 'checkout'])
+                              ['platform', 'console', 'authority', 'terminal', 'act', 'checkout', 'seats'])
         platform = ('engine.status', 'engine.stop', 'engine.project-stop', 'engine.project-start',
                     'console.open-at', 'delivery.acknowledge', 'delivery.claim', 'delivery.list',
                     'delivery.wait', 'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema',
@@ -1351,6 +1351,7 @@ class SubmitServiceTests(unittest.TestCase):
         owners['authority.pr-slip-request'] = 'authority'
         owners.update(dict.fromkeys(('authority.act', 'seat.find'), 'act'))
         owners['checkout.route'] = 'checkout'
+        owners['seat.list'] = 'seats'
         self.assertEqual(self.build.composition.owners, owners)
         authority = next(component for component in components if component.owner == 'authority')
         act = next(component for component in components if component.owner == 'act')
