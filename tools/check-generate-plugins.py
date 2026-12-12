@@ -169,6 +169,7 @@ LOCKED_ENGINE_SET = (
     "relay_engine/authority_bench.py",
     "relay_engine/catalogue.py",
     "relay_engine/checkout_acts.py",
+    "relay_engine/checkout_cli.py",
     "relay_engine/checkout_lock.py",
     "relay_engine/checkout_route.py",
     "relay_engine/checkout_store.py",

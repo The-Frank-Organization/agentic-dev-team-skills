@@ -1,0 +1,768 @@
+"""`adt checkout register` and `adt checkout unregister`: the commands and their words.
+
+The commands resolve the checkout, read `checkout.route` once without a password, and then send
+one confirmed act. They hold no lock and write nothing themselves; the act runs in the service.
+"""
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+import json
+import os
+import re
+import shlex
+import time
+from typing import Literal
+
+from relay_engine import addresses, api_client, operator_terminal
+from relay_engine.adt_cli import CommandGroup
+from relay_engine.checkout_route import bool_from_wire
+
+
+ROUTE_WAIT_S = 10.0
+
+# Keyed by render key (plan r3 erratum 5 r3 P1): a public code, or the name plan r3 Task 5's table gives the row.
+WORDS: Mapping[str, str] = {
+    'already_registered':
+        "This checkout is already registered with {project} as {repository}. The kit's hooks are installed and "
+        'checked.',
+    'registered': "Registered this checkout with {project} as {repository}. "
+                  "The kit's hooks are installed and checked.",
+    'checkout_registered_elsewhere': 'This checkout is registered with {other_project} as {other_repository}. '
+                                     'Nothing changed. Run `adt checkout unregister --checkout {checkout_q}{store_opt}` first, '
+                                     'then register it again.',
+    'checkout_route_unmatched': 'This checkout has an open registration for {project} as {repository}, but its '
+                                'id file is missing or names another registration. Nothing changed. '
+                                'Run `adt checkout unregister --checkout {checkout_q}{store_opt}` first, then register it again.',
+    'project_not_found': 'There is no project named {project}. Nothing changed. Check the name, then run this again.',
+    'project_not_active': 'The project {project} is not active. Nothing changed.',
+    'stopped, new repository': 'The project {project} is stopped, and {repository} is a new repository name for '
+                               'it. Nothing changed. Start the project, then run this again.',
+    'no service': 'The engine is not running. Nothing changed. Start it, then run this again.',
+    'not_a_checkout': '{path} is not a Git checkout with a working tree. Nothing changed.',
+    'hooks_dir_elsewhere, global or system scope':
+        "This checkout's Git runs hooks from {value}, set in your {scope} Git settings. The kit only installs "
+        "its hooks into the checkout's own hooks folder. Nothing changed. Set `core.hooksPath` in this checkout "
+        "to {own_hooks}; your other repositories keep theirs. Then run this again.",
+    'hooks_dir_elsewhere, local, worktree or included':
+        "This checkout's Git runs hooks from {value}, set in {scope}. The kit only installs its hooks into the "
+        "checkout's own hooks folder. Nothing changed. Move these hooks into {own_hooks} and remove the "
+        "setting, then run this again.",
+    'hooks_dir_elsewhere, relative in the tracked tree':
+        "This checkout's Git runs hooks from {value}, a folder of the project's own tracked files. The kit only "
+        "installs its hooks into the checkout's own hooks folder and does not write into the project's files. "
+        "Nothing changed. Move these hooks into {own_hooks} and remove the setting, then run this again.",
+    'hooks_not_a_folder': "The checkout's hooks folder {path} is {link_or_file}, not a folder. Nothing changed. "
+                          'Replace it with a folder, then run this again.',
+    'local_hook_conflict': '{name} and {name}.adt-local both hold hooks of this project. Nothing changed. '
+                           'Keep the one you want at {name} and delete the other, then run this again.',
+    'hooks_unreadable':
+        "The kit could not finish installing this checkout's hooks ({git_message}), so this registration "
+        'attempt did not finish. The hooks may have changed. Fix what the message names, then run the same '
+        'command again; it is safe and never ends a registration.',
+    'git_too_old': 'This needs Git 2.26 or later; found {found_version}. Nothing changed.',
+    'checkout_busy': 'Another kit command is working on this checkout. Nothing changed. '
+                     'Run this again when it has finished.',
+    # An older route on the same keys can owe work in another project.
+    'ledger owed':
+        "A project's record of this checkout may not be updated yet. Make sure each project this checkout has "
+        'been registered to is running.',
+    'after-check not clean':
+        'Registered, but the hooks are not as installed: {found}. Run `adt hooks status --checkout '
+        '{checkout_q}` and fix what its hook lines name; its registration line always reads the default store.',
+    'not_registered': 'This checkout had no open registration.',
+    'unregistered': "Unregistered this checkout. The kit's hooks are removed.",
+    'removal stub': "The kit's hook {name} was not removed and still checks.",
+    'removal absent': 'Your own hook, saved as {name}.adt-local, was not put back as {name}.',
+    'removal conflict': "{name} holds a hook that is not the kit's and {name}.adt-local holds your saved one. "
+                        'Keep the one you want at {name} and delete the other.',
+    'removal hooks_not_a_folder': 'The hooks were not removed: {path} is {link_or_file}, not a folder. Fix that path.',
+    # Design erratum 2 r3 K5 and erratum 3 r2 M4.
+    'path_not_absolute': "Give the checkout's full path, starting with /. Nothing changed.",
+    'git_no_answer': 'Git did not answer for {path}: {git_message}. Nothing changed; try again.',
+    'checkout_folder_missing': 'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and '
+                               'no registration was changed. If this checkout is still registered and its '
+                               'folder was moved, put the folder back at that path. '
+                               'Removing a registration whose folder is gone is not available yet.',
+    'checkout_folder_unreadable': 'The checkout folder {git_common_dir} could not be opened ({error_name}: '
+                                  '{error_message}). Nothing was unregistered, and no registration was changed. '
+                                  "Fix the folder's permissions or the disk.",
+    # Design erratum 8 U1: the register forms' words for an unreadable folder at act step b.
+    'checkout_folder_unreadable.register': 'The checkout folder {git_common_dir} could not be opened '
+                                           '({error_name}: {error_message}). Nothing changed. Fix the folder\'s '
+                                           'permissions or the disk, then run this again.',
+    # Design erratum 9 X2 and X3. Erratum 11 separates the late ID failures from the read failure.
+    'checkout_id_file_unreadable': "This checkout's id file in {git_common_dir} could not be read ({error_name}: "
+                                   "{error_message}). Nothing changed. Fix the file's permissions or the disk, "
+                                   'then run this again.',
+    'checkout_id_file_unreadable.write':
+        "This checkout's id file in {git_common_dir} could not be read or written ({error_name}: "
+        '{error_message}). It may have changed.',
+    'checkout_id_file_unreadable.delete':
+        "This checkout's id file in {git_common_dir} could not be deleted ({error_name}: {error_message}). Fix "
+        "the folder's permissions or the disk.",
+    'checkout_lock_failed': 'The kit could not lock the checkout folder {git_common_dir} ({error_name}: '
+                            '{error_message}). Nothing changed. Run this again; if it fails again, check the disk.',
+    'checkout_selection_stale': 'This checkout changed after the list was shown, so nothing was unregistered. '
+                                'Nothing changed. Refresh the list and try again.',
+    'repository_name_invalid': '{name} is not a repository name the kit accepts. Use 1 to 32 characters of '
+                               'lowercase letters, digits and hyphens, starting with a letter or digit. '
+                               'Nothing changed.',
+    # Plan r3 erratum 5 r3 P1 and P2.
+    'runtime_not_ready':
+        "The engine cannot read this project's records right now. Nothing changed. Run `adt engine "
+        'status{store_opt}`, then run the same command again.',
+    'runtime_not_ready.late':
+        "The engine cannot read this project's records right now, so this registration attempt did not finish.\n"
+        '{effects}\nRun `adt engine status{store_opt}`, then run the same command again; it is safe and never '
+        'ends a registration.',
+    'runtime_not_ready.incomplete':
+        "The engine cannot read this project's records right now, so this registration attempt did not finish.\n"
+        'What the command did to this checkout before stopping could not be read.\nRun `adt engine '
+        'status{store_opt}`, then run the same command again; it is safe and never ends a registration.',
+    'checkout_registered_elsewhere.name_unread':
+        "This checkout is registered with {other_project}; its repository's name cannot be read right now. "
+        'Nothing changed. Run `adt checkout unregister --checkout {checkout_q}{store_opt}` first, then register it again.',
+    'checkout_registered_elsewhere.record_missing':
+        "This checkout is registered with {project}, but that project's records do not name its repository. "
+        'Nothing changed. Run `adt checkout unregister --checkout {checkout_q}{store_opt}` first, then register it again.',
+    'project_unknown': 'There is no project named {project}. Nothing changed. Check the name, then run this again.',
+    # Design erratum 7 V1: a stopped project with a new repository name, met at act step g.
+    'new_unservable.late':
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\n{effects}\nStart the project, then run the same command again; it '
+        'is safe and never ends a registration.',
+    'new_unservable.incomplete':
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\nWhat the command did to this checkout before stopping could not '
+        'be read.\nStart the project, then run the same command again; it is safe and never ends a '
+        'registration.',
+}
+
+PAGE_WORDS: Mapping[str, str] = {
+    'not_a_checkout': '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
+                      'Git checkout that has its files checked out.',
+}
+
+# Design erratum 6 r2 W2, keyed by (command code family, step, outcome); plan r4 erratum 3 S3.
+STEP_WORDS: Mapping[str, str] = {
+    'register.e.installed': "The kit's hooks are installed.",
+    'register.f.kept': "This checkout's id file was kept.",
+    'register.f.new': "This checkout's id file was written.",
+    'register.g.found': "The project's records already name {repository}.",
+    'register.g.inserted': "The project's records now name {repository}.",
+    'register.g.read_readonly': 'The project {project} is stopped, and its records already name {repository}.',
+    'register.h.registered': 'This checkout is now registered with {project} as {repository}.',
+    'register.h.already_registered': 'This checkout was already registered with {project} as {repository}.',
+    'register.i.written': "The project's records of this checkout are updated.",
+    'register.i.superseded':
+        "The project's records were not updated for {worktree_path}: they hold a newer entry there, or this "
+        "registration's entry there is already ended.",
+    'register.i.owed': WORDS['ledger owed'],
+    'unregister.d.matched': 'The registration is ended.',
+    'unregister.d.unmatched': 'The registration is ended. Its id file was missing or named another registration.',
+    'unregister.d.not_registered': WORDS['not_registered'],
+    'unregister.e.ended': "The project's records of this checkout are ended.",
+    'unregister.e.unchanged': "The project's records had no open entry for this registration at this path, "
+                              'so they were left as they are.',
+    'unregister.e.owed': WORDS['ledger owed'],
+    'unregister.f.deleted': "This checkout's id file was deleted.",
+    'unregister.f.absent': 'This checkout had no id file.',
+}
+
+# The route read precedes the act. A lost act reply can follow a committed change.
+_PRE = "The kit could not read this checkout's registration from the engine, so it did not send the act and nothing changed. "
+_LOST = "The engine's answer was lost or could not be read, so what it did is not known. "
+_HANDLER_FAULT = 'The engine reported a fault while it ran the act, so whether every step finished is not known. '
+NOT_SENT_LINE = 'The act was not sent to the engine, so nothing changed.'
+_REGISTER_SAFE = ('Running the same command again is safe: it registers this checkout, says it is already '
+                  'registered, or refuses; it never ends a registration.')
+_REGISTER_REPEAT = 'Then run the same command again; it is safe and never ends a registration.'
+_UNREGISTER_REPEAT = ('Run the same command again only if this folder has not been registered again since: '
+                      'it ends whatever registration this folder has when it runs.')
+_UNREGISTER_LATE = ('Then run the same command again, but only if this folder has not been registered again since: '
+                    "it ends whatever registration this folder has when it runs, and tries to remove the kit's hooks.")
+_UNREGISTER_REFUSALS = {
+    'git_no_answer': 'Git did not answer for {path}: {git_message}. Nothing changed.',
+    'no service': 'The engine is not running. Nothing changed. Start it.',
+    'checkout_busy': 'Another kit command is working on this checkout. Nothing changed. Wait until it has finished.',
+    'checkout_lock_failed': 'The kit could not lock the checkout folder {git_common_dir} ({error_name}: '
+                            '{error_message}). Nothing changed. If it fails again, check the disk.',
+    'checkout_folder_missing': WORDS['checkout_folder_missing'],
+    'checkout_folder_unreadable': WORDS['checkout_folder_unreadable'],
+    'checkout_id_file_unreadable': "This checkout's id file in {git_common_dir} could not be read ({error_name}: "
+                                   "{error_message}). Nothing changed. Fix the file's permissions or the disk.",
+    'runtime_not_ready': "The engine cannot read this project's records right now. Nothing changed. "
+                         'Run `adt engine status{store_opt}`.',
+}
+_REMOVAL_ERRORS = {
+    'open': 'The hooks folder could not be opened ({error}).',
+    'read': 'The kit could not read the state of the hook {name} ({error}).',
+    'stat': 'The kit could not check for your saved hook {name}.adt-local ({error}).',
+    'rename': 'The kit could not restore your saved hook {name} ({error}).',
+    'unlink': "The kit could not delete the kit's hook {name} ({error}).",
+    'fsync': 'The hooks folder could not be synced to disk ({error}).',
+}
+
+# Design erratum 9 X1.
+_NOT_FINISHED = {'register': 'So this registration attempt did not finish.',
+                 'unregister': "So this checkout's unregistration did not finish."}
+_CHANGING_STEPS = {'register': ('e', 'f', 'g'), 'unregister': ('d',)}
+_UNREADABLE_PROGRESS = 'What the command did to this checkout before stopping could not be read.'
+_NOTHING_CHANGED = ' Nothing changed.'
+_ACT_REFUSED = 'The engine refused the act: {code} {kind}. Nothing changed.'
+_GIT_NO_ANSWER_PHRASE = 'no answer within 10 seconds'
+
+_REGISTER_CODES = frozenset({'registered', 'already_registered'})
+_UNREGISTER_CODES = frozenset({'unregistered', 'not_registered'})
+_STEP_DECISION_REFUSES = frozenset({'hooks_dir_elsewhere', 'hooks_not_a_folder'})
+_GLOBAL_SCOPES = frozenset({'global', 'system'})
+_ANSWER_KEYS = frozenset({'status', 'code', 'values', 'steps', 'hooks', 'remedy'})
+_HOOKS_KEYS = frozenset({'result', 'done', 'remaining', 'error', 'missing', 'not_current'})
+_ROUTE_KEYS = frozenset({'registered', 'open_on_inode', 'project', 'repository', 'repository_id', 'pending',
+                         'repository_name_unread', 'repository_state'})
+_ROUTE_FLAGS = ('registered', 'open_on_inode', 'pending', 'repository_name_unread')
+_REPOSITORY_STATES = frozenset({'known', 'new', 'new_unservable'})
+_UINT64_TEXT = re.compile(r'(?:0|[1-9][0-9]{0,19})')
+
+
+class AnswerFault(ValueError):
+    """An answer whose shape is not the wire's, or whose words cannot be filled."""
+
+
+@dataclass(frozen=True)
+class RemoveErrorView:
+    call: str | None
+    name: str | None
+    errno: str | None
+    message: str | None
+    conflict: tuple[str, str] | None
+
+
+@dataclass(frozen=True)
+class HooksView:
+    result: str
+    done: tuple[tuple[str, str], ...]
+    remaining: tuple[tuple[str, str], ...]
+    error: RemoveErrorView | None
+    missing: tuple[str, ...]
+    not_current: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AnswerView:
+    status: Literal['ok', 'refused', 'partial']
+    code: str
+    values: Mapping[str, str | None]
+    steps: tuple[tuple[str, str], ...]
+    hooks: HooksView | None
+    remedy: str | None
+
+
+def _text(value, *, nullable=False):
+    if type(value) is str or (nullable and value is None):
+        return value
+    raise AnswerFault('a leaf is not text')
+
+
+def _record(value, keys):
+    if type(value) is not dict or set(value) != keys:
+        raise AnswerFault('an object does not have the wire keys')
+    return value
+
+
+def _array(value):
+    if type(value) is not list:
+        raise AnswerFault('an array is not a list')
+    return value
+
+
+def _hooks_from(value) -> HooksView | None:
+    if value is None:
+        return None
+    value = _record(value, _HOOKS_KEYS)
+    done = tuple((_text(item['name']), _text(item['action']))
+                 for item in (_record(entry, {'name', 'action'}) for entry in _array(value['done'])))
+    remaining = tuple((_text(item['name']), _text(item['state']))
+                      for item in (_record(entry, {'name', 'state'}) for entry in _array(value['remaining'])))
+    error = value['error']
+    if error is not None:
+        if type(error) is dict and set(error) == {'conflict'}:
+            files = _array(error['conflict'])
+            if len(files) != 2:
+                raise AnswerFault('a conflict names two files')
+            error = RemoveErrorView(None, None, None, None, (_text(files[0]), _text(files[1])))
+        else:
+            error = _record(error, {'call', 'name', 'errno', 'message'})
+            number = _text(error['errno'], nullable=True)
+            if number is not None and not _UINT64_TEXT.fullmatch(number):
+                raise AnswerFault('errno is not decimal text')
+            error = RemoveErrorView(_text(error['call']), _text(error['name']), number,
+                                    _text(error['message'], nullable=True), None)
+    return HooksView(_text(value['result']), done, remaining, error,
+                     tuple(_text(name) for name in _array(value['missing'])),
+                     tuple(_text(name) for name in _array(value['not_current'])))
+
+
+def answer_from_mapping(m: Mapping) -> AnswerView:
+    """Decode the act's answer strictly: exact keys, text or null leaves, nothing guessed."""
+    m = _record(m, _ANSWER_KEYS)
+    status = _text(m['status'])
+    if status not in ('ok', 'refused', 'partial'):
+        raise AnswerFault('status is not ok, refused or partial')
+    values = m['values']
+    if type(values) is not dict:
+        raise AnswerFault('values is not an object')
+    values = {_text(key): _text(value, nullable=True) for key, value in values.items()}
+    steps = tuple((_text(item['step']), _text(item['outcome']))
+                  for item in (_record(entry, {'step', 'outcome'}) for entry in _array(m['steps'])))
+    return AnswerView(status, _text(m['code']), values, steps, _hooks_from(m['hooks']),
+                      _text(m['remedy'], nullable=True))
+
+
+def _fill(words: str, values: Mapping) -> str:
+    try:
+        return words.format_map({key: value for key, value in values.items() if value is not None})
+    except (KeyError, IndexError, ValueError) as error:
+        raise AnswerFault('the words need a value the answer does not carry') from error
+
+
+def _step(view: AnswerView, letter: str) -> str | None:
+    return next((outcome for step, outcome in view.steps if step == letter), None)
+
+
+def render_key(view: AnswerView, *, act: Literal['register', 'unregister'] | None = None) -> str:
+    """Choose the `WORDS` key for a refusal or a success; a partial answer is composed of lines.
+
+    `act` names the act that answered, where a code's words differ by act (design erratum 8 U1).
+    """
+    code = view.code
+    if code == 'checkout_folder_unreadable' and act == 'register':
+        return code + '.register'
+    if code == 'checkout_id_file_unreadable':
+        if _act_of(view, act) == 'unregister':
+            return code + '.delete' if _step(view, 'd') is not None else code
+        if _step(view, 'e') is not None:
+            return code + '.write'
+        return code
+    if view.status == 'partial':
+        return 'partial'
+    if code == 'checkout_registered_elsewhere':
+        keys = set(view.values)
+        if keys == {'other_project', 'other_repository'}:
+            return code
+        if keys == {'other_project'}:
+            return code + '.name_unread'
+        if keys == {'project'}:
+            return code + '.record_missing'
+        raise AnswerFault('checkout_registered_elsewhere carries another key set')
+    if code in ('runtime_not_ready', 'new_unservable'):
+        whole = _changes_read_whole(view, 'register')
+        if whole is None:
+            return 'stopped, new repository' if code == 'new_unservable' else code
+        if code == 'new_unservable' and _step(view, 'f') is None:
+            return code + '.incomplete'
+        return code + ('.late' if whole else '.incomplete')
+    if code == 'hooks_dir_elsewhere':
+        if view.values.get('scope') in _GLOBAL_SCOPES:
+            return 'hooks_dir_elsewhere, global or system scope'
+        if not os.path.isabs(view.values.get('value') or ''):
+            return 'hooks_dir_elsewhere, relative in the tracked tree'
+        return 'hooks_dir_elsewhere, local, worktree or included'
+    if code not in WORDS:
+        raise AnswerFault('no words for this code')
+    return code
+
+
+def _derived(view: AnswerView) -> dict:
+    values = dict(view.values)
+    if 'path' in values or 'target' in values:
+        target = values.get('target')
+        values['link_or_file'] = f'a link to {target}' if target is not None else 'a file'
+    if view.code == 'repository_name_invalid' and values.get('name') is not None:
+        values['name'] = json.dumps(values['name'], ensure_ascii=False)
+    if view.code == 'git_no_answer' and values.get('git_message') is None:
+        values['git_message'] = _GIT_NO_ANSWER_PHRASE
+    return values
+
+
+def _step_lines(view: AnswerView, family: str, values: Mapping) -> list[str]:
+    lines = []
+    for step, outcome in view.steps:
+        words = STEP_WORDS.get(f'{family}.{step}.{outcome}')
+        if words is not None:
+            lines.append(_fill(words, values))
+    return lines
+
+
+def _after_check_found(hooks: HooksView | None) -> str:
+    if hooks is None:
+        raise AnswerFault('an after-check that is not clean carries its hooks')
+    if hooks.result == 'hooks_state':
+        found = [f'{name} is missing' for name in hooks.missing]
+        found += [f'{name} is not current' for name in hooks.not_current]
+        if not found:
+            raise AnswerFault('an after-check that is not clean names what it found')
+        return '; '.join(found)
+    return {
+        'hooks_dir_elsewhere': "this checkout's Git now runs hooks from another folder",
+        'hooks_not_a_folder': "the checkout's hooks folder is no longer a folder",
+        'hooks_unreadable': "Git could not read this checkout's hook settings",
+        'git_too_old': 'this Git is older than 2.26',
+    }.get(hooks.result) or _raise(AnswerFault('an after-check result with no words'))
+
+
+def _raise(error):
+    raise error
+
+
+def _removal_lines(view: AnswerView, values: Mapping) -> list[str]:
+    hooks = view.hooks
+    if hooks is None or hooks.result == 'removed':
+        return []
+    if hooks.result == 'hooks_not_a_folder':
+        return [_fill(WORDS['removal hooks_not_a_folder'], values)]
+    if hooks.result != 'remove_failed' or hooks.error is None:
+        raise AnswerFault('a removal result with no words')
+    lines = []
+    for name, state in hooks.remaining:
+        if state not in ('stub', 'absent', 'conflict'):
+            raise AnswerFault('a remaining hook in a state with no words')
+        lines.append(_fill(WORDS['removal ' + state], {'name': name}))
+    error = hooks.error
+    if error.conflict is None:
+        cause = error.message
+        if not cause and error.errno not in (None, '0'):
+            try:
+                cause = os.strerror(int(error.errno))
+            except (OverflowError, ValueError) as exc:
+                raise AnswerFault('invalid removal error number') from exc
+        words = _REMOVAL_ERRORS.get(error.call, "The kit's hook removal failed: {call} on {name} ({error}).")
+        lines.append(_fill(words, {'call': error.call, 'name': error.name,
+                                   'error': cause or 'no error number available'}))
+    return lines
+
+
+def _act_of(view: AnswerView, act: str | None) -> str:
+    if act is not None:
+        return act
+    return 'unregister' if _step(view, 'd') in ('matched', 'unmatched', 'not_registered') else 'register'
+
+
+def _changes_read_whole(view: AnswerView, act: str) -> bool | None:
+    """None: no changing step ran. True: the changing steps ran in order with known outcomes. False: not."""
+    changing = _CHANGING_STEPS[act]
+    ran = [(step, outcome) for step, outcome in view.steps if step in changing]
+    if not ran:
+        return None
+    letters = tuple(step for step, _ in ran)
+    known = all(f'{act}.{step}.{outcome}' in STEP_WORDS for step, outcome in ran)
+    return known and letters == changing[:len(letters)]
+
+
+def _late_refusal(words: str, view: AnswerView, act: str, values: Mapping, whole: bool,
+                  step_names: Mapping) -> list[str]:
+    """X1: drop "Nothing changed.", say the act did not finish, and name each changing step that ran.
+
+    The step lines name the requested project and repository, which the command passes as `step_names`:
+    a refusal's own values name the other registration, never the one this command asked for.
+    """
+    head, marker, tail = words.partition(_NOTHING_CHANGED)
+    if not marker:
+        raise AnswerFault('a late refusal row with no sentence to replace')
+    first, _, rest = head.partition('. ')
+    first = first if not rest else first + '.'
+    remedy = ' '.join(part for part in (rest, tail.strip()) if part)
+    lines = [_fill(first, values)]
+    if whole:
+        lines.append(_NOT_FINISHED[act])
+        changing = _CHANGING_STEPS[act]
+        lines += _step_lines(AnswerView(view.status, view.code, view.values,
+                                        tuple(entry for entry in view.steps if entry[0] in changing),
+                                        None, None), act, {**values, **step_names})
+    else:
+        lines.append(_UNREADABLE_PROGRESS)
+    if remedy:
+        lines.append(_fill(remedy, values))
+    return lines
+
+
+def _targets(checkout: str, store_root: str | None) -> dict[str, str]:
+    return {'checkout_q': shlex.quote(checkout),
+            'store_opt': ' --store-root ' + shlex.quote(store_root) if store_root is not None else ''}
+
+
+def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
+           step_names: Mapping | None = None, *, checkout: str = '.', store_root: str | None = None) -> list[str]:
+    values = {**_derived(view), **_targets(checkout, store_root)}
+    family = _act_of(view, act)
+    if view.status == 'partial':
+        if view.code in _REGISTER_CODES:
+            lines = _step_lines(view, 'register', values)
+            dirty = _step(view, 'j') not in (None, 'clean')
+            if dirty:
+                values['found'] = _after_check_found(view.hooks)
+                lines.append(_fill(WORDS['after-check not clean'], values))
+            if dirty or _step(view, 'i') == 'owed':
+                lines.append(_REGISTER_REPEAT)
+            return lines
+        if view.code in _UNREGISTER_CODES:
+            return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [_UNREGISTER_LATE]
+        raise AnswerFault('a partial answer for a code with no step words')
+
+    key = render_key(view, act=act)
+    if family == 'unregister' and key in _UNREGISTER_REFUSALS:
+        return [_fill(_UNREGISTER_REFUSALS[key], values), _UNREGISTER_REPEAT]
+    if key == 'checkout_id_file_unreadable.delete':
+        return [_fill(WORDS[key], values), _NOT_FINISHED[family],
+                *_step_lines(view, family, values), _UNREGISTER_LATE]
+    if key == 'checkout_id_file_unreadable.write':
+        return [_fill(WORDS[key], values), _NOT_FINISHED[family], *_step_lines(view, family, values),
+                "Fix the folder's permissions or the disk, then run the same command again; "
+                "it is safe and never ends a registration."]
+    if key in ('runtime_not_ready.late', 'new_unservable.late'):
+        values['effects'] = '\n'.join(_step_lines(view, 'register', {**values, **(step_names or {})}))
+    words = PAGE_WORDS.get(key, WORDS[key]) if surface == 'page' else WORDS[key]
+    if view.status == 'refused' and view.code not in ('runtime_not_ready', 'new_unservable'):
+        whole = _changes_read_whole(view, family)
+        if whole is not None:
+            return _late_refusal(words, view, family, values, whole, step_names or {})
+    return _fill(words, values).split('\n')
+
+
+def render(view: AnswerView, *, surface: Literal['terminal', 'page'] = 'terminal',
+           act: Literal['register', 'unregister'] | None = None, checkout: str = '.',
+           store_root: str | None = None) -> str:
+    return '\n'.join(_lines(view, surface, act, checkout=checkout, store_root=store_root))
+
+
+def _exit_for(view: AnswerView) -> int:
+    return {'ok': 0, 'refused': 1, 'partial': 2}[view.status]
+
+
+def _say(out, key: str, values: Mapping | None = None, *, act='register', checkout='.', store_root=None) -> int:
+    view = AnswerView('refused', key, values or {}, (), None, None)
+    for line in _lines(view, act=act, checkout=checkout, store_root=store_root):
+        out(line)
+    return 1
+
+
+def _resolve_step(args, resolve, out, act='register'):
+    path = os.path.abspath(args.checkout if args.checkout is not None else os.getcwd())
+    result = resolve(path)
+    if result.kind == 'resolved':
+        return result
+    if result.kind == 'not_a_checkout':
+        _say(out, 'not_a_checkout', {'path': path})
+    else:
+        message = result.git_message if result.kind == 'git_no_answer' else None
+        _say(out, 'git_no_answer', {'path': path,
+                                    'git_message': message if message is not None else _GIT_NO_ANSWER_PHRASE}, act=act)
+    return None
+
+
+def _decision_refusal(decision, common: str, out) -> bool:
+    if decision is None or decision.kind not in _STEP_DECISION_REFUSES:
+        return False
+    own = os.path.join(common, 'hooks')
+    if decision.kind == 'hooks_dir_elsewhere':
+        view = AnswerView('refused', 'hooks_dir_elsewhere',
+                          {'scope': decision.scope, 'value': decision.value, 'own_hooks': own}, (), None, None)
+    else:
+        view = AnswerView('refused', 'hooks_not_a_folder', {'path': own, 'target': decision.target},
+                          (), None, None)
+    for line in _lines(view):
+        out(line)
+    return True
+
+
+def _decode_route(answer) -> dict:
+    """Decode `checkout.route`'s answer; any flag that is not the wire's text is a fault."""
+    if type(answer) is not dict or set(answer) != _ROUTE_KEYS:
+        raise AnswerFault('checkout.route answered another shape')
+    decoded = {}
+    for flag in _ROUTE_FLAGS:
+        if type(answer[flag]) is not str:
+            raise AnswerFault('a route flag is not text')
+        try:
+            decoded[flag] = bool_from_wire(answer[flag])
+        except ValueError as error:
+            raise AnswerFault('a route flag is not true or false') from error
+    for name in ('project', 'repository', 'repository_id'):
+        decoded[name] = _text(answer[name], nullable=True)
+    state = _text(answer['repository_state'], nullable=True)
+    if state is not None and state not in _REPOSITORY_STATES:
+        raise AnswerFault('repository_state is not a known state')
+    decoded['repository_state'] = state
+    return decoded
+
+
+def _precheck(answer, project: str, repository: str) -> tuple[str, dict] | None:
+    """Section 5 step 2 from `checkout.route` alone; None lets the command ask for the password."""
+    if isinstance(answer, api_client.ApiErrorValue):
+        kind = answer.cause.get('kind') if isinstance(answer.cause, Mapping) else None
+        if kind == 'project_unknown':
+            return 'project_unknown', {'project': project}
+        if kind == 'runtime_not_ready':
+            return 'runtime_not_ready', {}
+        raise AnswerFault('checkout.route refused for a reason with no words')
+    route = _decode_route(answer)
+    if route['open_on_inode']:
+        other = route['project']
+        if other is None:
+            raise AnswerFault('an open route with no project name')
+        same = other == project
+        if route['repository_name_unread']:
+            if same:
+                return 'runtime_not_ready', {}
+            return 'checkout_registered_elsewhere.name_unread', {'other_project': other}
+        if route['repository'] is None:
+            return 'checkout_registered_elsewhere.record_missing', {'project': other}
+        if not same or route['repository'] != repository:
+            return 'checkout_registered_elsewhere', {'other_project': other,
+                                                     'other_repository': route['repository']}
+        if not route['registered']:
+            return 'checkout_route_unmatched', {'project': project, 'repository': repository}
+    if route['repository_state'] == 'new_unservable':
+        return 'stopped, new repository', {'project': project, 'repository': repository}
+    return None
+
+
+def _send(client, confirm, purpose, act_args, act_line, out, *, store_root=None) -> int:
+    act = 'register' if purpose == 'checkout_register' else 'unregister'
+    retry = _REGISTER_SAFE if act == 'register' else _UNREGISTER_REPEAT
+    step_names = {name: act_args[name] for name in ('project', 'repository') if name in act_args}
+    try:
+        reply = confirm(client, purpose, act_args, act_line=act_line)
+    except operator_terminal.ActNotSent as error:
+        if error.line is not None:
+            out(error.line)
+        out(NOT_SENT_LINE)
+        return 1
+    except operator_terminal.ActAnswerLost as error:
+        out(error.line)
+        out(_LOST + retry)
+        return 1
+    if isinstance(reply, api_client.ApiErrorValue):
+        kind = reply.cause.get('kind') if isinstance(reply.cause, Mapping) else None
+        if (reply.code, kind) == ('E_API_INTERNAL', 'handler_fault'):
+            out(_HANDLER_FAULT + retry)
+            return 1
+        out(_ACT_REFUSED.format(code=reply.code, kind=kind))
+        return 1
+    try:
+        view = answer_from_mapping(reply)
+        lines = _lines(view, act=act, step_names=step_names,
+                       checkout=act_args['worktree_path'], store_root=store_root)
+    except AnswerFault:
+        out(_LOST + retry)
+        return 1
+    for line in lines:
+        out(line)
+    return _exit_for(view)
+
+
+def _route_read(client, request, out, act='register'):
+    """Read `checkout.route`; None means the engine gave no answer and the caller has refused."""
+    try:
+        return client.call('checkout.route', request, deadline=time.monotonic() + ROUTE_WAIT_S)
+    except (api_client.EndpointUnavailable, api_client.LocalRefusal, OSError):
+        _say(out, 'no service', act=act)
+        return None
+
+
+def run_register(args, *, resolve, decide_by_path, connect, confirm, out) -> int:
+    try:
+        addresses.validate_name('repository', args.repository)
+    except addresses.AddressRefused:
+        return _say(out, 'repository_name_invalid', {'name': args.repository})
+    resolved = _resolve_step(args, resolve, out)
+    if resolved is None:
+        return 1
+    common, top = resolved.git_common_dir, resolved.worktree_path
+    try:
+        decision = decide_by_path(common)
+    except OSError:
+        decision = None  # The act decides again under the lock; this read is advisory.
+    if _decision_refusal(decision, common, out):
+        return 1
+    client = connect(args.store_root)
+    if client is None:
+        return _say(out, 'no service')
+    try:
+        answer = _route_read(client, {'git_common_dir': common, 'project': args.project,
+                                      'repository': args.repository}, out)
+        if answer is None:
+            return 1
+        try:
+            refusal = _precheck(answer, args.project, args.repository)
+        except AnswerFault:
+            out(_PRE + 'Run the same command again.')
+            return 1
+        if refusal is not None:
+            return _say(out, *refusal, checkout=top, store_root=args.store_root)
+        act_args = {'project': args.project, 'repository': args.repository,
+                    'git_common_dir': common, 'worktree_path': top}
+        return _send(client, confirm, 'checkout_register', act_args,
+                     f'Register the checkout {top} with {args.project} as {args.repository}.', out, store_root=args.store_root)
+    finally:
+        client.close()
+
+
+def run_unregister(args, *, resolve, connect, confirm, out) -> int:
+    resolved = _resolve_step(args, resolve, out, 'unregister')
+    if resolved is None:
+        return 1
+    common, top = resolved.git_common_dir, resolved.worktree_path
+    client = connect(args.store_root)
+    if client is None:
+        return _say(out, 'no service', act='unregister')
+    try:
+        answer = _route_read(client, {'git_common_dir': common}, out, 'unregister')
+        if answer is None:
+            return 1
+        try:
+            if isinstance(answer, api_client.ApiErrorValue):
+                raise AnswerFault('checkout.route refused')
+            _decode_route(answer)
+        except AnswerFault:
+            out(_PRE + _UNREGISTER_REPEAT)
+            return 1
+        return _send(client, confirm, 'checkout_unregister', {'git_common_dir': common, 'worktree_path': top},
+                     f'Unregister the checkout {top}.', out, store_root=args.store_root)
+    finally:
+        client.close()
+
+
+def _connect(store_root):
+    from relay_engine import lifecycle_paths, store_layout
+
+    root = store_root if store_root is not None else str(store_layout.production_root())
+    target = lifecycle_paths.console_target(root, keep_client=True)
+    if isinstance(target, lifecycle_paths.ConsoleTargetUnavailable):
+        return None
+    return target.client
+
+
+def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Callable,
+                   out: Callable[[str], object], connect: Callable = _connect) -> CommandGroup:
+    def register(args):
+        return run_register(args, resolve=resolve, decide_by_path=decide_by_path, connect=connect,
+                            confirm=confirm, out=out)
+
+    def unregister(args):
+        return run_unregister(args, resolve=resolve, connect=connect, confirm=confirm, out=out)
+
+    def build(commands):
+        group = commands.add_parser('checkout', help="register or unregister this checkout with a project")
+        actions = group.add_subparsers(dest='checkout_action', required=True)
+        command = actions.add_parser('register', help='register this checkout; asks for your password once')
+        command.add_argument('--project', required=True, metavar='NAME')
+        command.add_argument('--repository', required=True, metavar='NAME')
+        command.add_argument('--checkout', metavar='PATH')
+        command.add_argument('--store-root', metavar='PATH')
+        command.set_defaults(handler=register)
+        command = actions.add_parser('unregister', help='unregister this checkout; asks for your password once')
+        command.add_argument('--checkout', metavar='PATH')
+        command.add_argument('--store-root', metavar='PATH')
+        command.set_defaults(handler=unregister)
+
+    return CommandGroup('checkout', build)

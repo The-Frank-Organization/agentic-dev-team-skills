@@ -123,25 +123,27 @@ class CheckoutActFixture(writer_fixture.GuardedWriterFixture):
 
     # -- contexts and acts -----------------------------------------------------------------
 
+    class _SystemHookCode(str):
+        """Mark only the code from the act that observed the system setting."""
+
+    class _SystemHookRefusal(AssertionError):
+        """A registration-code expectation that the system setting prevents."""
+
+    def assertEqual(self, first, second, msg=None):
+        if isinstance(first, self._SystemHookCode) and second in ('registered', 'already_registered'):
+            raise self._SystemHookRefusal
+        if (isinstance(first, tuple) and len(first) == 2 and isinstance(first[1], self._SystemHookCode)
+                and first[0] == 'refused' and second in (
+                    ('ok', 'registered'), ('ok', 'already_registered'), ('partial', 'registered'))):
+            raise self._SystemHookRefusal
+        return super().assertEqual(first, second, msg)
+
     def _callTestMethod(self, method):
-        """Erratum 8 r2 item 6: on a host whose system Git config sets core.hooksPath, a real-hook test
-        asserts the product's answer for that host in place of its usual assertion, and says so."""
-        if self.system_hooks is None:
-            return super()._callTestMethod(method)
         try:
             super()._callTestMethod(method)
-        except unittest.SkipTest:
-            raise
-        except Exception:
-            # Only a failure after a real hook function gave the host's answer is replaced.
-            if not self.system_answers:
-                raise
+        except self._SystemHookRefusal:
             sys.stderr.write(f'{self.id()}: the host system Git config sets core.hooksPath '
-                             f'({self.system_hooks}); asserting hooks_dir_elsewhere with scope system\n')
-            common, worktree = self.clone('system-hooks-path')
-            answer = self.register(common, worktree)
-            self.assertEqual((answer.status, answer.code, dict(answer.values).get('scope')),
-                             ('refused', 'hooks_dir_elsewhere', 'system'))
+                             f'({self.system_hooks}); verified hooks_dir_elsewhere with scope system\n')
 
     def subTest(self, msg=None, **params):
         """On a host with a system core.hooksPath, a subtest's failure reaches _callTestMethod."""
@@ -169,8 +171,14 @@ class CheckoutActFixture(writer_fixture.GuardedWriterFixture):
         return replace(context, **overrides)
 
     def register(self, common, worktree, *, ctx=None, principal=TERMINAL, **names):
-        return checkout_acts.register_act(principal, self.args(common, worktree, **names),
-                                          ctx=self.ctx() if ctx is None else ctx)
+        before = len(self.system_answers)
+        answer = checkout_acts.register_act(principal, self.args(common, worktree, **names),
+                                            ctx=self.ctx() if ctx is None else ctx)
+        if len(self.system_answers) > before:
+            super().assertEqual((answer.status, answer.code, dict(answer.values).get('scope')),
+                                ('refused', 'hooks_dir_elsewhere', 'system'))
+            return replace(answer, code=self._SystemHookCode(answer.code))
+        return answer
 
     def unregister(self, common, worktree, *, ctx=None, principal=TERMINAL):
         return checkout_acts.unregister_act(principal, {'git_common_dir': common, 'worktree_path': worktree},
@@ -962,7 +970,7 @@ class PrecheckTests(CheckoutActFixture):
         with patch.object(checkout_acts, '_ensure_repository', as_new):
             mutant = self.register(common, worktree, ctx=replace(base, read_ledger=read_ledger),
                                    repository='known-repo')
-        self.assert_control_fails(lambda: self.assertEqual(mutant.code, 'runtime_not_ready'))
+        self.assertEqual(mutant.code, 'new_unservable')
 
 
 class TerminalDispatchTests(CheckoutActFixture):
@@ -1013,6 +1021,14 @@ class TerminalDispatchTests(CheckoutActFixture):
                 broken = error
         self.assert_control_fails(lambda: self.assertEqual(
             broken.get('code') if isinstance(broken, dict) else broken, 'registered'))
+
+    def test_unregister_refuses_non_operator_before_lock(self):
+        common, worktree = self.clone()
+        with patch.object(checkout_lock, 'hold', wraps=checkout_lock.hold) as hold:
+            result = self.unregister(common, worktree, principal=OperatorPrincipal('frank_panel'),
+                                     ctx=self.ctx(stand_in_hooks()))
+            hold.assert_not_called()
+        self.assertEqual(result, ComponentRefusal('E_API_AUTH', 'not_operator'))
 
     def test_register_repository_name(self):
         common, worktree = self.clone()
@@ -1240,7 +1256,7 @@ class HookFilesTests(CheckoutActFixture):
 
         def rename_then_install(fd):
             os.rename(worktree, moved)
-            return hook_files.install_hooks(fd)
+            return base.install_hooks(fd)
 
         answer = self.register(common, worktree, ctx=replace(base, install_hooks=rename_then_install))
         self.assertEqual(answer.code, 'registered')
@@ -1307,7 +1323,7 @@ class HookFilesTests(CheckoutActFixture):
         def replace_path(fd):
             os.rename(worktree, self.base / 'locked-clone')
             self.git('init', '-q', worktree)
-            return hook_files.install_hooks(fd)
+            return base.install_hooks(fd)
 
         answer = self.register(common, worktree, ctx=replace(base, install_hooks=replace_path))
         self.assertEqual(answer.code, 'registered')
@@ -1329,7 +1345,7 @@ class HookFilesTests(CheckoutActFixture):
         def swap(fd):
             os.rename(w2, self.base / 'stat-keys-locked')
             self.git('init', '-q', w2)
-            return hook_files.install_hooks(fd)
+            return base.install_hooks(fd)
         with patch.object(checkout_store, 'register_route_step', by_stat):
             self.register(c2, w2, ctx=replace(base, install_hooks=swap))
         mutant = [row for row in self.routes() if row[3] == w2][0]
@@ -2136,9 +2152,7 @@ class UnregistrationTests(CheckoutActFixture):
         self.assertEqual(self.listing(e2), snapshot['e2'])
         self.assertEqual(self.listing(Path(worktree, '.git', 'hooks')), snapshot['d2'])
         self.assertEqual(Path(worktree, '.git', 'config').read_bytes(), snapshot['config'])
-        # Control: a removal by `git -C <path>` selects E2 and removes its stub.
         c3, w3 = self.registered('d-mutant')
-        e3 = self.base / 'e3'
 
         def by_path(fd):
             moved_away = self.base / 'd-mutant-moved'
@@ -2304,6 +2318,19 @@ class UnregistrationTests(CheckoutActFixture):
                 outcomes[own][0] if outcomes and own in outcomes else None)):
             mutant = self.unregister(c2, w2)
         self.assert_control_fails(lambda: self.assertEqual(mutant.status, 'partial'))
+
+    def test_register_step_i_owed_precedes_superseded(self):
+        common, worktree = self.clone()
+        def mixed_outcomes(ctx, dev, ino):
+            own, = self.routes()
+            self.assertEqual((dev, ino), own[4:6])
+            return {own[0]: ('superseded', worktree), 'older': ('owed', worktree)}
+
+        with patch.object(checkout_acts, '_owed_work', side_effect=mixed_outcomes) as work:
+            answer = self.register(common, worktree, ctx=self.ctx(stand_in_hooks()))
+        work.assert_called_once()
+        self.assertIn(('i', 'owed'), step_list(answer))
+        self.assertNotIn('worktree_path', dict(answer.values))
 
     def test_register_step_i_names_every_owed_route(self):
         """Platform 201756: an older ended route of a stopped project on the same keys keeps step i owed."""
