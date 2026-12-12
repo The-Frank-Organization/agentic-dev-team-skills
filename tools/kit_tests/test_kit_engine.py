@@ -1,5 +1,6 @@
 """Pin the alpha engine launch and notification instructions."""
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -113,9 +114,14 @@ class TestAlphaEngine(unittest.TestCase):
 
         Implicit commands are invisible. A line break ends the path.
         The generator check covers plugin copies, so scan only canonical sources.
+        The README scan skips hidden folders, even for tracked files.
         """
-        readmes = [p for p in ROOT.rglob('README.md')
-                   if p.relative_to(ROOT).parts[0] not in ('plugins', 'docs')]
+        readmes = []
+        for folder, dirs, files in os.walk(ROOT):
+            dirs[:] = [name for name in dirs if not name.startswith('.')
+                       and not (Path(folder) == ROOT and name in ('plugins', 'docs'))]
+            if 'README.md' in files:
+                readmes.append(Path(folder) / 'README.md')
         groups = {
             'skills': (ROOT / 'skills').rglob('*.md'),
             'shared': (ROOT / 'shared').rglob('*.md'),
