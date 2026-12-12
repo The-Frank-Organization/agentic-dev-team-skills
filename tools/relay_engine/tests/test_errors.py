@@ -237,6 +237,16 @@ class TestErrorRegistry(unittest.TestCase):
         self.assertEqual(exc.remedy, "name a repository this project has registered, by its name; a path or a URL is not a name")
         self.assertEqual(errors.explain_for("E-REPO-UNKNOWN")[0], "REPO names the repository a go-ahead is for, among the sender's own project's repositories")
 
+    def test_unresolved_reservation_remedy(self):
+        # Breaks: the cause omits the project or the remedy needs a field.
+        code = "E-AUTHORITY-RESERVATION-UNRESOLVED"
+        error = errors.error_for(code, project="p-2")
+        self.assertEqual(error.cause, "an earlier approval change for project p-2 is not resolved")
+        remedy = "tell the operator that this project has an unresolved approval change"
+        self.assertEqual(error.remedy, remedy)
+        self.assertEqual(errors.authority_remedy("authority.reservation-unresolved"), remedy)
+        self.assertEqual(errors.explain_for(code)[1], remedy)
+
     def test_store_busy_code(self):
         # Breaks: an unregistered/misclassified busy answer or unsafe resend advice.
         self.assertIn("E-STORE-BUSY", errors.ERRORS)

@@ -47,6 +47,7 @@ _CURRENT_MARKER = _MARKER_PREFIX + str(STUB_VERSION).encode("ascii") + b"\n"
 class Installed:
     written: tuple[str, ...]
     chained: tuple[str, ...]
+    leftover: tuple[str, ...] = ()
     kind: str = field(default="installed", init=False)
 
 
@@ -75,6 +76,7 @@ class LocalHookConflict:
 @dataclass(frozen=True)
 class HooksUnreadable:
     message: str
+    source: Literal["git", "hooks_folder"] = "git"
     kind: str = field(default="hooks_unreadable", init=False)
 
 
@@ -478,6 +480,8 @@ def _install_at(folder: int) -> Installed | LocalHookConflict:
     backups: dict[str, str] = {}
     moved: list[str] = []
     written: list[str] = []
+    synced = False
+    leftover = []
     try:
         for name, entry in entries.items():
             temporary = _temporary_name()
@@ -495,6 +499,7 @@ def _install_at(folder: int) -> Installed | LocalHookConflict:
             del staged[name]
             written.append(name)
         os.fsync(folder)
+        synced = True
     except OSError:
         # Restore local hooks and the original stubs if publication was interrupted.
         for name in reversed(HOOK_NAMES):
@@ -509,8 +514,14 @@ def _install_at(folder: int) -> Installed | LocalHookConflict:
         raise
     finally:
         for temporary in (*staged.values(), *backups.values()):
-            os.unlink(temporary, dir_fd=folder)
-    return Installed(HOOK_NAMES, chained)
+            try:
+                os.unlink(temporary, dir_fd=folder)
+            except OSError as exc:
+                if not synced:
+                    raise
+                if not isinstance(exc, FileNotFoundError):
+                    leftover.append(temporary)
+    return Installed(HOOK_NAMES, chained, tuple(leftover))
 
 
 def install_hooks(held_fd: int) -> Installed | HooksDirElsewhere | HooksNotAFolder | LocalHookConflict | HooksUnreadable | GitTooOld:
@@ -531,18 +542,22 @@ def install_hooks(held_fd: int) -> Installed | HooksDirElsewhere | HooksNotAFold
         if isinstance(folder, HooksNotAFolder):
             return folder
         if folder is None:
-            return HooksUnreadable("hooks directory disappeared before it could be opened")
+            return HooksUnreadable("hooks directory disappeared before it could be opened", source="hooks_folder")
         try:
             return _install_at(folder)
         finally:
-            os.close(folder)
+            # Closing the descriptor cannot undo publication or change a conflict.
+            try:
+                os.close(folder)
+            except OSError:
+                pass
     except OSError as exc:
         if created:
             try:
                 os.rmdir("hooks", dir_fd=held_fd)
             except OSError:
                 pass
-        return HooksUnreadable(str(exc))
+        return HooksUnreadable(str(exc), source="hooks_folder")
 
 
 def inspect_hooks(held_fd: int) -> HooksState | HooksDirElsewhere | HooksNotAFolder | HooksUnreadable | GitTooOld:
@@ -571,7 +586,7 @@ def inspect_hooks(held_fd: int) -> HooksState | HooksDirElsewhere | HooksNotAFol
         finally:
             os.close(folder)
     except OSError as exc:
-        return HooksUnreadable(str(exc))
+        return HooksUnreadable(str(exc), source="hooks_folder")
     return HooksState(tuple(missing), tuple(not_current))
 
 

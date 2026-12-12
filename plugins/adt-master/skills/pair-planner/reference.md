@@ -171,7 +171,7 @@ E-AUTHORITY-RELEASE-NEEDS-OPERATOR [command]
   explanation: the orchestrator's own merge slip never merges into the release branch
 E-AUTHORITY-RESERVATION-UNRESOLVED [command]
   cause: an earlier approval change for project {project} is not resolved
-  remedy: ask the operator to finish settlement before trying again
+  remedy: tell the operator that this project has an unresolved approval change
   explanation: approval changes stop until the pending outcome has been settled
 E-AUTHORITY-RESTORE-HELD [command]
   cause: a restore holds this project, so no planner's go-ahead is issued

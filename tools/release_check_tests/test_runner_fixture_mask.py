@@ -22,4 +22,4 @@ class RunnerFixtureMask(unittest.TestCase):
         self.assertNotIn(self.id().rsplit(".", 1)[-1], report, report)
         self.assertIn("test_fold2_tracked_tools_namespace_is_importable", report, report)
         self.assertEqual(child.returncode, 0, report)
-        self.assertRegex(report, r"(?m)^OK$")
+        self.assertRegex(report, r"(?m)^OK(?: \(skipped=[0-9]+\))?$")

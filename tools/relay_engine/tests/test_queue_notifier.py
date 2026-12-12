@@ -452,8 +452,8 @@ class TestQueueNotifier(unittest.TestCase):
         self.conn.execute("UPDATE project_routes SET name=? WHERE project_id=?",
                           ('customer-onboarding-and-identity', Q)).close()
         for project, name, cause, size in [
-            (Q, 'customer-onboarding-and-identity', 'folder_unusable', 200),
-            (P, 'billing-service', 'pointer_damaged', 183),
+            (Q, 'customer-onboarding-and-identity', 'folder_unusable', 122),
+            (P, 'billing-service', 'pointer_damaged', 105),
         ]:
             key = dict(chain_id='none', cause=cause)
             texts = notice_text.seal_texts(cause, 'none')

@@ -710,7 +710,7 @@ _AUTHORITY_TEXT = {
     'error-authority-store-reverted-remedy': 'ask the operator to check the project before trying again',
     'error-authority-store-reverted-explain': 'approval changes stop when the current project records cannot be confirmed',
     'error-authority-reservation-unresolved-cause': 'an earlier approval change for project {project} is not resolved',
-    'error-authority-reservation-unresolved-remedy': 'ask the operator to finish settlement before trying again',
+    'error-authority-reservation-unresolved-remedy': 'tell the operator that this project has an unresolved approval change',
     'error-authority-reservation-unresolved-explain': 'approval changes stop until the pending outcome has been settled',
     'error-authority-project-stopped-cause': 'this project is stopped',
     'error-authority-project-stopped-remedy': 'start the project, then commit again',
@@ -801,7 +801,7 @@ _AUTHORITY_TEXT = {
     'authority-not-current-record-without-row-reason': "this session's sign-in record was written, but its sign-in never completed",
     'authority-not-current-record-without-row-remedy': "sign this session in as its seat, or commit from the seat's current session",
     'authority-not-current-project-unreadable-reason': "this session's current sign-in may be in project {project}, which could not be read",
-    'authority-not-current-project-unreadable-remedy': 'commit again once project {project} can be read; if it is faulted, ask the operator to rejoin it',
+    'authority-not-current-project-unreadable-remedy': 'commit again once project {project} can be read; if it stays unreadable, tell the operator',
 
     'error-authority-cross-project-denied-cause': 'the operator did not allow this relay to reach the other project',
     'error-authority-cross-project-denied-remedy': 'ask the operator, or send it to a seat of your own project',

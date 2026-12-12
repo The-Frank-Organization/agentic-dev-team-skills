@@ -55,7 +55,7 @@ def _flag(read_route, path, field):
     return value if type(value) is str and value in ("true", "false") else None
 
 
-def _hooks_problem(result, common):
+def _hooks_problem(result, common, *, install_checkout=None):
     folder = os.path.join(common, "hooks")
     if isinstance(result, hooks.HooksDirElsewhere):
         if result.scope in ("global", "system"):
@@ -77,14 +77,22 @@ def _hooks_problem(result, common):
         return (f"{first} and {second} both hold hooks of this project. Nothing changed.",
                 f"Keep the one you want at {result.name} and delete the other, then run this again.")
     if isinstance(result, hooks.HooksUnreadable):
+        if result.source == "hooks_folder":
+            if install_checkout is None:
+                return f"The kit could not read the hooks folder {folder}: {result.message}", None
+            checkout = shlex.quote(install_checkout)
+            return (f"The kit could not finish installing this checkout's hooks: {result.message}. "
+                    "The hooks may have changed.",
+                    f"Run `adt hooks status --checkout {checkout}` to see them, "
+                    "fix what the message names, then run this again.")
         return f"Git could not read this checkout's hook settings: {result.message}. Nothing changed.", None
     if isinstance(result, hooks.GitTooOld):
         return f"This needs Git 2.26 or later; found {result.version}. Nothing changed.", None
     raise TypeError(f"unhandled hook result: {type(result).__name__}")
 
 
-def _print_problem(result, common):
-    message, remedy = _hooks_problem(result, common)
+def _print_problem(result, common, *, install_checkout=None):
+    message, remedy = _hooks_problem(result, common, install_checkout=install_checkout)
     print(message, file=sys.stderr)
     if remedy:
         print(remedy, file=sys.stderr)
@@ -128,10 +136,13 @@ def _status(resolved, read_route):
 def _install(resolved, held):
     result = hooks.install_hooks(held.fd)
     if not isinstance(result, hooks.Installed):
-        return _print_problem(result, resolved.git_common_dir)
+        return _print_problem(result, resolved.git_common_dir, install_checkout=resolved.worktree_path)
     for name in result.written:
         action = "installed, your own hook is chained" if name in result.chained else "installed"
         print(f"{name}: {action}")
+    for name in result.leftover:
+        path = os.path.join(resolved.git_common_dir, "hooks", name)
+        print(f"note: the kit could not delete its temporary file {path}; you can delete it")
     return 0
 
 
