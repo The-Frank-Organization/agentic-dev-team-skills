@@ -710,7 +710,7 @@ _AUTHORITY_TEXT = {
     'error-authority-store-reverted-remedy': 'ask the operator to check the project before trying again',
     'error-authority-store-reverted-explain': 'approval changes stop when the current project records cannot be confirmed',
     'error-authority-reservation-unresolved-cause': 'an earlier approval change for project {project} is not resolved',
-    'error-authority-reservation-unresolved-remedy': 'ask the operator to finish settlement before trying again',
+    'error-authority-reservation-unresolved-remedy': 'tell the operator that this project has an unresolved approval change',
     'error-authority-reservation-unresolved-explain': 'approval changes stop until the pending outcome has been settled',
     'error-authority-project-stopped-cause': 'this project is stopped',
     'error-authority-project-stopped-remedy': 'start the project, then commit again',
