@@ -1169,6 +1169,8 @@ class StartRefusals(unittest.TestCase):
         self.assertIn("tools/check-gone.py", err)
 
     def test_out_dir_outside_home_refused(self):
+        import pwd
+
         repo = FixtureRepo(self)
         repo.passing("test_a_ok")
         # A directory left at the old fixed name by an earlier run must not matter.
@@ -1184,9 +1186,14 @@ class StartRefusals(unittest.TestCase):
                                                   stdin=subprocess.DEVNULL).strip()
             outside.append(str(Path(darwin_temp).resolve() / name))
         outside.append(f"/var/tmp/{name}")
+        homes = {Path.home().resolve(), Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()}
         outside = [path for path in outside
-                   if not rc._under_home(path, os.environ)
-                   and os.access(os.path.dirname(path), os.W_OK | os.X_OK)]
+                   if os.access(os.path.dirname(path), os.W_OK | os.X_OK)
+                   and not any(Path(path).resolve().is_relative_to(home) for home in homes)]
+        chosen = {Path(path).parent for path in outside}
+        for parent in (Path("/tmp"), Path("/var/tmp")):
+            if parent.is_dir() and os.access(parent, os.W_OK | os.X_OK):
+                self.assertIn(parent, chosen)
         if not outside:
             self.skipTest(f"No writable directory outside HOME (TMPDIR={os.getenv('TMPDIR')!r})")
         for path in outside:
@@ -1210,29 +1217,33 @@ class StartRefusals(unittest.TestCase):
         self.assertIn("not a directory", err)
 
     def test_out_symlink_outside_home_refused(self):
+        import pwd
+
         repo = FixtureRepo(self)
         repo.passing("test_a_ok")
-        for parent in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/private/tmp"):
-            if rc._under_home(parent, os.environ):
-                continue
-            try:
-                target = Path(tempfile.mkdtemp(prefix="adt-release-check-target-", dir=parent))
-            except (FileNotFoundError, PermissionError):
-                continue
-            break
-        else:
+        homes = {Path.home().resolve(), Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()}
+        parents = [Path("/tmp"), Path("/var/tmp"), Path(tempfile.gettempdir()), Path("/private/tmp")]
+        outside = {parent.resolve() for parent in parents
+                   if parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
+                   and not any(parent.resolve().is_relative_to(home) for home in homes)}
+        for parent in (Path("/tmp"), Path("/var/tmp")):
+            if parent.is_dir() and os.access(parent, os.W_OK | os.X_OK):
+                self.assertIn(parent.resolve(), outside)
+        if not outside:
             self.skipTest(f"No writable directory outside HOME (TMPDIR={os.getenv('TMPDIR')!r})")
-        self.addCleanup(shutil.rmtree, target, True)
-        self.assertFalse(rc._under_home(str(target), dict(os.environ)), target)
-        link = repo.pids / "out-link"
-        link.symlink_to(target)
-        out = link / "out"
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = rc.main(["full", "--leg", "mac", "--out", str(out)], repo=repo.root,
-                           environ=dict(os.environ), exclusions=())
-        self.assertEqual(code, 2, err.getvalue())
-        self.assertFalse((target / "out").exists(), "results were written outside $HOME")
+        for index, parent in enumerate(sorted(outside)):
+            target = Path(tempfile.mkdtemp(prefix="adt-release-check-target-", dir=parent))
+            self.addCleanup(shutil.rmtree, target, True)
+            self.assertFalse(rc._under_home(str(target), dict(os.environ)), target)
+            link = repo.pids / f"out-link-{index}"
+            link.symlink_to(target)
+            out = link / "out"
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = rc.main(["full", "--leg", "mac", "--out", str(out)], repo=repo.root,
+                               environ=dict(os.environ), exclusions=())
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertFalse((target / "out").exists(), "results were written outside $HOME")
 
     def test_out_dir_under_home_accepted(self):
         repo = FixtureRepo(self)
