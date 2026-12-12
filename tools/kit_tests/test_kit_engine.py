@@ -110,7 +110,11 @@ class TestAlphaEngine(unittest.TestCase):
                 self.assertIn('usage:', result.stdout)
 
     def test_documented_command_paths_parse(self):
-        """Check same-line paths after literal adt, not options or wording.
+        """Check same-line paths after literal adt.
+
+        The test proves that a path parses, not that its options or its words are right.
+        A group with add_help=False (currently act) fails this check even if it exists.
+        If documentation names such a group, update this test to handle it.
 
         Implicit commands are invisible. A line break ends the path.
         The generator check covers plugin copies, so scan only canonical sources.
@@ -149,7 +153,8 @@ class TestAlphaEngine(unittest.TestCase):
             self.assertTrue(found, f'No adt command paths found in {group}')
 
         for path, places in sorted(locations.items()):
-            with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(places[:3])):
+            first_three = list(dict.fromkeys(places))[:3]
+            with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(first_three)):
                 result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
                                         cwd=ROOT, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)
