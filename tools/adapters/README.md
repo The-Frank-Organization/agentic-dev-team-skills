@@ -234,7 +234,7 @@ Deployment drift remains on the watch list. A future adapter hardening turn may 
 
 ## Shipped adapter: relay auto-delivery (`relay-monitor.py`)
 
-Files: `tools/adapters/relay-monitor.py`, `window.py`, `window_record.py`, `hostlogs.py`, `plugin-monitors.json` (shipped as `monitors/monitors.json`), the three monitor hooks in `plugin-hooks.json`, and tests in `tools/adapters/tests/`.
+Files: `tools/adapters/relay-monitor.py`, `window.py`, `window_record.py`, `hostlogs.py`, `plugin-monitors.json` (shipped as `monitors/monitors.json`), the three monitor hooks in `plugin-hooks.json`, and, in a repository checkout, tests in `tools/adapters/tests/`.
 
 The modes are `follow` (Claude Code plugin monitor or Codex fork monitor), `drain` (Codex Stop hook), `session-start`, `session-end`, `status`, and `operator`.
 Connect the seat in its host window with `adt connect`.

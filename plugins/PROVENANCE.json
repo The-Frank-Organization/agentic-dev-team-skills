@@ -368,7 +368,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/README.md",
-    "sha256": "f6b6ce06d0041f503d8094a8ff0679acd604fc6d57552bf0c7c13d80df90efb7",
+    "sha256": "a463be127cd1cff3cd5d163146ecabb986abcf477b7b90056e6b03b38b04c246",
     "source": "tools/adapters/README.md"
   },
   {
@@ -1652,7 +1652,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/README.md",
-    "sha256": "f6b6ce06d0041f503d8094a8ff0679acd604fc6d57552bf0c7c13d80df90efb7",
+    "sha256": "a463be127cd1cff3cd5d163146ecabb986abcf477b7b90056e6b03b38b04c246",
     "source": "tools/adapters/README.md"
   },
   {
@@ -2840,7 +2840,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/README.md",
-    "sha256": "f6b6ce06d0041f503d8094a8ff0679acd604fc6d57552bf0c7c13d80df90efb7",
+    "sha256": "a463be127cd1cff3cd5d163146ecabb986abcf477b7b90056e6b03b38b04c246",
     "source": "tools/adapters/README.md"
   },
   {
