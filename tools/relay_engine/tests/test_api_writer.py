@@ -2822,9 +2822,15 @@ class RestartProjectStopTests(unittest.TestCase):
         self.assertEqual(outcome.state, 'stopped')
         self.assertEqual(writer._project_admission.get(self.project), 'stopping')
         self.assertEqual(port.request_project_start(self.project, 'fixture'), 'started')
-        # Drain the writer's own posted open without issuing another join.
+        deadline = time.monotonic() + TEST_PROGRESS_S
+        # A committed writer job does not prove the join finished.
         self.assertTrue(port.submit_declared(WriterTests.declared(
             self, lambda _: api_writer.JobOutcome(True, None))).commit)
+        # Observe the restart without requesting another join that could mask a lost one.
+        while self.project not in writer.served_projects():
+            if time.monotonic() >= deadline:
+                self.fail('the restarted project did not become served')
+            time.sleep(0.01)
         self.assertEqual(port.read_catalogue(store_layout.open_stops), [])
         self.assertIn(self.project, port.served_projects())
 
