@@ -421,7 +421,7 @@ class ActCommandTests(unittest.TestCase):
                 answer = line('held', 'authority.session-not-current',
                               "this session's current sign-in may be in project B, which could not be read",
                               'operator',
-                              'commit again once project B can be read; if it is faulted, ask the operator to rejoin it')
+                              'commit again once project B can be read; if it stays unreadable, tell the operator')
                 self.assert_reply(*self.invoke(stub, args), 2, answer)
                 self.assertTrue(blocked(2, answer, record=record is not None))
                 self.assertEqual(len(stub.calls), 1)

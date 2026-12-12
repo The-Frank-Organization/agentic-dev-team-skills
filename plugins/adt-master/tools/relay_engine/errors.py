@@ -801,7 +801,7 @@ _AUTHORITY_TEXT = {
     'authority-not-current-record-without-row-reason': "this session's sign-in record was written, but its sign-in never completed",
     'authority-not-current-record-without-row-remedy': "sign this session in as its seat, or commit from the seat's current session",
     'authority-not-current-project-unreadable-reason': "this session's current sign-in may be in project {project}, which could not be read",
-    'authority-not-current-project-unreadable-remedy': 'commit again once project {project} can be read; if it is faulted, ask the operator to rejoin it',
+    'authority-not-current-project-unreadable-remedy': 'commit again once project {project} can be read; if it stays unreadable, tell the operator',
 
     'error-authority-cross-project-denied-cause': 'the operator did not allow this relay to reach the other project',
     'error-authority-cross-project-denied-remedy': 'ask the operator, or send it to a seat of your own project',
