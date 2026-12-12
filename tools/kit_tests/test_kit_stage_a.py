@@ -18,6 +18,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGINS = ROOT / "plugins"
@@ -172,9 +173,20 @@ def _base_text(rel: str) -> str:
 
 
 def _in_base(rel: str) -> bool:
-    return subprocess.run(
-        ["git", "cat-file", "-e", f"{BASE_COMMIT}:{rel}"], cwd=ROOT, capture_output=True
-    ).returncode == 0
+    commit = subprocess.run(
+        ["git", "cat-file", "-e", f"{BASE_COMMIT}^{{commit}}"], cwd=ROOT, capture_output=True, text=True
+    )
+    if commit.returncode:
+        raise AssertionError(
+            f"Cannot resolve BASE_COMMIT {BASE_COMMIT}. This check needs the repository's full history. "
+            f"{commit.stderr.strip()}"
+        )
+    listing = subprocess.run(
+        ["git", "ls-tree", "--name-only", BASE_COMMIT, "--", rel], cwd=ROOT, capture_output=True, text=True
+    )
+    if listing.returncode:
+        raise AssertionError(f"git ls-tree failed for {rel} at {BASE_COMMIT}: {listing.stderr.strip()}")
+    return bool(listing.stdout)
 
 
 def _description(text: str) -> str:
@@ -182,6 +194,21 @@ def _description(text: str) -> str:
         if line.startswith("description: "):
             return line[len("description: "):]
     raise AssertionError("no description line")
+
+
+class TestInBase(unittest.TestCase):
+    def test_missing_commit_names_sha(self):
+        missing = "0" * 40
+        with patch(f"{__name__}.BASE_COMMIT", missing):
+            with self.assertRaisesRegex(AssertionError, missing):
+                _in_base("skills/pair-planner/SKILL.md")
+
+    def test_existing_and_new_skills(self):
+        self.assertTrue(_in_base("skills/pair-planner/SKILL.md"))
+        self.assertFalse(_in_base("skills/iterm-seats/SKILL.md"))
+
+    def test_unknown_skill(self):
+        self.assertFalse(_in_base("skills/no-such-skill/SKILL.md"))
 
 
 class TestSuperpowersOut(KitTreeCase):
