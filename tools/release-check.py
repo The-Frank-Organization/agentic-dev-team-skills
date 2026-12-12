@@ -1855,7 +1855,9 @@ def main(argv=None, *, repo=REPO, environ=None, exclusions=EXCLUSIONS, history=(
     STOP.clear()
     previous = {}
     if threading.current_thread() is threading.main_thread():
-        previous = {sig: signal.signal(sig, _request_stop) for sig in STOP_SIGNALS}
+        for sig in STOP_SIGNALS:
+            if signal.getsignal(sig) != signal.SIG_IGN:
+                previous[sig] = signal.signal(sig, _request_stop)
     try:
         if args.command == "batch":
             import release_check_batch

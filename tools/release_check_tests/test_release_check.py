@@ -582,6 +582,8 @@ def kill_pidfile(path):
 
 class Sweep(unittest.TestCase):
 
+    @unittest.skipIf(sys.platform.startswith("linux"),
+                     "_unattributed lists macOS platform binaries and returns no entries on Linux")
     def test_platform_binary_orphan_is_reported_not_killed(self):
         repo = FixtureRepo(self)
         shell, python, rooted = (repo.pids / n for n in ("shell", "python", "rooted"))
@@ -698,7 +700,12 @@ DRIVER = textwrap.dedent('''
 def start_driver(repo, *argv, env=None):
     """The runner in its own process (so a test can signal it), on a fixture repository."""
     driver = repo.pids / "driver.py"
-    driver.write_text(DRIVER)
+    # These fixtures send stop signals, even when the launcher ignores them.
+    driver.write_text(textwrap.dedent("""
+        import signal
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_DFL)
+    """) + DRIVER)
     return subprocess.Popen([sys.executable, str(driver), str(SCRIPT), str(repo.repo), *argv],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, env=env)
@@ -738,6 +745,78 @@ def wait_for(path, seconds=20.0):
             return True
         time.sleep(0.05)
     return False
+
+
+class MainSignals(unittest.TestCase):
+    def test_main_preserves_inherited_stop_ignores(self):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            for inherited in (signal.SIG_IGN, signal.SIG_DFL):
+                with self.subTest(sig=sig, inherited=inherited):
+                    expected = signal.SIG_IGN if inherited == signal.SIG_IGN else rc._request_stop
+
+                    def host(*_):
+                        self.assertEqual(signal.getsignal(sig), expected)
+                        return 0
+
+                    previous = signal.signal(sig, inherited)
+                    try:
+                        with mock.patch.object(rc, "_run_host", side_effect=host):
+                            self.assertEqual(rc.main(["full", "--out", "unused"]), 0)
+                        self.assertEqual(signal.getsignal(sig), inherited)
+                    finally:
+                        signal.signal(sig, previous)
+
+    def check_hangup(self, inherited, interrupted):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        ready = repo.pids / "ready"
+        finish = repo.pids / "finish"
+        driver = textwrap.dedent("""
+            import importlib.util, signal, sys, time
+            from pathlib import Path
+
+            script, root, out, ready, finish, inherited = sys.argv[1:]
+            spec = importlib.util.spec_from_file_location("release_check", script)
+            runner = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(runner)
+
+            def leg(*args, **kwargs):
+                Path(ready).write_text("ready")
+                deadline = time.monotonic() + 15
+                while not Path(finish).exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("parent did not release the leg")
+                    time.sleep(0.01)
+                return runner.LegResult("mac", 0)
+
+            runner.run_leg = leg
+            signal.signal(signal.SIGHUP, int(inherited))
+            sys.exit(runner.main(["full", "--leg", "mac", "--out", out],
+                                 repo=Path(root), exclusions=()))
+        """)
+        child = subprocess.Popen(
+            [sys.executable, "-B", "-c", driver, SCRIPT, repo.root, repo.out,
+             ready, finish, str(int(inherited))],
+            start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            self.assertTrue(wait_for(ready, seconds=10), "stub leg did not start")
+            child.send_signal(signal.SIGHUP)
+            finish.touch()
+            output, _ = child.communicate(timeout=20)
+            self.assertEqual(child.returncode, 0, output)
+            summary = json.loads((repo.out / "release-check.json").read_text())
+            self.assertIs(summary["interrupted"], interrupted)
+        finally:
+            if child.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+            child.communicate(timeout=5)
+
+    def test_main_ignored_hangup_does_not_stop_run(self):
+        self.check_hangup(signal.SIG_IGN, False)
+
+    def test_main_default_hangup_stops_run(self):
+        self.check_hangup(signal.SIG_DFL, True)
 
 
 class Interrupts(unittest.TestCase):
@@ -1094,7 +1173,7 @@ class StartRefusals(unittest.TestCase):
         repo.passing("test_a_ok")
         # A directory left at the old fixed name by an earlier run must not matter.
         legacy = Path("/tmp/adt-release-check-x")
-        if not legacy.exists():
+        if os.access(legacy.parent, os.W_OK | os.X_OK) and not legacy.exists():
             legacy.mkdir()
             self.addCleanup(shutil.rmtree, legacy, True)
         name = f"adt-release-check-{uuid.uuid4().hex}"
@@ -1104,6 +1183,12 @@ class StartRefusals(unittest.TestCase):
             darwin_temp = subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True,
                                                   stdin=subprocess.DEVNULL).strip()
             outside.append(str(Path(darwin_temp).resolve() / name))
+        outside.append(f"/var/tmp/{name}")
+        outside = [path for path in outside
+                   if not rc._under_home(path, os.environ)
+                   and os.access(os.path.dirname(path), os.W_OK | os.X_OK)]
+        if not outside:
+            self.skipTest(f"No writable directory outside HOME (TMPDIR={os.getenv('TMPDIR')!r})")
         for path in outside:
             self.addCleanup(shutil.rmtree, path, True)
         self.assertTrue(any(p.startswith("/var/folders") or p.startswith("/private/var/folders")
@@ -1127,7 +1212,16 @@ class StartRefusals(unittest.TestCase):
     def test_out_symlink_outside_home_refused(self):
         repo = FixtureRepo(self)
         repo.passing("test_a_ok")
-        target = Path(tempfile.mkdtemp(prefix="adt-release-check-target-"))
+        for parent in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/private/tmp"):
+            if rc._under_home(parent, os.environ):
+                continue
+            try:
+                target = Path(tempfile.mkdtemp(prefix="adt-release-check-target-", dir=parent))
+            except (FileNotFoundError, PermissionError):
+                continue
+            break
+        else:
+            self.skipTest(f"No writable directory outside HOME (TMPDIR={os.getenv('TMPDIR')!r})")
         self.addCleanup(shutil.rmtree, target, True)
         self.assertFalse(rc._under_home(str(target), dict(os.environ)), target)
         link = repo.pids / "out-link"
