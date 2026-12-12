@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from relay_engine import api_client, api_service, approval_seal, serve_diagnostics, strings, store_layout, version
+from relay_engine import api_client, api_service, approval_seal, serve_diagnostics, strings, store_join, store_layout, version
 
 
 @dataclass(frozen=True)
@@ -536,6 +536,7 @@ def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_proce
                                              startup_socket=startup_socket,
                                              notifier_setup=setup,
                                              notifier_mode='configured' if use_notifier else 'off',
+                                             project_join=store_join.project_join,
                                              checkout_hooks=checkout_hooks)
             try:
                 service.arm_foreground(process_owner=True)

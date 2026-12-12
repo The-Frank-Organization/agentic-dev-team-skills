@@ -1046,16 +1046,17 @@ class ApiServiceTests(QuietStderrTestCase):
         self.assertEqual(offenders, [])
 
     def test_serve_has_no_project_argument(self):
-        from relay_engine import adt_cli
+        from relay_engine import adt_cli, approval_seal, approvals
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
 
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
         expected_diagnostics = []
         self.addCleanup(self._assert_expected_stderr, diagnostic, expected_diagnostics)
+        seal_root = self.root.with_name('seal')
 
         argv = ['engine', 'serve', '--store-root', str(self.root),
-                '--seal-root', str(self.root.with_name('seal'))]
+                '--seal-root', str(seal_root)]
         with redirect_stderr(StringIO()) as error:
             with self.assertRaises(SystemExit) as outcome:
                 adt_cli._parser(()).parse_args(argv + ['--project-id', P])
@@ -1064,6 +1065,16 @@ class ApiServiceTests(QuietStderrTestCase):
         args = adt_cli._parser(()).parse_args(argv)
         self.assertFalse(hasattr(args, 'project_id'))
         other, _key = self._second_routed_project()
+        # Birth used a temporary seal. The second route also needs its first chain.
+        with closing(store_layout.open_ledger(self.root, other)) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE').close()
+            approvals.mint_chain(conn, other, predecessor=None, job_id=None)
+        with approval_seal.install_for_root(seal_root, clock_ms=lambda: 1, report=lambda _: None):
+            for project in (P, other):
+                with (closing(store_layout.open_ledger(self.root, project)) as conn,
+                      store_layout.ledger_path(self.root, project).open('rb') as ledger):
+                    chain = approvals._current_chain(conn, project)
+                    store_steps.ensure_first_pointer(project, chain, ledger.fileno())
         serving = []
 
         def observed(service):
