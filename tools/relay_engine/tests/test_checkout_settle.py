@@ -5,6 +5,7 @@ what it does is checkout registration design erratum 4 r4 F11.
 """
 from contextlib import closing
 import itertools
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import uuid
 
 from relay_engine import api_checkout, api_writer, checkout_store, store_layout, store_steps, strings, submit
+from relay_engine import serve_diagnostics
 from relay_engine.tests import test_api_writer as writer_fixture
 from relay_engine.tests.test_api_service import (P, QuietStderrTestCase, admitted_store_fixture,
                                                  seed_service_store)
@@ -73,7 +75,14 @@ class SettleServiceFixture(QuietStderrTestCase):
             self.root, P, project_name='settle',
             seed=lambda root: seed_service_store(root, {}, self.tick))
         self.lines = []
-        strings.set_diagnostic_sink(lambda error: self.lines.append(str(error)))
+        self.records = []
+
+        def record(error):
+            name = json.loads(serve_diagnostics.record_line(error))['exception']
+            self.records.append((str(error), name))
+            self.lines.append(str(error))
+
+        strings.set_diagnostic_sink(record)
         self.addCleanup(strings.set_diagnostic_sink, None)
 
     def now(self):
@@ -214,6 +223,7 @@ class OwedEndSettleTests(SettleServiceFixture):
         self.assertEqual(row[3], A)
         self.assertIsNotNone(row[5])
         self.assertIsNone(self.answered_path(writer))
+        self.wait(lambda: self.settled_lines(A), 'no settled outcome')
         self.assertEqual(self.settled_lines(A), [f'checkout settle: {P} {A} settled'])
 
     def test_settle_spares_newer_route(self):
@@ -289,6 +299,11 @@ class OwedEndSettleTests(SettleServiceFixture):
                                   'held: not settled after release')
                     else:
                         self.wait(lambda checkout=checkout: self.settled_lines(checkout), f'{label}: no outcome line')
+                        expected = {'refused': 'CheckoutLedgerRefused', 'raising': 'CheckoutLedgerFault',
+                                    'indeterminate': 'CheckoutLedgerUnknown'}
+                        prefix = f'checkout settle: {P} {checkout} '
+                        self.assertEqual([name for text, name in self.records if text.startswith(prefix)],
+                                         ['relay_engine.api_service.' + expected[label]])
                         self.assertIsNone(self.marker(checkout))
 
     def test_settle_outcomes(self):
@@ -367,54 +382,77 @@ class OwedEndSettleTests(SettleServiceFixture):
         return path
 
 
-class SettleNeverWritesTests(writer_fixture.GuardedWriterFixture):
+class SettleDiagnosticTests(unittest.TestCase):
+    def record(self, outcome):
+        from relay_engine import api_service
+
+        with patch.object(strings, 'report_diagnostic') as report:
+            api_service._settle_log(P, A, outcome)
+        report.assert_called_once()
+        error, = report.call_args.args
+        return json.loads(serve_diagnostics.record_line(error))['exception']
+
+    def test_each_outcome_has_its_own_record(self):
+        outcomes = ('settled', 'already_settled', 'ledger_committed_not_acknowledged',
+                    'not_served', 'read_refused WriterUnavailable', 'dropped Full', 'fault RuntimeError',
+                    'ledger_refused', 'ledger_fault', 'ledger_unknown', 'ledger_rolled_back',
+                    'acknowledgement_refused', 'acknowledgement_fault', 'acknowledgement_unknown',
+                    'acknowledgement_rolled_back')
+        records = {outcome: self.record(outcome) for outcome in outcomes}
+        self.assertEqual(len(set(records.values())), 15)
+        from relay_engine import api_service
+
+        for outcome in outcomes:
+            label = outcome.partition(' ')[0]
+            name = 'Checkout' + label.title().replace('_', '')
+            self.assertEqual(records[outcome], 'relay_engine.api_service.' + name)
+            self.assertIs(getattr(api_service, name).__base__, api_service.CheckoutSettleDiagnostic)
+
+    def test_job_states_have_distinct_records_at_both_steps(self):
+        def refused():
+            raise api_writer.WriterUnavailable('busy')
+
+        def fault():
+            raise RuntimeError('fixture job fault')
+
+        for expected, submit_job in (
+                ('refused', refused), ('fault', fault),
+                ('unknown', lambda: api_writer.JobOutcome(False, None, indeterminate=True)),
+                ('rolled_back', lambda: api_writer.JobOutcome(False, None)),
+                ('committed', lambda: api_writer.JobOutcome(True, True))):
+            state, _ = api_checkout._job_state(submit_job)
+            self.assertEqual(state, expected)
+            if state == 'committed':
+                self.assertEqual(self.record('settled'), 'relay_engine.api_service.CheckoutSettled')
+                continue
+            for step in ('ledger', 'acknowledgement'):
+                label = step + '_' + state
+                self.assertEqual(self.record(label),
+                                 'relay_engine.api_service.Checkout' + label.title().replace('_', ''))
+
+
+class SettleNeverWritesTests(SettleServiceFixture):
     def test_settle_never_writes(self):
-        directory = self.root.parent / 'open-route'
-        directory.mkdir()
-        info = directory.stat()
+        path = self.seed_owed_end(A, 'open-route', end=False, write=False)
+        real = api_checkout.settle_owed_ends
+        finished = threading.Event()
+        calls = []
 
-        def repository(conn):
-            return api_writer.JobOutcome(True, checkout_store.ensure_repository_step(
-                conn, P, REPOSITORY, now_ms=100))
+        def observe(port, project_id, **kwargs):
+            with patch.object(port, 'submit', wraps=port.submit) as ledger, \
+                    patch.object(port, 'submit_declared', wraps=port.submit_declared) as catalogue:
+                result = real(port, project_id, **kwargs)
+                calls.append((project_id, result, ledger.call_count, catalogue.call_count))
+            finished.set()
+            return result
 
-        path = str(store_layout.ledger_path(self.root, P).absolute())
-        ensured = self.writer.submit(P, writer_fixture.Job(repository, frozenset({path}))).value
-
-        def register(connections):
-            return api_writer.JobOutcome(True, checkout_store.register_route_step(
-                connections['catalogue'], checkout_store.NewRoute(
-                    A, P, ensured.repository_id, str(directory), str(directory.parent),
-                    info.st_dev, info.st_ino), ledger_order=0, now_ms=101))
-
-        self.assertTrue(self.writer.submit_declared(api_writer.DeclaredJob(
-            store_steps.Declared('written', {}), register)).commit)
-
-        class Recording:
-            def __init__(self, port):
-                self.port = port
-                self.submitted = []
-
-            def read_declared(self, declared, fn):
-                return self.port.read_declared(declared, fn)
-
-            def ledger_file(self, project_id):
-                return self.port.ledger_file(project_id)
-
-            def submit(self, project_id, job):
-                self.submitted.append(job)
-                return self.port.submit(project_id, job)
-
-            def submit_declared(self, job):
-                self.submitted.append(job)
-                return self.port.submit_declared(job)
-
-        port = Recording(self.writer)
-        lines = []
-        results = api_checkout.settle_owed_ends(port, P, now_ms=lambda: 200, stopping=lambda: False,
-                                                log=lambda *line: lines.append(line))
-        self.assertEqual((results, port.submitted, lines), ((), [], []))
-        with closing(store_layout.open_catalogue_readonly(self.root)) as catalogue:
-            route = store_layout.checkout_route(catalogue, A)
+        with patch.object(api_checkout, 'settle_owed_ends', observe):
+            writer = self.start(self.service())
+            self.assertTrue(finished.wait(WAIT_S), 'the service did not finish the settle')
+        self.assertEqual(calls, [(P, (), 0, 0)])
+        self.assertEqual([line for line in self.lines if line.startswith('checkout settle:')], [])
+        self.assertIsNone(self.ledger_row(writer, path))
+        route = self.route(A)
         self.assertEqual((route.ended_at, route.ledger_synced_at), (None, None))
 
 
@@ -644,7 +682,10 @@ class SettleCallSiteTests(SettleServiceFixture):
         entered, release = threading.Event(), threading.Event()
         real = api_checkout.settle_owed_ends
 
+        entries = []
+
         def held(*args, **kwargs):
+            entries.append(args)
             entered.set()
             release.wait(WAIT_S)
             return real(*args, **kwargs)
@@ -670,9 +711,9 @@ class SettleCallSiteTests(SettleServiceFixture):
             settle._thread.join(WAIT_S)
         self.assertFalse(settle._thread.is_alive())
         self.assertEqual(submitted, [])
-        # L5: the held entry reads its routes once and then stops; the entry queued after the drain is
-        # never taken, so it reads nothing.
-        self.assertEqual(len(reads), 1)
+        # The held entry stops before its read. The queued entry never starts.
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(reads, [])
         self.assertEqual((self.marker(A), self.marker(B)), (None, None))
 
 if __name__ == '__main__':

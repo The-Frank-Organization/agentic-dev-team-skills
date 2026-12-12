@@ -222,6 +222,8 @@ def settle_owed_ends(port, project_id, *, now_ms, stopping, log):
     """
     from relay_engine import api_writer, checkout_store, store_layout, store_steps
 
+    if stopping():
+        return ()
     try:
         routes = port.read_declared(
             store_steps.Declared('read', {}),

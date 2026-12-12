@@ -57,9 +57,94 @@ class _ServiceSealRenderer(seal_renderer.SealRenderer):
         return True
 
 
+class CheckoutSettleDiagnostic(RuntimeError):
+    """Serve diagnostics retain the qualified type but omit the message."""
+
+
+class CheckoutSettled(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutAlreadySettled(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutLedgerCommittedNotAcknowledged(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutNotServed(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutReadRefused(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutDropped(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutFault(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutLedgerRefused(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutLedgerFault(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutLedgerUnknown(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutLedgerRolledBack(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutAcknowledgementRefused(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutAcknowledgementFault(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutAcknowledgementUnknown(CheckoutSettleDiagnostic):
+    pass
+
+
+class CheckoutAcknowledgementRolledBack(CheckoutSettleDiagnostic):
+    pass
+
+
+_SETTLE_DIAGNOSTICS = {
+    'settled': CheckoutSettled,
+    'already_settled': CheckoutAlreadySettled,
+    'ledger_committed_not_acknowledged': CheckoutLedgerCommittedNotAcknowledged,
+    'not_served': CheckoutNotServed,
+    'read_refused': CheckoutReadRefused,
+    'dropped': CheckoutDropped,
+    'fault': CheckoutFault,
+    'ledger_refused': CheckoutLedgerRefused,
+    'ledger_fault': CheckoutLedgerFault,
+    'ledger_unknown': CheckoutLedgerUnknown,
+    'ledger_rolled_back': CheckoutLedgerRolledBack,
+    'acknowledgement_refused': CheckoutAcknowledgementRefused,
+    'acknowledgement_fault': CheckoutAcknowledgementFault,
+    'acknowledgement_unknown': CheckoutAcknowledgementUnknown,
+    'acknowledgement_rolled_back': CheckoutAcknowledgementRolledBack,
+}
+
+
 def _settle_log(project_id, checkout_id, outcome):
     try:
-        strings.report_diagnostic(RuntimeError(
+        # A fault may carry a source exception name after the fixed label.
+        diagnostic = _SETTLE_DIAGNOSTICS[outcome.partition(' ')[0]]
+        strings.report_diagnostic(diagnostic(
             f'checkout settle: {project_id} {checkout_id or "-"} {outcome}'))
     except Exception:
         pass
