@@ -1557,7 +1557,7 @@ class ConcurrencyTests(CheckoutActFixture):
                     worktree_path={worktree!r}), ctx=ctx)
         ''')
         env = dict(self.git_env, PATH=f'{fake}:{os.environ.get("PATH", "")}')
-        service = subprocess.Popen([sys.executable, '-I', '-c', script], env=env,
+        service = subprocess.Popen([sys.executable, '-I', '-B', '-c', script], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 10

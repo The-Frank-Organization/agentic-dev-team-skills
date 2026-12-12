@@ -1240,7 +1240,7 @@ sys.exit(checkout_cli.run_register(args, resolve=launcher['checkout_hooks']()['r
                 os.open(path, os.O_RDONLY | os.O_DIRECTORY))))
         tools = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
         child = subprocess.Popen(
-            [sys.executable, '-I', '-c', self.COMMAND, tools, os.path.join(tools, 'adt'), service.ready_path,
+            [sys.executable, '-I', '-B', '-c', self.COMMAND, tools, os.path.join(tools, 'adt'), service.ready_path,
              self.clone, 'command-holds-lock' if command_holds_lock else 'service-holds-lock',
              os.path.join(self.clone, '.git')],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
