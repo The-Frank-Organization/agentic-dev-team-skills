@@ -5043,7 +5043,11 @@ print('stopped', flush=True)
         self.assertFalse(path.exists())
         startup.assert_called_once_with(path)
         project_start.assert_called_once_with()
-        self.assertEqual(calls, [('construct', hooks), ('start', {
+        # Lifecycle erratum 17 r2 L1: the writer gets the settle fan-out, whose seal member is these hooks.
+        constructed = calls[0][1]
+        self.assertIsInstance(constructed, self.m._SettleHooks)
+        self.assertIs(constructed._member, hooks)
+        self.assertEqual(calls, [('construct', constructed), ('start', {
             'mode': 'service', 'before_joins': startup_callback[0],
             'before_project_join': project_callback, 'project_join': join})])
         self.assertEqual(hook_calls[0], 'catalogue')

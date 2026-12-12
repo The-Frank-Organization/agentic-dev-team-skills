@@ -181,3 +181,82 @@ def checkout_component() -> api_compose.ApiComponent:
                                error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
     return api_compose.ApiComponent('checkout', d.DefinitionGraph(types, (operation,), error),
                                     {_ROUTE: _route}, lambda context: CheckoutPort(context.port, context))
+
+
+@dataclass(frozen=True)
+class _LedgerJob:
+    """One writer job on a project's ledger, as the writer's worker form takes it."""
+    run: object
+    files: frozenset
+
+
+def _job_state(submit):
+    """Read one writer job's outcome as section 6 names it, never guessing an unknown one."""
+    from relay_engine import api_writer, store_layout
+
+    try:
+        outcome = submit()
+    except api_writer.TurnIndeterminate:
+        return 'unknown', None
+    except api_writer.WriterUnavailable as error:
+        return ('unknown' if error.reason == 'rollback_failed' else 'refused'), None
+    except (store_layout.LayoutFault, api_writer.UndeclaredFile, errors.EngineError):
+        return 'refused', None
+    except api_writer.NestedWriterJob:
+        raise
+    except Exception:
+        # A raise is never read as committed: the route stays owed for the next serve.
+        return 'fault', None
+    if outcome.indeterminate:
+        return 'unknown', None
+    if not outcome.commit:
+        return 'rolled_back', None
+    return 'committed', outcome.value
+
+
+def settle_owed_ends(port, project_id, *, now_ms, stopping, log):
+    """F11: end the ledger row of each ended route whose end is owed, then acknowledge it.
+
+    It runs only on a thread that holds no writer job. Each job is its own submission.
+    A route whose ledger job is not committed stays owed for the project's next serve.
+    """
+    from relay_engine import api_writer, checkout_store, store_layout, store_steps
+
+    try:
+        routes = port.read_declared(
+            store_steps.Declared('read', {}),
+            lambda connections: store_layout.owed_ended_routes(connections['catalogue'], project_id))
+    except (api_writer.WriterUnavailable, store_layout.LayoutFault,
+            api_writer.UndeclaredFile, errors.EngineError) as error:
+        if not stopping():
+            log(project_id, None, 'read_refused ' + type(error).__name__)
+        return ()
+    results = []
+    for route in routes:
+        if stopping():
+            break
+
+        def end_row(conn, route=route):
+            ended = checkout_store.forget_ledger_row_step(conn, route, now_ms=now_ms())
+            return api_writer.JobOutcome(True, ended)
+
+        state, _ = _job_state(lambda: port.submit(project_id, _LedgerJob(
+            end_row, frozenset({port.ledger_file(project_id)}))))
+        if state != 'committed':
+            outcome = 'ledger_' + state
+        elif stopping():
+            outcome = 'ledger_committed_not_acknowledged'
+        else:
+            def acknowledge(connections, route=route):
+                return api_writer.JobOutcome(True, checkout_store.acknowledge_step(
+                    connections['catalogue'], route.checkout_id, 'end', now_ms=now_ms()))
+
+            state, value = _job_state(lambda: port.submit_declared(api_writer.DeclaredJob(
+                store_steps.Declared('written', {}), acknowledge)))
+            if state == 'committed':
+                outcome = 'settled' if value else 'already_settled'
+            else:
+                outcome = 'acknowledgement_' + state
+        log(project_id, route.checkout_id, outcome)
+        results.append((route.checkout_id, outcome))
+    return tuple(results)

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import queue
 import select
 import signal
 import socket
@@ -20,7 +21,7 @@ import threading
 import time
 import uuid
 
-from relay_engine import api_compose, api_platform, api_protocol, api_registry, api_schema
+from relay_engine import api_checkout, api_compose, api_platform, api_protocol, api_registry, api_schema
 from relay_engine import api_wire, api_writer, api_xproject, catalogue, delivery_state, errors, lifecycle_paths, owner_start
 from relay_engine import approval_seal, approvals, seal_renderer, seal_wiring
 from relay_engine import authority_row, engine_liveness_row, store_layout, store_steps, strings, supervision, version
@@ -42,6 +43,8 @@ NOTIFIER_ACK_WINDOW_S = 30
 _ALPHA_SUPERVISION_ROWS = (('engine_liveness', 'platform'), ('authority', 'authority'),
                            ('xproject_sweep', 'platform'))
 BRIDGE_STOP_DRAIN = 0.25
+CHECKOUT_SETTLE_BOUND_S = 60.0
+CHECKOUT_SETTLE_POLL_S = 0.1
 QueueNotifier = tuple[str, Callable[[list[str]], None]]
 
 
@@ -52,6 +55,107 @@ class _ServiceSealRenderer(seal_renderer.SealRenderer):
 
     def catalogue_closing(self, *, deadline=None):
         return True
+
+
+def _settle_log(project_id, checkout_id, outcome):
+    try:
+        strings.report_diagnostic(RuntimeError(
+            f'checkout settle: {project_id} {checkout_id or "-"} {outcome}'))
+    except Exception:
+        pass
+
+
+class _SettleHooks:
+    """Lifecycle erratum 17 r2 L1: the writer's one hooks object, with or without the seal worker's."""
+
+    def __init__(self, member: WriterHooks | None, enqueue: Callable[[str], None]):
+        self._member = member
+        self._enqueue = enqueue
+
+    def catalogue_opened(self):
+        return None if self._member is None else self._member.catalogue_opened()
+
+    def ledger_opened(self, project_id):
+        return None if self._member is None else self._member.ledger_opened(project_id)
+
+    def ledger_serving(self, project_id):
+        # The seal worker's raise refuses the join as before, and nothing is queued.
+        if self._member is not None:
+            self._member.ledger_serving(project_id)
+        self._enqueue(project_id)
+
+    def ledger_closing(self, project_id, *, deadline=None):
+        return None if self._member is None else self._member.ledger_closing(project_id, deadline=deadline)
+
+    def catalogue_closing(self, *, deadline=None):
+        return None if self._member is None else self._member.catalogue_closing(deadline=deadline)
+
+
+class _CheckoutSettle:
+    """Lifecycle erratum 17 r2 L2 to L5: settle owed checkout ends after a project is served."""
+
+    def __init__(self, service: 'ApiService', bound_s: float):
+        self._service = service
+        self.bound_s = bound_s
+        self._entries = queue.SimpleQueue()
+        self._thread = None
+        self._writer = None
+
+    def hooks(self, member: WriterHooks | None) -> _SettleHooks:
+        return _SettleHooks(member, self.enqueue)
+
+    def enqueue(self, project_id: str) -> None:
+        # L2: never raises and never waits, so the join serves as it would with no owed route.
+        try:
+            self._put(project_id)
+        except BaseException as error:
+            _settle_log(project_id, None, 'dropped ' + type(error).__name__)
+
+    def _put(self, project_id):
+        self._entries.put(project_id)
+
+    def start(self, writer) -> None:
+        self._writer = writer
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name='checkout-settle', daemon=True)
+            self._thread.start()
+
+    def _stopping(self) -> bool:
+        return self._service.is_stopping()
+
+    def _run(self):
+        while True:
+            try:
+                project_id = self._entries.get(timeout=CHECKOUT_SETTLE_POLL_S)
+            except queue.Empty:
+                if self._stopping():
+                    return
+                continue
+            if self._stopping():
+                return
+            try:
+                if self._wait_served(project_id):
+                    api_checkout.settle_owed_ends(
+                        self._writer, project_id, now_ms=self._service.clock,
+                        stopping=self._stopping, log=_settle_log)
+            except Exception as error:
+                _settle_log(project_id, None, 'fault ' + type(error).__name__)
+
+    def _wait_served(self, project_id) -> bool:
+        deadline = time.monotonic() + self.bound_s
+        while True:
+            if self._stopping():
+                return False
+            try:
+                if project_id in self._writer.served_projects():
+                    return True
+            except WriterUnavailable:
+                pass
+            if time.monotonic() >= deadline:
+                # L4: the routes stay owed, and the project's next serve queues it again.
+                _settle_log(project_id, None, 'not_served')
+                return False
+            self._service._stopping.wait(CHECKOUT_SETTLE_POLL_S)
 
 
 @dataclass(frozen=True)
@@ -603,6 +707,7 @@ class ApiService:
                  writer_hooks: WriterHooks | None = None,
                  seal_root: Path | None = None,
                  project_join: Callable[[JoinPort, str], None] | None = None,
+                 checkout_settle_bound_s: float = CHECKOUT_SETTLE_BOUND_S,
                  stop_report: Callable[[str | None, float, tuple[int, int] | None, str, float, str], None] | None = None,
                  checkout_hooks: Mapping[str, Callable] | None = None):
         self._requested_store_root = Path(store_root)
@@ -627,6 +732,7 @@ class ApiService:
         self._seal_custody = None
         self._seal_tick_stop = threading.Event()
         self._project_join = project_join
+        self._checkout_settle = _CheckoutSettle(self, checkout_settle_bound_s)
         self._join_tickets = {}
         self._early_admission_members = None
         self._idle_fd = idle_fd
@@ -1047,7 +1153,7 @@ class ApiService:
                     self.stop()
                 return None
             writer = StoreWriter(self.store_root, runtime_instance_id=instance_id,
-                                 hooks=self._writer_hooks)
+                                 hooks=self._checkout_settle.hooks(self._writer_hooks))
             holder = (self._lock_fd, Path(self.store_root) / 'api-service.lock', self._lock_identity)
             writer.bind_service_owner(holder, self._foreground)
             writer.bind_store_arm(self._guard, self._owned_arm, self.is_stopping, preflight_members)
@@ -1083,6 +1189,9 @@ class ApiService:
                 return None
             if self.is_stopping():
                 return None
+            # The settle starts only in a start whose identity is proved and that no store stop holds;
+            # entries the hooks queued during the writer's start wait for it (lifecycle erratum 17 r2 L3).
+            self._checkout_settle.start(writer)
             if self.components is None:
                 build = api_platform.build_platform()
             else:
