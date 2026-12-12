@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import importlib
 import json
@@ -510,6 +511,70 @@ def record_tree(source: Path, destination: Path, output: Path) -> None:
         record_copy(file_path, destination / file_path.relative_to(source), output)
 
 
+def ship_tool(path: Path) -> bool:
+    relative = path.relative_to(ROOT)
+    return "tests" not in relative.parent.parts and relative.as_posix() != "tools/adapters/claude-code/test-adapter.sh"
+
+
+def module_exists(tools: Path, name: str) -> bool:
+    path = tools.joinpath(*name.split("."))
+    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+
+
+def imported_modules(source: Path, relative: Path) -> Iterable[str]:
+    """Read conditional and local imports too. Computed module names are outside this static check."""
+    package = relative.parent.parts
+    if package[:1] == ("tools",):
+        package = package[1:]
+    for node in ast.walk(ast.parse(source.read_bytes(), filename=str(relative))):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:
+                parents = package[:len(package) - node.level + 1]
+                base = ".".join((*parents, base)) if base else ".".join(parents)
+            if base:
+                yield base
+                for alias in node.names:
+                    # An imported attribute need not be a module.
+                    child = f"{base}.{alias.name}"
+                    if module_exists(ROOT / "tools", child):
+                        yield child
+        elif isinstance(node, ast.Call) and node.args:
+            func = node.func
+            if ((isinstance(func, ast.Name) and func.id == "import_module")
+                    or (isinstance(func, ast.Attribute) and func.attr == "import_module")):
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    yield arg.value
+
+
+def check_import_closure(staging: Path) -> int:
+    """Check each tier independently without executing shipped code or guessing computed imports."""
+    tools = ROOT / "tools"
+    roots = {p.stem for p in tools.glob("*.py")}
+    roots.update(p.parent.name for p in tools.glob("*/__init__.py"))
+    failed = False
+    for tier in sorted(PLUGINS):
+        folder = staging / tier
+        for source in sorted_files(folder):
+            if source.suffix != ".py":
+                if source.suffix:
+                    continue
+                with source.open("rb") as stream:
+                    first = stream.readline()
+                if not first.startswith(b"#!") or b"python" not in first:
+                    continue
+            relative = source.relative_to(folder)
+            for name in sorted(set(imported_modules(source, relative))):
+                if name.partition(".")[0] in roots and not module_exists(folder / "tools", name):
+                    print(f"{tier}/{relative.as_posix()}: missing module {name}", file=sys.stderr)
+                    failed = True
+    return int(failed)
+
+
 def generate_tree(output: Path) -> None:
     GENERATED_SOURCES.clear()
     for plugin, data in sorted(PLUGINS.items()):
@@ -533,7 +598,9 @@ def generate_tree(output: Path) -> None:
             source = ROOT / "tools" / tool
             destination = plugin_root / "tools" / tool
             if source.is_dir():
-                record_tree(source, destination, output)
+                for file_path in sorted_files(source):
+                    if ship_tool(file_path):
+                        record_copy(file_path, destination / file_path.relative_to(source), output)
             else:
                 record_copy(source, destination, output)
         record_copy(HOOKS_SOURCE, plugin_root / "hooks" / "hooks.json", output)
@@ -629,6 +696,8 @@ def main() -> int:
         staging = Path(temporary) / "plugins"
         staging.mkdir()
         generate_tree(staging)
+        if check_import_closure(staging):
+            return 1
         if arguments.check:
             return check_tree(staging, OUTPUT_ROOT)
         if OUTPUT_ROOT.exists():

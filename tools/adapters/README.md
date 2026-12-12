@@ -89,7 +89,6 @@ Files:
 tools/adapters/claude-code/relay-lint-posttooluse.sh
 tools/adapters/claude-code/bash-relay-guard.sh
 tools/adapters/claude-code/settings-snippet.json
-tools/adapters/claude-code/test-adapter.sh
 tools/adapters/plugin-hooks.json
 ```
 
@@ -117,7 +116,8 @@ Claude Code runs the additive Bash handlers for both `PostToolUse` and `PostTool
 Codex recognizes `PostToolUse` and silently ignores the unknown `PostToolUseFailure` key because its hook-event field set is closed without unknown-field denial.
 Consequently, a failed Codex Bash command receives no failure-path hook advisory, while successful native patch and Bash events retain their write-time coverage.
 
-Run the hermetic test before enabling:
+Before you enable the hooks, run the hermetic test from the root of the source repository.
+The test script is available only in a repository checkout.
 
 ```bash
 bash tools/adapters/claude-code/test-adapter.sh
@@ -178,7 +178,7 @@ It does not find an operation name hidden in a payload or variable.
 It recognizes `seat_record.transaction(…)` and the unaliased bare `transaction(…)` imported from `tools.adapters.seat_record`, and it does not follow other aliases.
 An earlier write is a line-order check inside the transaction's `with` block, using the bound name's `.write(…)` or `seat_record.write(…)`; it is not a check of execution order.
 The census checks no sign-in call in a file listed in `SIGN_IN_STANDINS`, including any stand-in added by Task 3, so it would not see a real client added to one.
-The stand-in files are the paths in `SIGN_IN_STANDINS` in `tools/adapters/tests/test_seat_record.py`, with the reason for each entry beside it.
+In a repository checkout, `SIGN_IN_STANDINS` in `tools/adapters/tests/test_seat_record.py` lists each stand-in file and the reason for its inclusion.
 In `tools/relay_engine/api_protocol.py` only the calls inside `_session_sign_in` itself are excused, so the census would not see that function sign in a host session itself.
 It also exempts the direct call inside `ApiClient.sign_in`, but counts callers of that method.
 The removal census checks `unlink`, `remove`, `rmtree`, `rename`, and `replace` calls on paths it classifies as session records.
