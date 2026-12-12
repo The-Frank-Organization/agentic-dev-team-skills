@@ -189,6 +189,41 @@ class RecordsCommitTests(unittest.TestCase):
             approvals.commit(self.conn)
         self.assertEqual(self.rows()[-2:], [(first, "void"), (second, "slip-revoked")])
 
+    def test_commit_returns_post_commit_seal_fault(self):
+        entry = self.open_attempt()
+        fault = approvals.SealUnusable("folder_unusable", self.chain)
+        self.drain.side_effect = [fault]
+        with self.turn():
+            self.void("stop")
+            result = approvals.commit(self.conn)
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.rows()[-1], (entry.number, "void"))
+        cursor = self.conn.execute("SELECT subkind FROM lifecycle_outbox")
+        try:
+            self.assertEqual(cursor.fetchall(), [("settlement_undone",)])
+        finally:
+            cursor.close()
+        self.drain.assert_called_once_with(self.project, self.chain, through=entry.number)
+        self.assertIs(result, fault)
+
+    def test_commit_returns_none_with_and_without_settlement(self):
+        self.open_attempt()
+        with self.turn():
+            self.void("stop")
+            self.assertIsNone(approvals.commit(self.conn))
+        with self.turn():
+            self.record()
+            self.assertIsNone(approvals.commit(self.conn))
+        self.drain.assert_called_once()
+
+    def test_commit_preflight_still_raises(self):
+        with self.turn():
+            self.record(declared=("slip-revoked", "verification-interrupted"))
+            with self.assertRaises(approvals.CommitRefused):
+                approvals.commit(self.conn)
+            self.assertTrue(self.conn.in_transaction)
+        self.drain.assert_not_called()
+
     def test_note_settlement_one_chain(self):
         with self.turn():
             approvals.note_settlement(self.conn, self.project, self.chain)
