@@ -6,7 +6,7 @@ This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other
 
 Run every test through a guarded runner on every host.
 Use `release-check.py batch` for a batch stage and `release-check.py full` for a full leg.
-For a bounded run on debianHome, the main Mac or the Mac mini, use `python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
+For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
 On debianHome, invoke the wrapper through `remote-run` so the metadata comes from the account that runs the tests.
 Choose a new evidence directory outside the approval-seal folder.
 The runner records metadata only before and after the tests, never opens files in the seal folder and never lists `keys`.
@@ -28,10 +28,12 @@ A test that detaches such a child stops it itself.
 Run one engine module from the repository root, with the results environment the engine tests require (`test_e2e_chain` skips its census test without it).
 Replace `<run>` with a unique name for a new evidence directory in the guarded commands below.
 
-    PYTHONPATH=tools PYTHONWARNINGS=error::ResourceWarning RELAY_ENGINE_RESULTS_ROOT="$(mktemp -d "$HOME/.cache/relay-engine-results.XXXXXX")" RELAY_ENGINE_MATRIX_RUN="$(python3 -B -c 'import uuid; print(uuid.uuid4())')" python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-engine-proof-<run>" -- python3 -B -m unittest relay_engine.tests.<module>
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools PYTHONWARNINGS=error::ResourceWarning RELAY_ENGINE_RESULTS_ROOT="$(mktemp -d "$HOME/.cache/relay-engine-results.XXXXXX")" RELAY_ENGINE_MATRIX_RUN="$(python3 -B -c 'import uuid; print(uuid.uuid4())')" python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-engine-proof-<run>" -- python3 -B -m unittest relay_engine.tests.<module>
 
 Check out under umask 022 to preserve the tracked file modes Git records, because `generate-plugins.py --check` and `check-generate-plugins.py` refuse mode drift.
 Use `-B` to prevent the test commands from writing bytecode caches.
+Every driver that runs counted tests, a seat's own proof driver included, sets `PYTHONDONTWRITEBYTECODE=1` in the environment of each step, because `-B` does not reach a child process that a test starts with `sys.executable`.
+`release-check.py guarded` passes the caller's environment to its command unchanged, so a caller sets the variable before it runs `guarded`.
 The flag does not prevent Python from reading a cache.
 The ordinary checkout guard refuses untracked or ignored bytecode to keep it out of the test inputs.
 
@@ -52,7 +54,7 @@ After any change to the API registry, its definitions or `tools/generate-api.py`
 
 Run the release runner's own tests (they need Docker):
 
-    PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
 
 ## Ordinary batch driver
 
@@ -297,4 +299,4 @@ Notes on the entries:
 - Engine modules and `tools/adapters/` ship into `plugins/` (`generate-plugins.py` `ENGINE_SET` and `TOOLS_SET`), so a change there also needs regenerated plugins and `generate-plugins.py --check`.
 - The `tools/**` row names the modules that copy the whole `tools/` tree, so they are not repeated on the other rows.
 - `test_cold_install` reads `skills/` through `ruled_manifest`, which it imports from `test_e2e_chain`, and `test_version` reads `skills/`, `shared/`, `vendor/` and `LICENSE*` through the generator's `generate_tree`.
-- The `tools/kit_tests` target is the Kit tests' directory, run as one command: `PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-kit-proof-<run>" -- python3 -B -m unittest discover -s tools/kit_tests`.
+- The `tools/kit_tests` target is the Kit tests' directory, run as one command: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-kit-proof-<run>" -- python3 -B -m unittest discover -s tools/kit_tests`.
