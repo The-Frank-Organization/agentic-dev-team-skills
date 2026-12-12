@@ -60,6 +60,7 @@ class TerminalRegistrationContext(ServiceContext):
     dispatch: Callable
     arm_lifecycle_stop: Callable[[], None] | None = None
     post: Callable = lambda _entry: False  # Alpha stand-in until supervision installs its post.
+    checkout_hooks: Mapping[str, Callable] | None = None
 
     def dispatch_terminal(self, operation: str, principal: OperatorPrincipal,
                           args: Mapping) -> Mapping | ComponentRefusal:
@@ -602,11 +603,13 @@ class ApiService:
                  writer_hooks: WriterHooks | None = None,
                  seal_root: Path | None = None,
                  project_join: Callable[[JoinPort, str], None] | None = None,
-                 stop_report: Callable[[str | None, float, tuple[int, int] | None, str, float, str], None] | None = None):
+                 stop_report: Callable[[str | None, float, tuple[int, int] | None, str, float, str], None] | None = None,
+                 checkout_hooks: Mapping[str, Callable] | None = None):
         self._requested_store_root = Path(store_root)
         self.store_root = str(self._requested_store_root.resolve())
         self.clock = clock
         self.components = None if components is None else tuple(components)
+        self._checkout_hooks = checkout_hooks
         self.bridge_port = bridge_port
         self.queue_notifier = queue_notifier
         self._notifier_custodian = None
@@ -1090,7 +1093,8 @@ class ApiService:
             delivery_store_id = result.port.store_id()
             context = TerminalRegistrationContext(result.port, self.clock, self.store_root,
                                                   self._dispatch, self._arm_lifecycle_stop,
-                                                  delivery_store_id=delivery_store_id)
+                                                  delivery_store_id=delivery_store_id,
+                                                  checkout_hooks=self._checkout_hooks)
             with self._condition:
                 if self.is_stopping():
                     return None

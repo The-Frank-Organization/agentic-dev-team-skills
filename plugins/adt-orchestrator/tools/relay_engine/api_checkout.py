@@ -60,9 +60,10 @@ def _refused_read(error):
     return not isinstance(error, errors.EngineError) or error.code == 'E-SCHEMA-MISMATCH'
 
 
-def _route(args, _principal, port):
+def _route(args, _principal, checkout_port):
     from relay_engine import api_writer, checkout_route, store_layout, store_steps
 
+    port = checkout_port.store
     refusals = (api_writer.WriterUnavailable, store_layout.LayoutFault,
                 api_writer.UndeclaredFile, errors.EngineError)
     try:
@@ -125,6 +126,32 @@ def _route(args, _principal, port):
             'repository_state': state}
 
 
+_PURPOSES = ('checkout_register',)
+_MAX_RESULT_BYTES = 65536
+
+
+def _without_hooks(_principal, _args):
+    return _NOT_READY
+
+
+@dataclass(frozen=True)
+class CheckoutPort:
+    """The checkout component's own port; Store's writer stays reachable as `store`."""
+    store: object
+    context: object
+
+    def terminal_registrations(self):
+        from relay_engine import checkout_acts
+
+        hooks = getattr(self.context, 'checkout_hooks', None)
+        if hooks is None:
+            return tuple((purpose, _without_hooks, _MAX_RESULT_BYTES) for purpose in _PURPOSES)
+        ctx = checkout_acts.checkout_context(self.context, hooks)
+        acts = {'checkout_register': checkout_acts.register_act}
+        return tuple((purpose, checkout_acts.bind_act(acts[purpose], ctx), _MAX_RESULT_BYTES)
+                     for purpose in _PURPOSES)
+
+
 def checkout_component() -> api_compose.ApiComponent:
     ref = d.TypeRef
 
@@ -152,4 +179,4 @@ def checkout_component() -> api_compose.ApiComponent:
     operation = d.OperationDef(_ROUTE, ref('CheckoutRouteArgs'), ref('CheckoutRouteResult'),
                                error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
     return api_compose.ApiComponent('checkout', d.DefinitionGraph(types, (operation,), error),
-                                    {_ROUTE: _route}, lambda context: context.port)
+                                    {_ROUTE: _route}, lambda context: CheckoutPort(context.port, context))

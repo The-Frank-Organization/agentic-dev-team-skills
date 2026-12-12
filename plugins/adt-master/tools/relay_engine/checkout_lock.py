@@ -74,10 +74,13 @@ def read_checkout_id(held: HeldCheckout) -> str | None:
         if error.errno in (errno.ENOENT, errno.ELOOP):
             return None
         raise
-    with open(fd, 'rb') as id_file:
+    try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        raw = id_file.read(38)
+        with open(fd, 'rb', closefd=False) as id_file:
+            raw = id_file.read(38)
+    finally:
+        os.close(fd)
     if len(raw) != 37 or raw[-1:] != b'\n':
         return None
     try:
