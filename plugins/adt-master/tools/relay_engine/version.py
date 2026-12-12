@@ -39,6 +39,7 @@ ROSTER = (
     "relay_engine/api_schema.py",
     "relay_engine/api_settings.py",
     "relay_engine/api_settings_service.py",
+    "relay_engine/api_seats.py",
     "relay_engine/api_service.py",
     "relay_engine/api_sessions.py",
     "relay_engine/api_submit.py",

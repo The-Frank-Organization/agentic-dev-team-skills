@@ -356,7 +356,7 @@ class TestErrorCatalog(unittest.TestCase):
             ('schema_digest', 'Digest', False),
         ])
         registry = p.discovery_registry()
-        self.assertEqual(len(registry.error_arms()), 81)
+        self.assertEqual(len(registry.error_arms()), 82)
         expected = {
             'code': 'E_API_UNAVAILABLE', 'class': 'unavailable',
             'cause': {'kind': 'held_identity_unavailable', 'runtime_instance_id': 'held-runtime',
@@ -446,6 +446,7 @@ class TestErrorCatalog(unittest.TestCase):
                 ('E_API_INCOMPATIBLE', 'version', 'pin_mismatch', 'select_matching_candidate'),
                 ('E_API_UNAVAILABLE', 'unavailable', 'runtime_not_ready', 'restore_expected_runtime'),
                 ('E_API_UNAVAILABLE', 'unavailable', 'project_unreadable', 'restore_expected_runtime'),
+                ('E_API_UNAVAILABLE', 'unavailable', 'project_not_served', 'start_project'),
                 ('E_API_UNAVAILABLE', 'unavailable', 'schema_unavailable', 'restore_expected_runtime'),
                 ('E_API_UNAVAILABLE', 'unavailable', 'held_identity_unavailable', 'inspect_held_store'),
                 ('E_API_UNAVAILABLE', 'unavailable', 'receiver_unavailable', 'ask_top_seat'),
@@ -655,6 +656,9 @@ class TestErrorCatalog(unittest.TestCase):
                     self.assertEqual(payload, {'requested': 'ProtocolWindow', 'supported': 'ProtocolWindow'})
                 elif kind == 'session_open_on_other_seat':
                     self.assertEqual(payload, {'other_seat': 'OpaqueId', 'other_project': 'OpaqueId'})
+                elif kind == 'project_not_served':
+                    self.assertEqual(payload, {'state': 'ApiProjectNotServedState'})
+                    self.assertEqual(types[payload['state']].shape.values, ('stopped', 'not_served_yet'))
                 elif kind == 'project_unreadable':
                     self.assertEqual(payload, {'project_id': 'OpaqueId'})
                 elif kind == 'pin_mismatch':
@@ -673,6 +677,8 @@ class TestErrorCatalog(unittest.TestCase):
                 else:
                     self.assertEqual(payload, {})
             self.assertEqual(sorted(kinds), [b.cause_kind for b in variant.branches])
+            if variant.code == 'E_API_UNAVAILABLE':
+                self.assertIn('project_not_served', kinds)
 
     def test_project_unreadable_cause_fields(self):
         from relay_engine import api_protocol as p, api_registry as r, errors
@@ -882,7 +888,7 @@ class TestCompile(unittest.TestCase):
                 with self.assertRaises(self.r.RegistryCompileError) as caught:
                     self.compile(graph)
                 self.assertIn(caught.exception.reason, self.r.COMPILE_REASONS)
-        self.assertEqual(len(self.compile().error_arms()), 81)
+        self.assertEqual(len(self.compile().error_arms()), 82)
 
     def test_compile_refuses_branch_defects(self):
         from dataclasses import replace
@@ -965,7 +971,7 @@ class TestCompile(unittest.TestCase):
 
     def test_error_arms_are_complete_records(self):
         registry = self.compile()
-        self.assertEqual(len(registry.error_arms()), 81)
+        self.assertEqual(len(registry.error_arms()), 82)
         for arm in registry.error_arms():
             leaf = registry.types[arm.cause_type.name].shape
             kind = registry.types[leaf.fields[0].type_ref.name].shape.values[0]
