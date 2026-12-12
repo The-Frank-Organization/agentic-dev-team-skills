@@ -49,13 +49,11 @@ CAUSE_PHRASES: Mapping[str, str] = {
     'pointer_damaged': "the record of which approval history this project is on is damaged or was replaced from outside v3",
 }
 _POINTER_DAMAGED_SUFFIX = (
-    "If v3 cannot read which approval history a project is on, run adopt-restored from the item that names it; "
-    "as after any restore through Store's restore command, every go-ahead and approval in the store is then "
-    "cancelled and every project held until you end the hold."
+    "If v3 cannot read which approval history a project is on, approvals there stay blocked; "
+    "the commands that repair this come with the full release."
 )
 _SEAL_RING_TEXT = (
-    "Approvals cannot be recorded; anything you cancel now stays in force until you cancel it again after a fix. "
-    "To bar its agents' approvals now: adt engine stop --project <project>"
+    "Approvals cannot be recorded. To bar its agents' approvals now: adt engine stop --project <project>"
 )
 
 

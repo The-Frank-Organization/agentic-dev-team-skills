@@ -137,9 +137,8 @@ FIXED_TEXTS: Mapping[tuple[str, str], str] = MappingProxyType({
  ('seat_record_missing', '*'): 'Agent <seat> lost its sign-in record, so its commits and merges are checked '
                                'only while the engine answers. Unseat it, then have its agent sign in again.',
  ('seat_ambiguous', '*'): _SEAT_AMBIGUOUS_RING + " If it names this agent's own project or no seat, that "
-                          "project's files may be damaged: adt store restore BACKUP can put back the whole "
-                          "store from a backup made before the damage; it cancels go-aheads and approvals "
-                          "and can hold projects until you end the hold, and its report says which."})
+                          "project's files may be damaged: do not put a store file back by hand; the store "
+                          "restore comes with the full release."})
 FIXED_RING_TEXTS: Mapping[tuple[str, str], str] = MappingProxyType({
     ('seat_ambiguous', '*'): _SEAT_AMBIGUOUS_RING,
 })

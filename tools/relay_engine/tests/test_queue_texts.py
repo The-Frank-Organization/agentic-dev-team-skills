@@ -1,5 +1,6 @@
 """Approved fixed words and their exact display argument placement."""
 import unittest
+from pathlib import Path
 
 from relay_engine.operator_queue import kinds, notifier
 
@@ -32,9 +33,8 @@ SEAT_AMBIGUOUS_RING_TEXT = ("An agent's session is open twice, so it is blocked 
                             "Have it sign in again: if the refusal names a seat in another project, start that "
                             "project if stopped and unseat that seat.")
 SEAT_AMBIGUOUS_TEXT = (SEAT_AMBIGUOUS_RING_TEXT + " If it names this agent's own project or no seat, that "
-                       "project's files may be damaged: adt store restore BACKUP can put back the whole store from "
-                       "a backup made before the damage; it cancels go-aheads and approvals and can hold projects "
-                       "until you end the hold, and its report says which.")
+                       "project's files may be damaged: do not put a store file back by hand; the store "
+                       "restore comes with the full release.")
 EXPECTED[('doorbell_off', '*')] = 'v3 has no record that this agent got a relay sent to it; look at its window to see why.'
 EXPECTED[('seat_record_missing', '*')] = SEAT_RECORD_MISSING_TEXT
 EXPECTED[('seat_ambiguous', '*')] = SEAT_AMBIGUOUS_TEXT
@@ -49,12 +49,26 @@ LENGTHS[('backup_missed', 'daily')] = 168
 LENGTHS[('worker_stalled', 'store_backup_daily')] = 96
 LENGTHS[('doorbell_off', '*')] = 87
 LENGTHS[('seat_record_missing', '*')] = 152
-LENGTHS[('seat_ambiguous', '*')] = 484
+LENGTHS[('seat_ambiguous', '*')] = 369
 ALARM_TITLE = 'v3'
 ALARM_TEXT = 'v3 notifications have stopped. Run adt engine status.'
 
 
 class TestQueueTexts(unittest.TestCase):
+    def test_product_texts_omit_unavailable_alpha_remedies(self):
+        root = Path(__file__).resolve().parents[1]
+        obsolete = ("store restore BACKUP", "adopt-restored from", "anything you cancel")
+        matches = []
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root)
+            if relative.parts[0] == "tests" or "__pycache__" in relative.parts:
+                continue
+            if path.is_file() and not path.is_symlink():
+                text = path.read_bytes()
+                matches.extend((str(relative), phrase) for phrase in obsolete
+                               if phrase.encode() in text)
+        self.assertEqual(matches, [])
+
     def test_fixed_texts_byte_for_byte(self):
         for key, text in EXPECTED.items():
             self.assertIn(key, kinds.FIXED_TEXTS)
@@ -80,7 +94,7 @@ class TestQueueTexts(unittest.TestCase):
                          (152, 1, 146))
         self.assertEqual(ambiguous, SEAT_AMBIGUOUS_TEXT.encode('utf-8'))
         self.assertEqual(ring, SEAT_AMBIGUOUS_RING_TEXT.encode('utf-8'))
-        self.assertEqual((len(ambiguous), len(ring)), (484, 198))
+        self.assertEqual((len(ambiguous), len(ring)), (369, 198))
         self.assertNotIn(b'<', ambiguous)
         self.assertNotIn(b'<', ring)
         self.assertTrue(ambiguous.startswith(ring + b' '))
