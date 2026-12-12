@@ -1,0 +1,97 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [
+            {
+              "item_id": "22222222-2222-7222-8222-000000000001",
+              "kind": "cross_project_permission",
+              "state": "pending",
+              "revision": "7",
+              "project_id": "p",
+              "raised_at_ms": "1793787120000",
+              "raised_position": "1",
+              "answer_to": null,
+              "texts": "{\"sentence\": \"Cross-project relay held.\", \"recipients\": \"payments.planner and payments.implementer\", \"subject\": \"<strong>Refund</strong>\", \"caused_by\": \"billing-service has no standing allow to send relays to payments-gateway.\"}",
+              "pins": "{}",
+              "condition_key": "{\"relay_id\": \"relay\", \"receiver_project_id\": \"q\", \"body_sha256\": \"abababababababababababababababababababababababababababababababab\"}",
+              "choices": null,
+              "popup_text": "An agent asks to send a relay to payments-gateway. Allow it always, once, or deny it on v3's page.",
+              "fields": null,
+              "actor_address": "billing.implementer"
+            }
+          ],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "queue.get": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001",
+        "history_page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item": {
+            "item_id": "22222222-2222-7222-8222-000000000001",
+            "kind": "cross_project_permission",
+            "state": "pending",
+            "revision": "7",
+            "project_id": "p",
+            "raised_at_ms": "1793787120000",
+            "raised_position": "1",
+            "answer_to": null,
+            "texts": "{\"sentence\": \"Cross-project relay held.\", \"recipients\": \"payments.planner and payments.implementer\", \"subject\": \"<strong>Refund</strong>\", \"caused_by\": \"billing-service has no standing allow to send relays to payments-gateway.\"}",
+            "pins": "{}",
+            "condition_key": "{\"relay_id\": \"relay\", \"receiver_project_id\": \"q\", \"body_sha256\": \"abababababababababababababababababababababababababababababababab\"}",
+            "choices": null,
+            "popup_text": "An agent asks to send a relay to payments-gateway. Allow it always, once, or deny it on v3's page.",
+            "fields": null,
+            "actor_address": "billing.implementer"
+          },
+          "events": [],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "engine.status": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "projects": [
+            {
+              "project_id": "p",
+              "name": "billing-service"
+            },
+            {
+              "project_id": "q",
+              "name": "payments-gateway"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

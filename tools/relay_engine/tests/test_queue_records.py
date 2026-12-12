@@ -183,6 +183,27 @@ class TestQueueRecords(unittest.TestCase):
         self.assertEqual(values[first.item_id], '{"sentence":"Fixed."}')
         self.assertEqual(values[second.item_id], jcs_encode(dict(request.texts)).decode())
 
+    def test_permission_recipients(self):
+        key = dict(relay_id='relay', body_sha256='a' * 64, receiver_project_id=Q)
+        texts = dict(sentence='Transfer', recipients='é' * 2048)
+        request = self.request('cross_project_permission', None, key=key, texts=texts)
+        item = self.raise_it(self.transfer, request)
+        stored, = self.conn.execute('SELECT texts FROM queue_items WHERE item_id=?',
+                                    (item.item_id,)).fetchone()
+        self.assertEqual(stored, jcs_encode(texts).decode())
+
+    def test_permission_recipients_limits(self):
+        key = dict(relay_id='relay', body_sha256='a' * 64, receiver_project_id=Q)
+        for value in ('', 'a\x00b', 'é' * 2048 + 'x'):
+            with self.subTest(size=len(value)):
+                self.refusal(self.transfer, self.request(
+                    'cross_project_permission', None, key=key,
+                    texts=dict(sentence='Transfer', recipients=value)))
+
+    def test_notice_refuses_recipients(self):
+        self.refusal(self.engine, self.request(
+            texts=dict(sentence='Notice', recipients='team.seat')))
+
     def test_texts_shape(self):
         invalid = [{}, {'title': 'x'}, {'sentence': 'x', 'title': 'x'},
                    {'sentence': 'x', 'body': 'x'}, {'sentence': ''},

@@ -254,8 +254,12 @@ def _texts_valid(kind, texts):
     if kind == 'question':
         if members != {'subject', 'body'}:
             return False
-    elif 'sentence' not in members or not members <= {'sentence', 'subject', 'caused_by', 'ring_text'}:
-        return False
+    else:
+        allowed = {'sentence', 'subject', 'caused_by', 'ring_text'}
+        if kind == 'cross_project_permission':
+            allowed.add('recipients')
+        if 'sentence' not in members or not members <= allowed:
+            return False
     for name, value in texts.items():
         if (not isinstance(value, str)
                 or (kind != 'question' and (not value or '\x00' in value))):

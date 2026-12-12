@@ -500,12 +500,66 @@ function authorityDetail(item) {
   return content;
 }
 
+const permissionChoices = new Map([
+  ['allow_always', 'Allow always (that direction only)'],
+  ['allow_once', 'Allow once (this relay only)'],
+  ['deny', 'Deny (this relay only)'],
+]);
+
+const permissionReasons = new Map([
+  ['body_changed', 'the relay changed after you saw it'],
+  ['relay_not_held', 'the relay is no longer waiting for your answer'],
+  ['allow_changed', 'the standing allows for this direction changed'],
+  ['destination_unavailable', 'the receiving project is not available'],
+  ['source_restored', 'the sending project was put back from a backup'],
+]);
+
+function permissionDetail(item, sender, receiver) {
+  const texts = parsed(item.texts);
+  const key = parsed(item.condition_key);
+  const pending = item.state === 'pending';
+  const missing = 'not recorded for this request';
+  const stopped = 'Cross-project relay held: the receiving project is stopped.';
+  const reasons = [texts?.caused_by, texts?.sentence === stopped ? stopped : null].filter(Boolean);
+  const record = authorityRecord([
+    ['From', sender + ', seat ' + (item.actor_address ?? missing)],
+    ['To', receiver + ', seats ' + (texts?.recipients ?? missing)],
+    ['Relay', texts?.subject ?? 'subject ' + missing],
+    ['Body digest', key?.body_sha256],
+    [pending ? 'Why it is held' : 'Why it was held when you were asked', reasons[0] ?? 'reason ' + missing],
+  ]);
+  if (reasons.length > 1) record.append(element('dd', reasons[1]));
+  const content = element('div', undefined, 'permission-detail');
+  content.append(record);
+  if (pending) {
+    const offer = (choice, label, explanation, style) => {
+      const group = element('div', undefined, 'go-ahead-action');
+      group.append(element('p', permissionChoices.get(choice) + ': ' + explanation),
+        button(label, () => sendAnswer({ choice }, item), style));
+      content.append(group);
+    };
+    offer('allow_always', 'Allow always', 'You give permission for this direction until you revoke it. ' +
+      'It covers every later relay from ' + sender + ' to ' + receiver +
+      ', and you can revoke it in Standing allows.', 'primary');
+    offer('allow_once', 'Allow once', 'You give permission for this relay only. The next one asks you again.');
+    offer('deny', 'Deny', 'this relay is not delivered. The next one asks you again.', 'waiver-button');
+  }
+  return content;
+}
+
 function authorityAnswerStatus(item) {
+  if (item.kind === 'cross_project_permission' && item.state === 'cleared') {
+    return 'This request was closed. It no longer waits for your answer.';
+  }
   if (item.state === 'applying') return 'Your answer is recorded and is being applied.';
   if (item.state === 'resolved') return 'Your answer was applied.';
   const outcome = parsed(item.outcome);
   if (item.state === 'superseded') {
     const reason = outcome?.stale_pin;
+    if (item.kind === 'cross_project_permission') {
+      const phrase = permissionReasons.get(reason);
+      return 'Your answer no longer applies' + (phrase ? ': ' + phrase : '') + '.';
+    }
     return 'Your answer no longer applies.' + (typeof reason === 'string' ? ' ' + reason : '');
   }
   if (item.state === 'refused') {
@@ -557,7 +611,10 @@ function detailView({ item, events, projectNames }) {
   const back = button('Back to the list', () => {
     if (canAct()) views.show('list');
   }, 'back');
-  const lines = messageLines(item, projectLabel(item.project_id, projectNames));
+  const sender = projectLabel(item.project_id, projectNames);
+  const isPermission = item.kind === 'cross_project_permission';
+  const receiver = isPermission && projectLabel(parsed(item.condition_key)?.receiver_project_id, projectNames);
+  const lines = messageLines(item, sender);
   section.append(back);
   if (item.kind === 'notice' && events.some(event => event.event_kind === 'opened')) {
     const status = element('p', 'Opened: this notice is cleared from the list. It stays in the history.', 'status');
@@ -567,11 +624,11 @@ function detailView({ item, events, projectNames }) {
   const hostDetail = hostNoticeDetail(item, lines[0]);
   section.append(metadata(item, projectNames), ...(hostDetail ?? [
     element('h1', lines[0] || kindName(item)),
-    element('p', lines.slice(1).join('\n'), 'message'),
+    isPermission ? permissionDetail(item, sender, receiver) : element('p', lines.slice(1).join('\n'), 'message'),
   ]));
   const isQuestion = item.kind === 'question';
   const isAuthority = item.kind === 'merge_go_ahead' || item.kind === 'verification_held';
-  const status = isQuestion ? answerStatus(item) : isAuthority ? authorityAnswerStatus(item) : '';
+  const status = isQuestion ? answerStatus(item) : (isAuthority || isPermission) ? authorityAnswerStatus(item) : '';
   if (status) {
     const warning = ['refused', 'faulted', 'superseded'].includes(item.state);
     const line = element('p', status, warning ? 'status warning' : 'status');
@@ -580,9 +637,14 @@ function detailView({ item, events, projectNames }) {
   }
   if (typeof item.answer?.answer === 'string') {
     const recorded = parsed(item.answer.answer);
-    const parts = [recorded?.choice, recorded?.text].filter(part => typeof part === 'string' && part);
+    const choice = isPermission ? permissionChoices.get(recorded?.choice) : recorded?.choice;
+    const parts = [choice, recorded?.text].filter(part => typeof part === 'string' && part);
     section.append(element('h2', 'Recorded answer'),
       element('p', parts.length ? parts.join('\n') : item.answer.answer, 'message'));
+  }
+  if (isPermission && item.state === 'resolved' && parsed(item.answer?.answer)?.choice === 'allow_always') {
+    section.append(element('p', sender + ' → ' + receiver +
+      ' now appears in Standing allows, where Revoke ends it.', 'hint'));
   }
   if (item.state !== 'pending' && state.draft) {
     const draft = state.draft;
@@ -1016,6 +1078,8 @@ async function sendAnswer(answer, item) {
   if (!canAct() || !isCurrentPendingItem(item)) return;
   if (item.kind === 'question') {
     if (!item.answer_to) return;
+  } else if (item.kind === 'cross_project_permission') {
+    if (!permissionChoices.has(answer.choice)) return;
   } else {
     const pins = authorityPins(item);
     if (!pins) return;
@@ -1043,7 +1107,11 @@ async function sendAnswer(answer, item) {
       state.message = 'The engine refused the request.';
       if (!await recheckSession() && !state.signedOut) state.lost = true;
     } else if (failure.kind === 'typed') {
-      state.message = errorText(failure.error);
+      const late = item.kind === 'cross_project_permission' && failure.error?.code === 'E_QUEUE_STATE' &&
+        ['revision_mismatch', 'item_not_pending'].includes(failure.error.cause?.kind);
+      state.message = late
+        ? 'Your answer was not recorded: this request changed or was closed before your answer arrived.'
+        : errorText(failure.error);
     } else {
       state.message = 'Could not tell whether your answer was recorded. Checking the question again.';
       state.lost = true;

@@ -648,7 +648,110 @@ const testAndFix = {
   },
 };
 
+const permissionTitle = "An agent asks to send a relay to payments-gateway. Allow it always, once, or deny it on v3's page.";
+const permissionText = (page, text) =>
+  page.locator('.detail').getByText(text, { exact: true }).waitFor({ timeout: 5000 });
+
+function permissionChoice(label, choice, recorded) {
+  return async (page, requests) => {
+    await task4OperationKeys(page);
+    await task4Open(page, 1, permissionTitle, true);
+    await task4Click(page, label);
+    await status(page, 'Your answer was applied.').waitFor({ timeout: 5000 });
+    await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(1, 1, { choice }) }]);
+    await permissionText(page, 'Why it was held when you were asked');
+    await permissionText(page, recorded);
+    assert.equal(await button(page, label).count(), 0);
+    if (choice === 'allow_always') {
+      await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+    }
+  };
+}
+
+const closedRequest = 'This request was closed. It no longer waits for your answer.';
+function lateAnswer(cause) {
+  return async (page, requests) => {
+    await task4OperationKeys(page);
+    await task4Open(page, 1, permissionTitle, true);
+    const refused = await task4Click(page, 'Deny', 'queue.answer', 409);
+    assert.equal(refused.error.cause.kind, cause);
+    await status(page, 'Your answer was not recorded: this request changed or was closed before your answer arrived.')
+      .waitFor({ timeout: 5000 });
+    if (cause === 'item_not_pending') await permissionText(page, closedRequest);
+    else await page.waitForFunction(() => state.snapshot.item.revision === '8', null, { timeout: 5000 });
+    assert.doesNotMatch(await page.locator('body').innerText(),
+      /E_QUEUE_STATE|revision_mismatch|item_not_pending|raw late refusal/);
+    await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(1, 1, { choice: 'deny' }) }]);
+  };
+}
+
+const permissionWalks = {
+  permission_revision: lateAnswer('revision_mismatch'),
+  permission_closed: lateAnswer('item_not_pending'),
+  async permission_cleared(page) {
+    await task4Open(page, 1, permissionTitle, true);
+    await status(page, closedRequest).waitFor({ timeout: 5000 });
+    for (const label of ['Allow once', 'Allow always', 'Deny']) assert.equal(await button(page, label).count(), 0);
+  },
+  async permission_go_ahead(page, requests) {
+    await task4OperationKeys(page);
+    await task4Open(page, 2, 'Merge review', true);
+    await task4Click(page, task4Choices.plain, 'queue.answer', 409);
+    await status(page, 'E_QUEUE_STATE · revision_mismatch').waitFor({ timeout: 5000 });
+    await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(2, 1, { choice: 'go_ahead' }) }]);
+  },
+  permission_allow_always: permissionChoice('Allow always', 'allow_always', 'Allow always (that direction only)'),
+  permission_allow_once: permissionChoice('Allow once', 'allow_once', 'Allow once (this relay only)'),
+  permission_deny: permissionChoice('Deny', 'deny', 'Deny (this relay only)'),
+  async permission_fields(page) {
+    await task4Open(page, 1, permissionTitle, true);
+    for (const value of [
+      'From', 'billing-service, seat billing.implementer',
+      'To', 'payments-gateway, seats payments.planner and payments.implementer',
+      'Relay', '<strong>Refund</strong>', 'Body digest', 'ab'.repeat(32),
+      'Why it is held', 'billing-service has no standing allow to send relays to payments-gateway.',
+      'Allow always (that direction only): You give permission for this direction until you revoke it. It covers every later relay from billing-service to payments-gateway, and you can revoke it in Standing allows.',
+      'Allow once (this relay only): You give permission for this relay only. The next one asks you again.',
+      'Deny (this relay only): this relay is not delivered. The next one asks you again.',
+    ]) await permissionText(page, value);
+    assert.equal(await page.locator('.detail strong').filter({ hasText: 'Refund' }).count(), 0);
+  },
+  async permission_invalid(page, requests) {
+    await task4Open(page, 1, permissionTitle, true);
+    await page.evaluate(async () => {
+      const item = state.snapshot.item;
+      if (!canAct() || !isCurrentPendingItem(item)) throw new Error('expected an actionable item');
+      await sendAnswer({ choice: 'waive' }, item);
+    });
+    await task4Acts(requests, []);
+  },
+  async permission_legacy(page) {
+    await task4Open(page, 1, permissionTitle, true);
+    for (const prefix of ['billing-service, seat', 'payments-gateway, seats', 'subject', 'reason']) {
+      await permissionText(page, prefix + ' not recorded for this request');
+    }
+    await task4Open(page, 2, permissionTitle);
+    await permissionText(page, 'Why it is held');
+    await permissionText(page, 'Cross-project relay held: the receiving project is stopped.');
+    assert.equal(await page.getByText('reason not recorded for this request').count(), 0);
+    await task4Open(page, 3, permissionTitle);
+    await permissionText(page, 'unknown-id, seats payments.planner and payments.implementer');
+  },
+  async permission_stale(page) {
+    const reasons = [
+      'the relay changed after you saw it', 'the relay is no longer waiting for your answer',
+      'the standing allows for this direction changed', 'the receiving project is not available',
+      'the sending project was put back from a backup', null,
+    ];
+    for (const [index, reason] of reasons.entries()) {
+      await task4Open(page, index + 1, permissionTitle, index === 0);
+      await permissionText(page, 'Your answer no longer applies' + (reason ? ': ' + reason : '') + '.');
+    }
+  },
+};
+
 const walks = new Map(Object.entries({
+  ...permissionWalks,
   ...task4,
   ...testAndFix,
   ...task5,
