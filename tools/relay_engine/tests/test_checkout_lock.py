@@ -166,6 +166,33 @@ class TestCheckoutLock(unittest.TestCase):
                     self.lock.write_checkout_id(held, _CHECKOUT_ID)
             self.assertFalse(path.exists())
 
+    def test_read_checkout_id_closes_on_folder(self):
+        (self.directory / 'adt-checkout-id').mkdir()
+        fd_dir = '/dev/fd' if sys.platform == 'darwin' else '/proc/self/fd'
+        with self.lock.hold(str(self.directory)) as held:
+            self.lock.read_checkout_id(held)
+            before = sorted(os.listdir(fd_dir))
+            self.assertIsNone(self.lock.read_checkout_id(held))
+            after = sorted(os.listdir(fd_dir))
+            self.assertEqual(after, before)
+
+            # Control: the reader at 85abc77b leaks the descriptor it opened.
+            def reader_at_base(held):
+                fd = os.open('adt-checkout-id', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=held.fd)
+                with open(fd, 'rb') as id_file:
+                    id_file.read(38)
+            leaked_before = sorted(os.listdir(fd_dir))
+            with self.assertRaises(IsADirectoryError):
+                reader_at_base(held)
+            leaked_after = sorted(os.listdir(fd_dir))
+            for name in set(leaked_after) - set(leaked_before):
+                try:
+                    os.close(int(name))
+                except OSError:
+                    pass  # the listing's own transient descriptor
+            with self.assertRaises(AssertionError):
+                self.assertEqual(leaked_after, leaked_before)
+
     def test_id_updates_sync_data_before_name_and_directory_after(self):
         from relay_engine import paths
 

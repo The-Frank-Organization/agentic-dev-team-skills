@@ -1259,6 +1259,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
     types.append(d.TypeDef("ApiPinField", d.LiteralSet(("build_id", "schema_digest"))))
     types.append(d.TypeDef("ApiEngineCode", d.String(r"E-[A-Z0-9-]{1,63}", 3, 65)))
     types.extend((
+        d.TypeDef("ApiProjectNotServedState", d.LiteralSet(("stopped", "not_served_yet"))),
         d.TypeDef("QueueInteger", d.String(kinds.INTEGER_PATTERN, 1, 15)),
         d.TypeDef("QueueState", d.LiteralSet(tuple(sorted(kinds.STATES)))),
     ))
@@ -1289,6 +1290,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
         )),
         ("E_API_UNAVAILABLE", "unavailable", "ApiUnavailableCause", (
             ("runtime_not_ready", "restore_expected_runtime"),
+            ("project_not_served", "start_project"),
             ("project_unreadable", "restore_expected_runtime"),
             ("schema_unavailable", "restore_expected_runtime"),
             ("held_identity_unavailable", "inspect_held_store"),
@@ -1401,6 +1403,8 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             elif kind == "session_open_on_other_seat":
                 members.extend((d.FieldDef("other_seat", d.TypeRef("OpaqueId")),
                                 d.FieldDef("other_project", d.TypeRef("OpaqueId"))))
+            elif kind == "project_not_served":
+                members.append(d.FieldDef("state", d.TypeRef("ApiProjectNotServedState")))
             elif kind == "project_unreadable":
                 members.append(d.FieldDef("project_id", d.TypeRef("OpaqueId")))
             elif kind == "revision_mismatch":

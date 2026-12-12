@@ -287,7 +287,7 @@ The rows were measured on the tree against the v3 test audit's reverse map.
 - `tools/relay_engine/errors.py`, `tools/relay_engine/strings.py` → `test_errors`, `test_strings_gate`, `test_api_registry`
 - `tools/relay-engine-fixtures/**` → `test_bootstrap_tools`, `test_draft_shape`, `test_draft_shape_admission`, `test_draft_shape_lint`, `test_finding_tags`, `test_fold_contract`, `test_history_audit`, `test_human_gate`, `test_jcs`, `test_judging`, `test_judging_agreement`, `test_lint_relay_root_record`, `test_migrate`, `test_plan_contract`, `test_plan_shape_warnings`, `test_projections`, `test_root_lint_corrections`, `test_routed_notice`, `test_rules_order`, `test_show_diagnostics`
 - `tools/measure-plan-shape.py` → `test_plan_shape_warnings`
-- `README.md`, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
+- `README.md`, every other README.md outside the top-level plugins and docs folders and outside any folder whose name starts with a dot, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
 
 Notes on the entries:
 

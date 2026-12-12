@@ -4756,12 +4756,23 @@ with daemon.prepare_socket(str(endpoint)):
               patch.object(os, 'mkdir', mkdir),
               patch.object(socket.socket, 'bind', bind)):
             self.start()
+            runtime = self.service.runtime_dir
             self.service.stop()
         self.assertFalse((self.root / '.engine').exists())
         own_directory = Path(daemon.socket_path(self.service.store_root, override='')).parent
         self.assertFalse(os.path.lexists(own_directory),
                          f'legacy socket directory remains: {own_directory}')
-        self.assertFalse((self.home / '.adt').exists())
+        self.assertFalse(os.path.lexists(runtime), f'store runtime directory remains: {runtime}')
+        parent = self.home / '.adt'
+        if sys.platform == 'darwin' and os.path.lexists(parent):
+            # Darwin may retain the empty runtime parents after removing the store directory.
+            self.assertTrue(stat.S_ISDIR(parent.lstat().st_mode))
+            run = parent / 'run'
+            self.assertEqual(list(parent.iterdir()), [run])
+            self.assertTrue(stat.S_ISDIR(run.lstat().st_mode))
+            self.assertEqual(list(run.iterdir()), [])
+        else:
+            self.assertFalse(os.path.lexists(parent), f'unexpected runtime parent: {parent}')
 
     def test_sigterm_drains_and_removes_files(self):
         ready, data = self.start()
@@ -5043,7 +5054,11 @@ print('stopped', flush=True)
         self.assertFalse(path.exists())
         startup.assert_called_once_with(path)
         project_start.assert_called_once_with()
-        self.assertEqual(calls, [('construct', hooks), ('start', {
+        # Lifecycle erratum 17 r2 L1: the writer gets the settle fan-out, whose seal member is these hooks.
+        constructed = calls[0][1]
+        self.assertIsInstance(constructed, self.m._SettleHooks)
+        self.assertIs(constructed._member, hooks)
+        self.assertEqual(calls, [('construct', constructed), ('start', {
             'mode': 'service', 'before_joins': startup_callback[0],
             'before_project_join': project_callback, 'project_join': join})])
         self.assertEqual(hook_calls[0], 'catalogue')

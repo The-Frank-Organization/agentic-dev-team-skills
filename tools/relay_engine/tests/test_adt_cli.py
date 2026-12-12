@@ -739,7 +739,7 @@ class AdtTests(unittest.TestCase):
         keywords = {keyword.arg: keyword.value for keyword in calls[0].keywords}
         self.assertEqual(set(keywords),
                          {'groups', 'queue_notifier', 'resolver', 'stop_report',
-                          'installed_serve_process', 'lifecycle_hooks'})
+                          'installed_serve_process', 'lifecycle_hooks', 'checkout_hooks'})
         self.assertEqual(
             ast.unparse(keywords['lifecycle_hooks']),
             "{'prove': _default_terminal_prove, 'confirm_live': confirm_with_service, 'manager_start': _start_manager}",
@@ -1631,3 +1631,111 @@ class EngineServeSealRootTests(unittest.TestCase):
                         self.assertEqual(adt_cli.main(argv), 0)
                     self.assertEqual(service.call_args.kwargs['seal_root'], selected)
                     service.return_value.stop.assert_called_once()
+
+
+class CheckoutDecisionByPathTests(unittest.TestCase):
+    """tools/adt's step-1 hooks decision for `adt checkout register` (Platform 173910)."""
+
+    def setUp(self):
+        self.launcher = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'adt'))
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        scratch = os.path.realpath(self.folder.name)
+        home = patch.dict(os.environ, {'HOME': scratch, 'XDG_CONFIG_HOME': os.path.join(scratch, 'xdg')})
+        home.start()
+        self.addCleanup(home.stop)
+        clone = os.path.join(os.path.realpath(self.folder.name), 'clone')
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+        subprocess.run(['git', 'init', '-q', clone], check=True, env=env)
+        self.common = os.path.join(clone, '.git')
+
+    @staticmethod
+    def open_descriptors():
+        return len(os.listdir('/dev/fd'))
+
+    def test_decision_reads_the_hooks_by_path(self):
+        from adapters import hook_files
+
+        before = self.open_descriptors()
+        result = self.launcher['checkout_decide_by_path'](self.common)
+        self.assertEqual(self.open_descriptors(), before)
+        self.assertEqual(result, hook_files.HooksState(hook_files.HOOK_NAMES, ()))
+
+    def test_decision_closes_its_descriptor_when_inspection_raises(self):
+        from adapters import hook_files
+
+        seen = []
+
+        def raising(fd):
+            seen.append(os.fstat(fd).st_ino)
+            raise RuntimeError('inspection failed')
+
+        before = self.open_descriptors()
+        with patch.object(hook_files, 'inspect_hooks', raising):
+            with self.assertRaisesRegex(RuntimeError, 'inspection failed'):
+                self.launcher['checkout_decide_by_path'](self.common)
+        self.assertEqual(seen, [os.stat(self.common).st_ino])
+        self.assertEqual(self.open_descriptors(), before)
+
+
+class CheckoutWiringTests(unittest.TestCase):
+    """tools/adt's wiring of the checkout acts and commands (plan r4 erratum 2 H2; erratum 2 r4 D6)."""
+
+    def test_engine_serve_passes_checkout_hooks(self):
+        from adapters import hook_files
+        from relay_engine import adt_cli
+
+        calls = []
+
+        def recording_main(argv, **options):
+            calls.append((list(argv), options))
+            return 0
+
+        adt = str(Path(__file__).resolve().parents[2] / 'adt')
+        with patch.object(adt_cli, 'main', recording_main), patch.object(sys, 'argv', [adt, 'engine', 'serve']):
+            with self.assertRaises(SystemExit) as stopped:
+                runpy.run_path(adt, run_name='__main__')
+        self.assertEqual(stopped.exception.code, 0)
+        [(argv, options)] = calls
+        self.assertEqual(argv, ['engine', 'serve'])
+        hooks = options['checkout_hooks']
+        self.assertEqual(set(hooks), {'install_hooks', 'inspect_hooks', 'remove_hooks', 'resolve_checkout_path'})
+        for name, function in hooks.items():
+            with self.subTest(name=name):
+                self.assertIs(function, getattr(hook_files, name))
+
+    def test_checkout_commands_use_service_confirmation(self):
+        from relay_engine import adt_cli, checkout_cli
+
+        calls = []
+
+        def recording_main(argv, **options):
+            calls.append((adt_cli._parser(options['groups']), sys.modules['__main__'].confirm_with_service))
+            return 0
+
+        adt = str(Path(__file__).resolve().parents[2] / 'adt')
+        with patch.object(adt_cli, 'main', recording_main), patch.object(sys, 'argv', [adt, 'checkout', 'unregister']):
+            with self.assertRaises(SystemExit) as stopped:
+                runpy.run_path(adt, run_name='__main__')
+        self.assertEqual(stopped.exception.code, 0)
+        [(parser, confirm)] = calls
+        for action, flags in (('register', ['--project', 'p', '--repository', 'r']), ('unregister', [])):
+            with self.subTest(action=action), patch.object(checkout_cli, 'run_' + action) as run:
+                args = parser.parse_args(['checkout', action, *flags])
+                args.handler(args)
+                run.assert_called_once()
+                self.assertIs(run.call_args.kwargs['confirm'], confirm)
+
+    def test_result_kinds_agree(self):
+        from adapters import hook_files
+        from relay_engine import checkout_acts
+
+        self.assertEqual(set(checkout_acts.HANDLED_KINDS), set(hook_files.RESULT_KINDS))
+        for function, kinds in hook_files.RESULT_KINDS.items():
+            with self.subTest(function=function):
+                self.assertEqual(checkout_acts.HANDLED_KINDS[function], kinds)
+
+    def test_step1_refusals_are_inspect_kinds(self):
+        from relay_engine import checkout_acts, checkout_cli
+
+        self.assertLessEqual(checkout_cli._STEP_DECISION_REFUSES, checkout_acts.HANDLED_KINDS['inspect_hooks'])

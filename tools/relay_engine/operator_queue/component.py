@@ -571,8 +571,8 @@ def queue_definitions() -> d.DefinitionGraph:
     tagged('QueueConditionKey', 'QueueKey', _KEY_FIELDS)
     tagged('QueuePins', 'QueuePins', {tag: _PINS_FIELDS.get(tag, ()) for tag in _KEY_FIELDS})
     record('QueueTexts', tuple((name, 'QueueDisplayText')
-                               for name in ('sentence', 'subject', 'caused_by', 'ring_text')),
-           optional=('subject', 'caused_by', 'ring_text'))
+                               for name in ('sentence', 'subject', 'caused_by', 'ring_text', 'recipients')),
+           optional=('subject', 'caused_by', 'ring_text', 'recipients'))
     record('QueueAnswer', (('choice', 'QueueText'), ('text', 'QueueText')),
            optional=('choice', 'text'))
 

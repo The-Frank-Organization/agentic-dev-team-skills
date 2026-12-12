@@ -144,3 +144,7 @@ code { background: var(--chip); padding: 1px 4px; border-radius: 4px; }
 .waiver-button { border-color: var(--warn); font-weight: 600; }
 .go-ahead-action { margin-top: 10px; }
 .go-ahead-action button { margin-top: 4px; }
+
+.permission-detail { margin: 12px 0; overflow-wrap: anywhere; }
+.permission-detail .authority-record { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); }
+.permission-detail dd { grid-column: 2; white-space: pre-wrap; }

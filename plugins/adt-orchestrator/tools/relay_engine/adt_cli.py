@@ -475,7 +475,8 @@ def read_draft(path):
 
 def main(argv: Sequence[str], *, groups: Sequence[CommandGroup] = (),
          resolver: WindowResolver | None = None, queue_notifier: NotifierFactory | None = None,
-         stop_report=None, installed_serve_process: bool = False, lifecycle_hooks=None) -> int:
+         stop_report=None, installed_serve_process: bool = False, lifecycle_hooks=None,
+         checkout_hooks=None) -> int:
     try:
         args = _parser(groups).parse_args(list(argv))
     except SystemExit as error:
@@ -494,7 +495,8 @@ def main(argv: Sequence[str], *, groups: Sequence[CommandGroup] = (),
     # The store's one spelling of its root lets the sink's no-follow open name that root.
     strings.set_diagnostic_sink(serve_diagnostics.ServeSink(store_layout.resolve_root(args.store_root)))
     try:
-        return _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_process)
+        return _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_process,
+                         checkout_hooks=checkout_hooks)
     finally:
         strings.set_diagnostic_sink(None)
 
@@ -505,7 +507,8 @@ def _unexpected_error(error):
     return 1
 
 
-def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_process):
+def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_process, *,
+              checkout_hooks=None):
     retry = {}
     try:
         if hasattr(args, 'handler'):
@@ -532,7 +535,8 @@ def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_proce
                                              idle_fd=idle_fd, retirement_fd=retire_fd,
                                              startup_socket=startup_socket,
                                              notifier_setup=setup,
-                                             notifier_mode='configured' if use_notifier else 'off')
+                                             notifier_mode='configured' if use_notifier else 'off',
+                                             checkout_hooks=checkout_hooks)
             try:
                 service.arm_foreground(process_owner=True)
                 try:

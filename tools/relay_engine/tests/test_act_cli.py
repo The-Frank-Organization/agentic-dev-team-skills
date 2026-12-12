@@ -594,13 +594,13 @@ with patch('relay_engine.adt_cli.main', capture):
             self.assertEqual(result.stderr, '')
             no_bytecode, groups, keywords, installed, lifecycle = json.loads(result.stdout)
             self.assertIs(no_bytecode, True)
-            self.assertEqual(keywords, ['installed_serve_process', 'lifecycle_hooks', 'queue_notifier',
+            self.assertEqual(keywords, ['checkout_hooks', 'installed_serve_process', 'lifecycle_hooks', 'queue_notifier',
                                         'resolver', 'stop_report'])
             self.assertIs(installed, True)
             self.assertEqual(lifecycle, {'prove': '_default_terminal_prove',
                                          'confirm_live': 'confirm_with_service',
                                          'manager_start': '_start_manager'})
-            self.assertEqual(groups, [*BASE_GROUPS, 'act', 'pr'])
+            self.assertEqual(groups, [*BASE_GROUPS, 'act', 'checkout', 'pr'])
 
         census(LAUNCHER)
         source = LAUNCHER.read_text(encoding='utf-8')

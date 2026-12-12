@@ -69,17 +69,23 @@ def service_projects(routes, stops, served) -> list:
     ]
 
 
-def _engine_status(_args, _principal, port: PlatformPort):
-    from relay_engine import lifecycle_state, store_layout, store_steps, supervision
-    from relay_engine.api_writer import WriterUnavailable
+def project_snapshot(store):
+    from relay_engine import store_layout, store_steps
 
     def snapshot(conns):
         db = conns['catalogue']
         return store_layout.project_routes(db), store_layout.open_stops(db)
 
+    return store.read_declared(store_steps.Declared('read', {}), snapshot)
+
+
+def _engine_status(_args, _principal, port: PlatformPort):
+    from relay_engine import lifecycle_state, supervision
+    from relay_engine.api_writer import WriterUnavailable
+
     store = port.lifecycle.store
     try:
-        routes, stops = store.read_declared(store_steps.Declared('read', {}), snapshot)
+        routes, stops = project_snapshot(store)
         projects = service_projects(routes, stops, store.served_projects())
         view = supervision.view_for(store.store_id())
     except WriterUnavailable:
@@ -146,11 +152,12 @@ def platform_components() -> tuple[api_compose.ApiComponent, ...]:
     from relay_engine.api_act import act_component
     from relay_engine.api_authority import authority_component
     from relay_engine.api_checkout import checkout_component
+    from relay_engine.api_seats import seats_component
     from relay_engine.api_terminal import terminal_component
     from relay_engine.operator_queue.component import queue_component
 
     return (platform_component(include_open_at=True, include_lifecycle=True), queue_component(),
-            authority_component(), terminal_component(), act_component(), checkout_component())
+            authority_component(), terminal_component(), act_component(), checkout_component(), seats_component())
 
 
 def build_platform() -> PlatformBuild:

@@ -63,7 +63,7 @@ class TestExport(unittest.TestCase):
         old_digest = '9445baeef11240763072427eee4f9f629979f0a3cc03a6951428dc005784044a'
         artifact = self.export()
         self.assertNotEqual(artifact.digest, old_digest)
-        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 81)
+        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 82)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(load_generator().main(['--check']), 0)
 
@@ -87,7 +87,7 @@ class TestExport(unittest.TestCase):
             'protocol_window_v1', 'schema_payload_v1', 'negotiated_schema_v1'})
         scopes = [(rule.get('type_ref', rule.get('array_ref', rule.get('operation'))), rule['kind']) for rule in rules]
         self.assertEqual(scopes, sorted(set(scopes)))
-        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 81)
+        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 82)
         for item in doc['$defs'].values():
             if item.get('type') == 'object':
                 self.assertIs(item['additionalProperties'], False)
@@ -666,6 +666,8 @@ def consumer_scenarios():
             payload = {'requested': {'min': '2.0', 'max': '2.9'}, 'supported': {'min': '3.0', 'max': '3.0'}}
         elif kind == 'session_open_on_other_seat':
             payload = {'other_seat': 'v3-platform.planner', 'other_project': 'p-2'}
+        elif kind == 'project_not_served':
+            payload = {'state': 'not_served_yet'}
         elif kind == 'project_unreadable':
             payload = {'project_id': 'p-2'}
         elif kind == 'pin_mismatch':
@@ -1106,7 +1108,7 @@ class TestGeneratedConsumers(unittest.TestCase):
             'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema', 'queue.allows', 'queue.answer', 'queue.dismiss',
             'queue.dismiss-all', 'queue.get', 'queue.list', 'queue.open', 'queue.raise',
             'queue.revoke', 'queue.withdraw', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
-            'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top', 'session.doorbell-state', 'session.end',
+            'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'session.doorbell-state', 'session.end',
             'session.is-open', 'session.resume', 'session.sign-in',
         ])
         self.assertEqual(set(manifest['bindings']), {'api_3_0.rs', 'api_3_0.ts'})

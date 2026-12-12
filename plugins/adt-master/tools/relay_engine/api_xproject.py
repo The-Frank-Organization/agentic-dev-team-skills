@@ -613,6 +613,55 @@ def _wanted_asks(ledger, sender):
     return held_relays.desired_asks(ledger, revisions, xproject.restore_generation(ledger, sender))
 
 
+def _permission_recipients(ledger, relay, receiver):
+    with closing(ledger.execute(
+        "SELECT address FROM xproject_recipients WHERE relay_id=? AND receiver_project_id=? "
+        "ORDER BY role='cc', address", (relay, receiver),
+    )) as rows:
+        recipients = [address for address, in rows]
+    text = ', '.join(recipients)
+    if len(text.encode('utf-8')) <= 4096:
+        return text
+
+    # Reserve enough space even if every address is omitted.
+    remaining = 4096 - len(f', and {len(recipients)} more')
+    for index, address in enumerate(recipients):
+        remaining -= len(address.encode('utf-8')) + (2 if index else 0)
+        if remaining < 0:
+            return ', '.join(recipients[:index]) + f', and {len(recipients) - index} more'
+    return text
+
+
+def _permission_details(catalogue, ledger, sender, relay, receiver, sentence):
+    with closing(ledger.execute(
+        'SELECT subject,sender_seat_id FROM relays WHERE id=?', (relay,),
+    )) as rows:
+        subject, seat_id = rows.fetchone()
+    actor = None
+    if seat_id is not None:
+        from relay_engine import api_sessions
+
+        try:
+            token = api_sessions.seat_address(ledger, seat_id)
+            address = addresses.parse_address(token)
+            if address.project is None and address.special is None:
+                actor = addresses.render(address)
+        except (ValueError, sqlite3.Error):
+            # The optional sender display must not prevent a permission request.
+            pass
+    with closing(catalogue.execute(
+        'SELECT project_id,name FROM project_routes WHERE project_id IN (?,?)', (sender, receiver),
+    )) as rows:
+        names = dict(rows)
+    texts = dict(sentence=sentence, subject=subject,
+                 recipients=_permission_recipients(ledger, relay, receiver))
+    # The queue refuses missing routes. Keep that refusal local to this ask.
+    if sender in names and receiver in names:
+        texts['caused_by'] = (f'{names[sender]} has no standing allow to send relays to '
+                              f'{names[receiver]}.')
+    return actor, texts
+
+
 def _reconcile_projection(catalogue, ledger, sender, principal, make_queue):
     queue = make_queue(_ProjectionCatalogue(catalogue))
     desired = _wanted_asks(ledger, sender)
@@ -649,12 +698,15 @@ def _reconcile_projection(catalogue, ledger, sender, principal, make_queue):
     stopped = {stop.project_id for stop in stops}
     for ask in planned:
         relay, receiver = ask.key
+        if xproject.decide(ledger, relay, receiver, ask.pins['expected_body_sha256']) != 'held':
+            continue
         sentence = ('Cross-project relay held: the receiving project is stopped.'
                     if stop_store or receiver in stopped else 'Allow this cross-project relay?')
         key = dict(relay_id=relay, receiver_project_id=receiver,
                    body_sha256=ask.pins['expected_body_sha256'])
+        actor, texts = _permission_details(catalogue, ledger, sender, relay, receiver, sentence)
         outcome = queue.run('queue.raise', dict(
-            kind=_PERMISSION, subkind=None, project_id=sender, texts={'sentence': sentence},
+            kind=_PERMISSION, subkind=None, project_id=sender, actor_address=actor, texts=texts,
             pins=ask.pins, condition_key=key, operation_key=ask.operation_key,
         ), principal)
         if isinstance(outcome, records.QueueRefusal):

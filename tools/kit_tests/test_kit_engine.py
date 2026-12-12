@@ -1,5 +1,6 @@
 """Pin the alpha engine launch and notification instructions."""
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -103,6 +104,57 @@ class TestAlphaEngine(unittest.TestCase):
                  ('engine', 'start'), ('console', 'open'), ('operator', 'install-check'))
         for path in paths:
             with self.subTest(command=path):
+                result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
+                                        cwd=ROOT, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('usage:', result.stdout)
+
+    def test_documented_command_paths_parse(self):
+        """Check same-line paths after literal adt.
+
+        The test proves that a path parses, not that its options or its words are right.
+        A group with add_help=False (currently act) fails this check even if it exists.
+        If documentation names such a group, update this test to handle it.
+
+        Implicit commands are invisible. A line break ends the path.
+        The generator check covers plugin copies, so scan only canonical sources.
+        The README scan skips hidden folders, even for tracked files.
+        """
+        readmes = []
+        for folder, dirs, files in os.walk(ROOT):
+            dirs[:] = [name for name in dirs if not name.startswith('.')
+                       and not (Path(folder) == ROOT and name in ('plugins', 'docs'))]
+            if 'README.md' in files:
+                readmes.append(Path(folder) / 'README.md')
+        groups = {
+            'skills': (ROOT / 'skills').rglob('*.md'),
+            'shared': (ROOT / 'shared').rglob('*.md'),
+            'docs': [*readmes, ROOT / 'tools/TESTING.md'],
+            'texts': [ROOT / 'tools/relay_engine' / name for name in ('errors.py', 'strings.py')],
+        }
+        # Stop before another adt so prose after a leaf cannot hide a second command.
+        command = re.compile(r'''
+            (?<![\w./-])adt
+            (?P<path>(?:
+                [ \t]+ (?!adt(?![\w-]))
+                [a-z][a-z0-9-]* (?![\w-])
+            )+)
+        ''', re.VERBOSE)
+        locations = {}
+        for group, sources in groups.items():
+            found = False
+            for source in sorted(sources):
+                lines = source.read_text(encoding='utf-8').splitlines()
+                for number, line in enumerate(lines, 1):
+                    for match in command.finditer(line):
+                        found = True
+                        path = tuple(match['path'].split())
+                        locations.setdefault(path, []).append(f'{source.relative_to(ROOT)}:{number}')
+            self.assertTrue(found, f'No adt command paths found in {group}')
+
+        for path, places in sorted(locations.items()):
+            first_three = list(dict.fromkeys(places))[:3]
+            with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(first_three)):
                 result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
                                         cwd=ROOT, capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode, 0, result.stderr)

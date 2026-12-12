@@ -1059,6 +1059,32 @@ def resolve_common_dir(path: str) -> str:
     return os.path.realpath(os.path.join(path, common))
 
 
+def checkout_decide_by_path(git_common_dir: str):
+    """Run Adapter's hooks decision by path before the password: read-only, no lock, advisory only.
+
+    The act decides again under the checkout lock; this read only spares a password for a refusal.
+    """
+    from adapters import hook_files
+
+    fd = os.open(git_common_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return hook_files.inspect_hooks(fd)
+    finally:
+        os.close(fd)
+
+
+def checkout_hooks():
+    """Adapter's four hook functions, which `adt engine serve` hands to the checkout acts (plan r4 erratum 2 H2)."""
+    from adapters import hook_files
+
+    return {
+        'install_hooks': hook_files.install_hooks,
+        'inspect_hooks': hook_files.inspect_hooks,
+        'remove_hooks': hook_files.remove_hooks,
+        'resolve_checkout_path': hook_files.resolve_checkout_path,
+    }
+
+
 def _pr_checkout_common_dir(cwd):
     try:
         return resolve_common_dir(cwd)
@@ -1106,11 +1132,13 @@ if __name__ == '__main__':
         raise SystemExit(_custodian(int(gate_fd), int(channel_fd), epoch, configured))
     from adapters.authority_hooks import HOOK_GROUP, git_hook_group
     from adapters.connect import CONNECT_GROUP
+    from adapters.hook_files import resolve_checkout_path
     from adapters.hooks_cli import HOOKS_GROUP
     from adapters.resolver import adapter_resolver
     from adapters.sign_in import SIGN_IN_GROUP
     from relay_engine.act_cli import act_group
     from relay_engine.authority_cli import authority_group
+    from relay_engine.checkout_cli import checkout_group
     from relay_engine.lint_cli import LINT_GROUP
     from relay_engine.seat_cli import seat_group
     from relay_engine.store_cli import store_group
@@ -1122,10 +1150,13 @@ if __name__ == '__main__':
                                                store_group(confirm_locally, prove=_default_terminal_prove),
                                                authority_group(confirm_with_service),
                                                act_group(resolve_common_dir),
+                                               checkout_group(resolve_checkout_path, checkout_decide_by_path,
+                                                              confirm=confirm_with_service, out=print),
                                                pr_group(resolve_checkout=_pr_checkout_common_dir,
                                                         run_gh=_run_pr_view, resolver=adapter_resolver)),
                           queue_notifier=_queue_notifier, stop_report=_report_incomplete_stop,
                           resolver=adapter_resolver, installed_serve_process=True,
+                          checkout_hooks=checkout_hooks(),
                           lifecycle_hooks={
                               'prove': _default_terminal_prove,
                               'confirm_live': confirm_with_service,

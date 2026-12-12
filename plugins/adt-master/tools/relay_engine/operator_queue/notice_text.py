@@ -42,11 +42,11 @@ MERGE_ALARM_SENTENCE = 'PR #<pr> was merged onto <landed target>, but its go-ahe
 
 CAUSE_PHRASES: Mapping[str, str] = {
     'folder_unusable': "the approval-seal folder or this project's files in it are missing or cannot be read or written",
-    'counter_unusable': "the approval counter is damaged or does not match this project's ledger",
-    'high_water_unusable': "the record of what has been written out is damaged or does not match this project's ledger",
-    'pointer_unset': "setting up this project's approval counter did not finish",
-    'ledger_chain_mismatch': "this project's ledger does not match its approval record, as after a restore from a backup",
-    'pointer_damaged': "the record of which approval history this project is on is damaged or was replaced from outside v3",
+    'counter_unusable': "v3 could not read or update this project's approval counter, or it does not match this project's ledger",
+    'high_water_unusable': "v3 could not read or update the record of what has been written out, or it does not match this project's ledger",
+    'pointer_unset': "v3 found no record of which approval history this project is on; setting it up may not have finished",
+    'ledger_chain_mismatch': "this project's ledger does not match its approval record, for example after a restore from a backup",
+    'pointer_damaged': "v3 could not read the record of which approval history this project is on",
 }
 _POINTER_DAMAGED_SUFFIX = (
     "If v3 cannot read which approval history a project is on, approvals there stay blocked; "
