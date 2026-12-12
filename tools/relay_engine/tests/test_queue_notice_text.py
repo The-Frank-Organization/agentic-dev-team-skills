@@ -42,11 +42,11 @@ SEATS = {
 
 SEAL_CAUSES = {
     'folder_unusable': ('none', "the approval-seal folder or this project's files in it are missing or cannot be read or written"),
-    'counter_unusable': ('chain', "the approval counter is damaged or does not match this project's ledger"),
-    'high_water_unusable': ('chain', "the record of what has been written out is damaged or does not match this project's ledger"),
-    'pointer_unset': ('none', "setting up this project's approval counter did not finish"),
-    'ledger_chain_mismatch': ('chain', "this project's ledger does not match its approval record, as after a restore from a backup"),
-    'pointer_damaged': ('none', "the record of which approval history this project is on is damaged or was replaced from outside v3"),
+    'counter_unusable': ('chain', "v3 could not read or update this project's approval counter, or it does not match this project's ledger"),
+    'high_water_unusable': ('chain', "v3 could not read or update the record of what has been written out, or it does not match this project's ledger"),
+    'pointer_unset': ('none', "v3 found no record of which approval history this project is on; setting it up may not have finished"),
+    'ledger_chain_mismatch': ('chain', "this project's ledger does not match its approval record, for example after a restore from a backup"),
+    'pointer_damaged': ('none', "v3 could not read the record of which approval history this project is on"),
 }
 POINTER_SUFFIX = (
     "If v3 cannot read which approval history a project is on, approvals there stay blocked; "
@@ -324,6 +324,19 @@ class TestNoticeText(unittest.TestCase):
             self.assertIsInstance(records.raise_item(self.conn, seal, request, 100,
                                                      enabled=kinds.ENABLED_TAGS), records.RaiseResult)
 
+    def test_seal_phrases_omit_unproven_diagnoses(self):
+        for cause, phrase in self.n.CAUSE_PHRASES.items():
+            with self.subTest(cause=cause):
+                self.assertNotIn("damaged", phrase)
+                self.assertNotIn("replaced from outside", phrase)
+
+    def test_folder_unusable_sentence_unchanged(self):
+        expected = ("Approvals in <project> cannot be recorded: the approval-seal folder or this "
+                    "project's files in it are missing or cannot be read or written. "
+                    "Work already approved carries on; new permissions, withdrawals, reviews, "
+                    "waivers, reviewer changes and the first commit on a new branch wait until it is fixed.")
+        self.assertEqual(self.n.seal_texts('folder_unusable', 'none')['sentence'], expected)
+
     def test_seal_sentences_exact(self):
         self.assertEqual(self.n.CAUSE_PHRASES, {cause: phrase for cause, (_, phrase) in SEAL_CAUSES.items()})
         for cause, (chain, phrase) in SEAL_CAUSES.items():
@@ -332,10 +345,10 @@ class TestNoticeText(unittest.TestCase):
                             "Work already approved carries on; new permissions, withdrawals, reviews, "
                             "waivers, reviewer changes and the first commit on a new branch wait until it is fixed.")
                 size = len(expected.replace('<project>', '').encode())
-                self.assertTrue(252 <= size <= 293)
+                self.assertTrue(268 <= size <= 306)
                 if cause == 'pointer_damaged':
                     expected += ' ' + POINTER_SUFFIX
-                    self.assertEqual(len(expected.replace('<project>', '').encode()), 439)
+                    self.assertEqual(len(expected.replace('<project>', '').encode()), 414)
                 texts = self.n.seal_texts(cause, chain)
                 self.assertEqual(texts['sentence'], expected)
                 self.assertEqual(texts['ring_text'], SEAL_RING)

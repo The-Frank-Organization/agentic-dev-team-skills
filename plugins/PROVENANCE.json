@@ -1352,7 +1352,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "5736917014fa9ecab7bc1c965abedc9b20cd85dcb7860be49d489782c3082a86",
+    "sha256": "030e9e6bab56ccfb2e2c8bb6c88b6cb242af317eaa350626354e35a23e303af7",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
@@ -2864,7 +2864,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "5736917014fa9ecab7bc1c965abedc9b20cd85dcb7860be49d489782c3082a86",
+    "sha256": "030e9e6bab56ccfb2e2c8bb6c88b6cb242af317eaa350626354e35a23e303af7",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
@@ -4280,7 +4280,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "5736917014fa9ecab7bc1c965abedc9b20cd85dcb7860be49d489782c3082a86",
+    "sha256": "030e9e6bab56ccfb2e2c8bb6c88b6cb242af317eaa350626354e35a23e303af7",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
