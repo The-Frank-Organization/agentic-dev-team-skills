@@ -1352,6 +1352,7 @@ class SubmitServiceTests(unittest.TestCase):
         owners.update(dict.fromkeys(('authority.act', 'seat.find'), 'act'))
         owners['checkout.route'] = 'checkout'
         owners['seat.list'] = 'seats'
+        owners['seat.unseat'] = 'seats'
         self.assertEqual(self.build.composition.owners, owners)
         authority = next(component for component in components if component.owner == 'authority')
         act = next(component for component in components if component.owner == 'act')

@@ -962,7 +962,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_seats.py",
-    "sha256": "2781ac5511490f3a367071f283355c75072ffbaedeaa5f5a6072f50664119ce5",
+    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -1184,25 +1184,25 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/generated/api/api_3_0.rs",
-    "sha256": "22071ecefdf635a19674f893b2b7f54d3649a80f9b32239372688b761bb70248",
+    "sha256": "52cff7c2ae3951486bafea7ec4e36b69bfbf3722bfb9d341cae223f128d592a9",
     "source": "tools/relay_engine/generated/api/api_3_0.rs"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/generated/api/api_3_0.ts",
-    "sha256": "d1fea1d8dabddba59c96af1f7153e4cce4feaeb8ec6e106ee92f2fcb460f3a28",
+    "sha256": "2ead59c97c2abf7688f7d08196c96ed801ff8f23f7e57dfc1ae68129ce67afa7",
     "source": "tools/relay_engine/generated/api/api_3_0.ts"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/generated/api/manifest.json",
-    "sha256": "cfb48bc38962c064c4bc6e9ca2ce0e3d98e1b98d0149a6924a25da11d75e3f4a",
+    "sha256": "645d8f70eb01319e325bbf11fcf16aeef881172a4a833b997dd6217e8a11e721",
     "source": "tools/relay_engine/generated/api/manifest.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/generated/api/schema-3.0.json",
-    "sha256": "5351c6a02b78485124717982c62040027d380ae21192fdce98734aed723d7f74",
+    "sha256": "8c25501b308bdf410bb8cc168f075b80c5babb0b37d6855c2bde72ffb557cdf1",
     "source": "tools/relay_engine/generated/api/schema-3.0.json"
   },
   {
@@ -2474,7 +2474,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_seats.py",
-    "sha256": "2781ac5511490f3a367071f283355c75072ffbaedeaa5f5a6072f50664119ce5",
+    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -2696,25 +2696,25 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/generated/api/api_3_0.rs",
-    "sha256": "22071ecefdf635a19674f893b2b7f54d3649a80f9b32239372688b761bb70248",
+    "sha256": "52cff7c2ae3951486bafea7ec4e36b69bfbf3722bfb9d341cae223f128d592a9",
     "source": "tools/relay_engine/generated/api/api_3_0.rs"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/generated/api/api_3_0.ts",
-    "sha256": "d1fea1d8dabddba59c96af1f7153e4cce4feaeb8ec6e106ee92f2fcb460f3a28",
+    "sha256": "2ead59c97c2abf7688f7d08196c96ed801ff8f23f7e57dfc1ae68129ce67afa7",
     "source": "tools/relay_engine/generated/api/api_3_0.ts"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/generated/api/manifest.json",
-    "sha256": "cfb48bc38962c064c4bc6e9ca2ce0e3d98e1b98d0149a6924a25da11d75e3f4a",
+    "sha256": "645d8f70eb01319e325bbf11fcf16aeef881172a4a833b997dd6217e8a11e721",
     "source": "tools/relay_engine/generated/api/manifest.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/generated/api/schema-3.0.json",
-    "sha256": "5351c6a02b78485124717982c62040027d380ae21192fdce98734aed723d7f74",
+    "sha256": "8c25501b308bdf410bb8cc168f075b80c5babb0b37d6855c2bde72ffb557cdf1",
     "source": "tools/relay_engine/generated/api/schema-3.0.json"
   },
   {
@@ -3890,7 +3890,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_seats.py",
-    "sha256": "2781ac5511490f3a367071f283355c75072ffbaedeaa5f5a6072f50664119ce5",
+    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -4112,25 +4112,25 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/generated/api/api_3_0.rs",
-    "sha256": "22071ecefdf635a19674f893b2b7f54d3649a80f9b32239372688b761bb70248",
+    "sha256": "52cff7c2ae3951486bafea7ec4e36b69bfbf3722bfb9d341cae223f128d592a9",
     "source": "tools/relay_engine/generated/api/api_3_0.rs"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/generated/api/api_3_0.ts",
-    "sha256": "d1fea1d8dabddba59c96af1f7153e4cce4feaeb8ec6e106ee92f2fcb460f3a28",
+    "sha256": "2ead59c97c2abf7688f7d08196c96ed801ff8f23f7e57dfc1ae68129ce67afa7",
     "source": "tools/relay_engine/generated/api/api_3_0.ts"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/generated/api/manifest.json",
-    "sha256": "cfb48bc38962c064c4bc6e9ca2ce0e3d98e1b98d0149a6924a25da11d75e3f4a",
+    "sha256": "645d8f70eb01319e325bbf11fcf16aeef881172a4a833b997dd6217e8a11e721",
     "source": "tools/relay_engine/generated/api/manifest.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/generated/api/schema-3.0.json",
-    "sha256": "5351c6a02b78485124717982c62040027d380ae21192fdce98734aed723d7f74",
+    "sha256": "8c25501b308bdf410bb8cc168f075b80c5babb0b37d6855c2bde72ffb557cdf1",
     "source": "tools/relay_engine/generated/api/schema-3.0.json"
   },
   {
