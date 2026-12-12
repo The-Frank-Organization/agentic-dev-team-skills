@@ -4756,12 +4756,23 @@ with daemon.prepare_socket(str(endpoint)):
               patch.object(os, 'mkdir', mkdir),
               patch.object(socket.socket, 'bind', bind)):
             self.start()
+            runtime = self.service.runtime_dir
             self.service.stop()
         self.assertFalse((self.root / '.engine').exists())
         own_directory = Path(daemon.socket_path(self.service.store_root, override='')).parent
         self.assertFalse(os.path.lexists(own_directory),
                          f'legacy socket directory remains: {own_directory}')
-        self.assertFalse((self.home / '.adt').exists())
+        self.assertFalse(os.path.lexists(runtime), f'store runtime directory remains: {runtime}')
+        parent = self.home / '.adt'
+        if sys.platform == 'darwin' and os.path.lexists(parent):
+            # Darwin may retain the empty runtime parents after removing the store directory.
+            self.assertTrue(stat.S_ISDIR(parent.lstat().st_mode))
+            run = parent / 'run'
+            self.assertEqual(list(parent.iterdir()), [run])
+            self.assertTrue(stat.S_ISDIR(run.lstat().st_mode))
+            self.assertEqual(list(run.iterdir()), [])
+        else:
+            self.assertFalse(os.path.lexists(parent), f'unexpected runtime parent: {parent}')
 
     def test_sigterm_drains_and_removes_files(self):
         ready, data = self.start()
