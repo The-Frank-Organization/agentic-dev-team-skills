@@ -674,7 +674,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_operator_bridge.py",
-    "sha256": "b7e1b99c0dbe21bd746538f2bd53af234b8419d4d1b7b244c8d670cb2f261891",
+    "sha256": "3c8a2013dbd964be2404eef725fbe32526d65c36bcb152253a105bd58aa64821",
     "source": "tools/relay_engine/api_operator_bridge.py"
   },
   {
@@ -686,7 +686,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_principals.py",
-    "sha256": "a25923c309fbb2dee2a0f463c3303a476d4fe69fd35ee1caf71d25815d287bd2",
+    "sha256": "b5969f3ba8843d9680ce0df31602fef3b086c57940a2669ccf704c4995bcdbee",
     "source": "tools/relay_engine/api_principals.py"
   },
   {
@@ -740,7 +740,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_service.py",
-    "sha256": "48e7f0422e774327452118de46d437b374a56567ce8fb35a96cac7647815366c",
+    "sha256": "5017712dddc31546f047725774b307c19fe761001a3466c856270ea0ffa24788",
     "source": "tools/relay_engine/api_service.py"
   },
   {
@@ -1112,7 +1112,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/operator_queue/kinds.py",
-    "sha256": "3dc31d8a0fd972b80258d8e0f35382f001381b6ee540fb1944521b419c1b2841",
+    "sha256": "8b535eb635b3885fe6bd0af8d97e19f3488f15dba56eb09cfa52a05734254d5a",
     "source": "tools/relay_engine/operator_queue/kinds.py"
   },
   {
@@ -1958,7 +1958,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_operator_bridge.py",
-    "sha256": "b7e1b99c0dbe21bd746538f2bd53af234b8419d4d1b7b244c8d670cb2f261891",
+    "sha256": "3c8a2013dbd964be2404eef725fbe32526d65c36bcb152253a105bd58aa64821",
     "source": "tools/relay_engine/api_operator_bridge.py"
   },
   {
@@ -1970,7 +1970,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_principals.py",
-    "sha256": "a25923c309fbb2dee2a0f463c3303a476d4fe69fd35ee1caf71d25815d287bd2",
+    "sha256": "b5969f3ba8843d9680ce0df31602fef3b086c57940a2669ccf704c4995bcdbee",
     "source": "tools/relay_engine/api_principals.py"
   },
   {
@@ -2024,7 +2024,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_service.py",
-    "sha256": "48e7f0422e774327452118de46d437b374a56567ce8fb35a96cac7647815366c",
+    "sha256": "5017712dddc31546f047725774b307c19fe761001a3466c856270ea0ffa24788",
     "source": "tools/relay_engine/api_service.py"
   },
   {
@@ -2396,7 +2396,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/operator_queue/kinds.py",
-    "sha256": "3dc31d8a0fd972b80258d8e0f35382f001381b6ee540fb1944521b419c1b2841",
+    "sha256": "8b535eb635b3885fe6bd0af8d97e19f3488f15dba56eb09cfa52a05734254d5a",
     "source": "tools/relay_engine/operator_queue/kinds.py"
   },
   {
@@ -3146,7 +3146,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_operator_bridge.py",
-    "sha256": "b7e1b99c0dbe21bd746538f2bd53af234b8419d4d1b7b244c8d670cb2f261891",
+    "sha256": "3c8a2013dbd964be2404eef725fbe32526d65c36bcb152253a105bd58aa64821",
     "source": "tools/relay_engine/api_operator_bridge.py"
   },
   {
@@ -3158,7 +3158,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_principals.py",
-    "sha256": "a25923c309fbb2dee2a0f463c3303a476d4fe69fd35ee1caf71d25815d287bd2",
+    "sha256": "b5969f3ba8843d9680ce0df31602fef3b086c57940a2669ccf704c4995bcdbee",
     "source": "tools/relay_engine/api_principals.py"
   },
   {
@@ -3212,7 +3212,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_service.py",
-    "sha256": "48e7f0422e774327452118de46d437b374a56567ce8fb35a96cac7647815366c",
+    "sha256": "5017712dddc31546f047725774b307c19fe761001a3466c856270ea0ffa24788",
     "source": "tools/relay_engine/api_service.py"
   },
   {
@@ -3584,7 +3584,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/operator_queue/kinds.py",
-    "sha256": "3dc31d8a0fd972b80258d8e0f35382f001381b6ee540fb1944521b419c1b2841",
+    "sha256": "8b535eb635b3885fe6bd0af8d97e19f3488f15dba56eb09cfa52a05734254d5a",
     "source": "tools/relay_engine/operator_queue/kinds.py"
   },
   {

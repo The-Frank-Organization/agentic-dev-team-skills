@@ -44,7 +44,7 @@ NO_CLEAR_SUBKINDS = frozenset({'bridge_refused', 'panel_key_enrolled', 'instruct
 OPERATOR_CLOSED_SUBKINDS = frozenset({'instruction_carried'})
 STALL_WORKERS = ('queue_reconcile', 'queue_question_ingest', 'queue_lifecycle_ingest', 'engine_liveness', 'store_backup_daily')
 SURFACES = frozenset({'page', 'frank_panel', 'terminal'})
-ENABLED_TAGS = frozenset({'pr1', 'pr2', 'pr2x', 'pr3', 'pr3e', 'pr5', 'host_notice', 'pr8'})
+ENABLED_TAGS = frozenset({'pr1', 'pr2', 'pr2x', 'pr3', 'pr3e', 'pr4', 'pr5', 'host_notice', 'pr8'})
 SESSION_HOSTS = frozenset({'claude-code', 'codex', 'frank', 'other'})
 UNAVAILABLE_REASONS = frozenset({'monitor-tool'})
 HOST_NOTICE_SEAT_LIMIT = 20
@@ -95,6 +95,7 @@ RAISER_MATRIX = (
     RaiserRow('notice', 'host_unavailable', 'internal', 'console_queue', 'host_notice', None),
     RaiserRow('notice', 'seat_record_missing', 'queue.raise', 'act_lookup', 'pr8', None),
     RaiserRow('notice', 'seat_ambiguous', 'queue.raise', 'act_lookup', 'pr8', None),
+    RaiserRow('notice', 'bridge_refused', 'queue.raise', 'operator_bridge', 'pr4', None),
 )
 
 RING_SET = frozenset({'question', 'cross_project_permission', 'merge_go_ahead', 'verification_held',

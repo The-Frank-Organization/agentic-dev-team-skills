@@ -1,6 +1,6 @@
 """The alpha supervisor is owned by the actual service start and stop."""
 
-from contextlib import ExitStack, redirect_stderr
+from contextlib import ExitStack, closing, redirect_stderr
 from dataclasses import asdict
 from io import StringIO
 import json
@@ -12,8 +12,11 @@ import time
 import unittest
 from unittest.mock import patch
 
-from relay_engine import api_platform, api_schema, api_writer, api_xproject, lifecycle_state, store_layout, supervision
+from relay_engine import api_act, api_platform, api_schema, api_writer, api_xproject, lifecycle_state, store_layout, supervision
 from relay_engine.tests import test_api_service as service_tests
+from relay_engine.api_principals import ServicePrincipal
+from relay_engine.operator_queue import kinds, records
+from relay_engine.tests.test_operator_bridge_refusals import refuse_origin
 
 
 class CheckpointSweepFixtureTests(unittest.TestCase):
@@ -79,6 +82,227 @@ class CheckpointSweepFixtureTests(unittest.TestCase):
             returned, heartbeat_ms = operation.result(3)
         self.assertTrue(returned)
         self.assertIsNotNone(heartbeat_ms)
+
+
+class NoticeServiceTests(unittest.TestCase):
+    setUp = service_tests.ApiServiceTests.setUp
+    start = service_tests.ApiServiceTests.start
+    _second_routed_project = service_tests.ApiServiceTests._second_routed_project
+
+    def seed_session(self, project=service_tests.P, seat='planner'):
+        with closing(store_layout.open_ledger(self.root, project)) as conn, conn:
+            conn.execute("INSERT INTO seat_sessions (id,seat_id,occupant_id,host,host_session_id,"
+                         " generation,signed_in_at,last_seen_at)"
+                         " SELECT 'session',seat_id,id,'codex','host-session',1,1,1"
+                         " FROM seat_occupants WHERE seat_id=? AND ended_at IS NULL", (seat,)).close()
+
+    def serve(self, *, hold=False, controlled=False):
+        self.service.bridge_port = 0
+        entered = threading.Event()
+        self.release = threading.Event()
+        self.ready = threading.Event()
+        reconcile = self.service._queue_pass
+
+        def first(projects):
+            if not entered.is_set():
+                entered.set()
+                if not self.release.wait(15):
+                    return
+            reconcile(projects)
+            self.ready.set()
+
+        self.enterContext(patch.object(self.service, '_queue_pass', first))
+        if controlled:
+            self.enterContext(patch.object(supervision.Supervisor, '_run_watchdog',
+                                           lambda view: view._watchdog_stop.wait()))
+        try:
+            self.start()
+            self.addCleanup(self.release.set)
+            service_tests.wait_for_served(self.service, service_tests.P)
+            self.assertTrue(entered.wait(5))
+            self.queue = self.service._queue
+            self.view = self.service._supervisor
+            if not hold:
+                self.finish_pass()
+        except BaseException:
+            self.release.set()
+            raise
+
+    def finish_pass(self):
+        self.release.set()
+        self.assertTrue(self.ready.wait(5))
+        self.assertTrue(self.queue.runtime.ready)
+
+    def drain(self):
+        with self.view._queue_ready:
+            self.assertTrue(self.view._queue_ready.wait_for(lambda: not self.view._outstanding, 5))
+
+    def lookup(self, form='seat'):
+        found = self.service.operation_ports['seat.find'].find(
+            'codex', 'host-session', None, deadline_at_ms=api_act.monotonic_ms() + 5000)
+        self.assertEqual(found.form, form)
+        self.drain()
+
+    def items(self, subkind):
+        with closing(store_layout.open_catalogue_readonly(self.root)) as conn:
+            return [tuple(row) for row in conn.execute(
+                "SELECT i.item_id,i.state,(SELECT COUNT(*) FROM queue_notifications n"
+                " WHERE n.item_id=i.item_id) FROM queue_items i JOIN queue_conditions c"
+                " ON i.item_id=c.item_id WHERE i.subkind=? AND c.closed_at_ms IS NULL", (subkind,))]
+
+    def one_ring(self, subkind):
+        items = self.items(subkind)
+        self.assertEqual(len(items), 1, items)
+        self.assertEqual(items[0][1:], ('pending', 1))
+        return items
+
+    def test_record_missing_notice_rings(self):
+        self.seed_session()
+        self.serve()
+        self.lookup()
+        first = self.one_ring('seat_record_missing')
+        self.lookup()
+        self.assertEqual(self.items('seat_record_missing'), first)
+
+    def test_seat_ambiguous_notice_rings(self):
+        self.seed_session()
+        other, _ = self._second_routed_project()
+        self.seed_session(other, 'second-seat')
+        self.serve()
+        service_tests.wait_for_served(self.service, other)
+        self.lookup('unanswerable')
+        self.one_ring('seat_ambiguous')
+
+    def test_notice_before_queue_ready_is_not_retried(self):
+        self.seed_session()
+        self.serve(hold=True)
+        refused = threading.Event()
+        results = []
+        run = self.queue.run
+
+        def observe(operation, args, principal):
+            answer = run(operation, args, principal)
+            if args.get('subkind') == 'seat_record_missing':
+                results.append(answer)
+                refused.set()
+            return answer
+
+        self.enterContext(patch.object(self.queue, 'run', observe))
+        try:
+            self.lookup()
+            self.assertTrue(refused.wait(3), 'queue never received the lookup notice')
+            self.assertEqual(results[0].cause_kind, 'runtime_not_ready')
+        finally:
+            self.release.set()
+        self.finish_pass()
+        self.drain()
+        self.assertEqual(len(results), 1)
+        self.assertEqual(self.items('seat_record_missing'), [])
+        self.lookup()
+        self.assertEqual(len(results), 2)
+        self.one_ring('seat_record_missing')
+
+    def test_recovery_reads_once_when_ready(self):
+        self.serve(hold=True, controlled=True)
+        principal = ServicePrincipal('supervision')
+        calls, answers = [], []
+        read = self.queue.open_condition_items
+
+        def observe(who, project):
+            result = read(who, project)
+            answers.append((who, project, result))
+            return result
+
+        def track(method):
+            def call(*args, **kwargs):
+                if threading.current_thread() is self.view._queue_thread:
+                    calls.append(method.__name__)
+                return method(*args, **kwargs)
+            return call
+
+        self.enterContext(patch.object(self.queue, 'open_condition_items', observe))
+        for name in ('read_catalogue', 'catalogue'):
+            self.enterContext(patch.object(self.queue.port, name, track(getattr(self.queue.port, name))))
+        try:
+            self.view._check_workers(principal)
+            self.assertEqual(calls, [])
+            self.assertFalse(self.view._recovered)
+        finally:
+            self.release.set()
+        self.finish_pass()
+        self.view._check_workers(principal)
+        self.view._check_workers(principal)
+        self.assertEqual(calls, ['read_catalogue'])
+        self.assertEqual([(p, project) for p, project, _ in answers], [(principal, None)] * 2)
+        self.assertEqual(answers[0][2].cause_kind, 'runtime_not_ready')
+        self.assertTrue(self.view._recovered)
+
+    def capture_post(self):
+        factory = self.m.TerminalRegistrationContext
+        self.entry = supervision.QueueEntry(ServicePrincipal('supervision'), 'open_items',
+                                            {'project_id': None}, 'probe', None)
+
+        def capture(*args, **kwargs):
+            context = factory(*args, **kwargs)
+            self.post = context.post
+            self.before = self.post(self.entry)
+            return context
+
+        self.enterContext(patch.object(self.m, 'TerminalRegistrationContext', capture))
+
+    def test_post_refused_before_start_and_after_stop(self):
+        self.capture_post()
+        self.serve()
+        self.assertIs(self.before, False)
+        self.service.stop()
+        with patch.object(self.view, 'post', wraps=self.view.post) as post:
+            self.assertIs(self.post(self.entry), False)
+            post.assert_not_called()
+        with closing(store_layout.open_catalogue(self.root)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM queue_items').fetchone()[0], 0)
+
+    def test_no_bridge_supervisor_has_no_queue(self):
+        self.capture_post()
+        self.start()
+        view = self.service._supervisor
+        self.assertTrue(view._watchdog_thread.is_alive())
+        self.assertIsNone(view._queue)
+        self.assertIsNone(view._queue_thread)
+        self.assertIs(self.post(self.entry), False)
+
+    def test_alarm_row_refused_at_start(self):
+        def alarm(_):
+            return supervision.RowOutput((), alarm_argv=lambda *_: [])
+
+        with patch.object(supervision, 'ROW_BUILDERS', {'engine_liveness': alarm}):
+            with self.assertRaises(self.m.ServiceStartRefused) as error:
+                self.service.start()
+        self.assertIsInstance(error.exception.__cause__, ValueError)
+
+    def test_recovery_keeps_console_notifier_notice(self):
+        request = records.RaiseRequest('notice', 'notifier_unhealthy', None,
+                                       {'sentence': 'notifier'}, {}, 'notifier', 'op')
+        with closing(store_layout.open_catalogue(self.root)) as conn, conn:
+            item = records.raise_item(conn, records.InternalWriter(), request, 100,
+                                      enabled=kinds.ENABLED_TAGS)
+        self.serve(controlled=True)
+        foreign = records.OpenCondition('notice', 'notifier_unhealthy', 'notifier',
+                                        item.item_id, {}, 'pending')
+        with (patch.object(self.queue, 'open_condition_items', return_value=(foreign,)),
+              patch.object(self.queue, 'clear_condition', wraps=self.queue.clear_condition) as clear):
+            self.view._check_workers(ServicePrincipal('supervision'))
+            self.drain()
+            clear.assert_not_called()
+        self.assertEqual([r[:2] for r in self.items('notifier_unhealthy')], [(item.item_id, 'pending')])
+
+    def test_bridge_refused_rings_through_the_service(self):
+        self.serve()
+        self.assertEqual(refuse_origin(self.service._bridge), 403)
+        self.drain()
+        first = self.one_ring('bridge_refused')
+        self.assertEqual(refuse_origin(self.service._bridge), 403)
+        self.drain()
+        self.assertEqual(self.items('bridge_refused'), first)
 
 
 class SupervisionServiceTests(unittest.TestCase):
@@ -258,7 +482,8 @@ class SupervisionServiceTests(unittest.TestCase):
             view = self.view()
             self.assertIsInstance(view, supervision.Supervisor)
             self.assertEqual(view.status().workers, ())
-            self.assertIsNone(view._queue_thread)
+            self.assertIs(view._queue, self.service._queue)
+            self.assertTrue(view._queue_thread.is_alive())
             self.service.stop()
 
     def test_supervisor_stop_inside_landed_attempt(self):

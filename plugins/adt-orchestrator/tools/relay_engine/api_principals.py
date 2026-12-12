@@ -12,6 +12,7 @@ SERVICE_NAMES: tuple[str, ...] = (
     "authority_service",
     "console_queue",
     "engine_liveness",
+    "operator_bridge",
     "supervision",
     "xproject_transfer",
 )

@@ -45,6 +45,7 @@ EXPECTED_MATRIX = (
     ('notice', 'host_unavailable', 'internal', 'console_queue', 'host_notice', None),
     ('notice', 'seat_record_missing', 'queue.raise', 'act_lookup', 'pr8', None),
     ('notice', 'seat_ambiguous', 'queue.raise', 'act_lookup', 'pr8', None),
+    ('notice', 'bridge_refused', 'queue.raise', 'operator_bridge', 'pr4', None),
 )
 ALL_TAGS = frozenset({'pr1','pr2','pr2x','pr3','pr3c','pr3e','pr4','pr5','pr6','host_notice','pr8'})
 NOTICE_NAMES = frozenset({'seat_registered','seat_replaced','seat_stood_down','seat_unseated',
@@ -87,7 +88,7 @@ class TestQueueKinds(unittest.TestCase):
         self.assertEqual(kinds.STALL_WORKERS,WORKERS)
 
     def test_rows_enabled_by_pr(self):
-        self.assertEqual(kinds.ENABLED_TAGS, frozenset({'pr1','pr2','pr2x','pr3','pr3e','pr5','host_notice','pr8'}))
+        self.assertEqual(kinds.ENABLED_TAGS, frozenset({'pr1','pr2','pr2x','pr3','pr3e','pr4','pr5','host_notice','pr8'}))
         row = kinds.raiser_row('notice', 'doorbell_off', 'engine_liveness', enabled=kinds.ENABLED_TAGS)
         self.assertEqual(astuple(row), EXPECTED_MATRIX[4])
         for expected in EXPECTED_MATRIX:

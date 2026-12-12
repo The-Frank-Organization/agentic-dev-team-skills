@@ -248,8 +248,11 @@ class TerminalRegistrationContext(ServiceContext):
     """Supply the running service's dispatcher to its trusted port factories."""
     dispatch: Callable
     arm_lifecycle_stop: Callable[[], None] | None = None
-    post: Callable = lambda _entry: False  # Alpha stand-in until supervision installs its post.
+    supervisor_post: Callable[[supervision.QueueEntry], bool] | None = None
     checkout_hooks: Mapping[str, Callable] | None = None
+
+    def post(self, entry: supervision.QueueEntry) -> bool:
+        return self.supervisor_post is not None and self.supervisor_post(entry)
 
     def dispatch_terminal(self, operation: str, principal: OperatorPrincipal,
                           args: Mapping) -> Mapping | ComponentRefusal:
@@ -1288,6 +1291,7 @@ class ApiService:
             context = TerminalRegistrationContext(result.port, self.clock, self.store_root,
                                                   self._dispatch, self._arm_lifecycle_stop,
                                                   delivery_store_id=delivery_store_id,
+                                                  supervisor_post=self._post,
                                                   checkout_hooks=self._checkout_hooks)
             with self._condition:
                 if self.is_stopping():
@@ -1418,6 +1422,12 @@ class ApiService:
             if startup_channel is not None:
                 startup_channel.close()
 
+    def _post(self, entry: supervision.QueueEntry) -> bool:
+        supervisor = self._supervisor
+        # Startup retains the supervisor for cleanup before its view is installed.
+        return (supervisor is not None and self._supervision_store_id is not None
+                and supervisor.post(entry))
+
     def _start_supervisor(self, store_id, owner_ports, store):
         with self._stop_lock:
             if self.is_stopping():
@@ -1428,8 +1438,10 @@ class ApiService:
                 outputs = tuple(supervision.ROW_BUILDERS[name](context)
                                 for name, owner in _ALPHA_SUPERVISION_ROWS
                                 if owner in owner_ports and name in supervision.ROW_BUILDERS)
-                if any(row.queue is not None or row.alarm_argv is not None for row in outputs):
-                    raise ValueError('alpha_supervision_has_queue_or_alarm')
+                if any(row.alarm_argv is not None for row in outputs):
+                    raise ValueError('alpha_supervision_has_alarm')
+                if self._queue is not None:
+                    outputs += (supervision.RowOutput((), queue=self._queue),)
                 supervisor = supervision.Supervisor(
                     clock_ms=supervision.default_clock_ms, wall_ms=self.clock,
                     tick=threading.Event.wait, deliver=None, notifier=context.notifier,
@@ -1624,7 +1636,7 @@ class ApiService:
 
         self._bridge = api_operator_bridge._new_operator_bridge(
             port=self.bridge_port, run_id=instance_id, store_id=store_id, clock_ms=self.clock,
-            dispatch=self._page_dispatch, supervisor_post=None,
+            dispatch=self._page_dispatch, supervisor_post=self._post,
             open_backend=lambda: _DiscoveryConnection(self.socket_path), runtime_dir=self.runtime_dir,
             page_registry=self.registry, page_state=lambda: api_protocol.ConnectionState(
                 'connected', None, artifact.protocol, artifact.digest),
