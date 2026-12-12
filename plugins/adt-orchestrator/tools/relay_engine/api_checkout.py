@@ -126,7 +126,7 @@ def _route(args, _principal, checkout_port):
             'repository_state': state}
 
 
-_PURPOSES = ('checkout_register',)
+_PURPOSES = ('checkout_register', 'checkout_unregister')
 _MAX_RESULT_BYTES = 65536
 
 
@@ -147,7 +147,8 @@ class CheckoutPort:
         if hooks is None:
             return tuple((purpose, _without_hooks, _MAX_RESULT_BYTES) for purpose in _PURPOSES)
         ctx = checkout_acts.checkout_context(self.context, hooks)
-        acts = {'checkout_register': checkout_acts.register_act}
+        acts = {'checkout_register': checkout_acts.register_act,
+                'checkout_unregister': checkout_acts.unregister_act}
         return tuple((purpose, checkout_acts.bind_act(acts[purpose], ctx), _MAX_RESULT_BYTES)
                      for purpose in _PURPOSES)
 

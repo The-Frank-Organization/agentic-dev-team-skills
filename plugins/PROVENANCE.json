@@ -860,7 +860,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_checkout.py",
-    "sha256": "b85f4967d5779ece0a28f069130c2be8c1fc421b7f0027dec600f322f6af8299",
+    "sha256": "37f93fdb34dd19772be2096c6179267e01f81c74fdc0684c05d9b24c4a1e2217",
     "source": "tools/relay_engine/api_checkout.py"
   },
   {
@@ -1058,7 +1058,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/checkout_acts.py",
-    "sha256": "7d48e2941d9eabf908114d5daf549330763274063cc6df0ff952254d4e898495",
+    "sha256": "85c0cf4ddd3201e6c36101d6b66515eaf1ec7f2eba62a62ae66f5b6321fcd149",
     "source": "tools/relay_engine/checkout_acts.py"
   },
   {
@@ -2360,7 +2360,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_checkout.py",
-    "sha256": "b85f4967d5779ece0a28f069130c2be8c1fc421b7f0027dec600f322f6af8299",
+    "sha256": "37f93fdb34dd19772be2096c6179267e01f81c74fdc0684c05d9b24c4a1e2217",
     "source": "tools/relay_engine/api_checkout.py"
   },
   {
@@ -2558,7 +2558,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/checkout_acts.py",
-    "sha256": "7d48e2941d9eabf908114d5daf549330763274063cc6df0ff952254d4e898495",
+    "sha256": "85c0cf4ddd3201e6c36101d6b66515eaf1ec7f2eba62a62ae66f5b6321fcd149",
     "source": "tools/relay_engine/checkout_acts.py"
   },
   {
@@ -3764,7 +3764,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_checkout.py",
-    "sha256": "b85f4967d5779ece0a28f069130c2be8c1fc421b7f0027dec600f322f6af8299",
+    "sha256": "37f93fdb34dd19772be2096c6179267e01f81c74fdc0684c05d9b24c4a1e2217",
     "source": "tools/relay_engine/api_checkout.py"
   },
   {
@@ -3962,7 +3962,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/checkout_acts.py",
-    "sha256": "7d48e2941d9eabf908114d5daf549330763274063cc6df0ff952254d4e898495",
+    "sha256": "85c0cf4ddd3201e6c36101d6b66515eaf1ec7f2eba62a62ae66f5b6321fcd149",
     "source": "tools/relay_engine/checkout_acts.py"
   },
   {

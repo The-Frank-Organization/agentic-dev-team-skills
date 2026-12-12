@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 import errno
 import os
+import stat
 from types import MappingProxyType
 from typing import Literal, Protocol
 
@@ -26,6 +27,7 @@ HANDLED_KINDS: Mapping[str, frozenset[str]] = MappingProxyType({
 })
 
 REGISTER_ARGS = frozenset({'project', 'repository', 'git_common_dir', 'worktree_path'})
+UNREGISTER_ARGS = frozenset({'git_common_dir', 'worktree_path'})
 _SURFACES = ('terminal', 'page')
 _NOT_OPERATOR = ComponentRefusal('E_API_AUTH', 'not_operator')
 _INVALID_ARGS = ComponentRefusal('E_API_PROTOCOL', 'invalid_args')
@@ -358,6 +360,17 @@ def _owed_work(ctx, dev, ino) -> dict | None:
 # -- registration ------------------------------------------------------------------------
 
 
+def _register_step_i(outcomes, own):
+    """Step i (section 5 i): owed while any route on these keys, this one included, stays owed.
+
+    Owed comes before superseded: owed asks for an action. Otherwise the act's own route's outcome,
+    with its row's path for superseded. A refused read of the owed routes ran nothing: owed.
+    """
+    if outcomes is None or any(outcome == 'owed' for outcome, _path in outcomes.values()):
+        return 'owed', None
+    return outcomes.get(own, (None, None))
+
+
 @dataclass(frozen=True)
 class _Clear:
     project_id: str
@@ -553,8 +566,7 @@ def register_act(principal: OperatorPrincipal, args: Mapping, *,
                          else 'registered')
         steps.append(StepOutcome('h', route_outcome))
 
-        outcomes = _owed_work(ctx, held.dev, held.ino)
-        ledger, ledger_path = ('owed', None) if outcomes is None else outcomes.get(checkout_id, (None, None))
+        ledger, ledger_path = _register_step_i(_owed_work(ctx, held.dev, held.ino), checkout_id)
         if ledger is not None:
             steps.append(StepOutcome('i', ledger))
 
@@ -572,6 +584,116 @@ def register_act(principal: OperatorPrincipal, args: Mapping, *,
     partial = not clean or ledger in ('owed', 'superseded')
     return ActAnswer('partial' if partial else 'ok', route_outcome, tuple(steps), values=values,
                      hooks=None if clean else _inspected_hooks(inspected))
+
+
+# -- unregistration ----------------------------------------------------------------------
+
+
+def _unregister_step_e(outcomes, own):
+    """Step e names the directory's owed ledger work (section 6 e): owed while any route stays owed.
+
+    A refused read of the owed routes ran nothing, so the work stays owed. Otherwise the act's own
+    route's outcome, or, with no open route at step d, the newest settled route's outcome.
+    """
+    if outcomes is None:
+        return 'owed'
+    if not outcomes:
+        return None
+    if any(outcome == 'owed' for outcome, _path in outcomes.values()):
+        return 'owed'
+    if own is not None and own in outcomes:
+        return outcomes[own][0]
+    return next(reversed(outcomes.values()))[0]
+
+
+def _delete_id(held) -> bool:
+    """Step f: delete the id file. A folder or other non-regular file at its path is no id: absent.
+
+    A failure after the name is gone (the folder's fsync) still deleted it; only a name that stays is refused.
+    """
+    try:
+        info = os.lstat('adt-checkout-id', dir_fd=held.fd)
+    except FileNotFoundError:
+        return False
+    except OSError as error:
+        raise _IdFileError(error) from error
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    try:
+        return checkout_lock.delete_checkout_id(held)
+    except OSError as error:
+        try:
+            os.lstat('adt-checkout-id', dir_fd=held.fd)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            pass
+        raise _IdFileError(error) from error
+
+
+def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: CheckoutContext,
+                   selected: str | None = None) -> ActAnswer | ComponentRefusal:
+    """Design r12 section 6, steps a to h, on the calling worker thread."""
+    refusal = _principal_refusal(principal)
+    if refusal is not None:
+        return refusal
+    if not _text_args(args, UNREGISTER_ARGS):
+        return _INVALID_ARGS
+    if selected is not None:
+        raise ActFault('selected_not_built')
+    steps = [StepOutcome('a', 'verified')]
+
+    def refused(code, values=None):
+        return ActAnswer('refused', code, tuple(steps), values=values or {})
+
+    held, failure = _hold(ctx, args['git_common_dir'])
+    if held is None:
+        return refused(*failure)
+    with held:
+        steps.append(StepOutcome('b', 'locked'))
+        steps.append(StepOutcome('c', 'keys_read'))
+        try:
+            file_id = _read_id(held)
+        except _IdFileError as failure:
+            return refused('checkout_id_file_unreadable', _error_values(failure.error, args['git_common_dir']))
+
+        now = ctx.now_ms()
+        job = ctx.catalogue_job(lambda conn: checkout_store.unregister_route_step(
+            conn, dev=held.dev, ino=held.ino, checkout_id=file_id, now_ms=now))
+        if job.state == 'refused':
+            return refused('runtime_not_ready')
+        if job.state != 'committed':
+            raise ActFault('unregister_rolled_back')
+        ended = job.value
+        if isinstance(ended, checkout_store.Ended):
+            steps.append(StepOutcome('d', ended.end_reason))
+            own = ended.checkout_id
+        else:
+            steps.append(StepOutcome('d', 'not_registered'))
+            own = None
+
+        ledger = _unregister_step_e(_owed_work(ctx, held.dev, held.ino), own)
+        if ledger is not None:
+            steps.append(StepOutcome('e', ledger))
+
+        try:
+            deleted = _delete_id(held)
+        except _IdFileError as failure:
+            # Erratum 9 r2 X2: a late refusal; the route ended at step d and step e ran.
+            return refused('checkout_id_file_unreadable', _error_values(failure.error, args['git_common_dir']))
+        steps.append(StepOutcome('f', 'deleted' if deleted else 'absent'))
+
+        removed = ctx.remove_hooks(held.fd)
+        removal = _kind('remove_hooks', removed)
+        steps.append(StepOutcome('g', removal))
+
+    values = {}
+    if removal == 'hooks_not_a_folder':
+        values = _hook_values(removed, args['git_common_dir'])
+    partial = removal != 'removed' or ledger == 'owed'
+    code = 'unregistered' if own is not None else 'not_registered'
+    return ActAnswer('partial' if partial else 'ok', code, tuple(steps), values=values,
+                     hooks=_removal_hooks(removed))
 
 
 # -- the wire ----------------------------------------------------------------------------
