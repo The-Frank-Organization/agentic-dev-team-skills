@@ -150,6 +150,19 @@ A relay already answered by a reply naming it as `PARENT` or listing it in `ANSW
 A second reply to a relay already answered is noise, not an unsafe act.
 The service can hold an ordinary relay for up to one project delivery interval, but it does not hold the operator's relays.
 
+## Other projects
+
+A seat in another project of this computer's store is addressed `<team>.<role>@<project>`, in `TO` or `CC`.
+The engine refuses an address whose project or seat this store does not have (`E-ADDRESS`); 3.0 delivers no relay between computers.
+Seats of your own project receive the relay at once, and each other project receives it only after the operator allows it; until then it is held.
+Only the operator answers a held relay, separately for each other project it is sent to: allow always for that direction, or allow once or deny for that relay to that project; no seat can answer or withdraw one, and it does not time out.
+After the engine admits a relay, each other project's part goes its own way, and one project's outcome never changes another's: a part denied for a project is never delivered there; a part allowed to a stopped project waits until that project starts; a part to a project that is no longer active, or that names a seat there confirmed gone, is returned and delivered to no seat of that project, and you may send it again to the seats that remain; a read of that project that cannot complete proves no seat gone, and the part waits and is tried again.
+An allow lets relays reach the other project and nothing else: an IMPL sent there gives no go-ahead, and no allow appoints a reviewer, opens a repository or grants a landing.
+A reply from the other project travels its own direction, and is held on first use unless the operator has allowed that project to yours.
+A relay from another project that names you in `TO` arrives on your arrival line like one of your own, with that project's name and the command to read it: `adt read <relay_id> --source-project <project>`.
+`adt inbox-foreign` lists every relay other projects sent you, in `TO` or `CC`, with its project and state; it does not show which, so read one with `adt read <relay_id> --source-project <project>` to see its `TO` and `CC` lines; a relay that names you only in `CC` stays `unanswered` there and needs no reply from you.
+If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.
+
 ## Silent counterpart
 
 When a relay you are waiting on from another seat is well past when it was due by your pair's own pace, after you count the project's delivery interval, send that seat one short relay saying what you are waiting for and the last relay you saw from it, and asking it to report or to say it cannot go on.
