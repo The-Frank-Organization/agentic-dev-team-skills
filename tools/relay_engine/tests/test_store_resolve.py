@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from relay_engine import (api_authority, api_writer, approval_seal, approvals, restore_cancel,
-                          seal_slots, store_items, store_layout)
+from relay_engine import (api_authority, api_writer, approval_seal, approvals, lifecycle_outbox,
+                          restore_cancel, seal_slots, store_items, store_layout)
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.tests import records_seal, test_store_join
 from relay_engine.tests.test_api_writer import P, Q, ServiceReleaseFixture
@@ -167,6 +167,52 @@ class ResolveTests(unittest.TestCase):
         self.assertIsNone(new.end_id)
         self.assertNotEqual(old.id, new.id)
         self.assertEqual([e['number'] for e in new.fields['entries']], [2])
+
+    def settlement_rows(self):
+        with self.ledger() as db:
+            return [row for row in lifecycle_outbox.read_after(db, P, 0, limit=10)
+                    if isinstance(row, lifecycle_outbox.SettlementRow)]
+
+    def test_answer_completed_writes_resolve_rows(self):
+        self.start(mixed=True)
+        returned = []
+        write = approvals.write_resolve_rows
+
+        def capture(*args, **kwargs):
+            unread = write(*args, **kwargs)
+            returned.append(unread)
+            return unread
+
+        with (mock.patch.object(approvals, 'write_resolve_rows', side_effect=capture),
+              mock.patch.object(approvals, 'note_settlement', wraps=approvals.note_settlement) as note):
+            result = self.answer()
+        self.assertEqual(result.kind, 'completed')
+        note.assert_called_once_with(mock.ANY, P, self.chain)
+        self.assertEqual(returned, [(2,)])
+        answer, = self.answers()
+        self.assertEqual(tuple(json.loads(answer[4])), returned[0])
+        row, = self.settlement_rows()
+        self.assertEqual((row.chain_id, row.runtime_instance_id, row.transaction_ordinal,
+                          row.subkind, row.occasion, row.committed_at_ms),
+                         (self.chain, approval_seal.runtime_instance_id(), 1, 'settlement_undone', 'resolve', 123))
+        self.assertEqual(row.events, (lifecycle_outbox.SettledEvent(1, 'slip-revoked', 'absent'),))
+
+    def assert_no_resolve_rows(self, expected):
+        with (mock.patch.object(approvals, 'write_resolve_rows', wraps=approvals.write_resolve_rows) as write,
+              mock.patch.object(approvals, 'note_settlement', wraps=approvals.note_settlement) as note):
+            self.assertEqual(self.answer().kind, expected)
+        write.assert_not_called()
+        note.assert_not_called()
+        self.assertEqual(self.settlement_rows(), [])
+
+    def test_answer_mismatch_no_resolve_rows(self):
+        self.start()
+        self.seal.renderer._raise(P, self.chain, 1)
+        self.assert_no_resolve_rows('refused_mismatch')
+
+    def test_answer_nothing_open_no_resolve_rows(self):
+        self.at_420()
+        self.assert_no_resolve_rows('nothing_open')
 
     def test_answer_completed_then_join_ends_raise(self):
         self.start(mixed=True)

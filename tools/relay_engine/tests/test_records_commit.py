@@ -6,7 +6,8 @@ import threading
 import unittest
 from unittest import mock
 
-from relay_engine import approval_seal, approvals, authority
+from relay_engine import approval_seal, approvals, authority, lifecycle_outbox
+from relay_engine.seal_types import ReservationEntry, UnreadableEntry
 from relay_engine.tests.records_support import ActJobStandIn, FakeCommit, RecordsStore, StoreSteps
 
 
@@ -223,6 +224,81 @@ class RecordsCommitTests(unittest.TestCase):
                 approvals.commit(self.conn)
             self.assertTrue(self.conn.in_transaction)
         self.drain.assert_not_called()
+
+    def resolve(self, settlement):
+        return approvals.write_resolve_rows(
+            self.conn, self.project, self.chain, settlement, committed_at_ms=987)
+
+    def notices(self):
+        return [row for row in lifecycle_outbox.read_after(self.conn, self.project, 0, limit=10)
+                if isinstance(row, lifecycle_outbox.SettlementRow)]
+
+    def void_entries(self, *entries):
+        # Model the reservation files of earlier runtimes, keeping the real ledger writes.
+        with (mock.patch.object(approval_seal, "counter_head", return_value=entries[-1].number),
+              mock.patch.object(approval_seal, "reservations_above", return_value=entries)):
+            return approvals.settle_open(self.conn, self.project, self.chain, answer_no=True)
+
+    @staticmethod
+    def earlier(number, instance, transaction, kind, subject):
+        return ReservationEntry(number, kind, subject, {}, instance, transaction, 0, True, (kind,))
+
+    def test_resolve_rows_group_by_instance_and_transaction(self):
+        first = self.earlier(1, "old", 7, "slip-revoked", "one")
+        second = self.earlier(2, "old", 7, "claim-revoked", "two")
+        third = self.earlier(3, "old", 8, "slip-revoked", "three")
+        other = self.earlier(2, "other", 7, "slip-revoked", "four")
+        for entries, groups in (
+            ((first, second, third), (("old", 7, (first, second)), ("old", 8, (third,)))),
+            ((first, other), (("old", 7, (first,)), ("other", 7, (other,)))),
+        ):
+            with self.subTest(groups=groups), self.turn():
+                self.assertEqual(self.resolve(self.void_entries(*entries)), ())
+                rows = self.notices()
+                self.assertEqual(len(rows), 2)
+                for row, (instance, ordinal, members) in zip(rows, groups):
+                    self.assertEqual((row.chain_id, row.runtime_instance_id, row.transaction_ordinal,
+                                      row.subkind, row.occasion, row.committed_at_ms),
+                                     (self.chain, instance, ordinal, "settlement_undone", "resolve", 987))
+                    self.assertEqual(row.events, tuple(lifecycle_outbox.SettledEvent(
+                        e.number, e.kind, e.subject) for e in members))
+
+    def test_resolve_rows_skip_unreadable(self):
+        with self.turn():
+            settlement = self.void_entries(UnreadableEntry(1, "checksum"),
+                                           self.earlier(2, "old", 7, "slip-revoked", "two"))
+            self.assertEqual(self.resolve(settlement), (1,))
+            row, = self.notices()
+            self.assertEqual(row.events, (lifecycle_outbox.SettledEvent(2, "slip-revoked", "two"),))
+
+    def test_resolve_rows_none_readable(self):
+        with self.turn():
+            settlement = self.void_entries(UnreadableEntry(1, "checksum"), UnreadableEntry(2, "checksum"))
+            self.assertEqual(self.resolve(settlement), (1, 2))
+            approvals.commit(self.conn)
+        self.assertEqual(self.notices(), [])
+        self.drain.assert_called_once_with(self.project, self.chain, through=2)
+
+    def test_resolve_rows_refuse_not_voided(self):
+        with self.turn(), mock.patch.object(approvals, "note_settlement") as note:
+            for outcome in ("rolled-forward", "question", "nothing-open"):
+                with self.subTest(outcome=outcome):
+                    with self.assertRaises(approvals.RecordsFault) as caught:
+                        self.resolve(approvals.Settlement(outcome, (), (), ()))
+                    self.assertEqual(caught.exception.cause, "authority.resolve-not-voided")
+                    note.assert_not_called()
+                    self.assertEqual(self.notices(), [])
+
+    def test_resolve_rows_note_once(self):
+        for entry in (self.earlier(1, "old", 7, "slip-revoked", "one"), UnreadableEntry(2, "checksum")):
+            with self.subTest(entry=entry), self.turn():
+                self.drain.reset_mock()
+                settlement = self.void_entries(entry)
+                with mock.patch.object(approvals, "note_settlement", wraps=approvals.note_settlement) as note:
+                    self.resolve(settlement)
+                    note.assert_called_once_with(self.conn, self.project, self.chain)
+                approvals.commit(self.conn)
+                self.drain.assert_called_once_with(self.project, self.chain, through=entry.number)
 
     def test_note_settlement_one_chain(self):
         with self.turn():

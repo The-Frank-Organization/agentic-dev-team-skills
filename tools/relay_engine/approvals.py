@@ -604,6 +604,31 @@ class Settlement:
     events: tuple[EventRow, ...]
 
 
+def settlement_groups(settlement: Settlement):
+    """Group readable events by the reserving turn, in number order."""
+    groups = {}
+    for entry in sorted(settlement.entries, key=lambda e: e.number):
+        groups.setdefault((entry.runtime_instance_id, entry.transaction), []).append(
+            lifecycle_outbox.SettledEvent(entry.number, entry.kind, entry.subject))
+    return groups
+
+
+def write_resolve_rows(conn, project_id: str, chain_id: str, settlement: Settlement,
+                       *, committed_at_ms: int) -> tuple[int, ...]:
+    """Record a checked No and return the numbers with no readable sender."""
+    _require_transaction(conn)
+    if settlement.outcome != 'voided':
+        raise RecordsFault('authority.resolve-not-voided')
+    note_settlement(conn, project_id, chain_id)
+    for (instance, ordinal), events in settlement_groups(settlement).items():
+        lifecycle_outbox.append_settlement_row(
+            conn, project_id=project_id, chain_id=chain_id, outcome='undone', occasion='resolve',
+            runtime_instance_id=instance, transaction_ordinal=ordinal, events=events,
+            committed_at_ms=committed_at_ms)
+    readable = {entry.number for entry in settlement.entries}
+    return tuple(n for n in settlement.numbers if n not in readable)
+
+
 def _settlement_shape(entries, numbers):
     if (tuple(entry.number for entry in entries) != numbers
             or any(not isinstance(entry, ReservationEntry) for entry in entries)):

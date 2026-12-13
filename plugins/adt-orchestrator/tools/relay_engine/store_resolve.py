@@ -85,9 +85,7 @@ class _Turn:
         settlement = approvals.settle_open(conn, project, chain, answer_no=True)
         if settlement.outcome == 'nothing-open':
             return JobOutcome(False, ResolveOutcome('nothing_open'))
-        approvals.note_settlement(conn, project, chain)
-        readable = {entry.number for entry in settlement.entries}
-        unread = tuple(n for n in settlement.numbers if n not in readable)
+        unread = approvals.write_resolve_rows(conn, project, chain, settlement, committed_at_ms=self.at_ms)
         count = len(settlement.numbers)
         conn.execute("INSERT INTO resolve_answers (raise_id,chain_id,answer,voided,unread,answered_at_ms) "
                      "VALUES (?,?,'no',?,?,?)", (raise_id, chain, count, json.dumps(unread), self.at_ms)).close()

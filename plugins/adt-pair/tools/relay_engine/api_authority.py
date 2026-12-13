@@ -32,10 +32,7 @@ class _ReleaseJob:
         if settlement.outcome == 'nothing-open':
             return JobOutcome(False, 'nothing-open')
         approvals.note_settlement(conn, self.project_id, chain)
-        groups = {}
-        for entry in settlement.entries:
-            groups.setdefault((entry.runtime_instance_id, entry.transaction), []).append(
-                lifecycle_outbox.SettledEvent(entry.number, entry.kind, entry.subject))
+        groups = approvals.settlement_groups(settlement)
         committed_at_ms = self.clock()
         for (instance, ordinal), events in groups.items():
             lifecycle_outbox.append_settlement_row(
