@@ -56,17 +56,24 @@ def stop_time_text(stored: str) -> str:
     return stored
 
 
-def service_projects(routes, stops, served) -> list:
+def service_projects(routes, stops, served, holds) -> list:
     """Project the authoritative routes without changing their order."""
     stopped = {row.project_id: row.stopped_at for row in stops if row.scope == 'project'}
-    return [
-        {'project_id': route.project_id, 'name': route.name,
-         'state': ('stopped' if route.project_id in stopped else
-                   'served' if route.project_id in served else 'not_served_yet'),
-         'stopped_since': (stop_time_text(stopped[route.project_id])
-                           if route.project_id in stopped else None)}
-        for route in routes if route.state == 'active'
-    ]
+    projects = []
+    for route in routes:
+        if route.state != 'active':
+            continue
+        project = route.project_id
+        row = {'project_id': project, 'name': route.name, 'state': 'not_served_yet', 'stopped_since': None}
+        if project in stopped:
+            row.update(state='stopped', stopped_since=stop_time_text(stopped[project]))
+        elif project in served:
+            row['state'] = 'served'
+        elif project in holds:
+            hold = holds[project]
+            row.update(state='held', hold={'kind': hold.kind, 'cause': hold.cause})
+        projects.append(row)
+    return projects
 
 
 def project_snapshot(store):
@@ -86,7 +93,7 @@ def _engine_status(_args, _principal, port: PlatformPort):
     store = port.lifecycle.store
     try:
         routes, stops = project_snapshot(store)
-        projects = service_projects(routes, stops, store.served_projects())
+        projects = service_projects(routes, stops, *store.project_view())
         view = supervision.view_for(store.store_id())
     except WriterUnavailable:
         return api_protocol.ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')

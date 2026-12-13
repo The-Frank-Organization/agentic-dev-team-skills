@@ -477,10 +477,11 @@ class TestRow11(unittest.TestCase):
             self.held('other', 'reservation_unresolved')
             self.settlement(False)
             routes = self.writer.read_catalogue(store_layout.project_routes)
-            rows = api_platform.service_projects(routes, [], self.writer.served_projects())
+            rows = api_platform.service_projects(routes, [], *self.writer.project_view())
             state = SimpleNamespace(state='running', lines=[], offline_routes=None, store_state='serving',
                                     projects=[lifecycle_state.ProjectLine(**row) for row in rows])
-            self.assertIn(f'Project project-{P} is not served yet; the engine is still starting it.',
+            self.assertIn(f'Project project-{P} is held: an approval change from before the engine last '
+                          'stopped could not be settled, so the project is not served.',
                           list(lifecycle_cli._status_lines(state, self.root)))
         self.start(reservation='slip-issued')
         self.assertEqual(self.outcome().state, 'served')

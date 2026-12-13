@@ -658,7 +658,7 @@ class TestErrorCatalog(unittest.TestCase):
                     self.assertEqual(payload, {'other_seat': 'OpaqueId', 'other_project': 'OpaqueId'})
                 elif kind == 'project_not_served':
                     self.assertEqual(payload, {'state': 'ApiProjectNotServedState'})
-                    self.assertEqual(types[payload['state']].shape.values, ('stopped', 'not_served_yet'))
+                    self.assertEqual(types[payload['state']].shape.values, ('stopped', 'not_served_yet', 'held'))
                 elif kind == 'project_unreadable':
                     self.assertEqual(payload, {'project_id': 'OpaqueId'})
                 elif kind == 'pin_mismatch':

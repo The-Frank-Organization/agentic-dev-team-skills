@@ -1563,6 +1563,66 @@ class ProjectWriterFixture(unittest.TestCase):
         return mock.patch.object(writer, '_close_handle', side_effect=close)
 
 
+class ProjectViewTests(ProjectWriterFixture):
+    def test_status_names_row_12_hold(self):
+        from relay_engine import api_platform, lifecycle_cli, lifecycle_state
+
+        self.make_ledger(Q)
+        entered, release = threading.Event(), threading.Event()
+
+        def join(port, project):
+            if project == P:
+                entered.set()
+                if not release.wait(TEST_PROGRESS_S):
+                    raise TimeoutError
+                raise api_writer.ProjectHeld(P, 'other', 'reservation_unresolved')
+
+        writer = api_writer.StoreWriter(self.root, runtime_instance_id='join')
+        self.addCleanup(writer.close)
+        self.addCleanup(release.set)
+        writer.start(mode='service', project_join=join)
+        self.assertEqual(writer.wait_started().state, 'serving')
+        self.assertEqual(writer.join_project(Q).wait(time.monotonic() + TEST_PROGRESS_S).state, 'served')
+        ticket = writer.join_project(P)
+        self.assertTrue(entered.wait(TEST_PROGRESS_S))
+        platform = SimpleNamespace(lifecycle=SimpleNamespace(store=writer))
+
+        def check(rows, expected, message):
+            projects = {row['project_id']: row for row in rows}
+            self.assertEqual(projects[P]['state'], expected)
+            self.assertEqual(projects[Q]['state'], 'served')
+            self.assertNotIn('hold', projects[Q])
+            lines = tuple(lifecycle_state.ProjectLine(**row) for row in rows)
+            status = lifecycle_state._ordinary('running', 'Running', store='serving', pid=1, projects=lines)
+            self.assertEqual([s for s in lifecycle_cli._status_lines(status, self.root)
+                              if s.startswith(f'Project project-{P} ')], [message])
+
+        starting = f'Project project-{P} is not served yet; the engine is still starting it.'
+        pending = api_platform._engine_status({}, None, platform)['projects']
+        check(pending, 'not_served_yet', starting)
+        snapshot = writer.project_view()
+        release.set()
+        self.assertEqual(ticket.wait(time.monotonic() + TEST_PROGRESS_S),
+                         api_writer.JoinOutcome('held', 'other', 'reservation_unresolved'))
+        self.assertEqual(snapshot, (frozenset({Q}), {}))
+        held = api_platform._engine_status({}, None, platform)['projects']
+        check(held, 'held', f'Project project-{P} is held: an approval change from before the engine '
+              'last stopped could not be settled, so the project is not served.')
+        self.assertEqual(next(row['hold'] for row in held if row['project_id'] == P),
+                         {'kind': 'other', 'cause': 'reservation_unresolved'})
+        served, holds = writer.project_view()
+        holds.clear()
+        self.assertIn(P, writer.project_view()[1])
+        routes = writer.read_catalogue(store_layout.project_routes)
+        check(api_platform.service_projects(routes, [], served, {}), 'not_served_yet', starting)
+
+    def test_restricted_project_view(self):
+        for port, reason in ((api_writer._HeldPort(None), 'store_held'),
+                             (api_writer._FaultedPort('catalogue_faulted', None), 'catalogue_faulted')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(api_writer.WriterUnavailable, reason):
+                port.project_view()
+
+
 class CommandLifecycleTests(ProjectWriterFixture):
     def test_record_lifecycle_act_locks_its_store(self):
         from relay_engine import store_backup

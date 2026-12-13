@@ -497,6 +497,7 @@ class StorePort(Protocol):
     def ledger_file(self, project_id: str) -> str: ...
     def store_id(self) -> str: ...
     def served_projects(self) -> frozenset[str]: ...
+    def project_view(self) -> tuple[frozenset[str], Mapping[str, 'Hold']]: ...
     def request_project_stop(self, project_id: str, principal: str) -> ProjectStopResult: ...
     def request_project_start(self, project_id: str, principal: str) -> ProjectStartResult: ...
     def request_project_create(self, name: str, now_ms: int) -> CreateAnswer: ...
@@ -532,7 +533,7 @@ class _HeldPort:
     def _refuse(self, *_args, **_kwargs):
         raise WriterUnavailable('store_held')
 
-    submit = submit_callee = submit_transfer = read = ledger_file = served_projects = _refuse
+    submit = submit_callee = submit_transfer = read = ledger_file = served_projects = project_view = _refuse
     submit_hold_release = hold_release_file = _refuse
     request_project_stop = request_project_start = request_project_create = _refuse
 
@@ -546,7 +547,7 @@ class _FaultedPort:
         raise WriterUnavailable(self._cause) from self.error
 
     submit = submit_callee = submit_declared = submit_transfer = _refuse
-    read_declared = read = read_catalogue = ledger_file = store_id = served_projects = _refuse
+    read_declared = read = read_catalogue = ledger_file = store_id = served_projects = project_view = _refuse
     submit_hold_release = hold_release_file = _refuse
     request_project_stop = request_project_start = request_project_create = _refuse
 
@@ -979,6 +980,11 @@ class StoreWriter:
     def served_projects(self) -> frozenset[str]:
         with self._lock:
             return frozenset(self._served)
+
+    def project_view(self) -> tuple[frozenset[str], Mapping[str, Hold]]:
+        """Read served projects and holds at the same instant."""
+        with self._lock:
+            return frozenset(self._served), self._held.copy()
 
     def store_id(self) -> str:
         def identity(conn):

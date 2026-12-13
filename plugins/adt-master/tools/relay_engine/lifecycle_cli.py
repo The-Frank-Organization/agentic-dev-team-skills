@@ -56,6 +56,26 @@ def _stopped_lines(instant, root):
     return state.stopped_store_lines(root, printed_stop_time(instant))
 
 
+def _project_hold_line(project):
+    from relay_engine.operator_queue.notice_text import CAUSE_PHRASES
+
+    kind, cause = project.hold['kind'], project.hold['cause']
+    if kind == 'other' and cause == 'reservation_unresolved':
+        return (f'Project {project.name} is held: an approval change from before the engine last stopped '
+                'could not be settled, so the project is not served.')
+    if kind == 'seal' and cause in CAUSE_PHRASES:
+        if cause == 'folder_unusable':
+            advice = ('If the folder and its files are still there, give v3 access to them again, then stop '
+                      'and start the engine so v3 checks again. Do not create or replace files there by hand. '
+                      'If they are gone, the commands that repair this come with the full release.')
+        else:
+            advice = ('Stopping and starting the engine checks again; if the project is still held after that, '
+                      'the commands that repair it come with the full release.')
+        return (f'Project {project.name} is held and not served: approvals cannot be recorded because '
+                f'{CAUSE_PHRASES[cause]}. {advice}')
+    return f'Project {project.name} is held and not served ({kind}: {cause}).'
+
+
 def _status_lines(observation, root):
     if type(observation) is state.DiagnosticEngineState:
         yield from observation.lines
@@ -86,6 +106,8 @@ def _status_lines(observation, root):
             yield f'Project {project.name} is served.'
         elif project.state == 'not_served_yet':
             yield f'Project {project.name} is not served yet; the engine is still starting it.'
+        elif project.state == 'held':
+            yield _project_hold_line(project)
         else:
             since = printed_stop_time(project.stopped_since)
             command = state.lifecycle_command(root, 'start', project=project.name)

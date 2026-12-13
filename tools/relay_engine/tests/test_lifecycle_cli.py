@@ -58,6 +58,76 @@ class _StatusCLI:
         self.assertEqual(err.getvalue(), '')
         return code, out.getvalue()
 
+_APPROVED_CAUSES = {
+    'folder_unusable': "the approval-seal folder or this project's files in it are missing or cannot be read or written",
+    'counter_unusable': "v3 could not read or update this project's approval counter, or it does not match this project's ledger",
+    'high_water_unusable': "v3 could not read or update the record of what has been written out, or it does not match this project's ledger",
+    'pointer_unset': "v3 found no record of which approval history this project is on; setting it up may not have finished",
+    'ledger_chain_mismatch': "this project's ledger does not match its approval record, for example after a restore from a backup",
+    'pointer_damaged': "v3 could not read the record of which approval history this project is on",
+}
+
+
+class ProjectHoldTests(unittest.TestCase):
+    def render(self, cause, kind='seal'):
+        project = state.ProjectLine('p', 'alpha', 'held', None, {'kind': kind, 'cause': cause})
+        observation = state._ordinary('running', RUNNING, pid=4242, store='serving', projects=(project,))
+        first, line = lifecycle_cli._status_lines(observation, None)
+        self.assertEqual(first, RUNNING)
+        return line
+
+    def test_status_seal_hold_words(self):
+        access = ('If the folder and its files are still there, give v3 access to them again, then stop '
+                  'and start the engine so v3 checks again. Do not create or replace files there by hand. '
+                  'If they are gone, the commands that repair this come with the full release.')
+        restart = ('Stopping and starting the engine checks again; if the project is still held after that, '
+                   'the commands that repair it come with the full release.')
+        for cause, phrase in _APPROVED_CAUSES.items():
+            with self.subTest(cause=cause):
+                advice = access if cause == 'folder_unusable' else restart
+                self.assertEqual(self.render(cause), 'Project alpha is held and not served: approvals cannot '
+                                 f'be recorded because {phrase}. {advice}')
+
+    def test_status_phrase_single_source(self):
+        from relay_engine.operator_queue.notice_text import CAUSE_PHRASES
+
+        source = Path(lifecycle_cli.__file__).read_text(encoding='utf-8')
+        for phrase in _APPROVED_CAUSES.values():
+            self.assertNotIn(phrase, source)
+        with patch.dict(CAUSE_PHRASES, folder_unusable='test phrase'):
+            self.assertIn('because test phrase.', self.render('folder_unusable'))
+
+    def test_status_seal_cases_share_words(self):
+        from relay_engine import approval_seal as seal
+
+        with tempfile.TemporaryDirectory() as root:
+            service = seal.SealService(root, runtime_instance_id=page.P, clock_ms=lambda: 1, report=Mock())
+            for missing in (True, False):
+                if not missing:
+                    service.folder._project(page.P).mkdir(parents=True)
+                with (patch.object(service.folder, 'project_usable', return_value=False) as access,
+                      self.assertRaises(seal.SealUnusable) as error,
+                      service._locked(page.P, exclusive=True)):
+                    self.fail('unexpected access')
+                self.assertEqual(access.call_count, int(not missing))
+                self.assertEqual(self.render(error.exception.cause), self.render('folder_unusable'))
+            for failure in (OSError(errno.EIO, 'write failed'), seal.slots.CannotRecord(7)):
+                with (patch.object(service, '_open', side_effect=failure),
+                      patch.object(service, '_pointer_or_damage', return_value='chain'),
+                      self.assertRaises(seal.SealUnusable) as error):
+                    service._item(page.P, 'chain', seal.slots.ItemKind.HIGH_WATER, write=True)
+                self.assertEqual(self.render(error.exception.cause), self.render('high_water_unusable'))
+
+    def test_status_code_form_only_unreached(self):
+        for cause in ('restore_held', 'report_unconfirmed:ID-1'):
+            self.assertEqual(self.render(cause, 'other'), f'Project alpha is held and not served (other: {cause}).')
+        for cause in _APPROVED_CAUSES:
+            self.assertNotIn('(seal:', self.render(cause))
+        self.assertEqual(self.render('reservation_unresolved', 'other'),
+                         'Project alpha is held: an approval change from before the engine last stopped '
+                         'could not be settled, so the project is not served.')
+
+
 class LifecycleStatusTests(_StatusCLI, unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))

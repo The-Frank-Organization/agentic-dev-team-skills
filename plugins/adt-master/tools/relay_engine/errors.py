@@ -1259,7 +1259,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
     types.append(d.TypeDef("ApiPinField", d.LiteralSet(("build_id", "schema_digest"))))
     types.append(d.TypeDef("ApiEngineCode", d.String(r"E-[A-Z0-9-]{1,63}", 3, 65)))
     types.extend((
-        d.TypeDef("ApiProjectNotServedState", d.LiteralSet(("stopped", "not_served_yet"))),
+        d.TypeDef("ApiProjectNotServedState", d.LiteralSet(("stopped", "not_served_yet", "held"))),
         d.TypeDef("QueueInteger", d.String(kinds.INTEGER_PATTERN, 1, 15)),
         d.TypeDef("QueueState", d.LiteralSet(tuple(sorted(kinds.STATES)))),
     ))

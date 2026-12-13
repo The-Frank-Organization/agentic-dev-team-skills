@@ -50,9 +50,11 @@ class SeatListTests(unittest.TestCase):
         return db
 
     def port(self):
-        store = Mock(spec=['read_declared', 'served_projects', 'store_id', 'read', 'submit', 'ledger_file'])
+        store = Mock(spec=['read_declared', 'served_projects', 'project_view', 'store_id', 'read', 'submit',
+                           'ledger_file'])
         store.store_id.return_value = 'store'
         store.served_projects.return_value = frozenset({'p'})
+        store.project_view.return_value = (frozenset({'p'}), {})
         store.read_declared.side_effect = lambda declared, fn: fn({'catalogue': object()})
         db = self.ledger()
         store.read.side_effect = lambda project_id, fn: fn(db)
@@ -134,9 +136,17 @@ class SeatListTests(unittest.TestCase):
                 port.submit.assert_not_called()
                 port.ledger_file.assert_not_called()
 
+    def test_seats_classify_held(self):
+        port = self.port()
+        port.project_view.return_value = (frozenset(), {'p': api_writer.Hold('other', 'reservation_unresolved')})
+        decision = self.seats().SeatService(port, lambda: 1).classify('p')
+        port.project_view.assert_called_once_with()
+        self.assertEqual(decision.cause_kind, 'project_not_served')
+        self.assertEqual(decision.payload, {'state': 'held'})
+
     def test_project_not_served_wire(self):
         registry = api_platform.build_platform().registry
-        for state in ('stopped', 'not_served_yet'):
+        for state in ('stopped', 'not_served_yet', 'held'):
             error = api_protocol.api_error(registry, 'project_not_served', state=state)
             self.assertEqual(error['code'], 'E_API_UNAVAILABLE')
             self.assertEqual(error['cause'], {'kind': 'project_not_served', 'state': state})

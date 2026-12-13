@@ -417,14 +417,16 @@ def platform_definitions(*, include_open_at: bool = False) -> DefinitionGraph:
 
 
 ENGINE_PROJECT_STOP_RESULTS = ('stopped', 'already_stopped', 'not_recorded', 'not_known')
+PROJECT_HOLD_CAUSE = r'[a-z][a-z0-9_]{0,63}(?::[A-Za-z0-9_-]{1,128})?'
 ENGINE_PROJECT_START_RESULTS = ('started', 'not_stopped', 'started_not_served', 'still_stopped', 'not_known')
 
 
 def lifecycle_definitions() -> DefinitionGraph:
     ref = TypeRef
 
-    def record(name, pairs):
-        return TypeDef(name, Record(tuple(FieldDef(key, ref(node)) for key, node in pairs)))
+    def record(name, pairs, optional=()):
+        return TypeDef(name, Record(tuple(FieldDef(key, ref(node)) for key, node in pairs)
+                                    + tuple(FieldDef(key, ref(node), optional=True) for key, node in optional)))
 
     types = (
         TypeDef('EngineStatusState', LiteralSet(('running',))),
@@ -438,10 +440,14 @@ def lifecycle_definitions() -> DefinitionGraph:
         TypeDef('EngineHolderPidOrNull', Nullable(ref('UInt64'))),
         record('EngineStatusHolder', (('kind', 'EngineHolderKind'), ('name', 'EngineStatusTextOrNull'),
                                       ('pid', 'EngineHolderPidOrNull'))),
-        TypeDef('EngineProjectState', LiteralSet(('served', 'stopped', 'not_served_yet'))),
+        TypeDef('EngineProjectState', LiteralSet(('served', 'stopped', 'not_served_yet', 'held'))),
+        TypeDef('EngineProjectHoldKind', LiteralSet(('seal', 'other'))),
+        TypeDef('EngineProjectHoldCause', String(PROJECT_HOLD_CAUSE, 1, 193)),
+        record('EngineProjectHold', (('kind', 'EngineProjectHoldKind'), ('cause', 'EngineProjectHoldCause'))),
         record('EngineProjectStatus', (('project_id', 'OpaqueId'), ('name', 'EngineStatusText'),
                                        ('state', 'EngineProjectState'),
-                                       ('stopped_since', 'EngineStatusTextOrNull'))),
+                                       ('stopped_since', 'EngineStatusTextOrNull')),
+               optional=(('hold', 'EngineProjectHold'),)),
         TypeDef('EngineProjectStatuses', Array(ref('EngineProjectStatus'), 4096)),
         record('EngineStatusResult', (('state', 'EngineStatusState'), ('pid', 'UInt64'),
                                       ('held_causes', 'EngineHeldCauses'),

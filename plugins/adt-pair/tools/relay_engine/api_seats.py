@@ -173,7 +173,7 @@ class SeatService:
 
         try:
             routes, stops = api_platform.project_snapshot(self.port)
-            projects = api_platform.service_projects(routes, stops, self.port.served_projects())
+            projects = api_platform.service_projects(routes, stops, *self.port.project_view())
         except WriterUnavailable:
             return ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
         for project in projects:
