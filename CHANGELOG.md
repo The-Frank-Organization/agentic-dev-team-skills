@@ -53,6 +53,7 @@ Kit 3.0 is a large change, not a patch; its migration steps will be listed here 
 - An operator stop could exit 75 instead of 0 if notifier shutdown observed the writer close before the gate published its outcome.
 - Three shipped statements were wrong: moving an engine-managed sprint root does break its engine record; a relay filename's role comes from the `ROLE` header; Codex re-approval of kit hooks recurs after every kit update.
 - A relative link in the derived pair-planner skill no longer dies one directory deeper.
+- The README and the adapter guide say that checkout registration installs the kit's Git hooks.
 
 ### Known limitations
 

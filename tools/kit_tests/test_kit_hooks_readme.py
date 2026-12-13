@@ -6,10 +6,9 @@ import re
 from test_kit_stage_a import KitTreeCase, TIERS, _section
 
 
-CHECKOUT_LIMIT = (
-    "A checkout where `adt hooks install` has not run has no kit Git hooks, "
-    "so its commits are not checked; registering a checkout does not install them."
-)
+CHECKOUT_LIMIT = "Checkout registration installs the kit's Git hooks before it records the checkout."
+HOOKS_LIMIT = "Without these hooks, Git does not run the kit's commit checks."
+STANDALONE_INSTALL = "To install them without registering the checkout, run `adt hooks install --checkout PATH`."
 HOOKS_PATH_LIMIT = (
     "A project whose `core.hooksPath` points to another folder is refused at hook setup, "
     "and its commits are not checked until it returns to Git's default hooks folder."
@@ -45,11 +44,41 @@ class TestHooksReadme(KitTreeCase):
             "Use `adt hooks status --checkout PATH` to check a different checkout.",
             "[Authority hooks and their limits](tools/adapters/README.md#authority-hooks-and-their-limits)",
             CHECKOUT_LIMIT,
+            HOOKS_LIMIT,
             HOOKS_PATH_LIMIT,
             "After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`.",
         ):
             with self.subTest(sentence=sentence):
                 self.assertTrue(sentence in install, f"missing Install line: {sentence}")
+
+    def test_registration_hooks(self):
+        def check(text, *, adapter):
+            self.assertNotIn("registering a checkout does not install", text)
+            lines = text.splitlines()
+            expected = [CHECKOUT_LIMIT, HOOKS_LIMIT]
+            if adapter:
+                expected.append(STANDALONE_INSTALL)
+            for sentence in expected:
+                self.assertEqual(lines.count(sentence), 1, sentence)
+            start = lines.index(CHECKOUT_LIMIT)
+            self.assertEqual(lines[start:start + len(expected)], expected)
+
+        for path in ("README.md", "tools/adapters/README.md"):
+            with self.subTest(path=path):
+                check(self.canonical_text(path), adapter=path == "tools/adapters/README.md")
+
+        old_sentence = (
+            "A checkout where `adt hooks install` has not run has no kit Git hooks, "
+            "so its commits are not checked; registering a checkout does not install them."
+        )
+        for case, text, adapter in (
+            ("old wording", old_sentence, False),
+            ("reversed", f"{HOOKS_LIMIT}\n{CHECKOUT_LIMIT}", False),
+            ("missing limit", CHECKOUT_LIMIT, False),
+            ("missing command", f"{CHECKOUT_LIMIT}\n{HOOKS_LIMIT}", True),
+        ):
+            with self.subTest(case=case), self.assertRaises(AssertionError):
+                check(text, adapter=adapter)
 
     def test_upgrade_hooks(self):
         upgrade = _section(self.canonical_text("README.md"), "## Upgrade")

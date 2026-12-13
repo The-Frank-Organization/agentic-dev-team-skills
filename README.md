@@ -110,7 +110,8 @@ Use `adt hooks status --checkout PATH` to check a different checkout.
 
 See [Authority hooks and their limits](tools/adapters/README.md#authority-hooks-and-their-limits).
 A project whose `core.hooksPath` points to another folder is refused at hook setup, and its commits are not checked until it returns to Git's default hooks folder.
-A checkout where `adt hooks install` has not run has no kit Git hooks, so its commits are not checked; registering a checkout does not install them.
+Checkout registration installs the kit's Git hooks before it records the checkout.
+Without these hooks, Git does not run the kit's commit checks.
 
 After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`.
 
