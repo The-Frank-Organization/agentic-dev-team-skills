@@ -186,7 +186,7 @@ class SeatListTests(unittest.TestCase):
         self.assertEqual(bridge._PAGE_READS, {
             'queue.list', 'queue.get', 'project.settings.get', 'engine.status', 'checkout.list'})
         self.assertEqual(bridge._PAGE_OPERATIONS, {
-            'checkout.register', 'checkout.unregister', 'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
+            'checkout.forget', 'checkout.register', 'checkout.unregister', 'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
             'queue.dismiss-all', 'project.settings.set', 'engine.stop',
             'engine.project-stop', 'engine.project-start'})
 

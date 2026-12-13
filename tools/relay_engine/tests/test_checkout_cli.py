@@ -242,8 +242,7 @@ class WordsTests(unittest.TestCase):
             (answer('refused', 'checkout_folder_missing', {'git_common_dir': COMMON}),
              'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration '
              'was changed. If this checkout is still registered and its folder was moved, put the folder back '
-             'at that path and unregister again. Removing a registration whose folder is gone is not '
-             'available yet.'),
+             'at that path and unregister again. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.'),
             (answer('refused', 'checkout_folder_unreadable',
                     {'git_common_dir': COMMON, 'error_name': 'EACCES', 'error_message': 'Permission denied'}),
              'The checkout folder /work/web/.git could not be opened (EACCES: Permission denied). Nothing was '
@@ -1572,7 +1571,7 @@ def _unregister_cases():
     for code, line in (
             ('checkout_busy', 'Another kit command is working on this checkout. Nothing changed. Wait until it has finished.'),
             ('checkout_lock_failed', 'The kit could not lock the checkout folder /work/web/.git (EIO: disk). Nothing changed. If it fails again, check the disk.'),
-            ('checkout_folder_missing', 'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration was changed. If this checkout is still registered and its folder was moved, put the folder back at that path. Removing a registration whose folder is gone is not available yet.'),
+            ('checkout_folder_missing', 'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration was changed. If this checkout is still registered and its folder was moved, put the folder back at that path. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.'),
             ('checkout_folder_unreadable', "The checkout folder /work/web/.git could not be opened (EIO: disk). Nothing was unregistered, and no registration was changed. Fix the folder's permissions or the disk.")):
         yield _refusal('U10', code, _ERR, _ABC[:1], line, _RETRY)
     yield _refusal('U11', 'checkout_id_file_unreadable', _ERR, _ABC,

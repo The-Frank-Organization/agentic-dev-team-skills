@@ -88,7 +88,7 @@ WORDS: Mapping[str, str] = {
     'checkout_folder_missing': 'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and '
                                'no registration was changed. If this checkout is still registered and its '
                                'folder was moved, put the folder back at that path. '
-                               'Removing a registration whose folder is gone is not available yet.',
+                               'To remove a registration whose folder is gone, remove it from the checkout list on the operator page.',
     'checkout_folder_unreadable': 'The checkout folder {git_common_dir} could not be opened ({error_name}: '
                                   '{error_message}). Nothing was unregistered, and no registration was changed. '
                                   "Fix the folder's permissions or the disk.",
@@ -148,7 +148,7 @@ PAGE_WORDS: Mapping[tuple[str, str], str] = {
     ('unregister', 'checkout_folder_missing'):
         'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and no registration was '
         'changed. If this checkout is still registered and its folder was moved, put the folder back at that '
-        'path and unregister again. Removing a registration whose folder is gone is not available yet.',
+        'path and unregister again. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.',
     ('unregister', 'checkout_folder_unreadable'):
         'The checkout folder {git_common_dir} could not be opened ({error_name}: {error_message}). Nothing was '
         "unregistered, and no registration was changed. Fix the folder's permissions or the disk, then unregister again.",
@@ -1032,3 +1032,55 @@ def truncated_line(answer: Mapping, *, store_root: str) -> str | None:
     if not bool_from_wire(answer['truncated']):
         return None
     return WORDS['list_truncated'].format(n=len(answer['checkouts']), root_q=shlex.quote(store_root))
+
+
+FORGET_CONFIRM = (
+    "Remove this registration? When you confirm, the kit checks {git_common_dir}: if a folder with this "
+    "registration's recorded identity is there, nothing is removed and you are sent to Unregister "
+    "instead. A different folder at that path, such as a new clone, is left as it is. No folder or file "
+    "is changed. If the checkout was moved rather than deleted, its agents' commits and merges there are "
+    "refused until you register it again where it is now.")
+_FORGET_WORDS = {
+    'checkout_selection_stale': WORDS['checkout_selection_stale'],
+    'removed': (
+        "Removed the registration of {worktree_path} for {project}. The folder it was registered with is not "
+        "at that path, so no folder or hook was changed."),
+    'record_finished': (
+        "This registration had already been removed. {project}'s record no longer lists it as open. No folder "
+        "or hook was changed."),
+    'already_removed': "This registration was already removed. Nothing changed.",
+    'project_not_served': (
+        "{project} is not running, so its record cannot be updated. Nothing was removed. Start {project}, "
+        "then remove the registration again."),
+    'record_unavailable': (
+        "{project}'s record could not be updated just now ({reason}). Nothing was removed. Try again."),
+    'record_ended_route_open': (
+        "{project}'s record now shows this registration as ended, but the registration itself could not be "
+        "removed just now ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'record_unknown': (
+        "It is not known whether {project}'s record was updated ({reason}). Remove the registration again; "
+        "trying again is safe. No folder or hook was changed."),
+    'route_unknown': (
+        "{project}'s record shows this registration as ended, but it is not known whether the registration "
+        "itself was removed ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'marker_unknown': (
+        "This registration and its entry in {project}'s record are ended. It is not known whether the last "
+        "bookkeeping step finished ({reason}). Removing it again tries that step again, and so does each "
+        "later start of {project}. No folder or hook was changed."),
+    'record_ended_marker_owed': (
+        "This registration and its entry in {project}'s record are ended, but the last bookkeeping step "
+        "failed just now ({reason}). Removing it again tries that step again, and so does each later start of "
+        "{project}. No folder or hook was changed."),
+    'checkout_folder_present': (
+        "A folder with this registration's recorded identity is at {git_common_dir}, so nothing was removed. "
+        "Use Unregister for this entry; it ends the registration and removes any of the kit's hooks from that "
+        "folder."),
+    'checkout_folder_unreadable': (
+        "The checkout folder {git_common_dir} could not be checked ({error_name}: {error_message}), so "
+        "nothing was removed. Fix the folder's permissions or the disk, then try again."),
+}
+
+
+def forget_text(code: str, values: Mapping[str, str]) -> str:
+    """The operator page displays this answer as a single complete message."""
+    return _fill(_FORGET_WORDS[code], values)

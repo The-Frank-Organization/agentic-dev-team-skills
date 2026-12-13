@@ -1,4 +1,4 @@
-"""Unsigned, read-only checkout registration routes."""
+"""Checkout registration reads and confirmed acts."""
 from contextlib import closing
 from dataclasses import dataclass
 import os
@@ -214,6 +214,20 @@ def _unregister(args, principal, checkout_port):
     return {'answer': answer, 'text': text}
 
 
+def _forget(args, principal, checkout_port):
+    from relay_engine.api_principals import OperatorPrincipal
+
+    if type(principal) is not OperatorPrincipal or principal.surface != 'page':
+        return ComponentRefusal('E_API_AUTH', 'not_signed_in')
+
+    from relay_engine import checkout_acts, checkout_cli
+
+    answer = checkout_acts.forget_act(principal, args, ctx=checkout_port.context)
+    if isinstance(answer, ComponentRefusal):
+        return answer
+    return {'answer': answer.code, 'text': checkout_cli.forget_text(answer.code, answer.values)}
+
+
 def _list(_args, _principal, checkout_port):
     from relay_engine import api_writer, checkout_cli, checkout_route, store_layout
 
@@ -291,6 +305,14 @@ def checkout_component() -> api_compose.ApiComponent:
             ('remedy', 'CheckoutOptionalOutputText'))),
         d.TypeDef('CheckoutRegisterResult', fields(
             ('answer', 'CheckoutRegisterAnswer'), ('text', 'CheckoutOutputText'))),
+        d.TypeDef('CheckoutForgetArgs', fields(('checkout_id', 'OpaqueId'))),
+        d.TypeDef('CheckoutForgetAnswer', d.LiteralSet((
+            'removed', 'record_finished', 'already_removed', 'checkout_selection_stale',
+            'project_not_served', 'record_unavailable', 'record_ended_route_open',
+            'record_unknown', 'route_unknown', 'marker_unknown', 'record_ended_marker_owed',
+            'checkout_folder_present', 'checkout_folder_unreadable'))),
+        d.TypeDef('CheckoutForgetResult', fields(
+            ('answer', 'CheckoutForgetAnswer'), ('text', 'CheckoutOutputText'))),
         d.TypeDef('CheckoutUnregisterArgs', fields(
             ('checkout_id', 'OpaqueId'), ('git_common_dir', 'Utf8'), ('worktree_path', 'Utf8'))),
         d.TypeDef('CheckoutRemovedHook', fields(('name', 'Utf8'), ('action', 'Utf8'))),
@@ -364,10 +386,12 @@ def checkout_component() -> api_compose.ApiComponent:
                               error, 'operator', 'operator_confirmed_act', 'none', 'none')
     unregister = d.OperationDef('checkout.unregister', ref('CheckoutUnregisterArgs'), ref('CheckoutUnregisterResult'),
                                 error, 'operator', 'operator_confirmed_act', 'none', 'none')
-    graph = d.DefinitionGraph(types, (operation, listing, register, unregister), error)
+    forget = d.OperationDef('checkout.forget', ref('CheckoutForgetArgs'), ref('CheckoutForgetResult'),
+                            error, 'operator', 'operator_confirmed_act', 'none', 'none')
+    graph = d.DefinitionGraph(types, (operation, listing, register, unregister, forget), error)
     return api_compose.ApiComponent('checkout', graph,
                                     {_ROUTE: _route, 'checkout.list': _list, 'checkout.register': _register,
-                                     'checkout.unregister': _unregister},
+                                     'checkout.unregister': _unregister, 'checkout.forget': _forget},
                                     lambda context: CheckoutPort(context.port, context))
 
 

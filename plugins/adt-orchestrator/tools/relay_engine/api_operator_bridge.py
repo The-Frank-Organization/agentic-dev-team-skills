@@ -47,7 +47,7 @@ _PAGE_ASSETS = {
 }
 _DISCOVERY = frozenset({'/api/connect', '/api/schema'})
 _PAGE_OPERATION_PREFIX = '/api/op/'
-_PAGE_OPERATIONS = frozenset({'checkout.register', 'checkout.unregister',
+_PAGE_OPERATIONS = frozenset({'checkout.forget', 'checkout.register', 'checkout.unregister',
                              'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
                              'queue.dismiss-all', 'project.settings.set', 'engine.stop',
                              'engine.project-stop', 'engine.project-start'})

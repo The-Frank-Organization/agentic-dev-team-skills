@@ -1,10 +1,17 @@
-"""Page registration and unregistration over the checkout component, with isolated catalogue and ledger files."""
+"""Page checkout acts over isolated catalogue and ledger files."""
 import errno
+import itertools
+import json
 import os
 import shlex
 import shutil
+import signal
+import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -13,6 +20,7 @@ from unittest.mock import Mock, patch
 from adapters import hook_files
 from relay_engine import api_checkout, api_platform, api_wire, checkout_acts as acts
 from relay_engine import checkout_cli, checkout_lock
+from relay_engine import api_writer, checkout_store, store_layout, store_steps, submit
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.api_protocol import ComponentRefusal, SeatBinding
 from relay_engine.tests import test_checkout_acts as fixture
@@ -27,6 +35,55 @@ REMOVE = 'checkout.unregister'
 SAMPLE = dict(checkout_id='cccccccc-cccc-4ccc-8ccc-000000000001', git_common_dir='/common', worktree_path='/resolved checkout')
 ROOT = '/selected store'
 TOP = '/resolved checkout'
+
+
+FORGET = 'checkout.forget'
+EXPECTED_CONFIRM = (
+    "Remove this registration? When you confirm, the kit checks {git_common_dir}: if a folder with this "
+    "registration's recorded identity is there, nothing is removed and you are sent to Unregister "
+    "instead. A different folder at that path, such as a new clone, is left as it is. No folder or file "
+    "is changed. If the checkout was moved rather than deleted, its agents' commits and merges there are "
+    "refused until you register it again where it is now.")
+EXPECTED_FORGET = {
+    'checkout_selection_stale': 'This checkout changed after the list was shown, so nothing was unregistered. '
+                                'Nothing changed. Refresh the list and try again.',
+    'removed': (
+        "Removed the registration of {worktree_path} for {project}. The folder it was registered with is not "
+        "at that path, so no folder or hook was changed."),
+    'record_finished': (
+        "This registration had already been removed. {project}'s record no longer lists it as open. No folder "
+        "or hook was changed."),
+    'already_removed': "This registration was already removed. Nothing changed.",
+    'project_not_served': (
+        "{project} is not running, so its record cannot be updated. Nothing was removed. Start {project}, "
+        "then remove the registration again."),
+    'record_unavailable': (
+        "{project}'s record could not be updated just now ({reason}). Nothing was removed. Try again."),
+    'record_ended_route_open': (
+        "{project}'s record now shows this registration as ended, but the registration itself could not be "
+        "removed just now ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'record_unknown': (
+        "It is not known whether {project}'s record was updated ({reason}). Remove the registration again; "
+        "trying again is safe. No folder or hook was changed."),
+    'route_unknown': (
+        "{project}'s record shows this registration as ended, but it is not known whether the registration "
+        "itself was removed ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'marker_unknown': (
+        "This registration and its entry in {project}'s record are ended. It is not known whether the last "
+        "bookkeeping step finished ({reason}). Removing it again tries that step again, and so does each "
+        "later start of {project}. No folder or hook was changed."),
+    'record_ended_marker_owed': (
+        "This registration and its entry in {project}'s record are ended, but the last bookkeeping step "
+        "failed just now ({reason}). Removing it again tries that step again, and so does each later start of "
+        "{project}. No folder or hook was changed."),
+    'checkout_folder_present': (
+        "A folder with this registration's recorded identity is at {git_common_dir}, so nothing was removed. "
+        "Use Unregister for this entry; it ends the registration and removes any of the kit's hooks from that "
+        "folder."),
+    'checkout_folder_unreadable': (
+        "The checkout folder {git_common_dir} could not be checked ({error_name}: {error_message}), so "
+        "nothing was removed. Fix the folder's permissions or the disk, then try again."),
+}
 
 
 class PageTests(fixture.CheckoutActFixture):
@@ -504,7 +561,7 @@ class PageTests(fixture.CheckoutActFixture):
         self.folder_reply(result, f"The checkout folder {entry['git_common_dir']} is not there. "
                           "Nothing was unregistered, and no registration was changed. If this checkout is still "
                           "registered and its folder was moved, put the folder back at that path and unregister again. "
-                          "Removing a registration whose folder is gone is not available yet.")
+                          "To remove a registration whose folder is gone, remove it from the checkout list on the operator page.")
         self.assertEqual((self.routes(), self.ledger_rows()), before)
 
     def test_unregister_folder_missing(self):
@@ -678,6 +735,576 @@ class PageTests(fixture.CheckoutActFixture):
         self.assertEqual((response['error']['code'], response['error']['cause']['kind']),
                          ('E_API_INTERNAL', 'handler_fault'))
         self.assertEqual((self.routes(), self.repositories()), before)
+
+
+    def forget(self, entry, principal=PAGE):
+        return self.call(FORGET, {'checkout_id': entry['checkout_id']}, principal)
+
+    def expect(self, entry, code, *, reason=None, project='example', **extra):
+        text = EXPECTED_FORGET[code].format(**entry, project=project, reason=reason, **extra)
+        self.assertEqual(self.forget(entry), {'answer': code, 'text': text})
+
+    def gone(self, name='gone'):
+        entry = self.listed(name)
+        shutil.rmtree(entry['worktree_path'])
+        return entry
+
+    def route_for(self, entry):
+        return next(row for row in self.routes() if row[0] == entry['checkout_id'])
+
+    def row_for(self, entry):
+        return next(row for row in self.ledger_rows() if row[2] == entry['checkout_id'])
+
+    def submit_path(self):
+        return self.writer.read_declared(store_steps.Declared(None, {fixture.P: 'read'}),
+                                         lambda db: submit.TableDirectory(db[fixture.P], fixture.P).checkout('repo-a'))
+
+    def unrelated_rows(self):
+        def snapshot(conn, excluded):
+            with closing(conn.execute("SELECT name FROM sqlite_master WHERE type='table'")) as cursor:
+                tables = [row[0] for row in cursor if row[0] != excluded]
+            result = {}
+            for table in tables:
+                name = table.replace('"', '""')
+                with closing(conn.execute(f'SELECT * FROM "{name}"')) as cursor:
+                    result[table] = cursor.fetchall()
+            return result
+
+        catalogue = self.writer.read_catalogue(lambda conn: snapshot(conn, 'checkout_routes'))
+        ledger = self.writer.read_declared(store_steps.Declared(None, {fixture.P: 'read'}),
+                                           lambda db: snapshot(db[fixture.P], 'repository_checkouts'))
+        return catalogue, ledger
+
+    def test_forget_gone_folder(self):
+        entry = self.gone()
+        path = Path(entry['worktree_path'])
+        self.assertEqual(self.submit_path(), path)
+        before = self.route_for(entry), self.row_for(entry), self.unrelated_rows()
+        with patch.object(checkout_lock, 'hold', side_effect=AssertionError), patch.object(
+                os, 'open', wraps=os.open) as opened:
+            self.expect(entry, 'removed')
+        opened.assert_any_call(entry['git_common_dir'], os.O_RDONLY | os.O_DIRECTORY)
+        op = self.registry.operation(FORGET)
+        self.assertEqual((op.principal, op.effect, op.retry, op.browser_get),
+                         ('operator', 'operator_confirmed_act', 'none', 'none'))
+        route, = self.routes()
+        row, = self.ledger_rows()
+        self.assertEqual((route[:7], row[:4], self.unrelated_rows()), (before[0][:7], before[1][:4], before[2]))
+        self.assertEqual((route[8], route[9]), ('unmatched', route[7]))
+        self.assertIsNotNone(route[7])
+        self.assertIsNotNone(row[4])
+        self.assertIsNone(self.submit_path())
+        self.assertFalse(self.call('checkout.list', {})['checkouts'])
+        self.assertFalse(path.exists())
+        self.resolve.assert_not_called()
+
+    def replacement(self, old):
+        common, path = self.clone(Path(old['worktree_path']).name)
+        self.assertEqual(self.register(common, path).code, 'registered')
+        entry, = [row for row in self.call('checkout.list', {})['checkouts']
+                  if row['worktree_path'] == path and row['checkout_id'] != old['checkout_id']]
+        return {key: entry[key] for key in old}
+
+    def test_forget_recreated_path(self):
+        old = self.listed()
+        # Keep the inode allocated until Git creates its replacement.
+        with closing_fd(old['git_common_dir']):
+            shutil.rmtree(old['worktree_path'])
+            new = self.replacement(old)
+        before = self.saved(new)
+        self.expect(old, 'removed')
+        self.assertEqual(self.route_for(old)[8], 'unmatched')
+        self.assertEqual(self.route_for(new), before[0][-1])
+        self.assertEqual(self.saved(new)[1:], before[1:])
+
+    def test_forget_refuses_own_folder(self):
+        entry = self.listed()
+        before = self.saved(entry)
+        self.expect(entry, 'checkout_folder_present')
+        self.assertEqual(self.saved(entry), before)
+
+    def test_forget_reused_inode(self):
+        for own in (False, True):
+            entry = self.listed(str(own))
+            common = Path(entry['git_common_dir'])
+            if own:
+                (common / 'adt-checkout-id').unlink()
+            else:
+                common.rename(common.with_name('old'))
+                common.mkdir()
+            before = self.saved(entry)
+            dev, ino = before[0][-1][4:6]
+            real = os.fstat
+
+            def reused(fd):
+                st = real(fd)
+                return SimpleNamespace(st_dev=dev, st_ino=ino) if os.path.samestat(st, common.stat()) else st
+
+            with patch.object(os, 'fstat', reused):
+                self.expect(entry, 'checkout_folder_present')
+                self.assertEqual(self.saved(entry), before)
+                self.assertEqual(self.call(REMOVE, entry)['answer']['code'], 'unregistered')
+            self.assertEqual(self.route_for(entry)[8], 'unmatched')
+            self.assertFalse(self.call('checkout.list', {})['checkouts'])
+            if own:
+                for name in hook_files.HOOK_NAMES:
+                    self.assertFalse((common / 'hooks' / name).exists())
+            else:
+                self.assertEqual(list(common.iterdir()), [])
+
+    def test_forget_open_errors(self):
+        entry = self.gone()
+        directory = Path(entry['worktree_path'])
+        directory.write_text('not a directory')
+        self.expect(entry, 'removed')
+        self.assertEqual(directory.read_text(), 'not a directory')
+        live = self.listed('live')
+        before = self.saved(live)
+        real = os.fstat
+        failed = []
+
+        def fail(fd):
+            st = real(fd)
+            if os.path.samestat(st, os.stat(live['git_common_dir'])):
+                failed.append(fd)
+                raise OSError(errno.EIO, 'failure')
+            return st
+
+        with patch.object(os, 'fstat', fail):
+            self.expect(live, 'checkout_folder_unreadable', error_name='EIO', error_message=os.strerror(errno.EIO))
+        fd, = failed
+        with self.assertRaises(OSError) as error:
+            real(fd)
+        self.assertEqual(error.exception.errno, errno.EBADF)
+        self.assertEqual(self.saved(live), before)
+
+    def test_forget_ended_held_and_marker_already_set(self):
+        entry = self.ended_owed('held')
+        before = self.saved(entry)
+        hold = SimpleNamespace(kind='reservation', cause='test')
+        with patch.object(self.writer, 'project_view', return_value=(frozenset(), {fixture.P: hold})):
+            self.expect(entry, 'project_not_served')
+        self.assertEqual(self.saved(entry), before)
+        acknowledge = checkout_store.acknowledge_step
+
+        def twice(*args, **kwargs):
+            self.assertTrue(acknowledge(*args, **kwargs))
+            return acknowledge(*args, **kwargs)
+
+        with patch.object(checkout_store, 'acknowledge_step', twice):
+            self.expect(entry, 'record_finished')
+        self.assertIsNotNone(self.route_for(entry)[9])
+
+    def test_forget_unreadable_folder(self):
+        entry = self.listed()
+        before = self.saved(entry)
+        path = Path(entry['worktree_path'])
+        path.chmod(0)
+        try:
+            self.expect(entry, 'checkout_folder_unreadable', error_name='EACCES',
+                        error_message=os.strerror(errno.EACCES))
+        finally:
+            path.chmod(0o700)
+        self.assertEqual(self.saved(entry), before)
+
+    def move(self, entry):
+        moved = Path(entry['worktree_path'] + '-moved')
+        Path(entry['worktree_path']).rename(moved)
+        return str(moved / '.git'), str(moved)
+
+    def test_forget_moved_clone(self):
+        entry = self.listed()
+        common, moved = self.move(entry)
+
+        def contents():
+            return {p.relative_to(moved): p.read_bytes() if p.is_file() else None for p in Path(moved).rglob('*')}
+
+        before = contents()
+        self.expect(entry, 'removed')
+        self.assertEqual(contents(), before)
+        lines = []
+        client = SimpleNamespace(call=lambda op, args, **kw: self.call(op, args), close=lambda: None)
+        status = checkout_cli.run_status(SimpleNamespace(checkout=moved, store_root=ROOT),
+                                         resolve=hook_files.resolve_checkout_path,
+                                         connect=lambda root: client, out=lines.append)
+        self.assertEqual((status, lines), (0, ['This checkout is not registered.']))
+        self.assertEqual(self.register(common, moved).code, 'registered')
+        self.assertNotEqual(self.selection(moved)['checkout_id'], entry['checkout_id'])
+
+    def test_forget_principal(self):
+        with patch.object(self.writer, 'read_catalogue') as read, patch.object(os, 'open') as opened:
+            for principal in (fixture.TERMINAL, PANEL, SEAT):
+                self.assertEqual(self.forget(SAMPLE, principal), DENIED)
+                self.assertEqual(acts.forget_act(principal, SAMPLE, ctx=None), DENIED)
+            read.assert_not_called()
+            opened.assert_not_called()
+
+    def test_forget_already_removed_and_stale(self):
+        entry = self.gone()
+        self.expect(entry, 'removed')
+        before = self.saved(entry)
+        self.expect(entry, 'already_removed')
+        self.expect(SAMPLE, 'checkout_selection_stale')
+        self.assertEqual(self.saved(entry), before)
+
+    def test_forget_words(self):
+        self.assertEqual(checkout_cli.FORGET_CONFIRM.format(**SAMPLE), EXPECTED_CONFIRM.format(**SAMPLE))
+        for code, template in EXPECTED_FORGET.items():
+            values = dict(SAMPLE, project='example', reason='busy', error_name='EIO', error_message='disk')
+            self.assertEqual(checkout_cli.forget_text(code, values), template.format(**values))
+        long_path = '/' + 'x' * 10000
+        with patch.object(acts, 'forget_act', return_value=acts.ActAnswer(
+                'ok', 'removed', (), values=dict(project='example', worktree_path=long_path))):
+            self.assertEqual(self.forget(SAMPLE)['text'],
+                             EXPECTED_FORGET['removed'].format(project='example', worktree_path=long_path))
+
+    def ended_owed(self, name):
+        entry = self.listed(name)
+        with patch.object(self.writer, 'submit', side_effect=api_writer.WriterUnavailable('busy')):
+            self.end(entry)
+        self.assertIsNone(self.route_for(entry)[9])
+        return entry
+
+    def test_forget_ended_route_owed(self):
+        entry = self.ended_owed('owed')
+        self.expect(entry, 'record_finished')
+        self.assertIsNotNone(self.row_for(entry)[4])
+        self.assertIsNotNone(self.route_for(entry)[9])
+
+    def test_forget_unknown_from_ended_branch(self):
+        entry = self.ended_owed('ended')
+        with patch.object(self.writer, 'submit', return_value=api_writer.JobOutcome(False, None, True)):
+            self.expect(entry, 'record_unknown', reason='indeterminate')
+        self.expect(entry, 'record_finished')
+
+    def test_forget_project_states(self):
+        entry = self.gone()
+        original = self.writer.read_catalogue(store_layout.project_routes)
+        project = fixture.P
+        held = {project: SimpleNamespace(kind='reservation', cause='test')}
+        for state in ('held', 'not_served_yet', 'creating', 'absent'):
+            rows = original
+            if state == 'creating':
+                rows = [replace(original[0], state='creating')]
+            if state == 'absent':
+                rows = []
+            view = (frozenset(), held if state == 'held' else {})
+            with self.subTest(state=state), patch.object(store_layout, 'project_routes', return_value=rows), \
+                    patch.object(self.writer, 'project_view', return_value=view), \
+                    patch.object(api_platform, 'service_projects', wraps=api_platform.service_projects) as states, \
+                    patch.object(acts, 'os', SimpleNamespace(open=Mock(side_effect=AssertionError), O_RDONLY=0, O_DIRECTORY=os.O_DIRECTORY)):
+                self.expect(entry, 'project_not_served', project=project if state == 'absent' else 'example')
+                self.assertEqual(states.call_args.args[2:], view)
+
+    def test_forget_refused_read(self):
+        with patch.object(self.writer, 'read_catalogue', side_effect=api_writer.WriterUnavailable('busy')), \
+                patch.object(self.writer, 'submit') as ledger, patch.object(self.writer, 'submit_declared') as cat:
+            self.assertEqual(self.forget(SAMPLE), fixture.NOT_READY)
+            ledger.assert_not_called()
+            cat.assert_not_called()
+
+    def test_forget_step_body_raises(self):
+        entry = self.gone()
+        step = checkout_store.forget_route_step
+
+        def fail(*args, **kwargs):
+            step(*args, **kwargs)
+            raise RuntimeError('step')
+
+        with patch.object(checkout_store, 'forget_route_step', fail):
+            self.expect(entry, 'record_ended_route_open', reason='rolled back')
+        self.assertIsNone(self.route_for(entry)[7])
+        self.assertIsNotNone(self.row_for(entry)[4])
+        with patch.object(self.writer, 'submit_declared', side_effect=RuntimeError('port')):
+            with self.assertRaisesRegex(RuntimeError, 'port'):
+                self.forget(entry)
+
+    def test_forget_job_outcomes(self):
+        for boundary, unknown in zip('efh', ('record_unknown', 'route_unknown', 'marker_unknown')):
+            method = 'submit' if boundary == 'e' else 'submit_declared'
+            real = getattr(self.writer, method)
+
+            def committed(*args):
+                return replace(real(*args), fault='rollback_failed')
+
+            cases = [(committed, None),
+                     (lambda *a: api_writer.JobOutcome(False, None, True, 'rollback_failed'), 'rollback_failed'),
+                     (lambda *a: api_writer.JobOutcome(False, None, True, 'commit_unknown'), 'indeterminate'),
+                     (api_writer.WriterUnavailable('rollback_failed'), 'rollback_failed'),
+                     (api_writer.TurnIndeterminate(), 'indeterminate')]
+            for index, (effect, reason) in enumerate(cases):
+                with self.subTest(boundary=boundary, index=index):
+                    name = boundary + str(index)
+                    entry = self.ended_owed(name) if boundary == 'h' else self.gone(name)
+                    success = 'record_finished' if boundary == 'h' else 'removed'
+                    with patch.object(self.writer, method, side_effect=effect):
+                        self.expect(entry, unknown if reason else success, reason=reason)
+                    if reason:
+                        self.expect(entry, success)
+                    self.assertIsNotNone(self.route_for(entry)[9])
+                    self.assertIsNotNone(self.row_for(entry)[4])
+
+    def test_forget_job_refusals(self):
+        for boundary, code in zip('efh', ('record_unavailable', 'record_ended_route_open', 'record_ended_marker_owed')):
+            method = 'submit' if boundary == 'e' else 'submit_declared'
+            entry = self.ended_owed(boundary) if boundary == 'h' else self.gone(boundary)
+            before = self.saved(entry)
+            with patch.object(self.writer, method, side_effect=api_writer.WriterUnavailable('busy')):
+                self.expect(entry, code, reason='busy')
+            if boundary == 'e':
+                self.assertEqual(self.saved(entry), before)
+                with patch.object(self.writer, method, side_effect=api_writer.WriterUnavailable('project_not_served')):
+                    self.expect(entry, 'project_not_served')
+                self.assertEqual(self.saved(entry), before)
+            else:
+                self.assertIsNotNone(self.row_for(entry)[4])
+                if boundary == 'h':
+                    self.assertIsNone(self.route_for(entry)[9])
+                else:
+                    self.assertEqual(self.selection(entry['worktree_path']), entry)
+            self.expect(entry, 'record_finished' if boundary == 'h' else 'removed')
+
+    def test_retry_words_promise_no_success(self):
+        entry = self.ended_owed('retry')
+        with patch.object(self.writer, 'submit_declared', side_effect=api_writer.WriterUnavailable('busy')):
+            self.expect(entry, 'record_ended_marker_owed', reason='busy')
+        with patch.object(self.writer, 'submit_declared', side_effect=api_writer.TurnIndeterminate()):
+            self.expect(entry, 'marker_unknown', reason='indeterminate')
+        for _ in range(2):
+            self.stop()
+            self.restart()
+            with patch.object(self.writer, 'submit', side_effect=api_writer.WriterUnavailable('busy')):
+                api_checkout.settle_owed_ends(self.writer, fixture.P, now_ms=self.clock,
+                                               stopping=lambda: False, log=lambda *a: None)
+            self.assertIsNone(self.route_for(entry)[9])
+
+    def during_forget(self, entry, change):
+        gate = Barrier(2, timeout=20)
+        real = self.writer.submit
+
+        def pause(*args):
+            gate.wait()
+            gate.wait()
+            return real(*args)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with patch.object(self.writer, 'submit', pause):
+                result = pool.submit(self.forget, entry)
+                try:
+                    gate.wait()
+                    change()
+                    gate.wait()
+                except BaseException:
+                    gate.abort()
+                    raise
+            return result.result()
+
+    def test_forget_project_not_served(self):
+        entry = self.gone()
+        before = self.saved(entry)
+        self.stop()
+        with patch.object(acts, 'os', SimpleNamespace(open=Mock(side_effect=AssertionError), O_RDONLY=0, O_DIRECTORY=os.O_DIRECTORY)):
+            self.expect(entry, 'project_not_served')
+        self.restart()
+        self.assertEqual(self.saved(entry), before)
+        self.expect(entry, 'removed')
+        other = self.gone('race')
+        before = self.saved(other)
+        self.assertEqual(self.during_forget(other, self.stop)['answer'], 'project_not_served')
+        self.restart()
+        self.assertEqual(self.saved(other), before)
+
+    def test_forget_settles_after_concurrent_end(self):
+        self.assertIn(FORGET, api_checkout.checkout_component().handlers)
+        for refuse in (False, True):
+            old = self.listed(str(refuse))
+            moved = self.move(old)
+            new = self.replacement(old)
+            before = self.route_for(new), self.row_for(new)
+
+            def end():
+                with patch.object(self.writer, 'submit', side_effect=api_writer.WriterUnavailable('busy')):
+                    self.assertEqual(self.unregister(*moved).code, 'unregistered')
+                self.assertIsNone(self.route_for(old)[9])
+
+            real = self.writer.submit_declared
+
+            def declared(job):
+                if refuse and self.route_for(old)[7] is not None and self.route_for(old)[9] is None:
+                    # The first submission after the concurrent end is f. Only h is refused.
+                    calls.append(job)
+                    if len(calls) == 2:
+                        raise api_writer.WriterUnavailable('busy')
+                return real(job)
+
+            calls = []
+            with patch.object(self.writer, 'submit_declared', declared):
+                result = self.during_forget(old, end)
+            if refuse:
+                self.assertEqual(result['answer'], 'record_ended_marker_owed')
+                self.assertIsNone(self.route_for(old)[9])
+                self.expect(old, 'record_finished')
+            else:
+                self.assertEqual(result['answer'], 'record_finished')
+            self.assertIsNotNone(self.route_for(old)[9])
+            self.assertEqual((self.route_for(new), self.row_for(new)), before)
+
+    @contextmanager
+    def isolated(self, name):
+        # A separate isolated store can be reopened after the child writer is killed.
+        from relay_engine.tests.test_store_lifecycle import _materialize_incumbent_store
+        root = self.base / name
+        store_layout.open_catalogue(root, kind='isolated').close()
+        _materialize_incumbent_store(root)
+        with isolated_writer(root) as writer, patch.object(self, 'writer', writer), patch.object(self, 'root', root):
+            yield root
+
+    def kill_after_write(self, root, entry, moved=None):
+        # The child alone holds the writer when it dies. The parent reopens both files.
+        command = 'from relay_engine.tests.test_checkout_page import crash_worker; crash_worker()'
+        data = json.dumps([str(root), entry, moved])
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]), PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run([sys.executable, '-B', '-c', command, data], env=env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'superseded' if moved else 'ended')
+
+    def test_forget_death_between_jobs(self):
+        with self.isolated('death') as root:
+            entry = self.gone()
+        self.kill_after_write(root, entry)
+        with isolated_writer(root) as writer, patch.object(self, 'writer', writer):
+            self.assertEqual(self.selection(entry['worktree_path']), entry)
+            self.assertIsNotNone(self.row_for(entry)[4])
+            outcomes = []
+            real = writer.submit
+
+            def run(*args):
+                outcome = real(*args)
+                outcomes.append(outcome.value)
+                return outcome
+
+            with patch.object(writer, "submit", run):
+                self.expect(entry, "removed")
+            self.assertEqual(outcomes, ["unchanged"])
+
+    def test_forget_races_owed_write(self):
+        self.seed_repository('repo-a')
+        common, path = self.clone()
+        self.stop()
+        self.assertEqual(self.register(common, path).code, 'registered')
+        self.restart()
+        entry = self.selection(path)
+        self.assertIsNone(self.route_for(entry)[9])
+        self.assertFalse(self.ledger_rows())
+        moved = self.move(entry)
+
+        # Give the crash run a private copy of the exact same owed state.
+        root = self.base / 'crash'
+        with closing(store_layout.open_catalogue(root, kind='isolated')) as target:
+            self.catalogue_conn.backup(target)
+        with closing(store_layout.open_ledger_readonly(self.root, fixture.P)) as ledger, \
+                closing(store_layout.open_ledger(root, fixture.P, create=True)) as target:
+            ledger.backup(target)
+
+        def check():
+            self.assertIsNotNone(self.row_for(entry)[4])
+            self.assertIsNotNone(self.route_for(entry)[9])
+            self.assertIsNone(self.submit_path())
+
+        race_write(self.writer, entry, moved, self.clock, False)
+        check()
+        self.kill_after_write(root, entry, moved)
+        with isolated_writer(root) as writer, patch.object(self, 'writer', writer):
+            check()
+
+
+@contextmanager
+def closing_fd(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def isolated_writer(root):
+    with closing(api_writer.StoreWriter(root, runtime_instance_id='forget-test')) as writer:
+        writer.start()
+        writer.open_project(fixture.P)
+        yield writer
+
+
+def crash_worker():
+    root, entry, moved = json.loads(sys.argv[1])
+    with isolated_writer(Path(root)) as writer:
+        clock = itertools.count(3000).__next__
+        if moved:
+            race_write(writer, entry, moved, clock, True)
+        else:
+            submit_job = writer.submit
+
+            def last(*args):
+                result = submit_job(*args)
+                if result.commit:
+                    die(result.value)
+                raise AssertionError(result)
+
+            with patch.object(writer, 'submit', last):
+                post_forget(writer, entry, clock)
+
+
+def die(result):
+    print(result, flush=True)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def post_forget(writer, entry, clock):
+    component = api_checkout.checkout_component()
+    context = SimpleNamespace(port=writer, clock=clock, store_root=ROOT)
+    return component.handlers[FORGET]({'checkout_id': entry['checkout_id']}, PAGE, component.port_factory(context))
+
+
+def race_write(writer, entry, moved, clock, kill):
+    gate = Barrier(2, timeout=20)
+    ctx = acts.checkout_context(SimpleNamespace(port=writer, clock=clock), fixture.REAL_HOOKS)
+    writes = []
+    acknowledgements = []
+
+    def ledger(project, fn):
+        if not writes:
+            result = ctx.ledger_job(project, fn)  # ensure repository
+        else:
+            gate.wait()  # register has selected the owed write
+            gate.wait()
+            result = ctx.ledger_job(project, fn)
+            if kill:
+                die(result.value)
+        writes.append(result.value)
+        return result
+
+    def catalogue(fn):
+        result = ctx.catalogue_job(fn)
+        acknowledgements.append(result.value)
+        return result
+
+    args = dict(project='example', repository='repo-a', git_common_dir=moved[0], worktree_path=moved[1])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(acts.register_act, fixture.TERMINAL, args,
+                             ctx=replace(ctx, ledger_job=ledger, catalogue_job=catalogue))
+        try:
+            gate.wait()
+            result = post_forget(writer, entry, clock)
+            if result['answer'] != 'removed':
+                raise AssertionError(result)
+            gate.wait()
+        except BaseException:
+            gate.abort()
+            raise
+        future.result()
+    if writes[-1] != 'superseded' or acknowledgements[-1] is not False:
+        raise AssertionError((writes, acknowledgements))
 
 
 def lock_failure(message):
