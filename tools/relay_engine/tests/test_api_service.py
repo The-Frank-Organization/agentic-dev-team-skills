@@ -2769,14 +2769,21 @@ else:
         ])
 
     def test_abandoning_stop_exits_at_once(self):
-        result, _ = self._stop_report_child('abandoning')
+        result, root = self._stop_report_child('abandoning')
         self.assertEqual(result.returncode, 0, result.stderr)
-        ready, _run, origin, *events = result.stdout.splitlines()
+        ready, run, origin, *events = result.stdout.splitlines()
         self.assertLess(time.monotonic() - float(origin), 3.5)
         self.assertEqual(events, ['report'])
-        self.assertTrue(Path(ready).exists(), 'abandoning stop cleaned up ready before exiting')
-        ready_path = Path(ready)
-        self.assertTrue(Path(json.loads(ready_path.read_bytes())['socket']).exists())
+        instance = run.removeprefix('run ')
+        record = root / 'writer' / f'stop-{instance}.json'
+        self.assertEqual(result.stderr.splitlines(), [
+            f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
+        ])
+        self.assertFalse(Path(ready).exists())
+        self.assertFalse(Path(ready).with_name('api.sock').exists())
+        self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+        with store_layout.IncumbentGuard.acquire(root) as guard:
+            self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_report_on_fence_incomplete(self):
         for scenario in ('fence-incomplete', 'fence-raises'):
@@ -2886,9 +2893,11 @@ else:
                 self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
                 self.assertEqual(events, [] if mode == 'owner' else ['returned 23'])
                 self.assertEqual(result.returncode, child_status, result.stderr)
-                self.assertEqual(Path(ready).exists(), mode == 'owner')
-                self.assertEqual(Path(ready).with_name('api.sock').exists(), mode == 'owner')
-                self.assertEqual((root / lifecycle_paths._LIVE_LOCATOR).exists(), mode == 'owner')
+                self.assertFalse(Path(ready).exists())
+                self.assertFalse(Path(ready).with_name('api.sock').exists())
+                self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+                with store_layout.IncumbentGuard.acquire(root) as guard:
+                    self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_order_listener_then_writer(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))

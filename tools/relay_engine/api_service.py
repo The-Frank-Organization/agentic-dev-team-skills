@@ -2021,9 +2021,7 @@ class ApiService:
                         # refused start. The observer retains its default 75.
                         epoch._settled_exit_status = epoch._requested_exit_status
                         if time.monotonic() < attempt.hard:
-                            report = self._write_lifecycle_stop_report(epoch, self.writer, attempt)
-                            if report.abandoned and epoch._process_owner:
-                                os._exit(epoch._requested_exit_status)
+                            self._write_lifecycle_stop_report(epoch, self.writer, attempt)
             elif self.writer is not None:
                 if not self.writer.settle_private_io(None):
                     raise OSError('store retirement incomplete')
