@@ -21,6 +21,13 @@ ROUTE_WAIT_S = 10.0
 
 # Keyed by render key (plan r3 erratum 5 r3 P1): a public code, or the name plan r3 Task 5's table gives the row.
 WORDS: Mapping[str, str] = {
+    'list_truncated': (
+        'Only the first {n} registered checkouts are shown; the rest are not listed here or by any command.'
+        " Each command below uses this page's store. For a checkout that is not shown, run `adt checkout "
+        'status --store-root {root_q}` in its folder. The next command ends whatever registration that '
+        'folder has when it runs: make sure you want to end it, and if you are unsure, stop. In that '
+        'folder, run `adt checkout unregister --store-root {root_q}`.'
+    ),
     'already_registered':
         "This checkout is already registered with {project} as {repository}. The kit's hooks are installed and "
         'checked.',
@@ -917,3 +924,9 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
         command.set_defaults(handler=status)
 
     return CommandGroup('checkout', build)
+
+
+def truncated_line(answer: Mapping, *, store_root: str) -> str | None:
+    if not bool_from_wire(answer['truncated']):
+        return None
+    return WORDS['list_truncated'].format(n=len(answer['checkouts']), root_q=shlex.quote(store_root))

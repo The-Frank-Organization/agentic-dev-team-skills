@@ -149,6 +149,21 @@ def _route(args, _principal, checkout_port):
                 ledger_ended=flag(holder.ledger_ended), holder_state=holder.holder_state)}
 
 
+def _list(_args, _principal, checkout_port):
+    from relay_engine import api_writer, checkout_cli, checkout_route, store_layout
+
+    root = checkout_port.context.store_root
+    try:
+        listed = checkout_route.list_checkouts(checkout_port.store, store_root=root)
+    except (api_writer.WriterUnavailable, store_layout.LayoutFault,
+            api_writer.UndeclaredFile, errors.EngineError) as error:
+        if not _refused_read(error):
+            raise
+        return _NOT_READY
+    answer = checkout_route.list_answer(listed)
+    return dict(answer, truncated_line=checkout_cli.truncated_line(answer, store_root=root))
+
+
 _PURPOSES = ('checkout_register', 'checkout_unregister')
 _MAX_RESULT_BYTES = 65536
 
@@ -184,6 +199,19 @@ def checkout_component() -> api_compose.ApiComponent:
                               for name, type_name, *extra in specs))
 
     types = (
+        d.TypeDef('CheckoutListArgs', fields()),
+        d.TypeDef('CheckoutProjectState', d.LiteralSet(
+            ('served', 'stopped', 'not_served_yet', 'held', 'not_active'))),
+        d.TypeDef('ListedCheckoutWire', fields(
+            ('checkout_id', 'OpaqueId'), ('project_id', 'OpaqueId'), ('project', 'Utf8'),
+            ('project_state', 'CheckoutProjectState'), ('repository', 'CheckoutOptionalText'),
+            ('worktree_path', 'Utf8'), ('git_common_dir', 'Utf8'), ('created_at', 'UInt64'))),
+        d.TypeDef('CheckoutListEntries', d.Array(ref('ListedCheckoutWire'), 500)),
+        d.TypeDef('CheckoutListLine', d.String(r'[^\x00]*', 0, 41388)),
+        d.TypeDef('CheckoutOptionalLine', d.Nullable(ref('CheckoutListLine'))),
+        d.TypeDef('CheckoutListResult', fields(
+            ('checkouts', 'CheckoutListEntries'), ('truncated', 'CheckoutRouteFlag'),
+            ('truncated_line', 'CheckoutOptionalLine'))),
         d.TypeDef('CheckoutOptionalText', d.Nullable(ref('Utf8'))),
         d.TypeDef('CheckoutOptionalRepositoryId', d.Nullable(ref('OpaqueId'))),
         d.TypeDef('CheckoutRouteFlag', d.LiteralSet(('true', 'false'))),
@@ -214,8 +242,11 @@ def checkout_component() -> api_compose.ApiComponent:
     error = ref('ApiError')
     operation = d.OperationDef(_ROUTE, ref('CheckoutRouteArgs'), ref('CheckoutRouteResult'),
                                error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
-    return api_compose.ApiComponent('checkout', d.DefinitionGraph(types, (operation,), error),
-                                    {_ROUTE: _route}, lambda context: CheckoutPort(context.port, context))
+    listing = d.OperationDef('checkout.list', ref('CheckoutListArgs'), ref('CheckoutListResult'),
+                             error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
+    return api_compose.ApiComponent('checkout', d.DefinitionGraph(types, (operation, listing), error),
+                                    {_ROUTE: _route, 'checkout.list': _list},
+                                    lambda context: CheckoutPort(context.port, context))
 
 
 @dataclass(frozen=True)

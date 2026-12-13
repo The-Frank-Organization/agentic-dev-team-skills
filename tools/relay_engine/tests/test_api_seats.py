@@ -184,7 +184,7 @@ class SeatListTests(unittest.TestCase):
     def test_page_allowlists_exact(self):
         from relay_engine import api_operator_bridge as bridge
         self.assertEqual(bridge._PAGE_READS, {
-            'queue.list', 'queue.get', 'project.settings.get', 'engine.status'})
+            'queue.list', 'queue.get', 'project.settings.get', 'engine.status', 'checkout.list'})
         self.assertEqual(bridge._PAGE_OPERATIONS, {
             'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
             'queue.dismiss-all', 'project.settings.set', 'engine.stop',

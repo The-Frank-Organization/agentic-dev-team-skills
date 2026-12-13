@@ -51,7 +51,7 @@ _PAGE_OPERATIONS = frozenset({'queue.allows', 'queue.revoke', 'queue.answer', 'q
                              'queue.dismiss-all', 'project.settings.set', 'engine.stop',
                              'engine.project-stop', 'engine.project-start'})
 _PAGE_READ_PREFIX = '/api/read/'
-_PAGE_READS = frozenset({'queue.list', 'queue.get', 'project.settings.get', 'engine.status'})
+_PAGE_READS = frozenset({'queue.list', 'queue.get', 'project.settings.get', 'engine.status', 'checkout.list'})
 PAGE_STATUS = {
     'wire': 400,
     'auth': 401,

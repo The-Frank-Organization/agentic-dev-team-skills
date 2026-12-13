@@ -140,6 +140,20 @@ def rendered(mapping, surface='terminal'):
 
 
 class WordsTests(unittest.TestCase):
+    def test_checkout_list_truncated_words(self):
+        from relay_engine import store_layout
+        from relay_engine.tests.test_checkout_route import list_line
+
+        for root in (str(store_layout.production_root()), '/nondefault store'):
+            for count in (500, 7, 0):
+                answer = {'checkouts': [{}] * count, 'truncated': 'true'}
+                self.assertEqual(checkout_cli.truncated_line(answer, store_root=root), list_line(count, root))
+                answer['truncated'] = 'false'
+                self.assertIsNone(checkout_cli.truncated_line(answer, store_root=root))
+                for invalid in ('yes', True, False, 1, None):
+                    with self.assertRaises(ValueError):
+                        checkout_cli.truncated_line(dict(answer, truncated=invalid), store_root=root)
+
     def test_words_whole(self):
         cases = [
             (answer('ok', 'already_registered', {'project': PROJECT, 'repository': REPOSITORY}),

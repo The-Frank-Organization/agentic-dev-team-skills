@@ -1,5 +1,11 @@
 """Checkout route observation against real catalogue and ledger ports."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import shlex
+import sqlite3
+import tempfile
+import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +14,7 @@ from unittest.mock import patch
 
 from relay_engine import api_compose, api_definitions as d, api_platform
 from relay_engine import api_wire, api_writer, checkout_lock, checkout_store
-from relay_engine import store_layout, store_steps
+from relay_engine import errors, jcs, store_layout, store_steps
 from relay_engine.api_protocol import ComponentRefusal
 from relay_engine.tests import test_api_writer as writer_fixture
 
@@ -26,9 +32,25 @@ NO_ROUTE = {
 }
 
 
+def list_line(count, root):
+    return (
+        'Only the first {n} registered checkouts are shown; the rest are not listed here or by any command.'
+        " Each command below uses this page's store. For a checkout that is not shown, run `adt checkout "
+        'status --store-root {root_q}` in its folder. The next command ends whatever registration that '
+        'folder has when it runs: make sure you want to end it, and if you are unsure, stop. In that '
+        'folder, run `adt checkout unregister --store-root {root_q}`.'
+    ).format(n=count, root_q=shlex.quote(root))
+
+
 class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
     def setUp(self):
-        super().setUp()
+        if self._testMethodName == 'test_checkout_list_truncated_line_field':
+            parent = tempfile.TemporaryDirectory(prefix='checkout list ')
+            self.addCleanup(parent.cleanup)
+            with patch.object(tempfile, 'tempdir', parent.name):
+                super().setUp()
+        else:
+            super().setUp()
         self.directory = self.root.parent / 'git-common'
         self.directory.mkdir()
 
@@ -470,6 +492,311 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
             with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'invalid_response'):
                 api_wire.encode_api_response(
                     {'request_id': '1', 'result': expected | {flag: True}}, registry, ROUTE_OP, None)
+
+    def list_answer(self, root=None, port=None):
+        from relay_engine import api_checkout
+        component = api_checkout.checkout_component()
+        context = SimpleNamespace(port=port or self.writer, store_root=str(root or self.root))
+        return component.handlers['checkout.list']({}, None, component.port_factory(context))
+
+    def add_routes(self, paths, *, project=P, repository=MISSING_ID, start=1):
+        def insert(conn):
+            for i, (worktree, common) in enumerate(paths, start):
+                route = checkout_store.NewRoute(f'cccccccc-cccc-4ccc-8ccc-{i:012d}', project,
+                                                repository, common, worktree, 1, i)
+                self.assertIsInstance(checkout_store.register_route_step(
+                    conn, route, ledger_order=0, now_ms=i), checkout_store.Registered)
+        self.catalogue_step(insert)
+
+    def encode_list(self, answer):
+        frame = api_wire.encode_api_response({'request_id': '1', 'result': answer},
+                                              api_platform.build_platform().registry, 'checkout.list', None)
+        self.assertEqual(int.from_bytes(frame[:4], 'big'), len(frame) - 4)
+        self.assertLessEqual(len(frame) - 4, api_wire.MAX_API_FRAME)
+
+    def test_checkout_list_wire_spelling(self):
+        self.add_routes([('/work', '/git')], repository=self.seed_repo())
+        entry = {'checkout_id': 'cccccccc-cccc-4ccc-8ccc-000000000001', 'project_id': P,
+                 'project': 'example', 'project_state': 'served', 'repository': 'known-repo',
+                 'worktree_path': '/work', 'git_common_dir': '/git', 'created_at': '1'}
+        expected = {'checkouts': [entry], 'truncated': 'false', 'truncated_line': None}
+        self.assertEqual(self.list_answer(), expected)
+        self.encode_list(expected)
+        for bad in ({'truncated': False}, {'checkouts': [dict(entry, created_at=1)]}):
+            with self.assertRaisesRegex(ValueError, 'invalid_response'):
+                self.encode_list(expected | bad)
+
+    def test_checkout_list_shape(self):
+        self.admit_second()
+        self.writer.open_project(Q)
+        self.catalogue_conn.execute("UPDATE project_routes SET name='alpha' WHERE project_id=?", (Q,)).close()
+        self.catalogue_conn.commit()
+        self.add_routes([('/same', '/a'), ('/same', '/b')], repository=self.seed_repo())
+        self.add_routes([('/first', '/c')], start=3)
+        self.add_routes([('/last', '/d')], project=Q, repository=self.seed_repo(Q), start=4)
+        self.seed_route()
+        self.end_route()
+        self.assertEqual(self.writer.request_project_stop(Q, 'test'), 'stopped')
+        answer = self.list_answer()
+        rows = answer['checkouts']
+        self.assertEqual([row['checkout_id'][-1] for row in rows], ['4', '3', '1', '2'])
+        self.assertEqual([row['project'] for row in rows], ['alpha'] + ['example'] * 3)
+        self.assertEqual([row['project_state'] for row in rows], ['stopped'] + ['served'] * 3)
+        self.assertEqual([row['repository'] for row in rows], [None, None, 'known-repo', 'known-repo'])
+        for row in rows:
+            self.assertEqual(set(row), {'checkout_id', 'project_id', 'project', 'project_state',
+                                        'repository', 'worktree_path', 'git_common_dir', 'created_at'})
+        self.assertEqual(answer['truncated'], 'false')
+        self.encode_list(answer)
+
+    def assert_no_read(self, state):
+        with patch.object(self.writer, 'read_declared', side_effect=AssertionError('ledger read')):
+            row, = self.list_answer()['checkouts']
+        self.assertEqual((row['project'], row['project_state'], row['repository']), ('example', state, None))
+
+    def test_checkout_list_reads_no_stopped_ledger(self):
+        self.seed_route()
+        self.stop()
+        self.assert_no_read('stopped')
+
+    def test_checkout_list_stopped_in_served_set(self):
+        self.seed_route()
+        store_layout.record_stop(self.catalogue_conn, 'project', P, 'test')
+        self.catalogue_conn.commit()
+        self.assertIn(P, self.writer.project_view()[0])
+        self.assert_no_read('stopped')
+
+    def test_checkout_list_inactive_project(self):
+        self.seed_route()
+        self.catalogue_conn.execute("UPDATE project_routes SET state='creating' WHERE project_id=?", (P,)).close()
+        self.catalogue_conn.commit()
+        self.assert_no_read('not_active')
+
+    def test_checkout_list_repository_parameters(self):
+        for i, name in enumerate(('a', 'b', 'c'), 1):
+            self.add_routes([('/' + name, '/git')], repository=self.seed_repo(name=name), start=i)
+        read = self.writer.read_declared
+
+        def limited(declaration, fn):
+            def run(handles):
+                conn = handles[P]
+                before = conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 2)
+                try:
+                    return fn(handles)
+                finally:
+                    conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, before)
+            return read(declaration, run)
+
+        with patch.object(self.writer, 'read_declared', side_effect=limited) as calls:
+            rows = self.list_answer()['checkouts']
+        calls.assert_called_once()
+        self.assertEqual([row['repository'] for row in rows], ['a', 'b', 'c'])
+
+    def test_checkout_list_read_refused(self):
+        self.seed_route()
+        for error in (store_layout.LayoutFault('fixture'), errors.error_for('E-SCHEMA-MISMATCH', found='other'),
+                      api_writer.WriterUnavailable('stopping'), api_writer.UndeclaredFile()):
+            with patch.object(self.writer, 'read_declared', side_effect=error):
+                self.assertEqual(self.list_answer(), ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready'))
+        for error in (errors.error_for('E-SUBMISSION-KEY-REUSED'), api_writer.NestedWriterJob()):
+            with patch.object(self.writer, 'read_declared', side_effect=error):
+                with self.assertRaises(type(error)) as raised:
+                    self.list_answer()
+                self.assertIs(raised.exception, error)
+
+    def test_checkout_list_one_snapshot(self):
+        self.seed_route()
+        original = store_layout.open_checkout_routes
+        ready, resume = threading.Event(), threading.Event()
+
+        def pause(conn):
+            rows = original(conn)
+            ready.set()
+            self.assertTrue(resume.wait(10))
+            return rows
+
+        with patch.object(store_layout, 'open_checkout_routes', pause), ThreadPoolExecutor(1) as pool:
+            answer = pool.submit(self.list_answer)
+            try:
+                self.assertTrue(ready.wait(10))
+                self.catalogue_conn.execute("UPDATE project_routes SET name='later' WHERE project_id=?", (P,)).close()
+                self.catalogue_conn.commit()
+            finally:
+                resume.set()
+            self.assertEqual(answer.result(10)['checkouts'][0]['project'], 'example')
+        self.assertEqual(self.list_answer()['checkouts'][0]['project'], 'later')
+
+    def test_checkout_list_served_then_unserved(self):
+        self.seed_route()
+        ready, resume = threading.Event(), threading.Event()
+        fenced, release = threading.Event(), threading.Event()
+        read, record = self.writer.read_declared, self.writer._record_project
+        refusals, callbacks = [], []
+
+        def attempt(declaration, fn):
+            self.assertEqual(declaration, store_steps.Declared(None, {P: 'read'}))
+            ready.set()
+            self.assertTrue(resume.wait(10))
+            try:
+                return read(declaration, lambda handles: callbacks.append(P) or fn(handles))
+            except api_writer.WriterUnavailable as error:
+                refusals.append(error.reason)
+                raise
+
+        def pause(*args):
+            fenced.set()
+            self.assertTrue(release.wait(10))
+            return record(*args)
+
+        with patch.object(self.writer, 'read_declared', attempt), patch.object(
+                self.writer, '_record_project', pause), ThreadPoolExecutor(2) as pool:
+            answer = pool.submit(self.list_answer)
+            try:
+                self.assertTrue(ready.wait(10))
+                stop = pool.submit(self.writer.request_project_stop, P, 'test')
+                self.assertTrue(fenced.wait(10))
+                resume.set()
+                row, = answer.result(10)['checkouts']
+                self.assertEqual((row['project_state'], row['repository']), ('served', None))
+                self.assertEqual((refusals, callbacks), (['project_not_served'], []))
+            finally:
+                release.set()
+                resume.set()
+            self.assertEqual(stop.result(10), 'stopped')
+
+    def entries(self, paths):
+        return [dict(checkout_id=f'cccccccc-cccc-4ccc-8ccc-{i:012d}', project_id=P,
+                     project='example', project_state='served', repository=None,
+                     worktree_path=work, git_common_dir=git, created_at=str(i))
+                for i, (work, git) in enumerate(paths, 1)]
+
+    def install(self, entries):
+        self.catalogue_conn.execute('DELETE FROM checkout_routes').close()
+        self.catalogue_conn.commit()
+        self.add_routes([(row['worktree_path'], row['git_common_dir']) for row in entries])
+
+    @staticmethod
+    def expected(rows, root, cut):
+        return dict(checkouts=rows, truncated='true' if cut else 'false',
+                    truncated_line=list_line(len(rows), root) if cut else None)
+
+    def assert_prefix(self, entries, root, count):
+        answer = self.list_answer(root)
+        self.encode_list(answer)
+        cut = count < len(entries)
+        self.assertEqual(len(answer['checkouts']), count)
+        self.assertEqual(answer, self.expected(entries[:count], root, cut))
+        measured = len(jcs.jcs_encode(answer))
+        self.assertLessEqual(measured, 8_388_608)
+        empty = dict(answer, checkouts=[])
+        self.assertEqual(measured, len(jcs.jcs_encode(empty)) + max(0, count - 1)
+                         + sum(len(jcs.jcs_encode(row)) for row in entries[:count]))
+        if cut and count < 500:
+            following = self.expected(entries[:count+1], root, count + 1 < len(entries))
+            self.assertGreater(len(jcs.jcs_encode(following)), 8_388_608)
+
+    def test_checkout_list_count_cap(self):
+        rows = self.entries([('/work', '/git')] * 501)
+        self.install(rows[:500])
+        self.assert_prefix(rows[:500], '/short', 500)
+        self.add_routes([('/work', '/git')], start=501)
+        self.assert_prefix(rows, '/short', 500)
+
+    def test_checkout_list_truncated_line_field(self):
+        root = str(self.root)
+        self.assertIn(' ', root)
+        rows = self.entries([('/work', '/git')] * 501)
+        self.assert_prefix([], root, 0)
+        self.install(rows)
+        self.assert_prefix(rows, root, 500)
+        quoted = "'" * 4096
+        answer = self.list_answer(quoted)
+        self.assertEqual(len(answer['truncated_line']), 41388)
+        self.encode_list(answer)
+        with self.assertRaisesRegex(ValueError, 'invalid_response'):
+            self.encode_list(dict(answer, truncated_line=answer['truncated_line'] + 'x'))
+
+    def test_checkout_list_byte_budget(self):
+        path = '/' + '\x01' * 4095
+        rows = self.entries([(path, path)] * 350)
+        root = '/short'
+        with self.assertRaisesRegex(api_wire.ApiFrameError, 'invalid_length'):
+            self.encode_list(self.expected(rows, root, False))
+        self.install(rows)
+        # Count each row once, then check both sides of the cut with the whole encoding.
+        size = 0
+        for i, row in enumerate(rows):
+            size += len(jcs.jcs_encode(row)) + int(i > 0)
+            overhead = len(jcs.jcs_encode(dict(self.expected([], root, True),
+                                                truncated_line=list_line(i + 1, root))))
+            if size + overhead > 8_388_608:
+                self.assert_prefix(rows, root, i)
+                break
+        else:
+            self.fail('expected a byte cut')
+
+    def boundary(self, root, cut, extra):
+        # Keep the final entry short. Fill the first 260 entries to a known JCS length.
+        rows = self.entries([('/a', '/')] * 260 + [('/z', '/g')])
+        measured = rows[:-1] if cut else rows
+        gap = 8_388_608 + extra - len(jcs.jcs_encode(self.expected(measured, root, cut)))
+        # Keep worktree paths equal so checkout ids decide their order.
+        width, remainder = divmod(gap, 520)
+        bonus, tail = divmod(remainder, 260)
+        for i, row in enumerate(rows[:-1]):
+            for key, size in (('worktree_path', width), ('git_common_dir', width + bonus + int(i < tail))):
+                chars, pad = divmod(size, 4)
+                row[key] += '🌲' * chars + 'x' * pad
+                self.assertLessEqual(len(row[key]), 4096)
+        self.assertEqual(len(jcs.jcs_encode(self.expected(measured, root, cut))), 8_388_608 + extra)
+        return rows
+
+    def test_checkout_list_cut_rule(self):
+        root = '/long root/' + 'x' * 2000
+        rows = self.boundary(root, False, 0)
+        self.assertGreater(len(jcs.jcs_encode(self.expected(rows[:-1], root, True))), 8_388_608)
+        self.install(rows)
+        self.assert_prefix(rows, root, 261)
+        rows[-1]['worktree_path'] += 'x'
+        self.install(rows)
+        count = len(rows) - 1
+        while len(jcs.jcs_encode(self.expected(rows[:count], root, True))) > 8_388_608:
+            count -= 1
+        self.assert_prefix(rows, root, count)
+
+        short = '/s'
+        rows = self.boundary(short, True, 0)
+        rows[-1]['git_common_dir'] += 'z' * 3000
+        self.install(rows)
+        self.assert_prefix(rows, short, 260)
+        self.assert_prefix(rows, root, 259)
+        for name in ("/a b'c", '/樹'):
+            for extra in (0, 1):
+                rows = self.boundary(name, True, extra)
+                rows[-1]['git_common_dir'] += 'z' * 3000
+                self.install(rows)
+                self.assert_prefix(rows, name, 260 - extra)
+
+
+class HeldCheckoutListTests(writer_fixture.ProjectWriterFixture):
+    def test_checkout_list_held_project(self):
+        def hold(port, project):
+            raise api_writer.ProjectHeld(project, 'other', 'reservation_unresolved')
+
+        with closing(store_layout.open_catalogue(self.root)) as db:
+            route = checkout_store.NewRoute(CHECKOUT_ID, P, MISSING_ID, '/git', '/work', 1, 1)
+            checkout_store.register_route_step(db, route, ledger_order=0, now_ms=1)
+            db.commit()
+        port = api_writer.StoreWriter(self.root, runtime_instance_id='join')
+        self.addCleanup(port.close)
+        port.start(mode='service', project_join=hold)
+        self.assertEqual(port.wait_started().state, 'serving')
+        self.assertEqual(port.join_project(P).wait(time.monotonic() + 30).state, 'held')
+        with patch.object(port, 'read_declared', side_effect=AssertionError('held read')):
+            answer = CheckoutRouteTests.list_answer(self, port=port)
+        row, = answer['checkouts']
+        self.assertEqual((row['project_state'], row['repository']), ('held', None))
+        CheckoutRouteTests.encode_list(self, answer)
 
 
 class CheckoutDefinitionsTests(unittest.TestCase):
