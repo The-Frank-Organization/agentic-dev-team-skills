@@ -28,7 +28,7 @@ TABLES = {"approvals", "approval_chains", "authority_events", "verification_answ
           "evidence_objects", "evidence_object_bundles", "evidence_bundles",
           "evidence_captures", "evidence_uploads", "evidence_retention",
           "evidence_derive", "evidence_prune_marks", "evidence_pruned", "imported_relays",
-          "xproject_transfers", "xproject_recipients", "xproject_deliveries", "xproject_events", "xproject_notices",
+          "resolve_answers", "xproject_transfers", "xproject_recipients", "xproject_deliveries", "xproject_events", "xproject_notices",
           "cross_project_allows", "cross_project_decisions", "cross_project_outcomes",
           "merge_claims", "merge_requests", "merge_intents", "waiver_findings", "apply_outcomes", "merge_alarms"}
 
@@ -1277,8 +1277,8 @@ class TestTableOwners(Store):
         store = {"evidence_objects", "evidence_object_bundles", "evidence_bundles",
                  "evidence_captures", "evidence_uploads", "evidence_retention",
                  "evidence_derive", "evidence_prune_marks", "evidence_pruned", "imported_relays",
-                 "xproject_transfers", "xproject_recipients", "xproject_deliveries", "xproject_events", "xproject_notices"}
-        self.assertEqual(len(actual), 64)
+                 "resolve_answers", "xproject_transfers", "xproject_recipients", "xproject_deliveries", "xproject_events", "xproject_notices"}
+        self.assertEqual(len(actual), 65)
         authority = {"reviewer_assignments", "verification_requests", "verification_answers", "waivers",
                      "slips", "slip_events", "branch_bindings", "restore_cancels", "restore_refusals",
                      "cross_project_allows", "cross_project_decisions", "cross_project_outcomes",
