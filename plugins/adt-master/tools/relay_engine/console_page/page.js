@@ -548,7 +548,7 @@ function permissionDetail(item, sender, receiver) {
     };
     offer('allow_always', 'Allow always', 'You give permission for this direction until you revoke it. ' +
       'It covers every later relay from ' + sender + ' to ' + receiver +
-      ', and you can revoke it in Standing allows.', 'primary');
+      ', and you can revoke it in Allowed always.', 'primary');
     offer('allow_once', 'Allow once', 'You give permission for this relay only. The next one asks you again.');
     offer('deny', 'Deny', 'this relay is not delivered. The next one asks you again.', 'waiver-button');
   }
@@ -652,7 +652,7 @@ function detailView({ item, events, projectNames }) {
   }
   if (isPermission && item.state === 'resolved' && parsed(item.answer?.answer)?.choice === 'allow_always') {
     section.append(element('p', sender + ' → ' + receiver +
-      ' now appears in Standing allows, where Revoke ends it.', 'hint'));
+      ' now appears in Allowed always, where Revoke ends it.', 'hint'));
   }
   if (item.state !== 'pending' && state.draft) {
     const draft = state.draft;

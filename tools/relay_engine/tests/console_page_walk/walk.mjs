@@ -663,7 +663,7 @@ function permissionChoice(label, choice, recorded) {
     await permissionText(page, recorded);
     assert.equal(await button(page, label).count(), 0);
     if (choice === 'allow_always') {
-      await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+      await permissionText(page, 'billing-service → payments-gateway now appears in Allowed always, where Revoke ends it.');
     }
   };
 }
@@ -765,8 +765,15 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
       await poll();
       assert.equal(gets(), before + 1, 'read the watched item once on completion');
       if (onItem) {
-        await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+        const hint = page.locator('.detail .hint').filter({ hasText: 'now appears in' });
+        await hint.waitFor({ timeout: 5000 });
+        const text = await hint.innerText();
+        const sectionName = text.match(/now appears in (.+), where Revoke ends it\.$/);
+        assert.ok(sectionName, text);
         await back();
+        const title = await page.locator('#allowed-always-heading').innerText();
+        assert.equal(sectionName[1], title, 'allows_section_one_name');
+        assert.equal(text, 'billing-service → payments-gateway now appears in Allowed always, where Revoke ends it.');
       }
       if (!hold) {
         const row = page.locator('.allow-row').filter({ hasText: 'billing-service → payments-gateway' });
@@ -814,7 +821,7 @@ const permissionWalks = {
       'To', 'payments-gateway, seats payments.planner and payments.implementer',
       'Relay', '<strong>Refund</strong>', 'Body digest', 'ab'.repeat(32),
       'Why it is held', 'billing-service has no standing allow to send relays to payments-gateway.',
-      'Allow always (that direction only): You give permission for this direction until you revoke it. It covers every later relay from billing-service to payments-gateway, and you can revoke it in Standing allows.',
+      'Allow always (that direction only): You give permission for this direction until you revoke it. It covers every later relay from billing-service to payments-gateway, and you can revoke it in Allowed always.',
       'Allow once (this relay only): You give permission for this relay only. The next one asks you again.',
       'Deny (this relay only): this relay is not delivered. The next one asks you again.',
     ]) await permissionText(page, value);
