@@ -3259,12 +3259,21 @@ class JoinTests(ProjectWriterFixture):
         control = self.join_writer()
         self.assertIsNone(control._join_thread)
 
-    def test_joinport_has_only_three_operations(self):
+    def test_joinport_has_only_four_operations(self):
         seen = []
         writer = self.join_writer(join=lambda port, _: seen.append(port))
         self.wait_join(writer.join_project(P), 'served')
         self.assertEqual({attr for attr in dir(seen[0]) if not attr.startswith('_')},
-                         {'read', 'read_catalogue', 'submit'})
+                         {'read', 'read_catalogue', 'submit', 'submit_catalogue'})
+
+    def test_join_catalogue_requires_live_token(self):
+        seen = []
+        writer = self.join_writer(join=lambda port, _: seen.append(port))
+        self.wait_join(writer.join_project(P), 'served')
+        run = mock.Mock()
+        with self.assertRaisesRegex(api_writer.WriterUnavailable, 'project_not_served'):
+            seen[0].submit_catalogue(api_writer.DeclaredJob(store_steps.Declared('written', {}), run))
+        run.assert_not_called()
 
     def test_join_submit_commits_through_approvals(self):
         from relay_engine import approval_seal
@@ -4468,6 +4477,14 @@ class HoldReleaseTests(GuardedWriterFixture):
         self.assertEqual((item.kind, item.form, item.project_ids, item.files, item.outcome),
                          ('job', 'worker', (Q,), (str(self.ledger),), 'not_committed'))
         self.assertEqual(api_writer.read_stop_records(self.root), (report.record,))
+
+    def test_restore_refuses_reservation_job(self):
+        run = mock.Mock()
+        hold = api_writer.Hold('other', 'reservation_unresolved')
+        self.unavailable('project_not_reservation_held',
+                         lambda: self.writer.submit_hold_release(Q, self.job(run), hold=hold))
+        self.unavailable('project_not_reservation_held', lambda: self.writer.hold_release_file(Q, hold=hold))
+        run.assert_not_called()
 
     def test_committed_release_rejoins(self):
         entered = threading.Event()
@@ -6926,3 +6943,90 @@ class HoldReleaseStopVoidTests(StopInterruptSupport, unittest.TestCase):
         self.assertEqual(events, [])
         self.assertEqual([entry.number for entry in approval_seal.reservations_above(project, chain, number - 1)],
                          [number])
+
+
+class ServiceReleaseFixture:
+    def held_service(self, *, restore, pending=True):
+        from relay_engine import approval_seal, store_join, submit
+        from relay_engine.tests import records_seal, test_api_service
+
+        fixture = test_api_service.ApiServiceTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.root = fixture.root
+        job = submit.new_uuid7(1700000000000)
+        with closing(store_layout.open_ledger(self.root, P)) as db:
+            records_seal.bind_existing_ledger(self, db)
+            if restore:
+                restore_cancel.cancel_all(db, P, job, 4)
+        self.chain = approval_seal.current_chain(P)
+        if pending:
+            if restore:
+                kind, subject = 'restore-released', job
+                payload = dict(project_id=P, job_id=job, by_principal='operator', surface='terminal')
+            else:
+                kind, subject = 'slip-revoked', 'absent'
+                payload = dict(slip_id=subject, by_principal='operator', reason='fixture')
+            approval_seal.reserve(P, self.chain, kind=kind, subject=subject,
+                                  payload=approval_seal.jcs_encode(payload), transaction=1,
+                                  declared_kinds=(kind,))
+        seal = self._records_seal_binding.directory / 'seal'
+        records_seal.retire(self)
+        service = fixture.m.ApiService(str(self.root), clock=lambda: next(fixture.tick),
+                                       admission=fixture.admitted.receipt, seal_root=seal,
+                                       project_join=None if restore else store_join.project_join)
+        self.addCleanup(service.stop)
+        service.arm_foreground()
+        fixture.start(service)
+        self.writer = service.writer
+        self.assertIs(approval_seal._installed().renderer, service._seal_renderer)
+        self.assertIsNotNone(service._seal_renderer)
+        cause = 'restore_held' if restore else 'reservation_unresolved'
+        self.assertEqual(service._join_tickets[P].wait(0), api_writer.JoinOutcome('held', 'other', cause))
+
+    def end_hold(self):
+        from relay_engine import api_authority
+        from relay_engine.api_principals import OperatorPrincipal
+        port = api_authority._AuthorityPort(SimpleNamespace(port=self.writer, clock=lambda: 5))
+        return port.end_hold(OperatorPrincipal('terminal'), {'project_id': P})
+
+    def assert_rejoined(self):
+        import time
+
+        deadline = time.monotonic() + 5
+        while P not in self.writer.served_projects() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertIn(P, self.writer.served_projects())
+
+
+class ServiceReleaseTests(ServiceReleaseFixture, unittest.TestCase):
+    def test_end_hold_with_open_reservations_through_service_hooks(self):
+        from relay_engine import approval_seal
+        self.held_service(restore=True)
+        result = self.end_hold()
+        self.assertEqual(result, {'outcome': 'ended'}, self.writer._rollback_errors)
+        self.assert_rejoined()
+        self.assertEqual(approval_seal.rendered_through(P, self.chain), 2)
+        with closing(store_layout.open_ledger_readonly(self.root, P)) as db:
+            self.assertIsNone(restore_cancel.held(db, P))
+            self.assertEqual([e.kind for e in approvals.events_after(db, P, self.chain, 0)],
+                             ['void', 'restore-released'])
+
+    def test_end_hold_failure_after_reservation_keeps_fault_through_service_hooks(self):
+        from relay_engine import approval_seal
+        self.held_service(restore=True, pending=False)
+        fault = RuntimeError('release event write failed')
+        write_event = approvals._write_event
+
+        def write(conn, project, chain, number, kind, canonical):
+            if kind == 'restore-released':
+                raise fault
+            return write_event(conn, project, chain, number, kind, canonical)
+
+        with mock.patch.object(approvals, '_write_event', write), self.assertRaises(Exception) as raised:
+            self.end_hold()
+        with closing(store_layout._immutable_incumbent_read(store_layout.ledger_path(self.root, P))) as db:
+            self.assertIsNotNone(restore_cancel.held(db, P))
+            self.assertEqual([e.kind for e in approvals.events_after(db, P, self.chain, 0)], ['void'])
+        self.assertIs(raised.exception, fault, repr(raised.exception.__cause__))
+        self.assertEqual(approval_seal.rendered_through(P, self.chain), 1)

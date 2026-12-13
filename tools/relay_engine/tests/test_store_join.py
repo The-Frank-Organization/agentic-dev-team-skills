@@ -475,6 +475,8 @@ class TestRow11(unittest.TestCase):
         with self.subcase():
             self.start(reservation='slip-revoked')
             self.held('other', 'reservation_unresolved')
+            self.assertIsNotNone(self.writer.read_catalogue(
+                lambda cat: store_items.open_question(cat, P, self.chain)))
             self.settlement(False)
             routes = self.writer.read_catalogue(store_layout.project_routes)
             rows = api_platform.service_projects(routes, [], *self.writer.project_view())

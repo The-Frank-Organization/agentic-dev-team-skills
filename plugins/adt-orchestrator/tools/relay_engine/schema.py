@@ -443,6 +443,14 @@ TABLE_OWNERS.update({name: 'authority' for name in (
 
 
 _STORE_HELD_TABLES = (
+    """CREATE TABLE IF NOT EXISTS resolve_answers (
+    raise_id INTEGER PRIMARY KEY,
+    chain_id TEXT NOT NULL,
+    answer TEXT NOT NULL CHECK (answer = 'no'),
+    voided INTEGER NOT NULL CHECK (voided > 0),
+    unread TEXT NOT NULL CHECK (json_valid(unread) AND json_type(unread) = 'array'),
+    answered_at_ms INTEGER NOT NULL CHECK (answered_at_ms >= 0)
+) STRICT""",
     """CREATE TABLE IF NOT EXISTS xproject_transfers (
     relay_id TEXT NOT NULL REFERENCES relays (id),
     receiver_project_id TEXT NOT NULL,
@@ -492,7 +500,7 @@ _STORE_HELD_TABLES = (
 ) STRICT""",
 )
 TABLE_OWNERS.update({name: 'store' for name in (
-    'xproject_transfers', 'xproject_recipients', 'xproject_deliveries', 'xproject_events', 'xproject_notices',
+    'resolve_answers', 'xproject_transfers', 'xproject_recipients', 'xproject_deliveries', 'xproject_events', 'xproject_notices',
 )})
 
 
@@ -1031,6 +1039,12 @@ WHEN EXISTS (
 BEGIN SELECT RAISE(ABORT, 'verification rows must share request, kind and reviewer'); END""",
 )
 
+
+_TRIGGERS += tuple(
+    """CREATE TRIGGER IF NOT EXISTS resolve_answers_%s BEFORE %s ON resolve_answers
+BEGIN SELECT RAISE(ABORT, 'resolve answer is insert-only'); END""" % (suffix, event)
+    for suffix, event in (("fixed", "UPDATE"), ("kept", "DELETE"))
+)
 
 _TRIGGERS += tuple(
     """CREATE TRIGGER IF NOT EXISTS %s_%s BEFORE %s ON %s
