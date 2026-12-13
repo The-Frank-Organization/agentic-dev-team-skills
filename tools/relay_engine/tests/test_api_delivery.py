@@ -1,11 +1,13 @@
 """Delivery Task 4 through API dispatch and a real project StorePort."""
 import ast
 from base64 import b64encode
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import astuple, replace
 from itertools import repeat
 from pathlib import Path
+import re
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, local
@@ -15,13 +17,23 @@ from unittest.mock import patch
 from relay_engine import api_delivery, api_keys, api_wire, api_writer, delivery_state, store_layout, store_steps
 from relay_engine import api_protocol as protocol
 from relay_engine import errors
+from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.operator_queue import kinds
 from relay_engine.tests import test_api_submit as admission, test_api_writer as writer_tests
 
 
 ENDING_STEPS = frozenset({"end_session_step", "record_session_step", "end_session", "record_session"})
-ENDING_ACTS = {("tools/relay_engine/api_sessions.py", "SessionService._run_job"):
-               "SessionService.run"}
+ENDING_ACTS = {
+    ("tools/relay_engine/api_sessions.py", "SessionService._run_job"): "SessionService.run",
+    ("tools/relay_engine/api_seats.py", "UnseatJob._end"): "SeatService.unseat",
+}
+# Batch 104 occupant replacement must wake held waits and remove this exception (115356).
+PENDING_WAKES = {
+    ("tools/relay_engine/api_provisioning_service.py", "_end_occupant"): {"_claim", "ProvisionJob.run"},
+}
+END_WRITE = re.compile(
+    r"\bUPDATE\s+(?:OR\s+\w+\s+)?(?:\w+\.)?seat_sessions\s+(?:AS\s+\w+\s+)?SET\s+"
+    r"(?:(?!\bWHERE\b|;).)*?\bended_at\s*=", re.I | re.S)
 
 
 def _session_read_refusals():
@@ -38,6 +50,7 @@ class _CallsByFunction(ast.NodeVisitor):
     def __init__(self):
         self.scope = []
         self.calls = {}
+        self.writes = []
 
     def _visit_definition(self, node):
         self.scope.append(node.name)
@@ -50,17 +63,24 @@ class _CallsByFunction(ast.NodeVisitor):
         self.calls.setdefault(".".join(self.scope), []).append(node.func)
         self.generic_visit(node)
 
+    def visit_Constant(self, node):
+        if isinstance(node.value, str):
+            sql = re.sub(r'["`\[\]]', '', node.value)
+            self.writes.extend([".".join(self.scope)] * len(END_WRITE.findall(sql)))
+
+    def endings(self):
+        return {
+            qualified for qualified, targets in self.calls.items()
+            if any((isinstance(call, ast.Name) and call.id in ENDING_STEPS)
+                   or (isinstance(call, ast.Attribute) and call.attr in ENDING_STEPS)
+                   for call in targets)
+        }
+
 
 def _ending_functions(source):
     visitor = _CallsByFunction()
     visitor.visit(ast.parse(source))
-    ending = {
-        qualified for qualified, targets in visitor.calls.items()
-        if any((isinstance(call, ast.Name) and call.id in ENDING_STEPS)
-               or (isinstance(call, ast.Attribute) and call.attr in ENDING_STEPS)
-               for call in targets)
-    }
-    return ending, visitor.calls
+    return visitor.endings() | set(visitor.writes), visitor.calls
 
 
 class TestDelivery(unittest.TestCase):
@@ -874,25 +894,94 @@ class TestDelivery(unittest.TestCase):
                     finally:
                         self.delivery.relay_admitted(admission.P)
 
+    def test_unseat_wakes_only_committed_sessions(self):
+        binding = self.states["implementer"].binding
+        entry = {"seat_id": binding.seat_id, "generation": str(binding.generation)}
+        condition = self.delivery.condition(admission.P)
+        real_wait = condition.wait
+        notify = delivery_state.notify_session_ended
+        parked = Event()
+        observed = []
+
+        def unseat(*items):
+            state = self.states["implementer"]
+            request = api_wire.ApiRequest(str(state.last_request_id + 1), "seat.unseat",
+                                          {"project_id": admission.P, "seats": list(items)})
+            return protocol.dispatch_api(state, request, self.runtime, self.registry, self.ports,
+                                         principal=OperatorPrincipal("terminal")).response
+
+        def observed_wait(*args, **kwargs):
+            parked.set()
+            return real_wait(*args, **kwargs)
+
+        def observe(store, project, session):
+            # A separate connection must see the durable end before the wake.
+            observed.append((store, project, session, self.rows(
+                "SELECT ended_at FROM seat_sessions WHERE id=?", (session,))))
+            notify(store, project, session)
+
+        with (patch.object(delivery_state, "notify_session_ended", side_effect=observe) as wake,
+              patch.object(condition, "wait", side_effect=observed_wait),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            waiting = pool.submit(self.wait, timeout_ms="5000")
+            try:
+                self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                refused = unseat(entry, dict(entry, seat_id="missing"))
+                self.assertEqual(refused["error"]["cause"]["kind"], "seat_unknown")
+                changed = unseat(dict(entry, generation=str(binding.generation + 1)))
+                self.assertEqual(changed["result"]["results"][0]["outcome"], "session_changed")
+                wake.assert_not_called()
+                self.assertFalse(waiting.done())
+                result, = unseat(entry)["result"]["results"]
+                self.assertEqual(result["outcome"], "unseated")
+                answer = waiting.result(timeout=1)
+                self.assertEqual(answer.response["error"]["cause"]["kind"], "session_not_current")
+                self.assertEqual(observed, [(self.context.delivery_store_id, admission.P,
+                                             binding.session_id, [(int(result["ended_at"]),)])])
+                wake.reset_mock()
+                self.assertEqual(unseat(entry)["result"]["results"][0]["outcome"], "not_held")
+                wake.assert_not_called()
+            finally:
+                self.delivery.relay_admitted(admission.P)
+
     def test_ending_acts_census(self):
         root = Path(__file__).resolve().parents[3]
         ending = set()
         calls = {}
+        writes = Counter()
         for path in (root / "tools/relay_engine").rglob("*.py"):
             parts = path.relative_to(root).parts
-            if "tests" in parts or parts == ("tools", "relay_engine", "queries.py"):
+            if "tests" in parts:
                 continue
             module = path.relative_to(root).as_posix()
-            functions, targets = _ending_functions(path.read_text(encoding="utf-8"))
-            ending.update((module, name) for name in functions)
-            calls.update({(module, name): nodes for name, nodes in targets.items()})
-        self.assertEqual(ending, set(ENDING_ACTS))
-        for (path, _), notifier in ENDING_ACTS.items():
-            with self.subTest(path=path, notifier=notifier):
-                self.assertTrue(any(
-                    isinstance(call, ast.Attribute) and call.attr == "notify_session_ended"
-                    and isinstance(call.value, ast.Name) and call.value.id == "delivery_state"
-                    for call in calls.get((path, notifier), ())), "missing post-commit notifier")
+            visitor = _CallsByFunction()
+            visitor.visit(ast.parse(path.read_text(encoding="utf-8")))
+            writes.update((module, name) for name in visitor.writes)
+            if path.name != "queries.py":
+                ending.update((module, name) for name in visitor.endings())
+            calls.update({(module, name): nodes for name, nodes in visitor.calls.items()})
+
+        def wakes(nodes):
+            return any(isinstance(call, ast.Attribute) and call.attr == "notify_session_ended"
+                       and isinstance(call.value, ast.Name) and call.value.id == "delivery_state"
+                       for call in nodes)
+
+        queries = "tools/relay_engine/queries.py"
+        self.assertEqual({name for path, name in writes if path == queries},
+                         {"record_session_step", "end_session_step"})
+        ending.update(key for key in writes if key[0] != queries)
+        self.assertEqual(ending, set(ENDING_ACTS) | set(PENDING_WAKES))
+        for key, notifier in ENDING_ACTS.items():
+            with self.subTest(writer=key, notifier=notifier):
+                self.assertTrue(wakes(calls.get((key[0], notifier), ())), "missing post-commit notifier")
+        self.assertEqual(len(PENDING_WAKES), 1)
+        for (module, helper), expected in PENDING_WAKES.items():
+            self.assertEqual(writes[module, helper], 1)
+            callers = {name for (path, name), nodes in calls.items() if path == module
+                       and any(isinstance(node, ast.Name) and node.id == helper for node in nodes)}
+            self.assertEqual(callers, expected)
+            self.assertFalse(any(wakes(nodes) for (path, _), nodes in calls.items() if path == module),
+                             "remove the provisioning exception when its wake lands")
 
     def test_unconfirmed_end_notifies_nothing(self):
         condition = self.delivery.condition(admission.P)

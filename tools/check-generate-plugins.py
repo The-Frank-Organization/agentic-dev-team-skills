@@ -397,7 +397,11 @@ def is_bytecode_artifact(path: Path) -> bool:
 
 
 def is_shipped_source(path: Path) -> bool:
-    """Independent restatement of the generator's shipping rule: regular files, never Python bytecode caches."""
+    """Derive the expected payload independently of the generator."""
+    relative = path.relative_to(ROOT)
+    if relative.parts[:2] == ("tools", "adapters"):
+        if "tests" in relative.parent.parts or relative == Path("tools/adapters/claude-code/test-adapter.sh"):
+            return False
     return path.is_file() and not is_bytecode_artifact(path)
 
 
@@ -534,6 +538,95 @@ def copy_repository_fixture(destination: Path) -> Path:
     fixture = copy_generator_inputs(destination)
     shutil.copytree(PLUGINS_ROOT, fixture / "plugins")
     return fixture
+
+
+def prepare_import_fixture(repo: Path) -> None:
+    """Bypass main's refusal only to construct two matching scratch trees."""
+    expect(repo.resolve() != ROOT, "fixture must not be the live checkout")
+    prepare = """
+from pathlib import Path
+import runpy
+import shutil
+import sys
+
+sys.path.insert(0, 'tools')
+generator = runpy.run_path('tools/generate-plugins.py')
+expected = Path('expected')
+actual = Path('plugins')
+for tree in (expected, actual):
+    if tree.exists():
+        shutil.rmtree(tree)
+    tree.mkdir()
+    generator['generate_tree'](tree)
+sys.exit(generator['check_tree'](expected, actual))
+"""
+    result = subprocess.run([PYTHON, "-B", "-c", prepare], cwd=repo, text=True, capture_output=True)
+    expect_success(result, "independent scratch tree comparison")
+
+
+def check_import_closure() -> None:
+    """Exercise both public commands with consistent rosters and byte-identical output."""
+    with tempfile.TemporaryDirectory(prefix="check-plugin-imports-") as temporary:
+        repo = copy_generator_inputs(Path(temporary))
+        tools = repo / "tools"
+        plugins = repo / "plugins"
+        generator = tools / GENERATOR.name
+        # Keep the canonical dependency, but omit it from all shipping lists.
+        originals = {}
+        entry = '    "relay_engine/checkout_lock.py",\n'
+        for path in (generator, tools / "relay_engine/version.py", tools / "check-generate-plugins.py"):
+            text = path.read_text(encoding="utf-8")
+            expect(text.count(entry) == 1, f"expected exactly one roster entry in {path}")
+            originals[path] = text
+            path.write_text(text.replace(entry, ""), encoding="utf-8")
+
+        skill = "skills/iterm-seats/iterm_seats.py"
+        imports = {
+            skill: "from relay_engine import checkout_lock",
+            "tools/adt": "import relay_engine.checkout_lock",
+            "tools/relay_engine/addresses.py": "from . import checkout_lock",
+        }
+        for importer, statement in imports.items():
+            with (repo / importer).open("a", encoding="utf-8") as stream:
+                stream.write(f"\n\ndef probe():\n    {statement}\n")
+        prepare_import_fixture(repo)
+
+        def require_missing(result: subprocess.CompletedProcess[str], importer: str, module: str) -> None:
+            expect(result.returncode == 1, f"expected import refusal, got {result.returncode}: {output(result)}")
+            for tier in PLUGINS:
+                diagnostic = f"{tier}/{importer}: missing module {module}"
+                expect(diagnostic in result.stderr.splitlines(), f"expected {diagnostic}: {output(result)}")
+                print(diagnostic)
+
+        checked = run_generator(repo, "--check")
+        for importer in (*imports, "tools/adapters/hooks_cli.py"):
+            require_missing(checked, importer, "relay_engine.checkout_lock")
+
+        (plugins / "prior-tree").write_text("preserve me", encoding="utf-8")
+        prior = file_map(plugins)
+        generated = run_generator(repo)
+        require_missing(generated, skill, "relay_engine.checkout_lock")
+        expect(generated.stderr == checked.stderr, "generation and --check diagnostics differ")
+        expect(file_map(plugins) == prior, "failed generation changed prior plugins")
+
+        for path, text in originals.items():
+            path.write_text(text, encoding="utf-8")
+        prepare_import_fixture(repo)
+        expect_success(run_generator(repo, "--check"), "restored imports --check")
+        expect_success(run_generator(repo), "restored imports generation")
+        for tier in PLUGINS:
+            paths = file_map(plugins / tier)
+            expect(not any("tests" in Path(p).parts or Path(p).name == "test-adapter.sh" for p in paths),
+                   f"{tier} shipped repository tests")
+
+        # Re-enable the Adapter test subtree in the scratch generator only.
+        rule = 'if ship_tool(file_path):'
+        text = originals[generator]
+        expect(text.count(rule) == 1, "missing tool filter in scratch generator")
+        generator.write_text(text.replace(rule, "if True:"), encoding="utf-8")
+        prepare_import_fixture(repo)
+        require_missing(run_generator(repo, "--check"), "tools/adapters/tests/test_connect.py",
+                        "relay_engine.tests.test_api_delivery")
 
 
 def check_determinism() -> None:
@@ -921,7 +1014,11 @@ def check_verbatim_copies() -> None:
             canonical = ROOT / "tools" / tool
             installed = plugin_root / "tools" / tool
             if canonical.is_dir():
-                expect(file_map(canonical) == file_map(installed), f"{plugin} tool tree differs byte-for-byte: {tool}")
+                expected = {
+                    name: entry for name, entry in file_map(canonical).items()
+                    if is_shipped_source(canonical / name)
+                }
+                expect(expected == file_map(installed), f"{plugin} tool tree differs byte-for-byte: {tool}")
             else:
                 expect(canonical.read_bytes() == installed.read_bytes(), f"{plugin} tool differs byte-for-byte: {tool}")
         for engine_member in LOCKED_ENGINE_SET:
@@ -1507,6 +1604,7 @@ def main() -> int:
         ("validator controls", check_validator_controls),
         ("determinism", check_determinism),
         ("clean --check", check_clean),
+        ("shipped import closure", check_import_closure),
         ("monitors declaration", check_monitors_declaration),
         ("no bytecode artifacts", check_no_bytecode_artifacts),
         ("retired M01 compound placeholders", check_retired_m01_compound_placeholders),

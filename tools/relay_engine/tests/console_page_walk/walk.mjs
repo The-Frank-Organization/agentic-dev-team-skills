@@ -685,7 +685,111 @@ function lateAnswer(cause) {
   };
 }
 
+// Serve the final fixture state only after the operator reaches the intended view.
+// The fixture still validates the answer body, including the submitted revision.
+function watchPermission({ unknown = false, pending = false, onItem = false, hold = false,
+                           once = false, refused = false } = {}) {
+  return async (page, requests) => {
+    await page.clock.install({ time: new Date('2026-11-01T00:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-11-01T00:00:01Z'));
+    await task4OperationKeys(page);
+    const gets = () => readOperations(requests, 'queue.get').filter(q => q.get('item_id') === task4Id(1)).length;
+    const reads = () => allowsRequests(requests).length;
+    const settle = () => page.waitForFunction(() => !state.sending && !state.loading && activeRead === null,
+      null, { timeout: 5000 });
+    const poll = async () => {
+      await stepPoll(page);
+      await settle();
+    };
+    const back = async () => {
+      await button(page, 'Back to the list').click();
+      await page.locator('.detail').waitFor({ state: 'detached', timeout: 5000 });
+      await settle();
+    };
+
+    await task4Open(page, 1, permissionTitle, true);
+    await page.waitForFunction(() => allows.listing !== null, null, { timeout: 5000 });
+    assert.equal(reads(), 1);
+    assert.equal(gets(), 1);
+    let finished = false;
+    if (!once && !refused) {
+      await page.route('**/api/read/queue.get?*', async route => {
+        const response = await route.fetch();
+        const json = await response.json();
+        const item = json.result.item;
+        if (!finished && item.state !== 'pending') {
+          item.state = 'applying';
+          item.revision = '8';
+        }
+        await route.fulfill({ response, json });
+      });
+      await page.route('**/api/op/queue.allows', route => finished ? route.continue() :
+        route.fulfill({ json: { request_id: '1', result: { rows: [], unreadable: [] } } }));
+    }
+    if (unknown) {
+      await page.route('**/api/op/queue.answer', async route => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        await route.abort();
+      });
+      await button(page, 'Allow always').click();
+      await status(page, 'Could not tell whether your answer was recorded.').waitFor({ timeout: 5000 });
+    } else {
+      const result = await task4Click(page, once ? 'Allow once' : 'Allow always', 'queue.answer', refused ? 409 : 200);
+      if (refused) assert.equal(result.error.cause.kind, 'revision_mismatch');
+      else assert.equal(result.result.state, 'applying');
+    }
+    await settle();
+    assert.equal(gets(), 2, 'reuse the open item read');
+    const stateOfItem = () => page.evaluate(() => [state.snapshot.item.state, state.snapshot.item.revision]);
+    if (once || refused) {
+      assert.deepEqual(await stateOfItem(), once ? ['resolved', '9'] : ['pending', '8']);
+      await back();
+      await poll();
+      assert.equal(gets(), 2);
+      assert.equal(reads(), 1);
+    } else {
+      assert.deepEqual(await stateOfItem(), pending ? ['pending', '7'] : ['applying', '8']);
+      if (!onItem) await back();
+      assert.equal(reads(), 1, 'no list read before application');
+      if (hold || pending) {
+        for (let i = 0; i < (hold ? 3 : 1); ++i) {
+          const before = gets();
+          await poll();
+          assert.equal(gets(), before + 1, 'one item read per applying poll');
+          assert.equal(reads(), 1);
+        }
+      }
+      const before = gets();
+      finished = true;
+      await poll();
+      assert.equal(gets(), before + 1, 'read the watched item once on completion');
+      if (onItem) {
+        await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+        await back();
+      }
+      if (!hold) {
+        const row = page.locator('.allow-row').filter({ hasText: 'billing-service → payments-gateway' });
+        await button(row, 'Revoke').waitFor({ timeout: 5000 });
+      }
+      assert.equal(reads(), 2, 'one list read after application or refusal');
+      await poll();
+      assert.equal(gets(), before + 1, 'the watch ended');
+      assert.equal(reads(), 2);
+    }
+    await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(1, 1,
+      { choice: once ? 'allow_once' : 'allow_always' }) }]);
+  };
+}
+
 const permissionWalks = {
+  permission_allow_always_applied_later: watchPermission(),
+  permission_allow_always_applied_on_item_view: watchPermission({ onItem: true }),
+  permission_allow_always_answer_unknown: watchPermission({ unknown: true }),
+  permission_allow_always_unknown_then_pending: watchPermission({ unknown: true, pending: true }),
+  permission_allow_always_refused_no_watch: watchPermission({ refused: true }),
+  permission_allow_always_still_applying: watchPermission({ hold: true }),
+  permission_allow_once_no_allows_read: watchPermission({ once: true }),
   permission_revision: lateAnswer('revision_mismatch'),
   permission_closed: lateAnswer('item_not_pending'),
   async permission_cleared(page) {

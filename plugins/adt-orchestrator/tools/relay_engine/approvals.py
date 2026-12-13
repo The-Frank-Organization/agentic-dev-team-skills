@@ -800,7 +800,8 @@ def settle_open(conn, project_id: str, chain_id: str, *, answer_no: bool = False
         return Settlement('rolled-forward' if effects else 'voided', numbers, readable, rows)
 
 
-def commit(conn, *, transaction: AttemptToken | None = None) -> None:
+def commit(conn, *, transaction: AttemptToken | None = None) -> SealUnusable | None:
+    """Return a settlement drain fault only after the transaction committed."""
     # Preflight is the only region that may turn an error into a definite refusal.
     with _mark_mutex:
         try:
@@ -848,9 +849,9 @@ def commit(conn, *, transaction: AttemptToken | None = None) -> None:
     if turn.settlement is not None:
         try:
             approval_seal.drain(*turn.settlement, through=through)
-        except SealUnusable:
-            # The renderer reports the folder fault; COMMIT already succeeded.
-            pass
+        except SealUnusable as error:
+            # The renderer reports the fault. The joining writer must also hold this project.
+            return error
     elif mark.numbers:
         approval_seal.committed(mark.project_id, mark.chain_id)
 

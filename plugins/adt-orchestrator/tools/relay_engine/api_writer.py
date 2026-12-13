@@ -1674,7 +1674,17 @@ class StoreWriter:
         binding = self._bindings[project]
         if request.kind == 'join_submit':
             self._active_project, self._conn = project, binding.conn
-            return self._run_job(request.job)
+            drain_fault = None
+
+            def commit_join(conn):
+                nonlocal drain_fault
+                drain_fault = approvals.commit(conn)
+
+            # Raising inside the callback would turn a known commit into commit_unknown.
+            outcome, error = self._run_job(request.job, commit=commit_join)
+            if error is None and outcome.commit and drain_fault is not None:
+                return None, drain_fault
+            return outcome, error
         if request.kind == 'join_read_catalogue':
             with self._lock:
                 self._check_binding('catalogue', self._require_catalogue())
@@ -2537,9 +2547,8 @@ class StoreWriter:
                     try:
                         commit(self._conn)
                     except approvals.CommitRefused:
-                        if self._active_request.kind == 'hold_release':
-                            # Only the hold-release approvals callable promises
-                            # this exception was raised before issuing COMMIT.
+                        if self._active_request.kind in ('hold_release', 'join_submit'):
+                            # Both paths use approvals.commit's definite preflight refusal.
                             with self._lock:
                                 self._active_request.committing = False
                         raise

@@ -138,7 +138,7 @@ class TestRetiredToolsNotShipped(unittest.TestCase):
             tier = Path(temporary) / "tier"
             smoke = tier / ADAPTER_SMOKE
             smoke.parent.mkdir(parents=True)
-            shipped = (PLUGINS / "adt-pair" / ADAPTER_SMOKE).read_text(encoding="utf-8")
+            shipped = (ROOT / ADAPTER_SMOKE).read_text(encoding="utf-8")
             smoke.write_text(shipped, encoding="utf-8")
             self.assertEqual(old_linter_lines(tier), [])
             smoke.write_text(shipped + 'cat "$ROOT/tools/relay-lint-fixtures/claude/A1-valid-audit.md"\n', encoding="utf-8")

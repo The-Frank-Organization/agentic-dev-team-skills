@@ -1108,7 +1108,7 @@ class TestGeneratedConsumers(unittest.TestCase):
             'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema', 'queue.allows', 'queue.answer', 'queue.dismiss',
             'queue.dismiss-all', 'queue.get', 'queue.list', 'queue.open', 'queue.raise',
             'queue.revoke', 'queue.withdraw', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
-            'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'session.doorbell-state', 'session.end',
+            'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'seat.unseat', 'session.doorbell-state', 'session.end',
             'session.is-open', 'session.resume', 'session.sign-in',
         ])
         self.assertEqual(set(manifest['bindings']), {'api_3_0.rs', 'api_3_0.ts'})

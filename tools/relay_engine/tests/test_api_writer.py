@@ -3206,6 +3206,65 @@ class JoinTests(ProjectWriterFixture):
         self.assertEqual({attr for attr in dir(seen[0]) if not attr.startswith('_')},
                          {'read', 'read_catalogue', 'submit'})
 
+    def test_join_submit_commits_through_approvals(self):
+        from relay_engine import approval_seal
+        from relay_engine.tests import records_seal, test_records_slips
+
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            records_seal.bind_existing_ledger(self, conn)
+            conn.execute('BEGIN IMMEDIATE').close()
+            number = approvals.record(conn, P, 'slip-revoked', {'slip_id': 'fixture'})
+            conn.rollback()
+        chain = approval_seal.current_chain(P)
+        test_records_slips.attach_renderer(self, P, store_layout.ledger_path(self.root, P))
+        seen = []
+
+        def settle(conn):
+            return api_writer.JobOutcome(True, tuple(approvals.void_own_open(conn, P, occasion='stop')))
+
+        def join(port, project):
+            result = port.submit(self.job(settle))
+            seen.append((result.value, approval_seal.rendered_through(P, chain)))
+            seen.append(port.submit(self.job(self.success)).commit)
+            seen.append(port.read(lambda conn: conn.execute('SELECT name FROM projects').fetchone()[0]))
+
+        writer = self.join_writer(join=join)
+        self.wait_join(writer.join_project(P), 'served')
+        self.assertEqual(seen, [((number,), number), True, 'after'])
+
+    def test_join_submit_preflight_refusal_is_definite(self):
+        from relay_engine.tests import records_seal
+
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            records_seal.bind_existing_ledger(self, conn)
+        answers = []
+
+        def refuse(conn):
+            self.change(conn)
+            approvals.record(conn, P, 'slip-revoked', {'slip_id': 'fixture'},
+                             declared_kinds=('slip-revoked', 'verification-interrupted'))
+            return api_writer.JobOutcome(True, None)
+
+        def join(port, project):
+            try:
+                answers.append(port.submit(self.job(refuse)))
+            except approvals.CommitRefused as error:
+                answers.append(error)
+                raise
+
+        writer = self.join_writer(join=join)
+        writer.bind_service_owner(None, SimpleNamespace(attempt=None, admission_closed=False))
+        outcome = writer.join_project(P).wait(time.monotonic() + 5)
+        self.assertIsInstance(answers[0], approvals.CommitRefused)
+        self.assertEqual(outcome.state, 'not_served')
+        self.assertNotIn(P, writer.served_projects())
+        self.assertEqual(self.value(), 'before')
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            with closing(conn.execute('SELECT kind FROM authority_events')) as rows:
+                self.assertEqual(rows.fetchall(), [('chain-start',)])
+            with closing(conn.execute('SELECT count(*) FROM lifecycle_outbox')) as rows:
+                self.assertEqual(rows.fetchone(), (0,))
+
     def test_join_submit_commit_then_drain_order(self):
         seen = []
         hooks = mock.Mock()
