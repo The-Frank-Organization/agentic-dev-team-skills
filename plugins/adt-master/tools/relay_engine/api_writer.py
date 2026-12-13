@@ -798,6 +798,8 @@ class StoreWriter:
         self._stop_report_lock = threading.Lock()
         self._stop_report: StopReport | None = None
         self._failed_closes = []
+        # Only the writer thread owns these handles. A rollback fence prevents reuse.
+        self._late_closes: dict[str, sqlite3.Connection] = {}
         self._requests = {}
         self._active_request = None
         self._close_complete = False
@@ -1678,7 +1680,8 @@ class StoreWriter:
         resolved = forced is None
         try:
             if binding is not None:
-                self._close_ledger(project, binding.conn, opened=close_private_hook)
+                if not self._close_ledger(project, binding.conn, opened=close_private_hook):
+                    resolved = False
         except BaseException as failure:
             with self._lock:
                 self._rollback_errors[project] = failure
@@ -1734,19 +1737,37 @@ class StoreWriter:
                 raise WriterUnavailable('stopped') from error
             raise
 
+    def _reader_closed(self, project, deadline):
+        try:
+            answer = self._hooks.ledger_closing(project, deadline=deadline)
+        except BaseException:
+            self._report_hook('ledger_closing', project, 'raised')
+            raise
+        if answer is False:
+            self._report_hook('ledger_closing', project, 'unconfirmed')
+            return False
+        return True
+
+    def _defer_close(self, project, conn):
+        self._late_closes[project] = conn
+        with self._lock:
+            self._rollback_errors.setdefault(project, RuntimeError('ledger close unconfirmed'))
+
     def _close_ledger(self, project, conn, *, opened=False):
         with self._lock:
             if project in self._ledger_hook_handles:
                 self._ledger_hook_handles.remove(project)
                 opened = True
-        try:
-            if opened:
-                try:
-                    self._hooks.ledger_closing(project, deadline=self._stop_deadline)
-                except BaseException:
-                    self._report_hook('ledger_closing', project, 'raised')
-        finally:
-            self._close_handle(conn)
+        if opened:
+            try:
+                confirmed = self._reader_closed(project, self._stop_deadline)
+            except BaseException:
+                confirmed = False
+            if not confirmed:
+                self._defer_close(project, conn)
+                return False
+        self._close_handle(conn)
+        return True
 
     def open_project(self, project_id: str) -> None:
         self._call(_Request('open', project_id))
@@ -2723,21 +2744,17 @@ class StoreWriter:
             # Settlement can drain even during rollback. Close the reader before
             # the transient connection, without publishing this project as served.
             try:
-                try:
-                    if opened:
-                        try:
-                            closed = self._hooks.ledger_closing(project, deadline=self._stop_deadline)
-                        except BaseException:
-                            self._report_hook('ledger_closing', project, 'raised')
-                            raise
-                        if closed is False:
-                            self._report_hook('ledger_closing', project, 'unconfirmed')
+                if opened:
+                    try:
+                        if not self._reader_closed(project, self._stop_deadline):
                             raise RuntimeError('ledger close unconfirmed')
-                finally:
-                    self._close_handle(conn)
+                    except BaseException:
+                        self._defer_close(project, conn)
+                        raise
+                self._close_handle(conn)
             except BaseException as failure:
                 with self._lock:
-                    self._rollback_errors[project] = failure
+                    self._rollback_errors.setdefault(project, failure)
                 if result is not None and (result.commit or result.indeterminate):
                     # A failed close fences P but cannot undo a confirmed answer.
                     if not reservation_release:
@@ -3506,20 +3523,47 @@ class StoreWriter:
                     self._changed.notify_all()
                 self._queue.task_done()
 
+    def _retry_ledger_closes(self):
+        deadline = StopDeadline()
+        attempt = self._stop_attempt()
+        if attempt is not None:
+            deadline._arm(attempt.work - 0.5)
+        for project, conn in tuple(self._late_closes.items()):
+            try:
+                confirmed = self._reader_closed(project, deadline)
+            except BaseException:
+                confirmed = False
+            if not confirmed:
+                with self._lock:
+                    self._failed_closes.append(conn)
+            del self._late_closes[project]
+            self._close_handle(conn)
+
     def _close_files(self):
-        for slot in tuple(self._join_slot.values()):
-            self._finalize_join(slot)
-        for project_id, conn in tuple(self._connections.items()):
-            self._close_ledger(project_id, conn)
-            del self._connections[project_id]
-        if self._catalogue is not None:
-            self._close_catalogue(self._catalogue)
+        try:
+            for slot in tuple(self._join_slot.values()):
+                self._finalize_join(slot)
+            for project_id, conn in tuple(self._connections.items()):
+                self._close_ledger(project_id, conn)
+                del self._connections[project_id]
+            self._retry_ledger_closes()
+            if self._catalogue is not None:
+                self._close_catalogue(self._catalogue)
+        except BaseException as first:
+            # A prior failure must not strand retained handles on the worker.
+            while self._late_closes:
+                project, conn = self._late_closes.popitem()
+                try:
+                    self._close_handle(conn)
+                except BaseException as later:
+                    first.add_note(f'{project}: retained handle close failed: {type(later).__name__}')
+            raise
         self._catalogue = None
         self._conn = None
         with self._lock:
             self._served.clear()
             self._bindings.clear()
-            self._close_complete = True
+            self._close_complete = not self._failed_closes
 
 
 def _command_exit_unsettled(answer, emit_answer: Callable[[str], None]):

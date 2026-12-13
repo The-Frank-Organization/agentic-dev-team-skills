@@ -7106,3 +7106,568 @@ class ServiceReleaseTests(ServiceReleaseFixture, unittest.TestCase):
         self.assertIs(raised.exception, failure)
         self.assert_seal_hold(fault)
         self.clear_to_restore(fault)
+
+
+class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
+    """Use disposable stores and the service's own renderer and stop attempt."""
+
+    @staticmethod
+    def _record(*fields):
+        print(*fields, file=sys.stderr, flush=True)
+
+    def _fixture(self, base, *, second=False, stopped=False):
+        from relay_engine import owner_start
+        from relay_engine.tests import test_api_service
+
+        self.root, self.seal_path = base / 'store', base / 'seal'
+        with owner_start._receipt_directory(self.root, create=True):
+            pass
+
+        def seed(root):
+            if second:
+                with closing(store_layout.open_ledger(root, Q, create=True)) as db, db:
+                    db.execute("INSERT INTO projects(id,name,created_at) VALUES (?,'z-second',1)", (Q,)).close()
+                store_layout.ledger_path(root, Q).chmod(0o600)
+            with closing(store_layout.open_catalogue(root)) as db, db:
+                if second:
+                    store_layout.reserve_project(db, Q, 'z-second', 1)
+                    store_layout.activate_project(db, Q)
+                    store_layout.record_stop(db, 'project', Q, 'fixture')
+                if stopped:
+                    store_layout.record_stop(db, 'project', P, 'fixture')
+
+        admission = test_api_service.admitted_store_fixture(
+            self.root, P, project_name='service', seed=seed, seal_root=self.seal_path)
+        return admission.receipt
+
+    def _start(self, receipt):
+        from relay_engine import approval_seal, store_join
+
+        self.service = api_service.ApiService(
+            str(self.root), clock=lambda: time.time_ns() // 1_000_000,
+            admission=receipt, seal_root=self.seal_path, project_join=store_join.project_join,
+            stop_report=lambda *args: self._record('failure', *args))
+        self.service.arm_foreground()
+        self.service.start()
+        self.writer = self.service.writer
+        self.seal = approval_seal._installed()
+        self.renderer = self.seal.renderer
+        self.assertEqual(self.service._owned_arm.project, P)
+        self._observe(self.service)
+
+    def _observe(self, service):
+        writer = service.writer
+        settle = writer.settle_service_stop
+        catalogue_close = writer._close_catalogue
+        close = writer._hooks.ledger_closing
+        self.calls = []
+        retries = []
+
+        def observe(project, *, deadline=None):
+            result = close(project, deadline=deadline)
+            if deadline is not None and deadline is not writer._stop_deadline:
+                retries.append(project)
+            self.calls.append((project, result))
+            self._record('ledger', project, result, deadline.at() if deadline else None)
+            return result
+
+        def catalogue_end(conn):
+            attempt = writer._stop_attempt()
+            if attempt:
+                self._record('margin', attempt.work - time.monotonic(), 'retry',
+                             bool(retries))
+            return catalogue_close(conn)
+
+        def settled(attempt):
+            result = settle(attempt)
+            self._record('settled', result, 'own', attempt is writer._stop_attempt(),
+                         attempt.origin, attempt.active, attempt.work, attempt.hard)
+            return result
+
+        writer._hooks.ledger_closing = observe
+        writer._close_catalogue = catalogue_end
+        writer.settle_service_stop = settled
+
+    def _block(self, service, project, mode):
+        from relay_engine import approval_seal
+
+        writer = service.writer
+        seal = approval_seal._installed()
+        owner = seal.renderer._newest(project)
+        self.assertIsNotNone(owner.ledger_fd)
+        handle = writer._connections[project]
+        locked, release = threading.Event(), threading.Event()
+
+        def hold():
+            with seal.folder.lock(project, exclusive=True):
+                locked.set()
+                release.wait(TEST_PROGRESS_S)
+
+        threading.Thread(target=hold, daemon=True).start()
+        self.assertTrue(locked.wait(TEST_PROGRESS_S))
+        close = writer._hooks.ledger_closing
+        dispose = writer._close_handle
+        failed = service._stop_report
+        first = True
+
+        def observe(key, *, deadline=None):
+            nonlocal first
+            if key == project and not first:
+                self._record('retry', deadline.at(), 'owner', owner.state)
+                if mode == 'recover':
+                    # Release only at retry entry, while the old owner is still blocked.
+                    release.set()
+            answer = close(key, deadline=deadline)
+            if key == project:
+                first = False
+            return answer
+
+        def closed(conn):
+            result = dispose(conn)
+            if conn is handle:
+                self._record('handle closed', project, owner.state)
+                if mode == 'recover':
+                    # The base closes the handle without retrying.
+                    release.set()
+            return result
+
+        def report(*args):
+            failed(*args)
+            self._record('failed close', handle in writer._failed_closes)
+            self._record('at failure', sorted(str(p) for p in Path(service.store_root).rglob('*')
+                                              if p.name.endswith(('-wal', '-shm', '-journal'))))
+            if mode == 'release':
+                release.set()
+                owner.thread.join(max(0, writer._stop_attempt().hard - time.monotonic()))
+                self._record('after release', owner.state, owner.reader is None, owner.ledger_fd is None)
+
+        writer._hooks.ledger_closing = observe
+        writer._close_handle = closed
+        service._stop_report = report
+
+    def _files(self, projects):
+        files = {key: [suffix for suffix in ('-wal', '-shm', '-journal')
+                       if Path(str(store_layout.ledger_path(self.root, key)) + suffix).exists()]
+                 for key in projects}
+        files['catalogue'] = [suffix for suffix in ('-wal', '-shm', '-journal')
+                              if Path(str(store_layout.catalogue_path(self.root)) + suffix).exists()]
+        self._record('sidecars', files)
+        return files
+
+    def _multi(self, base, project):
+        from relay_engine.tests import test_api_service
+
+        self._start(self._fixture(base, second=True))
+        test_api_service.wait_for_served(self.service, P)
+        self.assertEqual(self.writer.request_project_start(Q, 'fixture'), 'started')
+        self.assertEqual(self.outcome(self.writer.join_project(Q)).state, 'served')
+        self.assertEqual(list(self.writer._connections), [P, Q])
+        self._record('admission', P, 'late', project)
+        self._block(self.service, project, 'recover')
+        self.service.stop()
+        receipt = self.service._retired_admission
+        self._record('retired', bool(receipt))
+        self.assertIsNotNone(receipt)
+        files = self._files((P, Q))
+        calls = self.calls
+        self._start(receipt)
+        outcomes = {key: self.outcome(self.service._join_tickets[key]) for key in (P, Q)}
+        self._record('next service', outcomes, self.writer.served_projects())
+        served = set(self.writer.served_projects())
+        self.service.stop()
+        self.assertEqual(served, {P, Q})
+        self.assertTrue(all(result.state == 'served' for result in outcomes.values()))
+        self.assertFalse(any(files.values()))
+        if project == Q:
+            self.assertEqual(calls[0], (P, True))
+        self.assertEqual([answer for key, answer in calls if key == project], [False, True])
+
+    def _isolated_child(self, mode, command):
+        import runpy
+        from relay_engine import adt_cli
+        from relay_engine.tests import test_api_service
+
+        report = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'adt'))['_report_incomplete_stop']
+        serve = api_service.ApiService.serve_forever
+
+        def observed(service):
+            self._observe(service)
+
+            def trigger():
+                try:
+                    if sys.stdin.buffer.read(1) != b'1':
+                        return
+                    test_api_service.wait_for_served(service, P)
+                    self._record('served', P, mode)
+                    if mode != 'restart':
+                        self._block(service, P, mode)
+                finally:
+                    os.kill(os.getpid(), signal.SIGTERM)
+
+            threading.Thread(target=trigger, daemon=True).start()
+            serve(service)
+
+        with mock.patch.object(api_service.ApiService, 'serve_forever', observed):
+            raise SystemExit(adt_cli.main(command, stop_report=report))
+
+    def _isolated(self, base, mode):
+        from relay_engine import owner_start
+
+        frame = store_layout._encode_idle_receipt(*self._fixture(base))
+        selection = owner_start.isolated_selection(self.root, P, seal_root=self.seal_path,
+                                                    initialize=False, project_name=None)
+        owner_start._prepare_isolated_launch(selection, frame, retain=True)
+        children = []
+
+        def launch(command, **options):
+            code = ('import sys; from relay_engine.tests.test_api_writer import TestLedgerCloseOrder as T; '
+                    'T()._isolated_child(sys.argv[1], sys.argv[2:])')
+            argv = [sys.executable, '-B', '-u', '-c', code, mode if not children else 'restart', *command]
+            self._record('child', argv)
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, **options)
+            self.addCleanup(child.stdin.close)
+            children.append(child)
+            return child
+
+        def ready(path):
+            child = children[-1]
+            if not child.stdin.closed:
+                child.stdin.write(b'1')
+                child.stdin.close()
+
+        for index in range(2):
+            try:
+                owner_start.run_isolated(self.root, P, seal_root=self.seal_path, initialize=False,
+                                         project_name=None, launch=launch, show=ready)
+            except owner_start.StartupRefused as error:
+                self._record('refused', index, error.reason, repr(error.__cause__))
+                if index:
+                    self.assertEqual(error.reason, 'receipt-unproved')
+                    self.assertNotEqual(mode, 'recover')
+                    return
+            self._record('exit', children[-1].returncode, time.monotonic())
+            files = self._files((P,))
+            if not index:
+                first_files = files[P]
+        self.assertFalse(first_files)
+        self.assertEqual(mode, 'recover')
+        self.assertEqual([child.returncode for child in children], [0, 0])
+
+    def _child(self, kind, base):
+        from relay_engine.tests import test_api_service
+
+        test_api_service.runtime_home(self)
+        try:
+            if kind in (P, Q):
+                self._multi(base, kind)
+            elif kind in ('recover', 'release', 'blocked'):
+                self._isolated(base, kind)
+            else:
+                getattr(self, kind)()
+        finally:
+            self.doCleanups()
+        self._record('scenario completed', kind)
+
+    def _run(self, kind):
+        code = ('import sys, os, traceback; from pathlib import Path; '
+                'from relay_engine.tests.test_api_writer import TestLedgerCloseOrder as T\n'
+                'try: T()._child(sys.argv[1], Path(sys.argv[2]))\n'
+                'except BaseException: traceback.print_exc(); os._exit(1)')
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = [sys.executable, '-B', '-u', '-c', code, kind, str(Path(tmp).resolve())]
+            result = subprocess.run(argv, capture_output=True, text=True, timeout=TEST_PROGRESS_S * 2)
+            self._record('scenario', kind, 'exit', result.returncode, result.stderr)
+            if kind in (P, Q):
+                self.root = Path(tmp) / 'store'
+                self._files((P, Q))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('scenario completed ' + kind, result.stderr)
+            return result.stderr
+
+    def test_engine_stop(self):
+        # (a,c) Multi-project retirement and receipt reuse. (b) One isolated route.
+        for key in (P, Q, 'recover'):
+            with self.subTest(late=key):
+                log = self._run(key)
+                if key == 'recover':
+                    self.assertIn(f'served {P} restart', log)
+                    self.assertIn(f'ledger {P} False', log)
+                    self.assertIn('retry True', log)
+
+    def test_bounded_failure(self):
+        # (b) One child releases after the failure report, the other stays blocked.
+        for mode in ('release', 'blocked'):
+            with self.subTest(mode=mode):
+                log = self._run(mode)
+                self.assertIn('store retirement incomplete', log)
+                self.assertIn('settled False own True', log)
+                self.assertIn('failed close True', log)
+                self.assertIn('refused 1 receipt-unproved', log)
+                self.assertIn('retry True', log)
+                end = next(line for line in log.splitlines() if line.startswith('exit 75 '))
+                stop = next(line for line in log.splitlines() if line.startswith('settled '))
+                self.assertGreaterEqual(float(end.split()[-1]), float(stop.split()[-1]))
+                if mode == 'release':
+                    self.assertIn('after release closed True True', log)
+                    self.assertIn(f'handle closed {P}', log)
+
+    def start_project(self):
+        tickets = []
+        join = self.writer.join_project
+
+        def capture(project):
+            ticket = join(project)
+            tickets.append(ticket)
+            return ticket
+
+        with mock.patch.object(self.writer, 'join_project', capture):
+            self.assertEqual(self.writer.request_project_start(P, 'fixture'), 'started')
+        return tickets[0]
+
+    @contextmanager
+    def block_start(self):
+        entered, resume = threading.Event(), threading.Event()
+        drain = self.renderer._start_drain
+
+        def pause(owner):
+            entered.set()
+            resume.wait(TEST_PROGRESS_S)
+            return drain(owner)
+
+        with mock.patch.object(self.renderer, '_start_drain', pause):
+            try:
+                ticket = self.start_project()
+                self.assertTrue(entered.wait(TEST_PROGRESS_S))
+                owner = self.renderer._newest(P)
+                with self.seal.folder.lock(P, exclusive=True):
+                    resume.set()
+                    self.until(lambda: owner.ledger_fd is not None)
+                    yield ticket
+            finally:
+                resume.set()
+
+    def until(self, condition):
+        deadline = time.monotonic() + TEST_PROGRESS_S
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail('no progress before deadline')
+            time.sleep(0.005)
+
+    def outcome(self, ticket):
+        result = ticket.wait(time.monotonic() + TEST_PROGRESS_S)
+        self.assertNotEqual(result.state, 'pending')
+        return result
+
+    def wait_closed(self, owner):
+        owner.thread.join(TEST_PROGRESS_S)
+        self.assertFalse(owner.thread.is_alive())
+        self.assertEqual(owner.state, 'closed')
+
+    def stop_project(self):
+        self.assertEqual(self.writer.request_project_stop(P, 'fixture'), 'stopped')
+
+    def restart_locked(self):
+        owner = self.renderer._newest(P)
+        self.until(lambda: owner.state == 'closing_late')
+        self.assertTrue(owner.thread.is_alive())
+        ticket = self.start_project()
+        # Row 11 needs the shared lock after ledger_opened. Do not wait for
+        # the red ticket until the test releases its exclusive lock.
+        self.until(lambda: len(self.renderer.generations(P)) > 1 or ticket._done.is_set())
+        return owner, ticket, self.renderer.generations(P)
+
+    def check_restart(self, owner, ticket, overlap):
+        result = self.outcome(ticket)
+        final = self.renderer.generations(P)
+        self.wait_closed(owner)
+        self.assertEqual(len(overlap), 1, overlap)
+        self.assertEqual(len(final), 1, final)
+        self.assertEqual(result, api_writer.JoinOutcome('not_served', cause='rollback_failed'))
+        fault = self.writer._rollback_errors[P]
+        self.assertIsInstance(fault, RuntimeError)
+        self.assertEqual(str(fault), 'ledger close unconfirmed')
+        self.assertNotIn(P, self.writer.served_projects())
+        for table in (self.writer._connections, self.writer._bindings, self.writer._ledger_files,
+                      self.writer._closing_projects):
+            self.assertNotIn(P, table)
+
+
+    def _project(self, joining):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._start(self._fixture(Path(tmp).resolve(), stopped=True))
+            if joining:
+                with ThreadPoolExecutor(1) as pool, self.block_start() as first:
+                    epoch = self.writer._stop_epochs.get(P, 0)
+                    stop = pool.submit(self.stop_project)
+                    self.until(lambda: self.writer._stop_epochs.get(P, 0) > epoch)
+                    stop.result(TEST_PROGRESS_S)
+                    restart = self.restart_locked()
+                self.assertEqual(self.outcome(first).state, 'stopped')
+            else:
+                self.assertEqual(self.outcome(self.start_project()).state, 'served')
+                with self.seal.folder.lock(P, exclusive=True):
+                    self.stop_project()
+                    restart = self.restart_locked()
+            self.check_restart(*restart)
+            self.assertIn(P, self.writer._late_closes)
+            self.service.stop()
+            self.assertFalse(self._files((P,))[P])
+            self._start(self.service._retired_admission)
+            self.assertEqual(self.outcome(self.service._join_tickets[P]).state, 'served')
+            self.assertIn(P, self.writer.served_projects())
+            self.service.stop()
+
+    def _joining(self):
+        self._project(True)
+
+    def _stopping(self):
+        self._project(False)
+
+    def test_project_restart(self):
+        # (c) Reuse the actual receipt after the in-service fence.
+        for method in ('_joining', '_stopping'):
+            with self.subTest(method=method):
+                self._run(method)
+
+    def test_no_successor(self):
+        self._run('_successor')
+
+    def _successor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._start(self._fixture(Path(tmp).resolve(), stopped=True))
+            self._intent()
+            self.service.stop()
+
+    def _intent(self):
+        with self.block_start() as first:
+            owner = self.renderer._newest(P)
+            tickets = []
+            ticket_class = api_writer.JoinTicket
+
+            def capture():
+                ticket = ticket_class()
+                tickets.append(ticket)
+                return ticket
+
+            with (mock.patch.object(api_writer, 'JoinTicket', capture),
+                  mock.patch.object(self.writer, '_queue_join', wraps=self.writer._queue_join) as queued):
+                self.writer.end_hold(P, rejoin=True)
+                self.until(lambda: owner.state == 'closing_late')
+                self.until(lambda: tickets and (queued.called or tickets[0]._done.is_set()))
+        self.wait_closed(owner)
+        self.assertEqual(self.outcome(first).state, 'not_served')
+        intent = self.outcome(tickets[0])
+        self.assertFalse(queued.called, 'queued a successor after an unconfirmed close')
+        self.assertEqual(intent, api_writer.JoinOutcome('not_served', cause='rollback_failed'))
+        self.assertEqual(len(self.renderer.generations(P)), 1)
+
+
+    def _hold(self, restore):
+        from relay_engine import api_authority, store_resolve
+
+        start = api_service.ApiService.start
+
+        def capture(service):
+            self.service = service
+            return start(service)
+
+        with mock.patch.object(api_service.ApiService, 'start', capture):
+            self.held_service(restore=restore, pending=not restore)
+        writer = self.writer
+        renderer = self.service._seal_renderer
+        self._observe(self.service)
+        hold = writer._held[P]
+        if restore:
+            job = api_authority._ReleaseJob(P, frozenset({writer.hold_release_file(P)}), lambda: 5)
+        else:
+            question = store_resolve.question(writer, P)
+        resume = threading.Event()
+        drain = renderer._stop_drain
+        paused = []
+
+        def wait(owner):
+            if owner.ledger_fd is None:
+                paused.append(owner)
+                resume.wait(TEST_PROGRESS_S)
+            return drain(owner)
+
+        try:
+            with mock.patch.object(renderer, '_stop_drain', wait):
+                if restore:
+                    result = writer.submit_hold_release(P, job)
+                    self.assertEqual(result.fault, 'hold_release_close_failed')
+                else:
+                    result = store_resolve.answer_no(writer, P, question.raise_id, at_ms=123)
+                    self.assertEqual(result.kind, 'completed')
+                owner, = paused
+                self.assertEqual(self.calls[-1], (P, False))
+                self.assertIsNotNone(owner.reader)
+                generations = renderer.generations(P)
+                self.assertEqual(writer._held[P], hold)
+                self.assertEqual(self.outcome(writer.join_project(P)),
+                                 api_writer.JoinOutcome('held', hold.kind, hold.cause))
+                with self.assertRaisesRegex(api_writer.WriterUnavailable, 'rollback_failed'):
+                    writer.hold_release_file(P, hold=hold)
+                self.assertEqual(renderer.generations(P), generations)
+                self._record('retained', P in writer._late_closes)
+                self.assertIn(P, writer._late_closes)
+        finally:
+            resume.set()
+        self.wait_closed(owner)
+        self.service.stop()
+        self.assertIsNotNone(self.service._retired_admission)
+
+    def _reservation(self):
+        self._hold(False)
+
+    def _restore(self):
+        self._hold(True)
+
+    def test_hold_release(self):
+        for method in ('_reservation', '_restore'):
+            with self.subTest(method=method):
+                self._run(method)
+
+    def test_confirmed(self):
+        # Hook contract controls, separate from the service observations.
+        for answer in (None, True):
+            writer = api_writer.StoreWriter('/unused', runtime_instance_id='fixture')
+            writer._hooks = mock.Mock()
+            writer._hooks.ledger_closing.return_value = answer
+            conn = mock.Mock()
+            self.assertTrue(writer._close_ledger(P, conn, opened=True))
+            conn.close.assert_called_once_with()
+
+    def test_disposal(self):
+        writer = api_writer.StoreWriter('/unused', runtime_instance_id='fixture')
+        writer._hooks = mock.Mock()
+        writer._hooks.ledger_closing.side_effect = OSError('reader')
+        conn = mock.Mock()
+        self.assertFalse(writer._close_ledger(P, conn, opened=True))
+        conn.close.assert_not_called()
+        later = mock.Mock()
+        later.close.side_effect = OSError('secondary')
+        self.assertFalse(writer._close_ledger(Q, later, opened=True))
+        writer._join_slot[Q] = object()
+        with mock.patch.object(writer, '_finalize_join', side_effect=OSError('first')):
+            with self.assertRaisesRegex(OSError, 'first') as raised:
+                writer._close_files()
+        conn.close.assert_called_once_with()
+        later.close.assert_called_once_with()
+        self.assertIn(later, writer._failed_closes)
+        self.assertIn(Q, raised.exception.__notes__[0])
+        self.assertFalse(writer._close_complete)
+
+    def test_rendering(self):
+        # (d) Render only. Never select a production store.
+        import runpy
+        from relay_engine import owner_start
+
+        render = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'adt'))['_run_selected_owner']
+        args = SimpleNamespace(store_root='unused', project_id=P, initialize=False,
+                               project_name=None, bridge_port=None)
+        with mock.patch.object(owner_start, 'run_owner', side_effect=store_layout.LayoutFault('incumbent-changed')):
+            with redirect_stderr(StringIO()) as output:
+                self.assertEqual(render(args), 1)
+        self.assertEqual(output.getvalue(), 'adt engine run: The selected Store could not be served '
+                                            '(incumbent-changed).\n')
