@@ -22,6 +22,7 @@ const state = {
   request: 0,
 };
 const allows = { listing: null, failed: false, confirm: null, message: '', read: 0, readPending: true };
+const allowWatches = new Map();
 let allowsKey = '';
 let viewKey = '';
 let noticeKey = '';
@@ -101,6 +102,7 @@ async function session(launch) {
 }
 
 function signOut() {
+  allowWatches.clear();
   clearRevoke();
   allows.listing = null;
   allows.failed = false;
@@ -874,6 +876,30 @@ async function pages(operation, args, cursor, collect) {
   }
 }
 
+function finishAllowWatch(id) {
+  allowWatches.delete(id);
+  allows.readPending = true;
+  void refreshAllows();
+}
+
+async function checkAllowWatch(id, watch, requestId, openId, openItem) {
+  let item = openItem;
+  if (id !== openId) {
+    try {
+      const detail = await api.read('queue.get', { item_id: id, history_page_size: '100' });
+      item = detail.item;
+    } catch (failure) {
+      if (failure.error?.cause?.kind !== 'item_not_found') return;
+      item = null;
+    }
+  }
+  if (requestId !== state.request || allowWatches.get(id) !== watch) return;
+  if (item?.state === 'applying') return;
+  // A read can reach the engine before an answer whose response was lost.
+  if (watch.unknown && item?.state === 'pending' && item.revision === watch.revision) return;
+  finishAllowWatch(id);
+}
+
 async function refresh() {
   if (state.signedOut || state.sending) return;
   const requestId = ++state.request;
@@ -923,6 +949,10 @@ async function refresh() {
       state.snapshot = { ...next, projectNames: entries.length ? Object.fromEntries(entries) : null };
       render();
     });
+    if (allowWatches.size) {
+      await Promise.all([...allowWatches].map(([id, watch]) =>
+        checkAllowWatch(id, watch, requestId, itemId, next.item)));
+    }
   } catch (failure) {
     if (requestId !== state.request) return;
     state.lost = true;
@@ -1093,6 +1123,7 @@ async function sendAnswer(answer, item) {
   ++state.request; // A read started before this action cannot replace its result.
   state.message = '';
   render();
+  const watchAllow = item.kind === 'cross_project_permission' && answer.choice === 'allow_always';
   try {
     const result = await api.act('queue.answer', {
       answer,
@@ -1100,6 +1131,15 @@ async function sendAnswer(answer, item) {
       item_id: item.item_id,
       operation_key: crypto.randomUUID().replaceAll('-', ''),
     });
+    if (watchAllow) {
+      if (result.state === 'applying') {
+        allowWatches.set(item.item_id, { revision: item.revision, unknown: false });
+      } else {
+        finishAllowWatch(item.item_id);
+      }
+    } else {
+      allowWatches.delete(item.item_id);
+    }
     state.draft = '';
     state.snapshot = { ...state.snapshot, item: { ...item, state: result.state, revision: result.revision } };
   } catch (failure) {
@@ -1113,11 +1153,13 @@ async function sendAnswer(answer, item) {
         ? 'Your answer was not recorded: this request changed or was closed before your answer arrived.'
         : errorText(failure.error);
     } else {
+      if (watchAllow) allowWatches.set(item.item_id, { revision: item.revision, unknown: true });
       state.message = 'Could not tell whether your answer was recorded. Checking the question again.';
       state.lost = true;
     }
   } finally {
     state.sending = false;
+    if (watchAllow) void refreshAllows();
     state.loading = !state.signedOut;
     render();
     await refresh();
