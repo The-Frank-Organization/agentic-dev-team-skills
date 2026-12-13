@@ -238,13 +238,20 @@ implementation into governance seats.
 
 ## Running the engine
 
-Before the first start, run `adt operator install-check` once to install the kit's password check.
-Use your own password if the installation asks for one.
 Your account must be an administrator.
+Before the first start, run `adt operator install-check` in your own terminal to install the kit's password check.
+The command lists the interpreter and the paths it plans to install.
+Type your password only into the kit's own command, in your own terminal, after it has printed what you are confirming.
+
+After installation, the kit tests whether sudo can run the check without a password.
+If sudo permits this, the kit runs the uninstaller.
+After successful removal, the installation command reports `operator_check_passwordless` and exits with code 1.
+The kit repeats the test before each confirmation.
+If sudo permits the check without a password, the kit refuses the action.
+To remove the check and its keys, run `adt operator uninstall-check`.
 
 In the operator terminal, run `adt engine run --store-root ROOT --project-id ID`.
 Use your home folder's `.adt` directory for `ROOT`.
-Use your own account password when the kit's check asks for it.
 Keep that terminal open while the engine serves.
 On the first run for a new store, add `--initialize --project-name NAME`.
 
