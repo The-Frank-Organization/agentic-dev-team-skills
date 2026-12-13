@@ -556,7 +556,7 @@ class DecisionTests(unittest.TestCase):
                 self.assertEqual(getattr(authority_hooks, name), want)
         self.assertEqual(seat_record.TRANSACTION_WAIT_S, 15.0)
         self.assertEqual(hook_files.DECISION_CHILD_S, 10.0)
-        self.assertEqual(hook_files.GIT_FLOOR, (2, 26))
+        self.assertEqual(hook_files.GIT_FLOOR, (2, 47))
 
     def test_no_tracing_left(self):
         forbidden = re.compile(

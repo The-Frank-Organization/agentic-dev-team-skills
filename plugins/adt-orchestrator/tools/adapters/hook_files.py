@@ -20,7 +20,7 @@ from relay_engine import slips
 HOOK_NAMES: tuple[str, ...] = ("reference-transaction", "pre-push")
 STUB_MARKER: str = "# adt-kit-hook"
 STUB_VERSION: int = 1
-GIT_FLOOR: tuple[int, int] = (2, 26)
+GIT_FLOOR: tuple[int, int] = (2, 47)
 DECISION_CHILD_S: float = 10.0
 RESOLVE_CHILD_S: float = 10.0
 

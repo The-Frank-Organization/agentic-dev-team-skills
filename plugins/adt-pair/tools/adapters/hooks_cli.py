@@ -87,7 +87,7 @@ def _hooks_problem(result, common, *, install_checkout=None):
                     "fix what the message names, then run this again.")
         return f"Git could not read this checkout's hook settings: {result.message}. Nothing changed.", None
     if isinstance(result, hooks.GitTooOld):
-        return f"This needs Git 2.26 or later; found {result.version}. Nothing changed.", None
+        return f"This needs Git 2.47 or later; found {result.version}. Nothing changed.", None
     raise TypeError(f"unhandled hook result: {type(result).__name__}")
 
 

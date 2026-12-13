@@ -200,7 +200,7 @@ class WordsTests(unittest.TestCase):
             (answer('refused', 'hooks_unreadable', {'git_message': 'fatal: bad config line 3'}),
              _HOOK_FAILURE.replace('disk', 'fatal: bad config line 3')),
             (answer('refused', 'git_too_old', {'found_version': '2.25.1'}),
-             'This needs Git 2.26 or later; found 2.25.1. Nothing changed.'),
+             'This needs Git 2.47 or later; found 2.25.1. Nothing changed.'),
             (answer('refused', 'checkout_busy'),
              'Another kit command is working on this checkout. Nothing changed. '
              'Run this again when it has finished.'),
@@ -1489,7 +1489,7 @@ def _hook_refusals():
     yield 'R3', 'command', dict(decision=SimpleNamespace(kind='hooks_not_a_folder', target=None)), [line], 1
     yield _refusal('R16a', 'hooks_not_a_folder', dict(path=own), _CLEAR, line)
     yield _refusal('R16a', 'git_too_old', dict(found_version='2.25.1'), _CLEAR,
-                   'This needs Git 2.26 or later; found 2.25.1. Nothing changed.')
+                   'This needs Git 2.47 or later; found 2.25.1. Nothing changed.')
     yield _refusal('R16a', 'local_hook_conflict', dict(name='pre-push'), _CLEAR,
                    'pre-push and pre-push.adt-local both hold hooks of this project. Nothing changed. Keep the one you want at pre-push and delete the other, then run this again.')
 
@@ -1499,7 +1499,7 @@ def _registration_results():
              'hooks_dir_elsewhere': "this checkout's Git now runs hooks from another folder",
              'hooks_not_a_folder': "the checkout's hooks folder is no longer a folder",
              'hooks_unreadable': "Git could not read this checkout's hook settings",
-             'git_too_old': 'this Git is older than 2.26'}
+             'git_too_old': 'this Git is older than 2.47'}
     ledger = {None: None, 'written': "The project's records of this checkout are updated.", 'owed': _OWED,
               'superseded': "The project's records were not updated for /work/web: they hold a newer entry there, or this registration's entry there is already ended."}
     for h, i, j in itertools.product(('registered', 'already_registered'), ledger, found):

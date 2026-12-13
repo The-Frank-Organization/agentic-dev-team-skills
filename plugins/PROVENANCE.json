@@ -458,13 +458,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hook_files.py",
-    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
+    "sha256": "6eee74dca631d6fbdd67d1803a92db172ec001de10b78034534bb7fd18397b04",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hooks_cli.py",
-    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
+    "sha256": "5553c62c67dd7f42bba9706b6a3040a07f25ce918c5a27f377ae13e1a6dde942",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -842,7 +842,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/checkout_cli.py",
-    "sha256": "a3e1741bc851d1a3c6e19c38caa3f2adea9ee4a37a3a4104f52e81fd865fdf1b",
+    "sha256": "1fae36d543c93dc5fc1be4f4f93318fac4651441f4a5d4d3f48f3565bd779a47",
     "source": "tools/relay_engine/checkout_cli.py"
   },
   {
@@ -1748,13 +1748,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hook_files.py",
-    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
+    "sha256": "6eee74dca631d6fbdd67d1803a92db172ec001de10b78034534bb7fd18397b04",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hooks_cli.py",
-    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
+    "sha256": "5553c62c67dd7f42bba9706b6a3040a07f25ce918c5a27f377ae13e1a6dde942",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -2132,7 +2132,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/checkout_cli.py",
-    "sha256": "a3e1741bc851d1a3c6e19c38caa3f2adea9ee4a37a3a4104f52e81fd865fdf1b",
+    "sha256": "1fae36d543c93dc5fc1be4f4f93318fac4651441f4a5d4d3f48f3565bd779a47",
     "source": "tools/relay_engine/checkout_cli.py"
   },
   {
@@ -2942,13 +2942,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hook_files.py",
-    "sha256": "d190a2ecfc370cfae5896490bd3604eabf05d658c0b9fce875f530f78a85f90a",
+    "sha256": "6eee74dca631d6fbdd67d1803a92db172ec001de10b78034534bb7fd18397b04",
     "source": "tools/adapters/hook_files.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hooks_cli.py",
-    "sha256": "d09f18d403ac5a4061ebf4b9f12818973867d9be1659cdf0c88e113c6de77523",
+    "sha256": "5553c62c67dd7f42bba9706b6a3040a07f25ce918c5a27f377ae13e1a6dde942",
     "source": "tools/adapters/hooks_cli.py"
   },
   {
@@ -3326,7 +3326,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/checkout_cli.py",
-    "sha256": "a3e1741bc851d1a3c6e19c38caa3f2adea9ee4a37a3a4104f52e81fd865fdf1b",
+    "sha256": "1fae36d543c93dc5fc1be4f4f93318fac4651441f4a5d4d3f48f3565bd779a47",
     "source": "tools/relay_engine/checkout_cli.py"
   },
   {

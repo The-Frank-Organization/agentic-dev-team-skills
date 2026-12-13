@@ -430,6 +430,23 @@ class HooksCliTests(unittest.TestCase):
             f"note: the kit could not delete its temporary file {failed[0]}; you can delete it",
         ])
 
+    def test_floor_lines_name_git_floor(self):
+        from relay_engine import checkout_cli
+        from tools.adapters import hooks_cli
+
+        major, minor = hook_files.GIT_FLOOR
+        floor = f"{major}.{minor}"
+        found = "2.46.9"
+        problem, _ = hooks_cli._hooks_problem(hook_files.GitTooOld(found), self.common)
+        view = checkout_cli.HooksView("git_too_old", (), (), None, (), ())
+        for source, line in (
+            ("hooks", problem),
+            ("checkout", checkout_cli.WORDS["git_too_old"].format(found_version=found)),
+            ("after-check", checkout_cli._after_check_found(view)),
+        ):
+            with self.subTest(source=source):
+                self.assertIn(floor, line)
+
     def test_install_results_words(self):
         self.load_lock = Mock(return_value=CheckoutLockStandIn())
         for result, expected in (
@@ -445,7 +462,7 @@ class HooksCliTests(unittest.TestCase):
             (hook_files.HooksUnreadable("Git message"),
              "Git could not read this checkout's hook settings: Git message."),
             (hook_files.GitTooOld("git version 2.25"),
-             "This needs Git 2.26 or later; found git version 2.25."),
+             "This needs Git 2.47 or later; found git version 2.25."),
         ):
             with self.subTest(result=result), patch.object(hook_files, "install_hooks", return_value=result):
                 # Invoke the module's presenter with typed primitive results.

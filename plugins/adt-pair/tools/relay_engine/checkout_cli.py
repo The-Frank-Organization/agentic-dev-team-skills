@@ -65,7 +65,7 @@ WORDS: Mapping[str, str] = {
         "The kit could not finish installing this checkout's hooks ({git_message}), so this registration "
         'attempt did not finish. The hooks may have changed. Fix what the message names, then run the same '
         'command again; it is safe and never ends a registration.',
-    'git_too_old': 'This needs Git 2.26 or later; found {found_version}. Nothing changed.',
+    'git_too_old': 'This needs Git 2.47 or later; found {found_version}. Nothing changed.',
     'checkout_busy': 'Another kit command is working on this checkout. Nothing changed. '
                      'Run this again when it has finished.',
     # An older route on the same keys can owe work in another project.
@@ -501,7 +501,7 @@ def _after_check_found(hooks: HooksView | None) -> str:
         'hooks_dir_elsewhere': "this checkout's Git now runs hooks from another folder",
         'hooks_not_a_folder': "the checkout's hooks folder is no longer a folder",
         'hooks_unreadable': "Git could not read this checkout's hook settings",
-        'git_too_old': 'this Git is older than 2.26',
+        'git_too_old': 'this Git is older than 2.47',
     }.get(hooks.result) or _raise(AnswerFault('an after-check result with no words'))
 
 
