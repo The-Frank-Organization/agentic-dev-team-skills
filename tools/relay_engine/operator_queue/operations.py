@@ -74,6 +74,8 @@ def _notice_action(conn, principal, item_id, expected_revision, operation_key, n
     if not rows:
         return _refusal('item_not_found')
     item = rows[0]
+    if item['subkind'] in kinds.TERMINAL_ANSWERED_SUBKINDS:
+        return _refusal('surface_not_allowed', code='E_QUEUE_INVALID')
     if item['kind'] != 'notice' and not (not opened and item['kind'] == 'question'
                                          and item['answer_to'] is None):
         return _refusal('not_a_notice', code='E_QUEUE_INVALID')
@@ -101,9 +103,12 @@ def dismiss_all(conn, principal, scope: str, up_to_position: int, operation_key:
     replay = _replay(conn, principal, 'queue.dismiss_all', operation_key, args)
     if replay is not None:
         return replay
+    excluded = tuple(kinds.TERMINAL_ANSWERED_SUBKINDS)
+    placeholders = ','.join('?' for _ in excluded)
     items = _dicts(conn, "SELECT * FROM queue_items WHERE kind='notice' AND state='pending' "
                    "AND raised_position<=? AND (?='machine' OR project_id=?) "
-                   'ORDER BY raised_position,item_id LIMIT 1001', (up_to_position, scope, scope))
+                   f'AND subkind NOT IN ({placeholders}) '
+                   'ORDER BY raised_position,item_id LIMIT 1001', (up_to_position, scope, scope, *excluded))
     selected = items[:1000]
     for item in selected:
         _move(conn, principal, item, 'dismissed_all', now_ms)

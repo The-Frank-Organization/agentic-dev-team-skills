@@ -105,6 +105,101 @@ class ResolveCommandTests(unittest.TestCase):
             self.assertEqual(lines[-1], last, lines)
         return lines
 
+    def test_held_page_after_checked_no(self):
+        import os
+        import subprocess
+        from relay_engine import store_layout
+        from relay_engine.operator_queue import component, operations
+        from relay_engine.tests.console_page_fixture import FixtureService
+
+        self.f.start(mixed=True)
+        snapshots = []
+
+        def read():
+            with self.f.catalogue() as cat, cat:
+                ingest.ingest_store_items(cat, 10000)
+                listing = component._list(cat, dict(scope='machine', state_filter=['pending'],
+                    kind_filter=None, page_size=100, continuation=None))
+                if not snapshots:
+                    questions = [i for i in listing['items'] if i['subkind'] == 'project_held_5d']
+                    self.assertEqual(len(questions), 1)
+                    key = questions[0]['item_id']
+                else:
+                    key = snapshots[0]['detail']['item']['item_id']
+                detail = component._get(cat, dict(item_id=key, history_page_size=100, history_continuation=None))
+                snapshots.append(dict(listing=component.result_to_wire('queue.list', listing),
+                                      detail=component.result_to_wire('queue.get', detail)))
+                return detail
+
+        def browser(snapshots, states):
+            tools = os.environ.get('ADT_PAGE_TOOLCHAIN')
+            if not tools:
+                return
+            directory = Path(__file__).parent
+            service = FixtureService({}, str(directory.parent / 'console_page'))
+            service.start()
+            self.addCleanup(service.stop)
+            root = Path(os.environ.get('ADT_TOOLCHAINS', Path.home() / '.local/share/adt-toolchains'))
+            node = root / 'node-v26.13.0/bin/node'
+            subprocess.run([str(node), str(directory / 'console_page_walk' / 'held.mjs')],
+                           env=dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(Path(tools) / 'browsers')),
+                           input=json.dumps(dict(url=service.launch_url(), snapshots=snapshots, states=states)),
+                           text=True, check=True, timeout=60)
+            print('held.mjs passed:', 'pending after restart' if len(snapshots) == 1 else 'answer sequence')
+
+        before = read()
+        self.assertEqual(before['item']['state'], 'pending')
+        # Simulate a chain mismatch only after the terminal check. The real
+        # refused turn leaves its restore_command_started notice in the list.
+        mismatch = mock.patch.object(approvals, '_current_chain', return_value=None)
+        try:
+            self.command(1, MISMATCH, 1, 1, before=mismatch.start)
+        finally:
+            mismatch.stop()
+        refused = read()
+        self.assertEqual(refused['item'], before['item'])
+        self.assertEqual(refused['events'], before['events'])
+        self.assertIn('restore_command_started', [i['subkind'] for i in snapshots[-1]['listing']['items']])
+        with self.f.catalogue() as cat, cat:
+            dismissed = operations.dismiss_all(cat, OperatorPrincipal('page'), 'machine', 100, 'all', 10003)
+            # The joined store already includes a pending project_stopped fixture.
+            self.assertEqual(dismissed['count'], 2)
+        self.assertEqual(read()['item'], before['item'])
+        self.assertEqual(len(snapshots[-1]['listing']['items']), 1)
+        previous = self.f.writer
+        hold = self.f.restart()
+        self.assertIsNot(self.f.writer, previous)
+        self.assertEqual(hold.cause, 'reservation_unresolved')
+        restarted = read()
+        self.assertEqual(restarted['item'], before['item'])
+        self.assertEqual(restarted['events'], before['events'])
+        self.assertEqual([(event['event_kind'], event['detail']) for event in restarted['events']],
+                         [('raised', None)])
+        pending = snapshots[-1]
+        self.assertEqual([(i['item_id'], i['state']) for i in pending['listing']['items']],
+                         [(before['item']['item_id'], 'pending')])
+        with self.f.catalogue() as cat:
+            projects = api_platform.service_projects(store_layout.project_routes(cat), [], set(), {P: hold})
+        browser([pending], [projects])
+
+        self.command(0, 'Number 2 was discarded without a notice, because v3 could not read it.', 1, 1)
+        self.assertEqual(self.f.outcome(self.f.writer).state, 'served')
+        after = read()
+        self.assertEqual(after['item']['state'], 'cleared')
+        self.assertEqual([json.loads(e['detail']) for e in after['events'] if e['detail']],
+                         [dict(answer='no', voided=2, unread=[2])])
+        self.assertFalse(any(i['subkind'] == 'project_held_5d' for i in snapshots[-1]['listing']['items']))
+        with self.f.catalogue() as cat:
+            routes = list(store_layout.project_routes(cat))
+        states = [api_platform.service_projects(routes, stops, served, holds)
+                  for stops, served, holds in [
+                      ([], set(), {}), ([], {P}, {}),
+                      ([], set(), {P: SimpleNamespace(kind='other', cause='approval_seal_unusable')}),
+                      ([SimpleNamespace(scope='project', project_id=P, stopped_at='2026-11-11T06:22:41Z')], set(), {})]]
+        self.assertEqual([next(p['state'] for p in rows if p['project_id'] == P) for rows in states],
+                         ['not_served_yet', 'served', 'held', 'stopped'])
+        browser(snapshots, states)
+
     def test_first_read_paths(self):
         self.f.start()
         self.command(0, PROMPT, 1, 0, decisions=['decline'])

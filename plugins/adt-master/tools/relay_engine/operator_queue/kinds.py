@@ -25,7 +25,7 @@ NOTICE_SUBKINDS = frozenset({
     'settlement_finished', 'settlement_undone', 'engine_stopped', 'engine_started',
     'project_stopped', 'project_started', 'engine_was_down', 'merge_target_changed',
     'approval_seal_unusable', 'approval_seal_backup_included',
-    'restore_command_started', 'report_awaiting_confirmation', 'host_unavailable',
+    'project_held_5d', 'restore_command_started', 'report_awaiting_confirmation', 'host_unavailable',
 })
 STATES = frozenset({'pending', 'applying', 'resolved', 'superseded', 'refused', 'faulted',
                     'dismissed', 'withdrawn', 'cleared', 'retired'})
@@ -38,6 +38,7 @@ NO_PROJECT_SUBKINDS = frozenset({'notifier_unhealthy', 'worker_stalled', 'bridge
     'panel_key_enrolled', 'engine_updated', 'engine_update_failed', 'instruction_carried',
     'seat_record_missing', 'seat_ambiguous', 'backup_missed', 'engine_stopped',
     'engine_started', 'engine_was_down', 'approval_seal_backup_included', 'host_unavailable'})
+TERMINAL_ANSWERED_SUBKINDS = frozenset({'project_held_5d'})
 EITHER_PROJECT_SUBKINDS = frozenset({'restore_command_started', 'report_awaiting_confirmation'})
 NO_CLEAR_SUBKINDS = frozenset({'bridge_refused', 'panel_key_enrolled', 'instruction_carried',
                              'seat_record_missing', 'seat_ambiguous', 'merge_target_changed'})
@@ -90,6 +91,7 @@ RAISER_MATRIX = (
     RaiserRow('notice', 'approval_seal_unusable', 'queue.raise', 'approval_seal', 'pr3', None),
     RaiserRow('notice', 'approval_seal_backup_included', 'queue.raise', 'approval_seal', 'pr3',
               frozenset({'backup_exclusion'})),
+    RaiserRow('notice', 'project_held_5d', 'internal', 'console_queue', 'pr3e', None),
     RaiserRow('notice', 'restore_command_started', 'internal', 'console_queue', 'pr3e', None),
     RaiserRow('notice', 'report_awaiting_confirmation', 'internal', 'console_queue', 'pr3e', None),
     RaiserRow('notice', 'host_unavailable', 'internal', 'console_queue', 'host_notice', None),
@@ -101,7 +103,7 @@ RAISER_MATRIX = (
 RING_SET = frozenset({'question', 'cross_project_permission', 'merge_go_ahead', 'verification_held',
     'notice/doorbell_off', 'notice/instruction_carried', 'notice/worker_stalled', 'notice/bridge_refused', 'notice/answer_faulted', 'notice/backup_missed', 'notice/merge_target_changed',
     'notice/approval_seal_unusable',
-    'notice/restore_command_started', 'notice/report_awaiting_confirmation', 'notice/host_unavailable',
+    'notice/project_held_5d', 'notice/restore_command_started', 'notice/report_awaiting_confirmation', 'notice/host_unavailable',
     'notice/seat_record_missing', 'notice/seat_ambiguous',
 })
 _SEAT_AMBIGUOUS_RING = ("An agent's session is open twice, so it is blocked from commits and merges. "

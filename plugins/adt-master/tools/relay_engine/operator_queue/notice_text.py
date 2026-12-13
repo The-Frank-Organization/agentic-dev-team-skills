@@ -216,10 +216,69 @@ class StoreItemRow:
     fields: Mapping
 
 
+def _fits_queue(fields):
+    from relay_engine import api_wire
+    from relay_engine.jcs import jcs_encode
+
+    try:
+        # The API carries the stored JSON as a string, including its escapes.
+        encoded = jcs_encode(fit_integers(fields)).decode('utf-8')
+        return len(jcs_encode(encoded)) <= api_wire.MAX_API_FRAME
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return False
+
+
+def _number(value):
+    return type(value) is int and value > 0
+
+
+def _reservation(entry):
+    if not isinstance(entry, Mapping) or not _number(entry.get('number')):
+        return False
+    if 'cause' in entry:
+        return isinstance(entry['cause'], str) and bool(entry['cause'])
+    return (_number(entry.get('transaction'))
+            and all(isinstance(entry.get(k), str) for k in ('kind', 'subject', 'runtime_instance_id')))
+
+
+def _held_question(row):
+    fields = row.fields
+    if not row.project_id:
+        return 'bad_field:project_id'
+    for key in ('minted_at', 'entries'):
+        if not isinstance(fields, Mapping) or key not in fields:
+            return f'missing_field:{key}'
+    if type(fields['minted_at']) is not int or not 0 <= fields['minted_at'] <= 8640000000000000:
+        return 'bad_field:minted_at'
+    entries = fields['entries']
+    if not isinstance(entries, list) or not entries or not all(map(_reservation, entries)):
+        return 'bad_field:entries'
+    if not _fits_queue(fields):
+        return 'bad_field:fields'
+    sentence = '<project> is held: an approval change from before v3 last stopped could not be settled.'
+    return {'sentence': sentence}, {'chain_id': row.subject, 'minted_at': fields['minted_at']}
+
+
+def held_result_error(fields):
+    if not isinstance(fields, Mapping) or fields.get('answer') != 'no':
+        return 'bad_field:answer'
+    if not _number(fields.get('voided')):
+        return 'bad_field:voided'
+    unread = fields.get('unread')
+    if (not isinstance(unread, list) or not all(map(_number, unread))
+            or len(unread) > fields['voided'] or len(set(unread)) != len(unread)):
+        return 'bad_field:unread'
+    if not _fits_queue(fields):
+        return 'bad_field:fields'
+    return None
+
+
 def store_item_texts(row: StoreItemRow) -> tuple[Mapping[str, str], Mapping] | str:
     """Build the display text and pins, or the first invalid field or text member."""
     from relay_engine.operator_queue.notifier import popup_time
 
+    if row.kind == 'project_held_5d':
+        return _held_question(row)
     if row.kind == 'report_awaiting_confirmation':
         names = ('report_path',)
     elif row.kind == 'restore_command_started':

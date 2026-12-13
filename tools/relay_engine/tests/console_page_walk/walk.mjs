@@ -1053,6 +1053,29 @@ const task9 = {
 };
 
 const walks = new Map(Object.entries({
+  async held_question(page) {
+    const { heldQuestion } = await import('./held.mjs');
+    const project_id = 'billing';
+    const item = { item_id: id, kind: 'notice', subkind: 'project_held_5d', project_id,
+      raised_position: '1', revision: '1', raised_at_ms: '1793787120000', state: 'pending',
+      texts: JSON.stringify({ sentence: '<project> is held: an approval change from before v3 last stopped could not be settled.' }),
+      fields: JSON.stringify({ minted_at: 1793787100000, entries: [
+        { number: 1, kind: 'slip-issued', subject: '<img src=x>', runtime_instance_id: '01934f2a-abc', transaction: 3 },
+        { number: 2, cause: 'missing' },
+      ] }) };
+    const ordinary = { ...item, item_id: missingId, raised_position: '2', subkind: 'report_awaiting_confirmation',
+      texts: JSON.stringify({ sentence: 'Report ready' }) };
+    const listing = items => ({ items, continuation: null, queue_event_position: '2' });
+    const raised = { event_kind: 'raised', at_ms: item.raised_at_ms };
+    const cleared = { event_kind: 'cleared', at_ms: item.raised_at_ms,
+      detail: JSON.stringify({ answer: 'no', voided: 2, unread: [2] }) };
+    const detail = { item, events: [raised], continuation: null };
+    const snapshots = [{ listing: listing([item, ordinary]), detail }, { listing: listing([item]), detail },
+      { listing: listing([]), detail: { ...detail, item: { ...item, state: 'cleared' }, events: [raised, cleared] } }];
+    const states = ['not_served_yet', 'served', 'held', 'stopped'].map(state =>
+      [{ project_id, name: 'billing-service', state, ...(state === 'held' ? { hold: { cause: 'approval_seal_unusable' } } : {}) }]);
+    await heldQuestion(page, launchUrl(), snapshots, states, true);
+  },
   ...task9,
   ...permissionWalks,
   ...task4,

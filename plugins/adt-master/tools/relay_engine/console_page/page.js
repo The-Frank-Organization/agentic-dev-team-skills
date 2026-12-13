@@ -197,7 +197,7 @@ const timeToken = ['<time>', 'at'];
 const fromToken = ['<from>', 'from'];
 const toToken = ['<to>', 'to'];
 const tokensBySubkind = new Map([
-  ...['settlement_finished', 'settlement_undone', 'seat_registered', 'seat_replaced', 'seat_stood_down']
+  ...['project_held_5d', 'settlement_finished', 'settlement_undone', 'seat_registered', 'seat_replaced', 'seat_stood_down']
     .map(kind => [kind, [projectToken]]),
   ...['seat_unseated', 'engine_stopped', 'engine_started', 'engine_restart_requested']
     .map(kind => [kind, [timeToken]]),
@@ -298,7 +298,10 @@ const kinds = new Map([
   ['notice', 'Notice'],
 ]);
 
+const terminalQuestion = item => item.subkind === 'project_held_5d';
+
 function kindName(item) {
+  if (terminalQuestion(item)) return 'Question from v3';
   return kinds.get(item.kind) ?? 'Queue item';
 }
 
@@ -311,7 +314,7 @@ function metadata(item, names) {
     element('span', projectLabel(item.project_id, names) ?? 'all projects')];
   const asker = item.actor_address ?? item.answer_to;
   if (asker) parts.push(element('span', 'from ' + asker));
-  parts.push(element('time', formatTime(item.raised_at_ms, 'ms')));
+  parts.push(element('time', (terminalQuestion(item) ? 'asked ' : '') + formatTime(item.raised_at_ms, 'ms')));
   const line = element('p', undefined, 'meta');
   line.append(...parts);
   return line;
@@ -337,7 +340,7 @@ function listView(snapshot) {
     if (canAct()) views.show('list', { scope: select.value });
   });
   toolbar.append(heading, label, select, button('Projects', showFolders));
-  if (snapshot.items.some(item => item.kind === 'notice') && isQueueInteger(snapshot.noticeBound)) {
+  if (snapshot.items.some(item => item.kind === 'notice' && !terminalQuestion(item)) && isQueueInteger(snapshot.noticeBound)) {
     toolbar.append(button('Dismiss all notices', () => dismissNotices(snapshot.scope, snapshot.noticeBound)));
   }
   section.append(toolbar);
@@ -346,6 +349,19 @@ function listView(snapshot) {
     const lines = messageLines(item, projectLabel(item.project_id, names));
     const row = element('article', undefined, 'queue-item');
     const title = lines[0] || kindName(item);
+    if (terminalQuestion(item)) {
+      const link = element('a', title);
+      link.href = '#item=' + item.item_id;
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        if (canAct()) views.show('item', { itemId: item.item_id });
+      });
+      const heading = element('h2');
+      heading.append(link);
+      row.append(metadata(item, names), heading);
+      section.append(row);
+      continue;
+    }
     row.append(metadata(item, names), element('h2', title), element('p', lines.slice(1).join('\n'), 'message'));
     if (item.kind === 'notice') {
       const actions = element('div', undefined, 'actions');
@@ -614,7 +630,75 @@ function hostNoticeDetail(item, sentence) {
   return parts;
 }
 
-function detailView({ item, events, projectNames }) {
+const approvalChanges = new Map([
+  ['slip-issued', 'permission given'], ['slip-revoked', 'permission withdrawn'],
+  ['branch-bound', 'branch tied to a bundle'], ['claim-recorded', 'approval claim recorded'],
+  ['verification-approved', 'review approved'], ['verification-objected', 'review objection'],
+  ['waiver', 'waiver'], ['reviewer-assigned', 'reviewer assigned'],
+  ['verification-interrupted', 'review interrupted'], ['reviewer-withheld', 'reviewer held'],
+]);
+
+function heldDetail(section, item, events, project, status) {
+  if (item.state === 'cleared') {
+    const result = parsed(events.find(event => event.event_kind === 'cleared')?.detail);
+    if (result?.answer !== 'no' || !Array.isArray(result.unread)) return;
+    const sentences = ['Your answer was applied: the unfinished change was discarded.'];
+    const numbers = result.unread;
+    if (numbers.length === 1) {
+      sentences.push('Number ' + numbers[0] + ' was discarded without a notice, because v3 could not read it.');
+    } else if (numbers.length) {
+      sentences.push('Numbers ' + numbers.join(', ') + ' were discarded without a notice, because v3 could not read them.');
+    }
+    if (status) {
+      sentences.push(status.state === 'served' ? project + ' is served again.' :
+        project + ' is not served yet; run adt engine status to see why.');
+    }
+    section.append(element('p', sentences.join(' '), 'status'),
+      element('h2', 'Recorded answer'), element('p', 'No, the store was not put back from a backup', 'message'));
+    return;
+  }
+  if (item.state !== 'pending') return;
+  const fields = parsed(item.fields);
+  if (!Array.isArray(fields?.entries)) return;
+  const table = element('table');
+  const header = table.createTHead().insertRow();
+  for (const title of ['Number', 'What it was', 'Subject', 'Run and change']) header.append(element('th', title));
+  const body = table.createTBody();
+  const limits = ['None of these numbers was finished.'];
+  for (const entry of fields.entries) {
+    const row = body.insertRow();
+    row.append(element('td', entry.number));
+    if (entry.cause) {
+      row.append(element('td', 'could not be read (' + entry.cause + ')'), element('td', '—'), element('td', 'not known'));
+      limits.push('v3 cannot read number ' + entry.number + ', so it cannot tell which run or change started it.');
+    } else {
+      row.append(element('td', approvalChanges.get(entry.kind) ?? entry.kind), element('td', entry.subject),
+        element('td', 'run ' + entry.runtime_instance_id.slice(0, 8) + '…, change ' + entry.transaction));
+    }
+  }
+  const start = new Date(fields.minted_at);
+  const zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+    .formatToParts(start).find(part => part.type === 'timeZoneName').value;
+  const message = text => element('p', text, 'message');
+  section.append(
+    message("Until you answer, " + project + "'s agents cannot send relays, get approvals, or commit or push where v3's permission is needed. Other projects are not affected."),
+    element('h2', 'What v3 can read of the unfinished change'), table, element('p', limits.join(' '), 'hint'),
+    element('h2', "Have you put " + project + "'s store back from a backup since its current approval record started?"),
+    message('v3 recorded that start as ' + localTime(start) + ' ' + zone + '. If you cannot be sure for the whole time since then, you are not sure: leave ' + project + ' held.'),
+    message('v3 cannot tell by itself whether a store was put back by hand. Only your answer tells it.'),
+    message("No: No discards " + project + "'s unfinished approval changes listed above. It affects only " + project +
+      '. You get a notice for each part v3 could read, and v3 then tries to start ' + project +
+      " again; the page says when it is served. If v3 then finds that " + project + "'s store does not match its approval record, it changes nothing."));
+  if (typeof status?.name === 'string' && status.name) {
+    const name = /^[a-zA-Z0-9_.-]+$/.test(status.name) ? status.name : "'" + status.name.replaceAll("'", "'\\''") + "'";
+    section.append(commandLine('Run this in your terminal: ', 'adt store resolve-reservation --project ' + name),
+      element('p', 'The terminal asks you to confirm it is you before it acts.', 'hint'));
+  }
+  section.append(message('Yes, or not sure: do not run the command, and leave ' + project +
+    ' held. In this release, nothing else can release it; the steps for a store put back from a backup come with the full release. Never put a store file back by hand.'));
+}
+
+function detailView({ item, events, projectNames, projectStatus }) {
   const section = element('section', undefined, 'detail');
   const back = button('Back to the list', () => {
     if (canAct()) views.show('list');
@@ -634,6 +718,7 @@ function detailView({ item, events, projectNames }) {
     element('h1', lines[0] || kindName(item)),
     isPermission ? permissionDetail(item, sender, receiver) : element('p', lines.slice(1).join('\n'), 'message'),
   ]));
+  if (terminalQuestion(item)) heldDetail(section, item, events, sender, projectStatus);
   const isQuestion = item.kind === 'question';
   const isAuthority = item.kind === 'merge_go_ahead' || item.kind === 'verification_held';
   const status = isQuestion ? answerStatus(item) : (isAuthority || isPermission) ? authorityAnswerStatus(item) : '';
@@ -1107,7 +1192,7 @@ async function refresh() {
   try {
     if (!state.csrf) await session();
     const csrf = state.csrf;
-    // Status supplies labels only. It must not delay or fail the queue read.
+    // Status supplies labels and the current terminal question context. It must not delay or fail the queue read.
     const namesRead = api.read('engine.status').catch(() => null);
     const list = await pages('queue.list', { scope, state: 'pending', page_size: '100' },
       'continuation', 'items');
@@ -1147,7 +1232,9 @@ async function refresh() {
       // Stable key order keeps an unchanged mapping from rebuilding the view.
       entries.sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1);
       projectNamesCsrf = entries.length ? csrf : null;
-      state.snapshot = { ...next, projectNames: entries.length ? Object.fromEntries(entries) : null };
+      const projectStatus = next.item && terminalQuestion(next.item) && Array.isArray(result?.projects)
+        ? result.projects.find(entry => entry?.project_id === next.item.project_id) : undefined;
+      state.snapshot = { ...next, projectStatus, projectNames: entries.length ? Object.fromEntries(entries) : null };
       render();
     });
     if (allowWatches.size) {

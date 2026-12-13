@@ -632,7 +632,115 @@ class TestStoreOperatorItems(unittest.TestCase):
         self.assertNotIn('<time>', note.text)
         self.assertIn('project <project>, run at <time> after', self.item(row)['texts']['sentence'])
 
-    def test_hold_kind_skipped_until_pr3d(self):
+    HELD = 'project_held_5d'
+    QUESTION = dict(minted_at=123, entries=[dict(number=2, cause='missing')])
+    RESULT = dict(answer='no', voided=1, unread=[2])
+
+    def held(self, chain='chain'):
+        row = self.write(chain, kind=self.HELD, project=P, fields=self.QUESTION)
+        self.assertEqual(self.run_pass(), 1, self.skips())
+        return row, self.item(row)['item_id']
+
+    def finish(self, row, fields):
+        end = store_items.write_end(self.c, raise_id=row, fields=fields, at_ms=self.f.clock)
+        self.assertEqual(self.run_pass(), 0)
+        return end
+
+    def detail(self, key, size=10, token=None):
+        return operations.get_item(self.c, key, size, token)
+
+    def test_held_history(self):
+        row, key = self.held()
+        before = self.detail(key)
+        item = before['item']
+        self.assertEqual((item['project_id'], item['state'], item['fields']), (P, 'pending', self.QUESTION))
+        self.assertEqual(json.loads(item['pins']), dict(chain_id='chain', minted_at=123))
+        title = '<project> is held: an approval change from before v3 last stopped could not be settled.'
+        self.assertEqual(json.loads(item['texts'])['sentence'], title)
+        self.assertEqual([n.text for n in notifier.due_notifications(self.c, self.f.clock, 10)],
+                         [title.replace('<project>', 'p')])
+        self.assertEqual([(e['event_kind'], e['detail']) for e in before['events']], [('raised', None)])
+        self.finish(row, self.RESULT)
+        events = []
+        token = None
+        while True:
+            page = self.detail(key, 1, token)
+            self.assertEqual(page['item']['state'], 'cleared')
+            events.extend(page['events'])
+            token = page['continuation']
+            if not token:
+                break
+        self.assertEqual([(e['event_kind'], json.loads(e['detail']) if e['detail'] else None)
+                          for e in events], [('raised', None), ('cleared', self.RESULT), ('condition_closed', None)])
+        self.c.execute("UPDATE queue_highwaters SET position=? WHERE source='store_items'", (row,)).close()
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.detail(key)['events'], events)
+
+    def test_held_occurrences(self):
+        row, key = self.held()
+        self.finish(row, self.RESULT)
+        first = self.detail(key)
+        row, next_key = self.held()
+        self.assertNotEqual(next_key, key)
+        other = dict(answer='no', voided=1, unread=[])
+        self.finish(row, other)
+        self.assertEqual(json.loads(self.detail(next_key)['events'][1]['detail']), other)
+        self.assertEqual(self.detail(key)['events'], first['events'])
+
+    def test_held_snapshot(self):
+        self.write('ordinary')
+        self.run_pass()
+        row, key = self.held()
+        def listing(token):
+            return operations.list_items(self.c, 'machine', ['pending'], None, 1, token)
+        first = listing(None)
+        self.assertTrue(first['continuation'])
+        self.finish(row, self.RESULT)
+        [old] = listing(first['continuation'])['items']
+        self.assertEqual((old['item_id'], old['state'], old['fields']), (key, 'pending', self.QUESTION))
+        current = self.detail(key)
+        self.assertEqual(current['item']['state'], 'cleared')
+        self.assertEqual(json.loads(current['events'][1]['detail']), self.RESULT)
+
+    def test_held_invalid(self):
+        bad = self.write('bad', kind=self.HELD, project=P, fields=dict(minted_at=1, entries=[{}]))
+        self.run_pass()
+        self.assertEqual(self.skips(), [(str(bad), 'bad_field:entries')])
+        row, key = self.held()
+        end = self.finish(row, dict(answer='no', voided=1, unread='2'))
+        self.assertEqual(self.skips()[-1], (str(end), 'bad_field:unread'))
+        self.assertEqual(self.detail(key)['item']['state'], 'cleared')
+        self.assertTrue(all(e['detail'] is None for e in self.detail(key)['events']))
+
+    def test_held_terminal_only(self):
+        from relay_engine.api_principals import OperatorPrincipal
+        user = OperatorPrincipal('page')
+        row, key = self.held()
+        before = self.detail(key)
+        for action in (operations.open_notice, operations.dismiss):
+            with self.subTest(action=action):
+                self.assertEqual(action(self.c, user, key, 1, action.__name__, 10),
+                                 records.QueueRefusal('E_QUEUE_INVALID', 'surface_not_allowed'))
+        controls = [self.start('restore'), self.write('report')]
+        self.run_pass()
+        result = operations.dismiss_all(self.c, user, 'machine', 100, 'all', 11)
+        self.assertEqual(result['count'], 2)
+        self.assertEqual([self.item(i)['state'] for i in controls], ['dismissed', 'dismissed'])
+        self.assertEqual(self.detail(key)['events'], before['events'])
+        self.assertEqual(self.item(row)['state'], 'pending')
+
+    def test_held_dismiss_bound(self):
+        from relay_engine.api_principals import OperatorPrincipal
+        for i in range(1001):
+            self.write(str(i), kind=self.HELD, project=P, fields=self.QUESTION)
+        ordinary = self.write('report')
+        self.assertEqual(ingest.ingest_store_items(self.c, 10, limit=1100), 1002)
+        result = operations.dismiss_all(self.c, OperatorPrincipal('page'), 'machine', 1002, 'all', 11)
+        self.assertEqual((result['count'], result['more_remaining']), (1, False))
+        self.assertEqual(result['item_ids'], [self.item(ordinary)['item_id']])
+        self.assertEqual(self.rows("SELECT count(*) FROM queue_items WHERE state='pending'"), [(1001,)])
+
+    def test_held_missing_fields_skipped(self):
         row = self.write('hold', kind='project_held_5d', project=P, fields={})
         self.end(row)
         last = self.write('J')
@@ -649,7 +757,7 @@ class TestStoreOperatorItems(unittest.TestCase):
             self.assertEqual(self.position(), 0)
         self.assertEqual(self.run_pass(), 1)
         self.assertEqual(self.position(), last)
-        self.assertEqual(self.skips(), [(str(row), 'unknown_kind:project_held_5d')])
+        self.assertEqual(self.skips(), [(str(row), 'missing_field:minted_at')])
         self.assertEqual(self.source(row), [])
         self.assertEqual(self.item(last)['state'], 'pending')
 

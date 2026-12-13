@@ -40,6 +40,7 @@ EXPECTED_MATRIX = (
     ('notice', 'approval_seal_unusable', 'queue.raise', 'approval_seal', 'pr3', None),
     ('notice', 'approval_seal_backup_included', 'queue.raise', 'approval_seal', 'pr3',
      frozenset({'backup_exclusion'})),
+    ('notice', 'project_held_5d', 'internal', 'console_queue', 'pr3e', None),
     ('notice', 'restore_command_started', 'internal', 'console_queue', 'pr3e', None),
     ('notice', 'report_awaiting_confirmation', 'internal', 'console_queue', 'pr3e', None),
     ('notice', 'host_unavailable', 'internal', 'console_queue', 'host_notice', None),
@@ -55,7 +56,7 @@ NOTICE_NAMES = frozenset({'seat_registered','seat_replaced','seat_stood_down','s
     'settlement_finished','settlement_undone','engine_stopped','engine_started',
     'project_stopped','project_started','engine_was_down','merge_target_changed',
     'approval_seal_unusable','approval_seal_backup_included',
-    'restore_command_started','report_awaiting_confirmation','host_unavailable'})
+    'project_held_5d','restore_command_started','report_awaiting_confirmation','host_unavailable'})
 
 
 class TestQueueKinds(unittest.TestCase):
@@ -73,6 +74,7 @@ class TestQueueKinds(unittest.TestCase):
         domains = {
             'KINDS': {'question','cross_project_permission','merge_go_ahead','verification_held','notice'},
             'NOTICE_SUBKINDS': NOTICE_NAMES,
+            'TERMINAL_ANSWERED_SUBKINDS': {'project_held_5d'},
             'EITHER_PROJECT_SUBKINDS': {'restore_command_started','report_awaiting_confirmation'},
             'STATES': {'pending','applying','resolved','superseded','refused','faulted','dismissed','withdrawn','cleared','retired'},
             'EVENT_KINDS': {'raised','answered','applied','superseded','refused','faulted','withdrawn','opened','dismissed','dismissed_all','cleared','clear_requested','condition_closed','retired'},
@@ -104,7 +106,7 @@ class TestQueueKinds(unittest.TestCase):
     def test_ring_set(self):
         expected = frozenset({'question','cross_project_permission','merge_go_ahead','verification_held',
                              'notice/doorbell_off','notice/instruction_carried','notice/worker_stalled','notice/bridge_refused','notice/answer_faulted','notice/backup_missed','notice/merge_target_changed','notice/approval_seal_unusable',
-                             'notice/restore_command_started','notice/report_awaiting_confirmation','notice/host_unavailable',
+                             'notice/project_held_5d','notice/restore_command_started','notice/report_awaiting_confirmation','notice/host_unavailable',
                              'notice/seat_record_missing','notice/seat_ambiguous'})
         self.assertEqual(kinds.RING_SET,expected)
         for member in expected:
