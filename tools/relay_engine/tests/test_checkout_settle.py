@@ -58,6 +58,20 @@ class _RecordingHooks:
         return True
 
 
+class CheckoutRuntimeTests(unittest.TestCase):
+    def test_private_runtime(self):
+        from relay_engine.tests import test_checkout_acts
+
+        fixture = SettleServiceFixture()
+
+        def start():
+            service = fixture.service()
+            fixture.start(service)
+            return service
+
+        test_checkout_acts.check_private_runtime(self, fixture, start)
+
+
 class SettleServiceFixture(QuietStderrTestCase):
     """A real service over a born Store, with routes seeded by Store's own steps."""
 
@@ -65,9 +79,10 @@ class SettleServiceFixture(QuietStderrTestCase):
         tmp = tempfile.TemporaryDirectory(prefix='cs-', dir='/tmp')
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
-        for name in ('home', 'tmp'):
+        for name in ('home', 'tmp', 'x'):
             (self.base / name).mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, {'HOME': str(self.base / 'home'),
+                                                  'XDG_RUNTIME_DIR': str(self.base / 'x'),
                                                   'TMPDIR': str(self.base / 'tmp')}))
         self.enterContext(patch.object(tempfile, 'tempdir', str(self.base / 'tmp')))
         self.root = self.base / 'store'

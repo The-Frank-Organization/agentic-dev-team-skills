@@ -2490,22 +2490,74 @@ def dropping_keyword():
     return build
 
 
+def check_private_runtime(test, fixture, start):
+    """Start with a caller-owned runtime directory and check it before removing it."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir='/tmp') as scratch:
+        caller = Path(scratch).resolve()
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(caller)):
+            try:
+                fixture.setUp()
+                service = start()
+                runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+                parent = runtime / 'adt' if sys.platform == 'linux' else fixture.base / 'home' / '.adt' / 'run'
+                test.assertEqual(service.runtime_dir.parent, parent)
+                test.assertLessEqual(len(os.fsencode(service.socket_path)), 103)
+                service.stop()
+                test.assertEqual(list(caller.iterdir()), [], 'service wrote in caller runtime')
+                test.assertEqual(runtime.parent, fixture.base)
+                test.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+            finally:
+                fixture.doCleanups()
+            test.assertEqual(os.environ['XDG_RUNTIME_DIR'], str(caller))
+            test.assertFalse(runtime.exists())
+
+
+class CheckoutRuntimeTests(unittest.TestCase):
+    def test_private_runtime(self):
+        fixture = ServiceIntakeTests()
+        check_private_runtime(self, fixture, fixture.started)
+
+    def test_long_temporary_directory(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as scratch:
+            root = Path(scratch).resolve()
+            long_dir = root / ('x' * (55 - len(os.fsencode(root))))
+            long_dir.mkdir(mode=0o700)
+            self.assertEqual(len(str(long_dir).encode('ascii')), 56)
+            # The old estimate is 101 bytes here. The macOS socket needs 109 including NUL.
+            with (patch.dict(os.environ, TMPDIR=str(long_dir), XDG_RUNTIME_DIR=str(root)),
+                  patch.object(tempfile, 'tempdir', None)):
+                self.assertEqual(Path(tempfile.gettempdir()).resolve(), long_dir)
+                fixture = ServiceIntakeTests()
+                try:
+                    fixture.setUp()
+                    service = fixture.started()
+                    self.assertLessEqual(len(os.fsencode(service.socket_path)), 103)
+                finally:
+                    fixture.doCleanups()
+                self.assertEqual(os.environ['TMPDIR'], str(long_dir))
+                self.assertEqual(tempfile.tempdir, str(long_dir))
+
+
 class ServiceIntakeTests(unittest.TestCase):
     """Erratum 2 H1: Adapter's functions reach the checkout port only through the service."""
 
     def setUp(self):
         import tempfile
 
-        tmp = tempfile.TemporaryDirectory(prefix='ca-')
+        tmp = tempfile.TemporaryDirectory(prefix='ca-', dir='/tmp')
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
         home, temp = base / 'home', base / 't'
-        # The service's listener is <temp>/adt-XXXXXXXX-XXXXXXXX/api.sock; AF_UNIX allows 104 bytes on macOS.
-        self.assertLessEqual(len(str(temp)) + len('/adt-XXXXXXXX-XXXXXXXX/api.sock'), 103,
-                             'the temporary root is too long for the service socket; set a shorter TMPDIR')
         home.mkdir(mode=0o700)
+        runtime = base / 'x'
         temp.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700)
         env = patch.dict(os.environ, {'HOME': str(home), 'TMPDIR': str(temp),
+                                      'XDG_RUNTIME_DIR': str(runtime),
                                       'XDG_CONFIG_HOME': str(home / '.config')})
         env.start()
         self.addCleanup(env.stop)
@@ -2560,11 +2612,16 @@ class ServiceIntakeTests(unittest.TestCase):
             check()
 
     def started(self, name='store', **keywords):
+        from relay_engine import lifecycle_paths
         from relay_engine.tests.test_api_service import admitted_store_fixture, seed_service_store
 
         root = self.base / name
         admitted = admitted_store_fixture(root, P, project_name='service',
                                           seed=lambda root: seed_service_store(root, {}, self.tick))
+
+        socket = lifecycle_paths.socket_path(admitted.idle.store, platform=sys.platform,
+                                             environ=os.environ, home=str(self.base / 'home'))
+        self.assertLessEqual(len(os.fsencode(socket)) + 1, 104 if sys.platform == 'darwin' else 108)
         service = api_service_module().ApiService(str(root), clock=lambda: next(self.tick),
                                                   admission=admitted.receipt, **keywords)
         self.addCleanup(service.stop)

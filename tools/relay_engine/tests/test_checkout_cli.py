@@ -1031,6 +1031,12 @@ class RealWireTests(unittest.TestCase):
         self.assertIn('not updated for /work/web:', rendered(mapping))
 
 
+class CheckoutRuntimeTests(unittest.TestCase):
+    def test_private_runtime(self):
+        fixture = RealServiceTests()
+        act_tests.check_private_runtime(self, fixture, fixture.serve)
+
+
 class RealServiceTests(unittest.TestCase):
     """The real commands against a real started service and Adapter's real hook functions.
 
