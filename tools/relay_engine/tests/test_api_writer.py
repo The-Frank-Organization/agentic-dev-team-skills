@@ -1607,7 +1607,8 @@ class ProjectViewTests(ProjectWriterFixture):
         self.assertEqual(snapshot, (frozenset({Q}), {}))
         held = api_platform._engine_status({}, None, platform)['projects']
         check(held, 'held', f'Project project-{P} is held: an approval change from before the engine '
-              'last stopped could not be settled, so the project is not served.')
+              "last stopped could not be settled, so the project is not served. "
+              f"To answer v3's question about it, run adt store resolve-reservation --project project-{P}.")
         self.assertEqual(next(row['hold'] for row in held if row['project_id'] == P),
                          {'kind': 'other', 'cause': 'reservation_unresolved'})
         served, holds = writer.project_view()

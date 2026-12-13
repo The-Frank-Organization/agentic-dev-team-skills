@@ -82,7 +82,7 @@ NOTES = {
     25: ('The relay index marker keeps its 2.9 name, `<!-- relay-lint: monotonic-from ... -->`, in 3.0, '
          "and the relay engine's index check still reads it."),
     26: ('If v3 cannot confirm the result of your answer to a store reservation, stop and start the '
-         'engine. v3 shows the outcome only after that start.'),
+         'engine. Then run `adt store resolve-reservation` for that project again.'),
     27: ("If the engine stops between publishing a new seat's key folder and recording the seat, that "
          'folder stays under a seat id that was never recorded. Running the command again is safe, '
          'because it makes new ids.'),

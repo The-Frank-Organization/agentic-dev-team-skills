@@ -1336,7 +1336,7 @@ class SubmitServiceTests(unittest.TestCase):
         components = api_platform.platform_components()
         self.assertCountEqual([component.owner for component in components],
                               ['platform', 'console', 'authority', 'terminal', 'act', 'checkout', 'seats'])
-        platform = ('engine.status', 'engine.stop', 'engine.project-stop', 'engine.project-start',
+        platform = ('store.resolve-question', 'engine.status', 'engine.stop', 'engine.project-stop', 'engine.project-start',
                     'console.open-at', 'delivery.acknowledge', 'delivery.claim', 'delivery.list',
                     'delivery.wait', 'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema',
                     'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit', 'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top',

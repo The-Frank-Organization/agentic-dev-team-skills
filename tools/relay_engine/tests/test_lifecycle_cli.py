@@ -123,9 +123,12 @@ class ProjectHoldTests(unittest.TestCase):
             self.assertEqual(self.render(cause, 'other'), f'Project alpha is held and not served (other: {cause}).')
         for cause in _APPROVED_CAUSES:
             self.assertNotIn('(seal:', self.render(cause))
+
+    def test_status_clause(self):
         self.assertEqual(self.render('reservation_unresolved', 'other'),
                          'Project alpha is held: an approval change from before the engine last stopped '
-                         'could not be settled, so the project is not served.')
+                         "could not be settled, so the project is not served. "
+                         "To answer v3's question about it, run adt store resolve-reservation --project alpha.")
 
 
 class LifecycleStatusTests(_StatusCLI, unittest.TestCase):

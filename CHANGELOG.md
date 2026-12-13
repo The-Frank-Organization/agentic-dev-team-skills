@@ -105,7 +105,7 @@ The README's "Migrating existing installs" section lists its migration steps.
   The doorbell prints the overflow line with `adt connect --list`.
   While another holder has the relay, the list cannot show it.
 - If v3 cannot confirm the result of your answer to a store reservation, stop and start the engine.
-  v3 shows the outcome only after that start.
+  Then run `adt store resolve-reservation` for that project again.
 - If the engine stops between publishing a new seat's key folder and recording the seat, that folder stays under a seat id that was never recorded.
   Running the command again is safe, because it makes new ids.
 - After an upgrade that adds a terminal act, run `adt operator install-check` again.

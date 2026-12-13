@@ -62,7 +62,8 @@ def _project_hold_line(project):
     kind, cause = project.hold['kind'], project.hold['cause']
     if kind == 'other' and cause == 'reservation_unresolved':
         return (f'Project {project.name} is held: an approval change from before the engine last stopped '
-                'could not be settled, so the project is not served.')
+                "could not be settled, so the project is not served. "
+                f"To answer v3's question about it, run adt store resolve-reservation --project {project.name}.")
     if kind == 'seal' and cause in CAUSE_PHRASES:
         if cause == 'folder_unusable':
             advice = ('If the folder and its files are still there, give v3 access to them again, then stop '

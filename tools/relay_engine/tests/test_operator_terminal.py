@@ -120,7 +120,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
             'queue.dismiss', 'queue.dismiss_all', 'queue.go_ahead_without_review',
             'queue.waive_verification', 'seat_replace_top', 'seat_unseat',
             'engine_stop', 'project_stop', 'project_start', 'checkout_register',
-            'checkout_unregister',
+            'checkout_unregister', 'answer_5d',
         }
         local = {
             'engine_start': (('engine', 'run'), 'owner_start.authorize_owner_start'),
@@ -133,7 +133,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
         }
         owed = {
             'restore',
-            'adopt_restored', 'abandonment', 'new_folder_pass', 'answer_5d',
+            'adopt_restored', 'abandonment', 'new_folder_pass',
             'slip.revoke', 'slip.reissue',
         }
         table = {purpose: ('service', None) for purpose in service}
