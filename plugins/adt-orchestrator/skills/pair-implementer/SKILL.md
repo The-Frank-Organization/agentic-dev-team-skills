@@ -188,6 +188,9 @@ A relay from another project that names you in `TO` arrives on your arrival line
 The reply lines above are for relays of your own project; to reply to or answer a relay from another project, write it as `#<n>@<project>` or `<uuid>@<project>` in `PARENT` or `ANSWERS`, with the handle or id that relay has there, and, as above, do not name the parent or one relay twice, however it is spelled.
 For such a relay, the engine refuses one that names no relay delivered to you from that project, including one that exists there but was not sent to you or not yet delivered to you (`E-PARENT-UNKNOWN` or `E-ANSWERS-UNKNOWN`), and an `ANSWERS` line for one you have not read yet (`E-ANSWERS-UNOPENED`); `PARENT` and `ANSWERS` send nothing to that project, so name a seat of that project in `TO` or `CC` for your reply to reach it, and that part is held as X7 says.
 If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.
+For each other project your relay is sent to, the engine tells you with a notice when the relay is held there, held again after an allow is withdrawn, waiting because that project is stopped, delivered, denied, returned because that project is no longer active, or returned because a seat it names there is gone: a relay from `system`, sent `TO` you with `PARENT` your relay.
+A notice grants nothing and needs no reply; a denial's notice ends with the code `E-AUTHORITY-CROSS-PROJECT-DENIED`, its cause and its remedy.
+No notice comes while a delivery is only being tried again.
 
 ## Silent counterpart
 

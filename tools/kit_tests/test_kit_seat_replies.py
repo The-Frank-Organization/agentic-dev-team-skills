@@ -50,6 +50,9 @@ XPROJECT_LINES: tuple[str, ...] = (
     'The reply lines above are for relays of your own project; to reply to or answer a relay from another project, write it as `#<n>@<project>` or `<uuid>@<project>` in `PARENT` or `ANSWERS`, with the handle or id that relay has there, and, as above, do not name the parent or one relay twice, however it is spelled.',
     'For such a relay, the engine refuses one that names no relay delivered to you from that project, including one that exists there but was not sent to you or not yet delivered to you (`E-PARENT-UNKNOWN` or `E-ANSWERS-UNKNOWN`), and an `ANSWERS` line for one you have not read yet (`E-ANSWERS-UNOPENED`); `PARENT` and `ANSWERS` send nothing to that project, so name a seat of that project in `TO` or `CC` for your reply to reach it, and that part is held as X7 says.',
     'If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.',
+    'For each other project your relay is sent to, the engine tells you with a notice when the relay is held there, held again after an allow is withdrawn, waiting because that project is stopped, delivered, denied, returned because that project is no longer active, or returned because a seat it names there is gone: a relay from `system`, sent `TO` you with `PARENT` your relay.',
+    "A notice grants nothing and needs no reply; a denial's notice ends with the code `E-AUTHORITY-CROSS-PROJECT-DENIED`, its cause and its remedy.",
+    'No notice comes while a delivery is only being tried again.',
 )
 OTHER_LEAD = "**Other projects.** "
 OTHER_HEADING = "## Other projects"
@@ -65,6 +68,11 @@ XPROJECT_PHRASES: dict[int, tuple[str, ...]] = {
          "send nothing to that project", "in `TO` or `CC`"),
     11: ("`receiver_unavailable`", "Ask your top seat and do not resend", "`admission_not_stored`",
         "Send the same submission again", "Neither answer is a sign that a seat is gone"),
+    12: ("from `system`", "with `PARENT` your relay", "held there", "held again after an allow is withdrawn",
+         "waiting because that project is stopped", "delivered", "denied",
+         "returned because that project is no longer active", "returned because a seat it names there is gone"),
+    13: ("grants nothing", "needs no reply", "`E-AUTHORITY-CROSS-PROJECT-DENIED`"),
+    14: ("No notice comes while a delivery is only being tried again",),
 }
 XPROJECT_AFTER: dict[str, str | None] = {
     'pair-planner': '## Silent counterpart',
@@ -295,6 +303,14 @@ class TestSeatReplies(KitTreeCase):
             self._assert_phrases(index, line)
         with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
             from relay_engine.errors import ERRORS, api_error_catalog
+            from relay_engine.submit import NOTICE_KINDS
+
+            self.assertIn("E-AUTHORITY-CROSS-PROJECT-DENIED", ERRORS)
+            self.assertEqual(NOTICE_KINDS, {
+                "xproject-notice-held", "xproject-notice-held-again", "xproject-notice-waiting-stopped",
+                "xproject-notice-delivered", "xproject-notice-denied", "xproject-notice-returned-gone",
+                "xproject-notice-returned-seat",
+            })
 
             self.assertIn("E-ADDRESS", ERRORS)
             for code in ("E-PARENT-UNKNOWN", "E-ANSWERS-UNKNOWN", "E-ANSWERS-UNOPENED"):
@@ -399,6 +415,7 @@ class TestSeatReplies(KitTreeCase):
         ask = "Ask your top seat and do not resend."
         retry = "Send the same submission again, which the submission key makes safe."
         controls = [
+            (14, XPROJECT_LINES[14].replace("tried again", "")),
             (9, XPROJECT_LINES[9].replace("@<project>", "")),
             (7, arrival.replace("--source-project", "")),
             (7, arrival + " A `CC` also arrives."),
