@@ -1,0 +1,106 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [],
+          "continuation": null,
+          "queue_event_position": "0"
+        }
+      }
+    }
+  ],
+  "engine.status": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "projects": [
+            {
+              "project_id": "z",
+              "name": "pdc"
+            },
+            {
+              "project_id": "a",
+              "name": "other"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "checkout.list": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "checkouts": [],
+          "truncated": "false",
+          "truncated_line": null
+        }
+      }
+    }
+  ],
+  "checkout.register": [
+    {
+      "args": {
+        "project": "pdc",
+        "repository": "pdc-api",
+        "worktree_path": "/Users/op/src/pdc-api"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "answer": {
+            "status": "ok",
+            "code": "registered",
+            "values": {},
+            "steps": [],
+            "hooks": null,
+            "remedy": null
+          },
+          "text": "Registered.\nA long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. A long result with <literal> content. \nLast line."
+        }
+      },
+      "after": {
+        "checkout.list": [
+          {
+            "args": {},
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "checkouts": [
+                  {
+                    "checkout_id": "10000000-0000-7000-8000-000000000002",
+                    "project_id": "z",
+                    "project": "pdc",
+                    "project_state": "served",
+                    "repository": "pdc-api",
+                    "worktree_path": "/Users/op/src/pdc-api",
+                    "git_common_dir": "/Users/op/src/pdc-api.git",
+                    "created_at": "1793787120000"
+                  }
+                ],
+                "truncated": "false",
+                "truncated_line": null
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

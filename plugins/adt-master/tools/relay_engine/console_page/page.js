@@ -28,6 +28,8 @@ let viewKey = '';
 let noticeKey = '';
 let activeRead = null;
 let projectNamesCsrf = null;
+let projectOptions = [];
+let folders = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -85,6 +87,8 @@ const api = {
 };
 
 function clearProjectNames() {
+  projectOptions = [];
+  if (folders) updateFolderProjects();
   projectNamesCsrf = null;
   if (state.snapshot?.projectNames) state.snapshot = { ...state.snapshot, projectNames: null };
 }
@@ -102,6 +106,8 @@ async function session(launch) {
 }
 
 function signOut() {
+  folders = null;
+  projectOptions = [];
   allowWatches.clear();
   clearRevoke();
   allows.listing = null;
@@ -330,7 +336,7 @@ function listView(snapshot) {
   select.addEventListener('change', () => {
     if (canAct()) views.show('list', { scope: select.value });
   });
-  toolbar.append(heading, label, select);
+  toolbar.append(heading, label, select, button('Projects', showFolders));
   if (snapshot.items.some(item => item.kind === 'notice') && isQueueInteger(snapshot.noticeBound)) {
     toolbar.append(button('Dismiss all notices', () => dismissNotices(snapshot.scope, snapshot.noticeBound)));
   }
@@ -760,7 +766,7 @@ async function sendRevoke() {
 }
 
 function renderAllows() {
-  const visible = Boolean(state.snapshot && !state.signedOut && !state.itemId);
+  const visible = Boolean(state.snapshot && !state.signedOut && !state.itemId && !folders);
   allowsPanel.hidden = !visible;
   if (!visible) {
     if (allowsKey) allowsPanel.replaceChildren();
@@ -832,7 +838,196 @@ function renderAllows() {
   }
 }
 
+const unregisterRetry = new Set([
+  'checkout_busy', 'checkout_lock_failed', 'checkout_id_file_unreadable',
+  'runtime_not_ready', 'checkout_folder_missing', 'checkout_folder_unreadable',
+]);
+const forgetRetry = new Set([
+  'project_not_served', 'record_unavailable', 'record_unknown', 'record_ended_route_open',
+  'route_unknown', 'record_ended_marker_owed', 'marker_unknown',
+]);
+
+function unregister(entry) {
+  const { checkout_id, git_common_dir, worktree_path } = entry;
+  return folderAct('unregister', { checkout_id, git_common_dir, worktree_path }, entry);
+}
+
+function forget(entry) {
+  return folderAct('forget', { checkout_id: entry.checkout_id }, entry);
+}
+
+function folderAnswer(action, result, entry) {
+  const box = element('div', undefined, 'folder-result');
+  box.setAttribute('role', 'status');
+  const code = action === 'forget' ? result.answer : result.answer.code;
+  box.append(element('code', code), element('p', result.text, 'message'));
+  // Retry the selection the operator made, even if a new registration now owns that path.
+  if (action === 'unregister' && (result.answer.status === 'partial' ||
+      (result.answer.status === 'refused' && unregisterRetry.has(code)))) {
+    box.append(element('p', 'Unregister again sends the entry you picked: the same registration and the same folder, also after that entry has left the list.', 'hint'),
+      button('Unregister again', () => unregister(entry)));
+  } else if (action === 'forget' && forgetRetry.has(code)) {
+    box.append(button('Remove again', () => forget(entry)));
+  } else if (action === 'forget' && code === 'checkout_folder_present') {
+    box.append(button('Unregister', () => unregister(entry)));
+  }
+  return box;
+}
+
+function confirmRemoval(entry) {
+  const box = element('div', undefined, 'folder-confirm');
+  const { project, repository, worktree_path, git_common_dir } = entry;
+  box.append(element('p', 'Project: ' + project + ' · Repository: ' + (repository ?? 'Name unavailable') +
+    ' · Folder: ' + worktree_path),
+  element('p', 'Remove this registration? When you confirm, the kit checks ' + git_common_dir +
+    ": if a folder with this registration's recorded identity is there, nothing is removed and you are sent to Unregister instead. " +
+    'A different folder at that path, such as a new clone, is left as it is. No folder or file is changed. ' +
+    "If the checkout was moved rather than deleted, its agents' commits and merges there are refused until you register it again where it is now."));
+  const actions = element('div', undefined, 'actions');
+  actions.append(button('Remove registration', () => forget(entry)), button('Cancel', () => box.remove()));
+  box.append(actions);
+  folders.confirm.replaceChildren(box);
+  actions.lastChild.focus();
+}
+
+function folderList({ checkouts, truncated_line }) {
+  const list = element('section');
+  list.append(element('h2', 'Registered folders: ' + checkouts.length));
+  if (truncated_line !== null) list.append(element('p', truncated_line, 'message'));
+  const table = element('table');
+  const head = table.createTHead().insertRow();
+  for (const label of ['Project', 'Repository', 'Folder', 'Registered']) head.append(element('th', label));
+  for (const entry of checkouts) {
+    const group = table.createTBody();
+    const row = group.insertRow();
+    row.append(element('td', entry.project), element('td', entry.repository ?? 'Name unavailable'));
+    row.insertCell().append(element('code', entry.worktree_path));
+    row.append(element('td', formatTime(entry.created_at, 'ms')));
+    const cell = group.insertRow().insertCell();
+    cell.colSpan = 4;
+    const actions = element('div', undefined, 'actions');
+    actions.append(button('Unregister', () => unregister(entry)),
+      button('Remove registration', () => confirmRemoval(entry)));
+    cell.append(actions);
+  }
+  list.append(table);
+  return list;
+}
+
+function showFolders() {
+  if (!canAct()) return;
+  const section = element('section', undefined, 'folders');
+  const form = element('form');
+  const project = element('select');
+  const repository = element('input');
+  const path = element('input');
+  for (const [label, field] of [['Project', project], ['Repository', repository], ['Folder', path]]) {
+    const group = element('div');
+    const caption = element('label', label);
+    field.id = 'folder-' + label.toLowerCase();
+    caption.htmlFor = field.id;
+    field.required = true;
+    group.append(caption, field);
+    form.append(group);
+  }
+  const submit = element('button', 'Register this folder', 'primary');
+  submit.type = 'submit';
+  form.append(submit, element('span', "Type or paste the folder's full path.", 'hint'));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void folderAct('register', { project: project.value, repository: repository.value, worktree_path: path.value });
+  });
+  const back = button('← Back to the list', () => {
+    folders = null;
+    viewKey = '';
+    views.show('list');
+  }, 'back');
+  const heading = element('h1', 'Projects');
+  heading.tabIndex = -1;
+  folders = { form, project, list: element('div'), confirm: element('div'), answer: element('div') };
+  section.append(back, heading, folders.list, form, folders.confirm, folders.answer);
+  state.message = '';
+  view.replaceChildren(section);
+  heading.focus();
+  updateFolderProjects();
+  void refreshFolders();
+}
+
+function updateFolderProjects() {
+  const select = folders.project;
+  const selected = select.value;
+  select.replaceChildren(element('option', ''));
+  for (const name of projectOptions) {
+    const option = element('option', name);
+    option.value = name;
+    select.append(option);
+  }
+  select.value = selected;
+}
+
+async function refreshFolders() {
+  const current = folders;
+  state.loading = true;
+  render();
+  try {
+    const listing = await api.read('checkout.list');
+    if (current !== folders) return;
+    current.list.replaceChildren(folderList(listing));
+    state.lost = false;
+    state.sessionRechecked = false;
+  } catch (failure) {
+    state.lost = true;
+    if (failure.kind === 'refused') {
+      if (state.sessionRechecked) signOut();
+      else await recheckSession();
+    } else if (failure.kind === 'typed') state.message = errorText(failure.error);
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+async function folderAct(action, args, entry) {
+  if (!folders || !canAct()) return;
+  const current = folders;
+  current.confirm.replaceChildren();
+  current.answer.replaceChildren();
+  state.sending = true;
+  state.message = '';
+  render();
+  try {
+    const result = await api.act('checkout.' + action, args);
+    if (current !== folders) return;
+    current.answer.append(folderAnswer(action, result, entry));
+    if (action === 'register' && result.answer.status === 'ok') current.form.reset();
+  } catch (failure) {
+    if (failure.kind === 'typed') {
+      const box = element('div', undefined, 'folder-result');
+      box.setAttribute('role', 'status');
+      box.append(element('code', failure.error.code),
+        element('p', failure.error.message ?? failure.error.text, 'message'));
+      current.answer.append(box);
+    } else if (failure.kind === 'refused') {
+      state.message = 'The engine refused the request.';
+      await recheckSession();
+    } else {
+      const line = element('p', 'The page could not tell whether the folder action was recorded.', 'status warning');
+      line.setAttribute('role', 'status');
+      current.answer.append(line);
+    }
+  } finally {
+    state.sending = false;
+    if (current === folders) await refreshFolders();
+  }
+}
+
 function render() {
+  allowsPanel.hidden = Boolean(folders);
+  if (folders) {
+    renderNotice();
+    for (const control of view.querySelectorAll('button, select, input')) control.disabled = !canAct();
+    return;
+  }
   renderNotice();
   renderAllows();
   const snapshot = state.snapshot;
@@ -902,6 +1097,10 @@ async function checkAllowWatch(id, watch, requestId, openId, openItem) {
 
 async function refresh() {
   if (state.signedOut || state.sending) return;
+  if (folders) {
+    if (state.lost) await refreshFolders();
+    return;
+  }
   const requestId = ++state.request;
   activeRead = requestId;
   const { itemId, scope } = state;
@@ -943,6 +1142,8 @@ async function refresh() {
         .filter(project => typeof project?.project_id === 'string'
           && typeof project.name === 'string' && project.name.length > 0)
         .map(project => [project.project_id, project.name]) : [];
+      projectOptions = entries.map(([, name]) => name);
+      if (folders) updateFolderProjects();
       // Stable key order keeps an unchanged mapping from rebuilding the view.
       entries.sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1);
       projectNamesCsrf = entries.length ? csrf : null;

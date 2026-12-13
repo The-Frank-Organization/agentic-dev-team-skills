@@ -1,0 +1,460 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [],
+          "continuation": null,
+          "queue_event_position": "0"
+        }
+      }
+    }
+  ],
+  "engine.status": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "projects": [
+            {
+              "project_id": "z",
+              "name": "pdc"
+            },
+            {
+              "project_id": "a",
+              "name": "other"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "checkout.list": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "checkouts": [
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000003",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "not_active",
+              "repository": null,
+              "worktree_path": "/Users/op/src/old",
+              "git_common_dir": "/Users/op/src/old.git",
+              "created_at": "1793787120000"
+            }
+          ],
+          "truncated": "false",
+          "truncated_line": null
+        }
+      }
+    }
+  ],
+  "checkout.forget": [
+    {
+      "args": {
+        "checkout_id": "10000000-0000-7000-8000-000000000003"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "answer": "removed",
+          "text": "Result for removed."
+        }
+      },
+      "after": {
+        "checkout.list": [
+          {
+            "args": {},
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "checkouts": [
+                  {
+                    "checkout_id": "10000000-0000-7000-8000-000000000003",
+                    "project_id": "z",
+                    "project": "pdc",
+                    "project_state": "not_active",
+                    "repository": null,
+                    "worktree_path": "/Users/op/src/old",
+                    "git_common_dir": "/Users/op/src/old.git",
+                    "created_at": "1793787120000"
+                  }
+                ],
+                "truncated": "false",
+                "truncated_line": null
+              }
+            }
+          }
+        ],
+        "checkout.forget": [
+          {
+            "args": {
+              "checkout_id": "10000000-0000-7000-8000-000000000003"
+            },
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "answer": "checkout_folder_unreadable",
+                "text": "Result for checkout_folder_unreadable."
+              }
+            },
+            "after": {
+              "checkout.list": [
+                {
+                  "args": {},
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "checkouts": [
+                        {
+                          "checkout_id": "10000000-0000-7000-8000-000000000003",
+                          "project_id": "z",
+                          "project": "pdc",
+                          "project_state": "not_active",
+                          "repository": null,
+                          "worktree_path": "/Users/op/src/old",
+                          "git_common_dir": "/Users/op/src/old.git",
+                          "created_at": "1793787120000"
+                        }
+                      ],
+                      "truncated": "false",
+                      "truncated_line": null
+                    }
+                  }
+                }
+              ],
+              "checkout.forget": [
+                {
+                  "args": {
+                    "checkout_id": "10000000-0000-7000-8000-000000000003"
+                  },
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "answer": "project_not_served",
+                      "text": "Result for project_not_served."
+                    }
+                  },
+                  "after": {
+                    "checkout.list": [
+                      {
+                        "args": {},
+                        "status": 200,
+                        "body": {
+                          "request_id": "1",
+                          "result": {
+                            "checkouts": [],
+                            "truncated": "false",
+                            "truncated_line": null
+                          }
+                        }
+                      }
+                    ],
+                    "checkout.forget": [
+                      {
+                        "args": {
+                          "checkout_id": "10000000-0000-7000-8000-000000000003"
+                        },
+                        "status": 200,
+                        "body": {
+                          "request_id": "1",
+                          "result": {
+                            "answer": "record_unavailable",
+                            "text": "Result for record_unavailable."
+                          }
+                        },
+                        "after": {
+                          "checkout.list": [
+                            {
+                              "args": {},
+                              "status": 200,
+                              "body": {
+                                "request_id": "1",
+                                "result": {
+                                  "checkouts": [],
+                                  "truncated": "false",
+                                  "truncated_line": null
+                                }
+                              }
+                            }
+                          ],
+                          "checkout.forget": [
+                            {
+                              "args": {
+                                "checkout_id": "10000000-0000-7000-8000-000000000003"
+                              },
+                              "status": 200,
+                              "body": {
+                                "request_id": "1",
+                                "result": {
+                                  "answer": "record_unknown",
+                                  "text": "Result for record_unknown."
+                                }
+                              },
+                              "after": {
+                                "checkout.list": [
+                                  {
+                                    "args": {},
+                                    "status": 200,
+                                    "body": {
+                                      "request_id": "1",
+                                      "result": {
+                                        "checkouts": [],
+                                        "truncated": "false",
+                                        "truncated_line": null
+                                      }
+                                    }
+                                  }
+                                ],
+                                "checkout.forget": [
+                                  {
+                                    "args": {
+                                      "checkout_id": "10000000-0000-7000-8000-000000000003"
+                                    },
+                                    "status": 200,
+                                    "body": {
+                                      "request_id": "1",
+                                      "result": {
+                                        "answer": "record_ended_route_open",
+                                        "text": "Result for record_ended_route_open."
+                                      }
+                                    },
+                                    "after": {
+                                      "checkout.list": [
+                                        {
+                                          "args": {},
+                                          "status": 200,
+                                          "body": {
+                                            "request_id": "1",
+                                            "result": {
+                                              "checkouts": [],
+                                              "truncated": "false",
+                                              "truncated_line": null
+                                            }
+                                          }
+                                        }
+                                      ],
+                                      "checkout.forget": [
+                                        {
+                                          "args": {
+                                            "checkout_id": "10000000-0000-7000-8000-000000000003"
+                                          },
+                                          "status": 200,
+                                          "body": {
+                                            "request_id": "1",
+                                            "result": {
+                                              "answer": "route_unknown",
+                                              "text": "Result for route_unknown."
+                                            }
+                                          },
+                                          "after": {
+                                            "checkout.list": [
+                                              {
+                                                "args": {},
+                                                "status": 200,
+                                                "body": {
+                                                  "request_id": "1",
+                                                  "result": {
+                                                    "checkouts": [],
+                                                    "truncated": "false",
+                                                    "truncated_line": null
+                                                  }
+                                                }
+                                              }
+                                            ],
+                                            "checkout.forget": [
+                                              {
+                                                "args": {
+                                                  "checkout_id": "10000000-0000-7000-8000-000000000003"
+                                                },
+                                                "status": 200,
+                                                "body": {
+                                                  "request_id": "1",
+                                                  "result": {
+                                                    "answer": "record_ended_marker_owed",
+                                                    "text": "Result for record_ended_marker_owed."
+                                                  }
+                                                },
+                                                "after": {
+                                                  "checkout.list": [
+                                                    {
+                                                      "args": {},
+                                                      "status": 200,
+                                                      "body": {
+                                                        "request_id": "1",
+                                                        "result": {
+                                                          "checkouts": [],
+                                                          "truncated": "false",
+                                                          "truncated_line": null
+                                                        }
+                                                      }
+                                                    }
+                                                  ],
+                                                  "checkout.forget": [
+                                                    {
+                                                      "args": {
+                                                        "checkout_id": "10000000-0000-7000-8000-000000000003"
+                                                      },
+                                                      "status": 200,
+                                                      "body": {
+                                                        "request_id": "1",
+                                                        "result": {
+                                                          "answer": "marker_unknown",
+                                                          "text": "Result for marker_unknown."
+                                                        }
+                                                      },
+                                                      "after": {
+                                                        "checkout.list": [
+                                                          {
+                                                            "args": {},
+                                                            "status": 200,
+                                                            "body": {
+                                                              "request_id": "1",
+                                                              "result": {
+                                                                "checkouts": [],
+                                                                "truncated": "false",
+                                                                "truncated_line": null
+                                                              }
+                                                            }
+                                                          }
+                                                        ],
+                                                        "checkout.forget": [
+                                                          {
+                                                            "args": {
+                                                              "checkout_id": "10000000-0000-7000-8000-000000000003"
+                                                            },
+                                                            "status": 200,
+                                                            "body": {
+                                                              "request_id": "1",
+                                                              "result": {
+                                                                "answer": "checkout_folder_present",
+                                                                "text": "Folder present."
+                                                              }
+                                                            },
+                                                            "after": {
+                                                              "checkout.list": [
+                                                                {
+                                                                  "args": {},
+                                                                  "status": 200,
+                                                                  "body": {
+                                                                    "request_id": "1",
+                                                                    "result": {
+                                                                      "checkouts": [
+                                                                        {
+                                                                          "checkout_id": "10000000-0000-7000-8000-000000000005",
+                                                                          "project_id": "z",
+                                                                          "project": "pdc",
+                                                                          "project_state": "not_active",
+                                                                          "repository": "replacement",
+                                                                          "worktree_path": "/Users/op/src/old",
+                                                                          "git_common_dir": "/Users/op/src/old.git",
+                                                                          "created_at": "1793787120000"
+                                                                        }
+                                                                      ],
+                                                                      "truncated": "false",
+                                                                      "truncated_line": null
+                                                                    }
+                                                                  }
+                                                                }
+                                                              ],
+                                                              "checkout.unregister": [
+                                                                {
+                                                                  "args": {
+                                                                    "checkout_id": "10000000-0000-7000-8000-000000000003",
+                                                                    "worktree_path": "/Users/op/src/old",
+                                                                    "git_common_dir": "/Users/op/src/old.git"
+                                                                  },
+                                                                  "status": 200,
+                                                                  "body": {
+                                                                    "request_id": "1",
+                                                                    "result": {
+                                                                      "answer": {
+                                                                        "status": "refused",
+                                                                        "code": "checkout_selection_stale",
+                                                                        "values": {},
+                                                                        "steps": [],
+                                                                        "hooks": null,
+                                                                        "remedy": null
+                                                                      },
+                                                                      "text": "Selection changed."
+                                                                    }
+                                                                  },
+                                                                  "after": {
+                                                                    "checkout.list": [
+                                                                      {
+                                                                        "args": {},
+                                                                        "status": 200,
+                                                                        "body": {
+                                                                          "request_id": "1",
+                                                                          "result": {
+                                                                            "checkouts": [
+                                                                              {
+                                                                                "checkout_id": "10000000-0000-7000-8000-000000000005",
+                                                                                "project_id": "z",
+                                                                                "project": "pdc",
+                                                                                "project_state": "not_active",
+                                                                                "repository": "replacement",
+                                                                                "worktree_path": "/Users/op/src/old",
+                                                                                "git_common_dir": "/Users/op/src/old.git",
+                                                                                "created_at": "1793787120000"
+                                                                              }
+                                                                            ],
+                                                                            "truncated": "false",
+                                                                            "truncated_line": null
+                                                                          }
+                                                                        }
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                }
+                                                              ]
+                                                            }
+                                                          }
+                                                        ]
+                                                      }
+                                                    }
+                                                  ]
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

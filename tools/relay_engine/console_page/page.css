@@ -148,3 +148,42 @@ code { background: var(--chip); padding: 1px 4px; border-radius: 4px; }
 .permission-detail { margin: 12px 0; overflow-wrap: anywhere; }
 .permission-detail .authority-record { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); }
 .permission-detail dd { grid-column: 2; white-space: pre-wrap; }
+
+.folders, .folders > section, .folder-result, .folder-confirm {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.folders > * { min-width: 0; }
+.folders .back { justify-self: start; }
+.folders table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; }
+.folders tbody { border-top: 1px solid var(--line); }
+.folders th, .folders td { vertical-align: top; padding: 6px 4px; }
+.folders form {
+  display: grid;
+  grid-template-columns: 1fr 1fr 2fr;
+  align-items: end;
+  gap: 10px;
+}
+.folders form .hint { grid-column: span 2; align-self: center; }
+.folders input, .folders select {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  font: inherit;
+  padding: 6px;
+}
+.folder-result, .folder-confirm {
+  border-left: 3px solid var(--accent);
+  background: var(--chip);
+  padding: 12px;
+}
+.folder-confirm { border-color: var(--warn); }
+.folder-result button { justify-self: start; }
+@media (max-width: 560px) {
+  .folders form { grid-template-columns: minmax(0, 1fr); }
+  .folders form .hint { grid-column: auto; }
+  .folders table { font-size: 13px; }
+}

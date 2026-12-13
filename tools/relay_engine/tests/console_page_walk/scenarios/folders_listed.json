@@ -1,0 +1,106 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [],
+          "continuation": null,
+          "queue_event_position": "0"
+        }
+      }
+    }
+  ],
+  "engine.status": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "projects": [
+            {
+              "project_id": "z",
+              "name": "pdc"
+            },
+            {
+              "project_id": "a",
+              "name": "other"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "checkout.list": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "checkouts": [
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000002",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "served",
+              "repository": "pdc-api",
+              "worktree_path": "/Users/op/src/pdc-api",
+              "git_common_dir": "/Users/op/src/pdc-api.git",
+              "created_at": "1793787120000"
+            },
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000001",
+              "project_id": "a",
+              "project": "other",
+              "project_state": "served",
+              "repository": "web",
+              "worktree_path": "/Users/op/src/web",
+              "git_common_dir": "/Users/op/src/web.git",
+              "created_at": "1793787120000"
+            },
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000003",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "not_active",
+              "repository": null,
+              "worktree_path": "/Users/op/src/old",
+              "git_common_dir": "/Users/op/src/old.git",
+              "created_at": "1793787120000"
+            },
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000005",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "served",
+              "repository": "more",
+              "worktree_path": "/Users/op/src/more",
+              "git_common_dir": "/Users/op/src/more.git",
+              "created_at": "1793787120000"
+            },
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000004",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "held",
+              "repository": null,
+              "worktree_path": "/Users/op/src/held",
+              "git_common_dir": "/Users/op/src/held.git",
+              "created_at": "1793787120000"
+            }
+          ],
+          "truncated": "false",
+          "truncated_line": null
+        }
+      }
+    }
+  ]
+}
