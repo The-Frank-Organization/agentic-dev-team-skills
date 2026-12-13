@@ -262,6 +262,11 @@ def gate_violations(paths):
                                       node.func.attr == "render" and
                                       isinstance(node.func.value, ast.Name) and
                                       node.func.value.id == "addresses")
+                    # The page renders an AnswerView through the approved checkout word tables.
+                    checkout_render = (module == "api_checkout" and call_name == "render" and
+                                       isinstance(node.func, ast.Attribute) and
+                                       isinstance(node.func.value, ast.Name) and
+                                       node.func.value.id == "checkout_cli")
                     slips_family = (call_name == "render" and node.args and
                                     _slips_family_key(module, fn, node.args[0]))
                     report_render = (
@@ -270,7 +275,7 @@ def gate_violations(paths):
                         isinstance(node.func, ast.Attribute) and
                         isinstance(node.func.value, ast.Name) and node.func.value.id == "report")
                     if (not internal_dispatch and not address_render and not slips_family and
-                            not report_render and
+                            not report_render and not checkout_render and
                             (len(node.args) <= key_index or
                             not isinstance(node.args[key_index], ast.Constant) or
                             not isinstance(node.args[key_index].value, str) or
@@ -390,6 +395,24 @@ class TestGate(unittest.TestCase):
                     path.write_text(source)
                     self.assertEqual(gate_violations([str(path)]),
                                      [("probe", line, "non-inventory emission key")])
+
+    def test_checkout_render_allowance_is_site_bound(self):
+        cases = (
+            ("api_checkout", "checkout_cli.render(view)", None),
+            ("api_checkout", "def _register():\n    def result():\n        return checkout_cli.render(view)", None),
+            ("probe", "checkout_cli.render(view)", 1),
+            ("api_checkout", "other.render(view)", 1),
+            ("api_checkout", "render(view)", 1),
+            ("api_checkout", "from relay_engine.checkout_cli import render\nrender(view)", 2),
+            ("api_checkout", "checkout_cli.emit(None, view)", 1),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for module, source, line in cases:
+                with self.subTest(module=module, source=source):
+                    path = Path(temporary) / (module + ".py")
+                    path.write_text(source, encoding="utf-8")
+                    expected = [] if line is None else [(module, line, "non-inventory emission key")]
+                    self.assertEqual(gate_violations([path]), expected)
 
     def test_slips_render_key_allowance_is_site_and_stem_bound(self):
         cases = (
