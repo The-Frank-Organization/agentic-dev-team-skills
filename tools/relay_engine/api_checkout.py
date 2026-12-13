@@ -2,6 +2,10 @@
 from contextlib import closing
 from dataclasses import dataclass
 import os
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from relay_engine.checkout_route import CheckoutRoute, ListedRoute
 
 from relay_engine import api_compose, api_definitions as d, errors
 from relay_engine.api_protocol import ComponentRefusal
@@ -18,20 +22,16 @@ class _CatalogueSnapshot:
     repository_id: str | None
     pending: bool
     requested_project_id: str | None
+    current: "CheckoutRoute | None"
+    routes: "tuple[ListedRoute, ...]"
 
 
 def _snapshot(conn, dev, ino, checkout_id, requested_project):
-    from relay_engine import store_layout
+    from relay_engine import checkout_route
 
-    rows = store_layout.checkout_routes(conn, dev=dev, ino=ino)
-    route = next((row for row in rows if row.ended_at is None), None)
+    route, routes = checkout_route.route_snapshot(conn, dev=dev, ino=ino)
     open_project_id = route.project_id if route is not None else None
-    open_name = None
-    if open_project_id is not None:
-        with closing(conn.execute('SELECT name FROM project_routes WHERE project_id = ?',
-                                  (open_project_id,))) as cursor:
-            found = cursor.fetchone()
-        open_name = found[0] if found is not None else None
+    open_name = next((item.project for item in routes if item.open), None)
     requested_project_id = None
     if requested_project is not None:
         with closing(conn.execute('SELECT project_id FROM project_routes WHERE name = ?',
@@ -41,7 +41,7 @@ def _snapshot(conn, dev, ino, checkout_id, requested_project):
     return _CatalogueSnapshot(
         route is not None and route.checkout_id == checkout_id, open_project_id, open_name,
         route.repository_id if route is not None else None,
-        any(row.ledger_synced_at is None for row in rows), requested_project_id)
+        any(item.owed != 'none' for item in routes), requested_project_id, route, routes)
 
 
 def _checkout_keys(directory):
@@ -86,6 +86,22 @@ def _route(args, _principal, checkout_port):
         declaration = store_steps.Declared(None, {project: 'read'})
         return port.read_declared(declaration, lambda connections: fn(connections[project]))
 
+    def read_ledger_row(project, path):
+        def by_path(conn):
+            with closing(conn.execute('SELECT checkout_id, ended_at FROM repository_checkouts WHERE path = ?',
+                                      (path,))) as cursor:
+                return cursor.fetchone()
+        return read_ledger(project, by_path)
+
+    try:
+        observed = checkout_route.path_holder(catalogue.current, read_ledger_row=read_ledger_row,
+                                              read_catalogue=port.read_catalogue)
+    except refusals as error:
+        if not _refused_read(error):
+            raise
+        return _NOT_READY
+    holder = observed.holder
+    flag = checkout_route.wire_bool
     repository_name = None
     name_unread = False
     if catalogue.project_id is not None:
@@ -123,7 +139,14 @@ def _route(args, _principal, checkout_port):
             'repository_id': catalogue.repository_id if catalogue.registered else None,
             'pending': checkout_route.wire_bool(catalogue.pending),
             'repository_name_unread': checkout_route.wire_bool(name_unread),
-            'repository_state': state}
+            'repository_state': state,
+            'routes': [dict(checkout_id=r.checkout_id, project=r.project, repository_id=r.repository_id,
+                            worktree_path=r.worktree_path, open=flag(r.open), owed=r.owed)
+                       for r in catalogue.routes],
+            'path_holder_unread': flag(observed.unread),
+            'path_holder': None if holder is None else dict(
+                checkout_id=holder.checkout_id, this_route=flag(holder.this_route),
+                ledger_ended=flag(holder.ledger_ended), holder_state=holder.holder_state)}
 
 
 _PURPOSES = ('checkout_register', 'checkout_unregister')
@@ -169,12 +192,24 @@ def checkout_component() -> api_compose.ApiComponent:
         d.TypeDef('CheckoutRouteArgs', fields(
             ('git_common_dir', 'Utf8'), ('project', 'CheckoutOptionalText', True),
             ('repository', 'CheckoutOptionalText', True))),
+        d.TypeDef('CheckoutOwed', d.LiteralSet(('write', 'end', 'none'))),
+        d.TypeDef('CheckoutListedRoute', fields(
+            ('checkout_id', 'OpaqueId'), ('project', 'Utf8'), ('repository_id', 'OpaqueId'),
+            ('worktree_path', 'Utf8'), ('open', 'CheckoutRouteFlag'), ('owed', 'CheckoutOwed'))),
+        d.TypeDef('CheckoutListedRoutes', d.Array(ref('CheckoutListedRoute'), d.MAX_ARRAY_ITEMS)),
+        d.TypeDef('CheckoutHolderState', d.LiteralSet(('open', 'ended', 'unknown'))),
+        d.TypeDef('CheckoutPathHolder', fields(
+            ('checkout_id', 'OpaqueId'), ('this_route', 'CheckoutRouteFlag'),
+            ('ledger_ended', 'CheckoutRouteFlag'), ('holder_state', 'CheckoutHolderState'))),
+        d.TypeDef('CheckoutOptionalPathHolder', d.Nullable(ref('CheckoutPathHolder'))),
         d.TypeDef('CheckoutRouteResult', fields(
             ('registered', 'CheckoutRouteFlag'), ('open_on_inode', 'CheckoutRouteFlag'),
             ('project', 'CheckoutOptionalText'), ('repository', 'CheckoutOptionalText'),
             ('repository_id', 'CheckoutOptionalRepositoryId'),
             ('pending', 'CheckoutRouteFlag'), ('repository_name_unread', 'CheckoutRouteFlag'),
-            ('repository_state', 'CheckoutOptionalRepositoryState'))),
+            ('repository_state', 'CheckoutOptionalRepositoryState'),
+            ('routes', 'CheckoutListedRoutes'), ('path_holder_unread', 'CheckoutRouteFlag'),
+            ('path_holder', 'CheckoutOptionalPathHolder'))),
     )
     error = ref('ApiError')
     operation = d.OperationDef(_ROUTE, ref('CheckoutRouteArgs'), ref('CheckoutRouteResult'),

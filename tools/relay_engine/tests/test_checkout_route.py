@@ -1,5 +1,6 @@
 """Checkout route observation against real catalogue and ledger ports."""
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -21,6 +22,7 @@ NO_ROUTE = {
     'registered': 'false', 'open_on_inode': 'false', 'pending': 'false',
     'project': None, 'repository': None, 'repository_name_unread': 'false',
     'repository_state': None, 'repository_id': None,
+    'routes': [], 'path_holder_unread': 'false', 'path_holder': None,
 }
 
 
@@ -48,10 +50,10 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         self.assertTrue(outcome.commit)
         return outcome.value
 
-    def seed_route(self, *, project=P, repository_id=None, marker=True):
+    def seed_route(self, *, project=P, repository_id=None, marker=True, checkout_id=CHECKOUT_ID):
         info = self.directory.stat()
         related = self.seed_repo(project) if repository_id is None else repository_id
-        data = checkout_store.NewRoute(CHECKOUT_ID, project, related, str(self.directory),
+        data = checkout_store.NewRoute(checkout_id, project, related, str(self.directory),
                                        str(self.directory.parent), info.st_dev, info.st_ino)
 
         def insert(connections):
@@ -64,7 +66,7 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         self.assertTrue(self.writer.submit_declared(api_writer.DeclaredJob(declaration, insert)).commit)
         if marker:
             with checkout_lock.hold(str(self.directory)) as fd:
-                checkout_lock.write_checkout_id(fd, CHECKOUT_ID)
+                checkout_lock.write_checkout_id(fd, checkout_id)
         return info
 
     def stop(self):
@@ -225,7 +227,7 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         self.writer.open_project(Q)
         expected = NO_ROUTE | {'registered': 'true', 'open_on_inode': 'true', 'pending': 'true',
                                'project': 'example', 'repository': 'known-repo',
-                               'repository_id': repository_id}
+                               'repository_id': repository_id, 'routes': [self.listed(repository_id)]}
         self.assertEqual(self.call(), expected)
         self.stop()
         self.assertEqual(self.call(), expected)
@@ -237,13 +239,14 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         for error in (api_writer.WriterUnavailable('project_not_served'),
                       store_layout.LayoutFault('journal-unresolved'), api_writer.UndeclaredFile()):
             with self.subTest(error=error), patch.object(self.writer, 'read_declared', side_effect=error):
-                self.assertEqual(self.call(), green | {'repository': None, 'repository_name_unread': 'true'})
+                self.assertEqual(self.call(), green | {'repository': None, 'repository_name_unread': 'true',
+                                                  'path_holder_unread': 'true'})
 
     def test_route_name_missing_row(self):
         self.seed_route(repository_id=MISSING_ID)
         self.assertEqual(self.call(), NO_ROUTE | {'registered': 'true', 'open_on_inode': 'true',
                                                   'pending': 'true', 'project': 'example',
-                                                  'repository_id': MISSING_ID})
+                                                  'repository_id': MISSING_ID, 'routes': [self.listed(MISSING_ID)]})
 
     def test_cross_project_route_beats_unread_state(self):
         self.seed_route()
@@ -262,7 +265,7 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         self.assertEqual(result['project'], 'example')
         self.assertEqual(result['repository'], 'known-repo')
         self.assertIsNone(result['repository_state'])
-        self.assertEqual(requests, [store_steps.Declared(None, {P: 'read'})])
+        self.assertEqual(requests, [store_steps.Declared(None, {P: 'read'})] * 2)
 
     def test_route_answer_pending(self):
         self.assertEqual(self.call()['pending'], 'false')
@@ -279,7 +282,8 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         self.assertEqual(self.call()['pending'], 'false')
 
     def test_route_ended_unsynced_stays_pending(self):
-        info = self.seed_route()
+        repo = self.seed_repo()
+        info = self.seed_route(repository_id=repo)
 
         def end(connections):
             changed = checkout_store.unregister_route_step(
@@ -290,7 +294,7 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         declaration = store_steps.Declared('written', {})
         outcome = self.writer.submit_declared(api_writer.DeclaredJob(declaration, end))
         self.assertEqual(outcome.value, checkout_store.Ended(CHECKOUT_ID, 'matched'))
-        self.assertEqual(self.call(), NO_ROUTE | {'pending': 'true'})
+        self.assertEqual(self.call(), NO_ROUTE | {'pending': 'true', 'routes': [self.listed(repo, owed='end')]})
 
         def acknowledge(connections):
             changed = checkout_store.acknowledge_step(
@@ -310,6 +314,130 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
                              'known')
         self.assertEqual(self.snapshot(), before)
 
+    def catalogue_step(self, fn):
+        job = api_writer.DeclaredJob(store_steps.Declared('written', {}),
+                                     lambda handles: api_writer.JobOutcome(True, fn(handles['catalogue'])))
+        result = self.writer.submit_declared(job)
+        self.assertTrue(result.commit)
+        return result.value
+
+    def ledger_step(self, fn, route):
+        path = str(store_layout.ledger_path(self.root, P).absolute())
+        job = writer_fixture.Job(lambda conn: api_writer.JobOutcome(True, fn(conn, route, now_ms=200)),
+                                 frozenset({path}))
+        self.assertTrue(self.writer.submit(P, job).commit)
+
+    def end_route(self, checkout_id=CHECKOUT_ID):
+        info = self.directory.stat()
+        self.catalogue_step(lambda conn: checkout_store.unregister_route_step(
+            conn, dev=info.st_dev, ino=info.st_ino, checkout_id=checkout_id, now_ms=120))
+
+    def listed(self, repository_id, checkout_id=CHECKOUT_ID, owed='write'):
+        return dict(checkout_id=checkout_id, project='example', repository_id=repository_id,
+                    worktree_path=str(self.directory.parent), open='false' if owed == 'end' else 'true',
+                    owed=owed)
+
+    def test_status_routes_carry_ids(self):
+        first = self.seed_repo()
+        self.seed_route(repository_id=first)
+        self.end_route()
+        ended = self.listed(first, owed='end')
+        with patch.object(self.writer, 'read_declared', side_effect=AssertionError('ledger read')):
+            self.assertEqual(self.call()['routes'], [ended])
+        second = self.seed_repo(name='another')
+        self.assertNotEqual(first, second)
+        self.seed_route(repository_id=second, checkout_id=MISSING_ID)
+        for expected in (second, None):
+            if expected is None:
+                (self.directory / 'adt-checkout-id').unlink()
+            answer = self.call()
+            self.assertEqual(answer['repository_id'], expected)
+            self.assertEqual(answer['repository'], 'another')
+            self.assertEqual(answer['routes'], [ended, self.listed(second, MISSING_ID)])
+
+    def test_status_lists_owed_routes(self):
+        repo = self.seed_repo()
+        self.seed_route(repository_id=repo)
+        self.end_route()
+        self.seed_route(repository_id=repo, checkout_id=MISSING_ID)
+        self.assertEqual(self.call()['routes'], [self.listed(repo, owed='end'), self.listed(repo, MISSING_ID)])
+        for id_, owed, step in [(CHECKOUT_ID, 'end', checkout_store.end_ledger_row_step),
+                                (MISSING_ID, 'write', checkout_store.write_ledger_row_step)]:
+            row = self.writer.read_catalogue(lambda conn: store_layout.checkout_route(conn, id_))
+            self.ledger_step(step, row)
+            self.assertTrue(self.catalogue_step(lambda conn: checkout_store.acknowledge_step(
+                conn, id_, owed, now_ms=201)))
+        self.assertEqual(self.call()['routes'], [self.listed(repo, MISSING_ID, 'none')])
+
+    def test_status_path_holder(self):
+        self.seed_route()
+        own = self.writer.read_catalogue(lambda conn: store_layout.checkout_route(conn, CHECKOUT_ID))
+        write, end = checkout_store.write_ledger_row_step, checkout_store.end_ledger_row_step
+
+        def check(id_, same, ended, state):
+            answer = self.call()
+            self.assertEqual(answer['path_holder_unread'], 'false')
+            self.assertEqual(answer['path_holder'], dict(checkout_id=id_, this_route=same,
+                                                         ledger_ended=ended, holder_state=state))
+
+        self.assertIsNone(self.call()['path_holder'])  # 2
+        self.ledger_step(write, own)
+        check(CHECKOUT_ID, 'true', 'false', 'open')  # 6
+        self.ledger_step(end, own)
+        check(CHECKOUT_ID, 'true', 'true', 'open')  # 3
+        other = self.directory.parent / 'other'
+        other.mkdir()
+        info = other.stat()
+        data = checkout_store.NewRoute(MISSING_ID, P, self.seed_repo(name='other'), str(other),
+                                       own.worktree_path, info.st_dev, info.st_ino)
+        self.catalogue_step(lambda conn: checkout_store.register_route_step(conn, data, ledger_order=0, now_ms=110))
+        newer = self.writer.read_catalogue(lambda conn: store_layout.checkout_route(conn, MISSING_ID))
+        self.ledger_step(write, newer)
+        check(MISSING_ID, 'false', 'false', 'open')  # 7
+        self.catalogue_step(lambda conn: checkout_store.unregister_route_step(
+            conn, dev=info.st_dev, ino=info.st_ino, checkout_id=MISSING_ID, now_ms=120))
+        check(MISSING_ID, 'false', 'false', 'ended')  # 8
+        self.ledger_step(end, newer)
+        check(MISSING_ID, 'false', 'true', 'ended')  # 4
+        unknown = replace(newer, checkout_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', created_at=130)
+        self.ledger_step(write, unknown)
+        check(unknown.checkout_id, 'false', 'false', 'unknown')  # 9
+        self.ledger_step(end, unknown)
+        check(unknown.checkout_id, 'false', 'true', 'unknown')  # 5
+        self.stop()
+        check(unknown.checkout_id, 'false', 'true', 'unknown')
+
+    def test_status_unreadable_ledger(self):
+        self.seed_route()
+        for error in (store_layout.LayoutFault('journal-unresolved'), api_writer.WriterUnavailable('busy')):
+            with patch.object(self.writer, 'read_declared', side_effect=error):
+                answer = self.call()
+                self.assertEqual(answer['path_holder_unread'], 'true')
+                self.assertIsNone(answer['path_holder'])
+
+    def test_status_no_open_route(self):
+        self.seed_route()
+        self.end_route()
+        with patch.object(self.writer, 'read_declared', side_effect=AssertionError('ledger read')):
+            answer = self.call()
+        self.assertEqual(answer['path_holder_unread'], 'false')
+        self.assertIsNone(answer['path_holder'])
+        self.assertEqual([r['owed'] for r in answer['routes']], ['end'])
+
+    def test_status_writes_nothing(self):
+        self.seed_route()
+
+        def contents():
+            # The SQLite shared-memory index holds transient reader marks.
+            return {p: p.read_bytes() if p.is_file() and not p.name.endswith('-shm') else None
+                    for p in self.root.parent.rglob('*')}
+
+        before = contents()
+        with checkout_lock.hold(str(self.directory)), patch.object(
+                checkout_lock, 'hold', side_effect=AssertionError('status took the lock')):
+            self.assertIsNone(self.call()['path_holder'])
+        self.assertEqual(contents(), before)
+
     def test_checkout_route_wire_spelling(self):
         registry = api_platform.build_platform().registry
         self.assertEqual(self.call(), NO_ROUTE)
@@ -318,11 +446,23 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         expected = {'registered': 'true', 'open_on_inode': 'true',
                     'pending': 'true', 'project': 'example', 'repository': None,
                     'repository_name_unread': 'true', 'repository_state': None,
-                    'repository_id': repository_id}
+                    'repository_id': repository_id, 'routes': [self.listed(repository_id)],
+                    'path_holder_unread': 'true', 'path_holder': None}
         with patch.object(self.writer, 'read_declared',
                           side_effect=api_writer.WriterUnavailable('project_not_served')):
             self.assertEqual(self.call(), expected)
-        for answer in (NO_ROUTE, expected):
+        from relay_engine import checkout_cli
+        own = expected | dict(path_holder_unread='false', path_holder=dict(
+            checkout_id=CHECKOUT_ID, this_route='true', ledger_ended='true', holder_state='open'))
+        other = own | dict(path_holder=dict(checkout_id=MISSING_ID, this_route='false',
+                                            ledger_ended='false', holder_state='open'))
+        ended = NO_ROUTE | dict(routes=[self.listed(repository_id, owed='end')], pending='true')
+        for answer, case in ((own, 3), (other, 7), (ended, None), (expected, 1)):
+            self.assertEqual(checkout_cli.record_case(answer), case)
+        bad = expected | dict(routes=[self.listed(repository_id) | {'open': True}])
+        with self.assertRaisesRegex(ValueError, 'invalid_response'):
+            api_wire.encode_api_response({'request_id': '1', 'result': bad}, registry, ROUTE_OP, None)
+        for answer in (NO_ROUTE, expected, own, other, ended):
             encoded = api_wire.encode_api_response({'request_id': '1', 'result': answer},
                                                    registry, ROUTE_OP, None)
             self.assertGreater(len(encoded), 4)

@@ -1,8 +1,4 @@
-"""`adt checkout register` and `adt checkout unregister`: the commands and their words.
-
-The commands resolve the checkout, read `checkout.route` once without a password, and then send
-one confirmed act. They hold no lock and write nothing themselves; the act runs in the service.
-"""
+"""Inspect checkout status or send a confirmed registration or unregistration act."""
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
@@ -10,11 +6,15 @@ import os
 import re
 import shlex
 import time
-from typing import Literal
+from typing import Literal, TYPE_CHECKING
 
 from relay_engine import addresses, api_client, operator_terminal
 from relay_engine.adt_cli import CommandGroup
 from relay_engine.checkout_route import bool_from_wire
+
+
+if TYPE_CHECKING:
+    from relay_engine.checkout_acts import AdapterResult
 
 
 ROUTE_WAIT_S = 10.0
@@ -218,7 +218,7 @@ _GLOBAL_SCOPES = frozenset({'global', 'system'})
 _ANSWER_KEYS = frozenset({'status', 'code', 'values', 'steps', 'hooks', 'remedy'})
 _HOOKS_KEYS = frozenset({'result', 'done', 'remaining', 'error', 'missing', 'not_current'})
 _ROUTE_KEYS = frozenset({'registered', 'open_on_inode', 'project', 'repository', 'repository_id', 'pending',
-                         'repository_name_unread', 'repository_state'})
+                         'repository_name_unread', 'repository_state', 'routes', 'path_holder_unread', 'path_holder'})
 _ROUTE_FLAGS = ('registered', 'open_on_inode', 'pending', 'repository_name_unread')
 _REPOSITORY_STATES = frozenset({'known', 'new', 'new_unservable'})
 _UINT64_TEXT = re.compile(r'(?:0|[1-9][0-9]{0,19})')
@@ -732,6 +732,150 @@ def run_unregister(args, *, resolve, connect, confirm, out) -> int:
         client.close()
 
 
+STATUS_WORDS: Mapping[str, str] = {
+ 'no_connection': 'The kit could not connect to the engine for this store. Run `adt engine status{store_opt}`, '
+                  'then run the same command again.',
+ 'error_answer': 'The engine returned an error ({code} {kind}). Run `adt engine status{store_opt}`, '
+                 'then run the same command again.',
+ 'unusable_answer': "The kit did not receive a usable answer, so it cannot read this checkout's registration. "
+                    "Run the same command again.",
+ 'not_a_checkout': '{path} is not a Git checkout with a working tree.',
+ 'registered': 'This checkout is registered with {project} as {repository}.',
+ 'open_on_inode': 'This folder has an open registration for {project} as {repository}, but its id file is '
+                  'missing or names another registration. Run `adt checkout unregister` here, then '
+                  'register it again.',
+ 'unregistered': 'This checkout is not registered.',
+ '1': "The project's record could not be read, so the kit cannot say which registration it names at "
+      '{worktree_path}.',
+ '2': "The project's record has no entry at {worktree_path} yet.",
+ '3': "The project's record shows this checkout's entry at {worktree_path} as ended. Unregister and "
+      "register again here to record this clone's path.",
+ '4': "The project's record shows an ended entry at {worktree_path}, last held by registration "
+      "{checkout_id}. Unregister and register again here to record this clone's path.",
+ '5': "The project's record shows an ended entry at {worktree_path}, last held by a registration this "
+      "machine no longer knows, {checkout_id}. Unregister and register again here to record this clone's "
+      'path.',
+ '6': "The project's record names this checkout at {worktree_path}.",
+ '7': "The project's record names another registered checkout, {checkout_id}, at {worktree_path}. "
+      "Unregister and register again here to record this clone's path.",
+ '8': "The project's record names registration {checkout_id} at {worktree_path}, which has ended here but "
+      'is not yet ended in the record. The engine tries again each time {project} starts. Run `adt '
+      'checkout status` again with the same options to see whether it is done.',
+ '9': "The project's record names a registration this machine no longer knows, {checkout_id}, at "
+      "{worktree_path}. Unregister and register again here to record this clone's path.",
+ 'end': "The engine has not yet confirmed that ended registration {checkout_id} is ended in {project}'s "
+        'record. It tries again each time {project} starts; start it if it is stopped. Run `adt checkout '
+        'status` again with the same options to see whether it is done.',
+ 'write': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+          'record. Start {project} if it is stopped, then run the same `adt checkout register` command you '
+          'used for this checkout again; it tries the confirmation again. Run `adt checkout status` again '
+          'with the same options to see whether it is done.',
+ 'follow': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+           'record. Follow the lines above first. Run `adt checkout status` again with the same options to '
+           'see whether it is done.',
+ 'registered_unread': 'This checkout is registered with {project} with a repository whose name cannot be '
+                      'read right now.',
+ 'registered_missing': "This checkout is registered with {project} with a repository the project's records "
+                       'do not name.',
+ 'open_on_inode_unread': 'This folder has an open registration for {project} with a repository whose name '
+                         'cannot be read right now, but its id file is missing or names another '
+                         'registration. Run `adt checkout unregister` here, then register it again.',
+ 'open_on_inode_missing': 'This folder has an open registration for {project} with a repository the '
+                          "project's records do not name, but its id file is missing or names another "
+                          'registration. Run `adt checkout unregister` here, then register it again.',
+ 'git_no_answer': 'Git did not answer for {path}: {git_message}. Nothing changed; try again.'}
+
+
+def _open_route(answer):
+    return next((item for item in answer['routes'] if bool_from_wire(item['open'])), None)
+
+
+def record_case(answer) -> int | None:
+    """Select the first matching record line in the order of checkout design S3."""
+    if _open_route(answer) is None:
+        return None
+    if bool_from_wire(answer['path_holder_unread']):
+        return 1
+    holder = answer['path_holder']
+    if holder is None:
+        return 2
+    same = bool_from_wire(holder['this_route'])
+    state = holder['holder_state']
+    if bool_from_wire(holder['ledger_ended']):
+        if same:
+            return 3
+        return 5 if state == 'unknown' else 4
+    if same:
+        return 6
+    return {'open': 7, 'ended': 8, 'unknown': 9}[state]
+
+
+def _status_lines(answer):
+    route = _decode_route(answer)
+    case = record_case(answer)
+    registration = 'registered' if route['registered'] else 'open_on_inode'
+    if case is None:
+        yield STATUS_WORDS['unregistered']
+    else:
+        if route['repository_name_unread']:
+            registration += '_unread'
+        elif route['repository'] is None:
+            registration += '_missing'
+        yield STATUS_WORDS[registration].format(**route)
+        holder = answer['path_holder']
+        yield STATUS_WORDS[str(case)].format(
+            worktree_path=_open_route(answer)['worktree_path'], project=route['project'],
+            checkout_id=holder['checkout_id'] if holder else None)
+
+    for item in answer['routes']:
+        key = item['owed']
+        if key == 'none':
+            continue
+        if key == 'write' and (registration != 'registered' or case not in (1, 2, 6, 8)):
+            key = 'follow'
+        yield STATUS_WORDS[key].format(**item)
+
+
+def run_status(args, *, resolve: Callable[[str], "AdapterResult"], connect, out) -> int:
+    path = os.path.abspath(args.checkout if args.checkout is not None else os.getcwd())
+    resolved = resolve(path)
+    if resolved.kind != 'resolved':
+        message = resolved.git_message if resolved.kind == 'git_no_answer' else None
+        out(STATUS_WORDS[resolved.kind].format(path=path, git_message=message if message is not None else _GIT_NO_ANSWER_PHRASE))
+        return 1
+    targets = _targets(path, args.store_root)
+    try:
+        client = connect(args.store_root)
+    except (api_client.EndpointUnavailable, api_client.LocalRefusal, OSError):
+        client = None
+    if client is None:
+        out(STATUS_WORDS['no_connection'].format(**targets))
+        return 1
+
+    # Discovery already selected this client. Even a failure before send is an unusable answer.
+    try:
+        try:
+            answer = client.call('checkout.route', {'git_common_dir': resolved.git_common_dir},
+                                 deadline=time.monotonic() + ROUTE_WAIT_S)
+        finally:
+            client.close()
+        if isinstance(answer, api_client.ApiErrorValue):
+            error = STATUS_WORDS['error_answer'].format(code=answer.code, kind=answer.cause['kind'], **targets)
+        else:
+            # Finish decoding before emitting any part of a successful status.
+            lines = tuple(_status_lines(answer))
+            error = None
+    except (api_client.EndpointUnavailable, api_client.LocalRefusal, OSError,
+            AnswerFault, KeyError, TypeError, ValueError):
+        error = STATUS_WORDS['unusable_answer']
+    if error is not None:
+        out(error)
+        return 1
+    for line in lines:
+        out(line)
+    return 0
+
+
 def _connect(store_root):
     from relay_engine import lifecycle_paths, store_layout
 
@@ -751,8 +895,11 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
     def unregister(args):
         return run_unregister(args, resolve=resolve, connect=connect, confirm=confirm, out=out)
 
+    def status(args):
+        return run_status(args, resolve=resolve, connect=connect, out=out)
+
     def build(commands):
-        group = commands.add_parser('checkout', help="register or unregister this checkout with a project")
+        group = commands.add_parser('checkout', help="inspect, register or unregister this checkout")
         actions = group.add_subparsers(dest='checkout_action', required=True)
         command = actions.add_parser('register', help='register this checkout; asks for your password once')
         command.add_argument('--project', required=True, metavar='NAME')
@@ -764,5 +911,9 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
         command.add_argument('--checkout', metavar='PATH')
         command.add_argument('--store-root', metavar='PATH')
         command.set_defaults(handler=unregister)
+        command = actions.add_parser('status', help='show the registration and any unconfirmed changes')
+        command.add_argument('--checkout', metavar='PATH')
+        command.add_argument('--store-root', metavar='PATH')
+        command.set_defaults(handler=status)
 
     return CommandGroup('checkout', build)
