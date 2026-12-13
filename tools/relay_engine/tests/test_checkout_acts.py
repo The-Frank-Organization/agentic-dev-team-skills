@@ -96,7 +96,9 @@ class CheckoutActFixture(writer_fixture.GuardedWriterFixture):
         home = self.base / 'home'
         home.mkdir()
         env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1')
+        env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
         self.git_env = env
         patcher = patch.dict(os.environ, {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')})
         patcher.start()
