@@ -113,6 +113,7 @@ The README's "Migrating existing installs" section lists its migration steps.
   Run adt operator install-check again.»
 - If a relay to another project is held, the sender may have to wait for the next check to get the notice.
   The engine schedules this check every 60 seconds.
+- If a sign-in replaces a seat's session and the old session's connection then claims a relay that the new session holds, the seat can be offered that relay a second time.
 
 ## [3.0.0-alpha.1]
 

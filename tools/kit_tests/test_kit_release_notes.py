@@ -91,8 +91,10 @@ NOTES = {
          'not know this act. Run adt operator install-check again.»'),
     29: ('If a relay to another project is held, the sender may have to wait for the next check to get '
          'the notice. The engine schedules this check every 60 seconds.'),
+    30: ("If a sign-in replaces a seat's session and the old session's connection "
+         'then claims a relay that the new session holds, the seat can be offered that relay a second time.'),
 }
-LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29)
+LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30)
 FIRST = 'The README documents the alpha migration commands and their refusals, and defers whole-store restore.'
 
 
@@ -214,6 +216,13 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(api_wire.MAX_API_FRAME, 16777216)
 
     def test_source_evidence(self):
+        delivery = ast.parse(read(ENGINE / 'tests/test_api_delivery.py'))
+        self.assertTrue(any(
+            isinstance(method, ast.FunctionDef) and method.name == 'test_stale_claim_displaces_live_claim'
+            for cls in ast.walk(delivery) if isinstance(cls, ast.ClassDef)
+            for method in cls.body
+        ))
+
         def ordered(path, *parts):
             source = read(path)
             offset = 0
