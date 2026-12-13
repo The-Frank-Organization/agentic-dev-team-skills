@@ -734,7 +734,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_seats.py",
-    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
+    "sha256": "6e1e6d08beca92b65d6be7e415af8ed1b4f0092a807329711e7c22988dd1d40c",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -1178,7 +1178,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/provisioning_cli.py",
-    "sha256": "469fd51a219fab27a2a629ee53fe504629464ac5f1e555f1e61e894929d16f84",
+    "sha256": "e3b58b7569a0d1fe32677796f3914829aa693af4b409887bda7396006c638146",
     "source": "tools/relay_engine/provisioning_cli.py"
   },
   {
@@ -2018,7 +2018,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_seats.py",
-    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
+    "sha256": "6e1e6d08beca92b65d6be7e415af8ed1b4f0092a807329711e7c22988dd1d40c",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -2462,7 +2462,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/provisioning_cli.py",
-    "sha256": "469fd51a219fab27a2a629ee53fe504629464ac5f1e555f1e61e894929d16f84",
+    "sha256": "e3b58b7569a0d1fe32677796f3914829aa693af4b409887bda7396006c638146",
     "source": "tools/relay_engine/provisioning_cli.py"
   },
   {
@@ -3206,7 +3206,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_seats.py",
-    "sha256": "86c9dce1d78e7aa66385495e41a57a8d8054ca6a5b4d5e8fb8af563c92755022",
+    "sha256": "6e1e6d08beca92b65d6be7e415af8ed1b4f0092a807329711e7c22988dd1d40c",
     "source": "tools/relay_engine/api_seats.py"
   },
   {
@@ -3650,7 +3650,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/provisioning_cli.py",
-    "sha256": "469fd51a219fab27a2a629ee53fe504629464ac5f1e555f1e61e894929d16f84",
+    "sha256": "e3b58b7569a0d1fe32677796f3914829aa693af4b409887bda7396006c638146",
     "source": "tools/relay_engine/provisioning_cli.py"
   },
   {

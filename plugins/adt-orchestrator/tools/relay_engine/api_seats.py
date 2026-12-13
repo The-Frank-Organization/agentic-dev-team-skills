@@ -151,10 +151,22 @@ def unseat_answer(results: tuple[UnseatResult, ...]) -> Mapping:
 
 class SeatService:
     def __init__(self, port: StorePort, clock: Callable[[], int], *,
-                 delivery_store_id: str | None = None):
+                 delivery_store_id: str | None = None, dispatch_terminal=None):
         self.port = port
         self.clock = clock
         self.delivery_store_id = delivery_store_id
+        self._dispatch_terminal = dispatch_terminal
+
+    def terminal_registrations(self):
+        if self._dispatch_terminal is None:
+            return ()
+
+        def unseat(principal, args):
+            return self._dispatch_terminal('seat.unseat', principal, args)
+
+        # The widest legal result has 149 UUIDs and 20-digit ended_at values.
+        # 14 wrapper bytes + 149 records of 105 bytes + 148 commas.
+        return (('seat_unseat', unseat, 15807),)
 
     def classify(self, project_id: str) -> Mapping | ComponentRefusal:
         from relay_engine.api_writer import WriterUnavailable
@@ -267,4 +279,5 @@ def seats_component() -> api_compose.ApiComponent:
         'seats', d.DefinitionGraph(types, (operation, unseat), error),
         {'seat.list': _list, 'seat.unseat': _unseat},
         lambda context: SeatService(context.port, context.clock,
-                                    delivery_store_id=context.delivery_store_id))
+                                    delivery_store_id=context.delivery_store_id,
+                                    dispatch_terminal=getattr(context, 'dispatch_terminal', None)))

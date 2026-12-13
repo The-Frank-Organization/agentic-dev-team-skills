@@ -643,5 +643,5 @@ class TestQueueTerminalActs(unittest.TestCase):
 
     def test_unregistered_purpose_still_unhandled(self):
         service = self.start()
-        error = self.act(service, 'seat_unseat', {})
+        error = self.act(service, 'new_folder_pass', {})
         self.assertEqual(error['cause']['kind'], 'purpose_unhandled')

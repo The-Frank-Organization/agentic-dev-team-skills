@@ -118,7 +118,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
             'authority.release_restore', 'queue.answer', 'queue.open',
             'queue.allows', 'queue.revoke',
             'queue.dismiss', 'queue.dismiss_all', 'queue.go_ahead_without_review',
-            'queue.waive_verification', 'seat_replace_top',
+            'queue.waive_verification', 'seat_replace_top', 'seat_unseat',
             'engine_stop', 'project_stop', 'project_start', 'checkout_register',
             'checkout_unregister',
         }
@@ -135,7 +135,6 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
             'restore',
             'adopt_restored', 'abandonment', 'new_folder_pass', 'answer_5d',
             'slip.revoke', 'slip.reissue',
-            'seat_unseat',
         }
         table = {purpose: ('service', None) for purpose in service}
         for status, rows in (('local', local), ('owed', dict.fromkeys(owed))):
