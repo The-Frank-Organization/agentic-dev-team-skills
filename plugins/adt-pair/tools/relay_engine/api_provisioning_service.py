@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from relay_engine import addresses, api_keys, api_sessions, approval_seal, approvals, errors, identity_import
-from relay_engine import lifecycle_outbox, provisioning_files as files, store_layout, store_steps, strings
+from relay_engine import delivery_state, lifecycle_outbox, provisioning_files as files, store_layout, store_steps, strings
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.api_protocol import ComponentRefusal, SeatBinding
 from relay_engine.api_submit import map_refusal
@@ -45,6 +45,7 @@ class ProvisionResult:
     boot_path: str | None = None
     ended_key_id: str | None = None
     seat_id: str | None = None
+    ended_sessions: tuple[str, ...] = ()
 
 
 def _auth(cause):
@@ -309,9 +310,12 @@ class _ClaimPublication:
 
 
 def _end_occupant(conn, occupant, now_ms):
-    conn.execute('UPDATE seat_sessions SET ended_at=? WHERE occupant_id=? AND ended_at IS NULL',
-                 (now_ms, occupant)).close()
+    with closing(conn.execute('UPDATE seat_sessions SET ended_at=?'
+                              ' WHERE occupant_id=? AND ended_at IS NULL RETURNING id',
+                              (now_ms, occupant))) as rows:
+        ended = tuple(row[0] for row in rows)
     conn.execute('UPDATE seat_occupants SET ended_at=? WHERE id=?', (now_ms, occupant)).close()
+    return ended
 
 
 def _claim(conn, request, root, now_ms, publication=None):
@@ -442,8 +446,8 @@ class ProvisionJob:
             return JobOutcome(False, _conflict('boot_file_mismatch'))
 
         if replacing:
-            _end_occupant(conn, old[0], self.now_ms)
-            result = ProvisionResult(seat.address(), key_path, boot_path, old[1], seat.seat_id)
+            ended = _end_occupant(conn, old[0], self.now_ms)
+            result = ProvisionResult(seat.address(), key_path, boot_path, old[1], seat.seat_id, ended)
         occupant = new_uuid7(self.now_ms)
         conn.execute('INSERT INTO seat_occupants(id,seat_id,key_id,key_verifier,issued_at)'
                      ' VALUES (?,?,?,?,?)', (occupant, seat.seat_id, key_id,
@@ -523,6 +527,13 @@ class ProvisioningService:
             return _NOT_READY
         if outcome.indeterminate or outcome.fault is not None:
             return _FAULT
+        if outcome.commit and self.context.delivery_store_id is not None:
+            for session_id in outcome.value.ended_sessions:
+                try:
+                    delivery_state.notify_session_ended(self.context.delivery_store_id, project, session_id)
+                except Exception:
+                    # The replacement is durable even if the local wake fails.
+                    pass
         return _public_result(outcome.value, root, project)
 
     def claim(self, args: Mapping) -> Mapping | ComponentRefusal:
