@@ -114,6 +114,11 @@ The README's "Migrating existing installs" section lists its migration steps.
 - If a relay to another project is held, the sender may have to wait for the next check to get the notice.
   The engine schedules this check every 60 seconds.
 - If a sign-in replaces a seat's session and the old session's connection then claims a relay that the new session holds, the seat can be offered that relay a second time.
+- If the engine marks the store idle but its owner does not receive the new restart receipt, the next `adt engine run` refuses to start.
+  With a valid previous receipt, the production command reports `incumbent-changed`.
+  This release cannot recover the store from that state.
+  Run `adt engine status` to check the engine state.
+  Do not delete files under the store.
 
 ## [3.0.0-alpha.1]
 

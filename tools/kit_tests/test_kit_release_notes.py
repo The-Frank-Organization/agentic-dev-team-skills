@@ -93,8 +93,13 @@ NOTES = {
          'the notice. The engine schedules this check every 60 seconds.'),
     30: ("If a sign-in replaces a seat's session and the old session's connection "
          'then claims a relay that the new session holds, the seat can be offered that relay a second time.'),
+    31: ('If the engine marks the store idle but its owner does not receive the new restart receipt, the next `adt engine run` refuses to start. '
+         'With a valid previous receipt, the production command reports `incumbent-changed`. '
+         'This release cannot recover the store from that state. '
+         'Run `adt engine status` to check the engine state. '
+         'Do not delete files under the store.'),
 }
-LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30)
+LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30, 31)
 FIRST = 'The README documents the alpha migration commands and their refusals, and defers whole-store restore.'
 
 
@@ -215,7 +220,41 @@ class ReleaseNotes(unittest.TestCase):
         self.check_result_limit(read(ENGINE / 'api_checkout.py'))
         self.assertEqual(api_wire.MAX_API_FRAME, 16777216)
 
+    def check_owner_rendering(self, source):
+        self.assertIn('The selected Store could not be served ({reason}).', source)
+        self.assertNotRegex(source, r"""['"]incumbent-changed['"]\s*:""")
+
     def test_source_evidence(self):
+        adt = read(TOOLS / 'adt')
+        self.assertIn("engine.add_parser('run')", adt)
+        self.assertIn("engine.add_parser('status')", read(ENGINE / 'adt_cli.py'))
+        self.check_owner_rendering(adt)
+
+        owner = ast.parse(read(ENGINE / 'owner_start.py'))
+        layout = ast.parse(read(ENGINE / 'store_layout.py'))
+        guard = next(node for node in layout.body
+                     if isinstance(node, ast.ClassDef) and node.name == 'IncumbentGuard')
+
+        def function_nodes(scope, name):
+            functions = [node for node in scope.body
+                         if isinstance(node, ast.FunctionDef) and node.name == name]
+            self.assertEqual(len(functions), 1, name)
+            return ast.walk(functions[0])
+
+        for scope, name, target in ((owner, '_checked_receipt', 'verify_idle'),
+                                    (guard, 'verify_idle', '_verify_idle')):
+            self.assertTrue(any(
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == target for node in function_nodes(scope, name)
+            ), f'{name} must call {target}')
+        self.assertTrue(any(
+            isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+            and isinstance(node.exc.func, ast.Name) and node.exc.func.id == 'LayoutFault'
+            and node.exc.args and isinstance(node.exc.args[0], ast.Constant)
+            and node.exc.args[0].value == 'incumbent-changed'
+            for node in function_nodes(guard, '_verify_idle')
+        ), '_verify_idle must raise incumbent-changed')
+
         delivery = ast.parse(read(ENGINE / 'tests/test_api_delivery.py'))
         self.assertTrue(any(
             isinstance(method, ast.FunctionDef) and method.name == 'test_stale_claim_displaces_live_claim'
@@ -304,6 +343,13 @@ class ReleaseNotes(unittest.TestCase):
                 check(fixture(LIMITS))
                 with self.assertRaises(AssertionError):
                     check(changed)
+
+        with self.subTest(change='owner guidance'):
+            source = read(TOOLS / 'adt')
+            self.check_owner_rendering(source)
+            changed = source.replace('guidance = {', "guidance = {'incumbent-changed': 'x',", 1)
+            with self.assertRaises(AssertionError):
+                self.check_owner_rendering(changed)
 
         with self.subTest(change='terminal quote'):
             self.check_quotes(NOTES)
