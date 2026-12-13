@@ -55,6 +55,71 @@ def _planted_sitecustomize(directory, source):
         planted.unlink(missing_ok=True)
 
 
+class _CheckpointSettleEntry:
+    """Observe the fixture's entry in the installed child, including work before serve_forever."""
+
+    def __init__(self, project, force_order):
+        import threading
+        from relay_engine import api_checkout, api_service
+
+        self.done = threading.Event()
+        self.parked = threading.Event()
+        self.release = threading.Event()
+        self.expired = threading.Event()
+        wait_served = api_service._CheckoutSettle._wait_served
+        settle = api_checkout.settle_owed_ends
+
+        def observed_wait(worker, project_id):
+            served = wait_served(worker, project_id)
+            if project_id == project and not served:
+                self.done.set()
+            return served
+
+        def observed_settle(port, project_id, **kwargs):
+            if project_id != project:
+                return settle(port, project_id, **kwargs)
+            try:
+                if force_order:
+                    self.parked.set()
+                    if not self.release.wait(10):
+                        self.expired.set()
+                        return ()
+                return settle(port, project_id, **kwargs)
+            finally:
+                self.done.set()
+
+        api_service._CheckoutSettle._wait_served = observed_wait
+        api_checkout.settle_owed_ends = observed_settle
+
+    def force_checkpoint_order(self, port, deadline):
+        if not self.parked.wait(self.remaining(deadline)):
+            raise AssertionError('checkout settle read did not arrive')
+        settle_io = port.settle_private_io
+
+        def close_writer(until, *, checkpoint=False):
+            settled = settle_io(until, checkpoint=checkpoint)
+            if checkpoint and settled and not self.release.is_set():
+                # Without the fixture wait, finish the refused read before the reentry check.
+                self.release.set()
+                self.require_done(deadline)
+            return settled
+
+        port.settle_private_io = close_writer
+
+    @staticmethod
+    def remaining(deadline):
+        import time
+        return max(0, deadline - time.monotonic())
+
+    def wait_before_capture(self, deadline):
+        self.release.set()
+        self.require_done(deadline)
+
+    def require_done(self, deadline):
+        if not self.done.wait(self.remaining(deadline)) or self.expired.is_set():
+            raise AssertionError('checkout settle entry did not finish')
+
+
 def _submit_checkpoint_fixture_operation(owner, deadline, submit_operation):
     from relay_engine import supervision
 
@@ -2295,7 +2360,10 @@ store_layout.sqlite3.connect = connect
             with self.subTest(mode=mode):
                 self.check_installed_recovery(launcher, mode)
 
-    def check_installed_recovery(self, launcher, mode):
+    def test_planted_capture_follows_settle_entry(self):
+        self.check_installed_recovery(self.install_candidate(), 'recover', force_order=True)
+
+    def check_installed_recovery(self, launcher, mode, *, force_order=False):
         from inspect import getsource
 
         directory = self.base / mode
@@ -2344,6 +2412,8 @@ failed = pathlib.Path({str(failed)!r})
 out = int(os.environ.pop('ADT_FIXTURE_CHECKPOINT_FD'))
 os.set_inheritable(out, False)
 
+{getsource(_CheckpointSettleEntry)}
+entry = _CheckpointSettleEntry({P!r}, {force_order!r})
 {getsource(_submit_checkpoint_fixture_operation)}
 def witnessed(self):
     project = {P!r}
@@ -2368,6 +2438,9 @@ def witnessed(self):
             raise AssertionError('no runner checkpoint authorization')
         result = _submit_checkpoint_fixture_operation(
             self, join_deadline, lambda: port.submit_callee(project, Operation()))
+        if {force_order!r}:
+            entry.force_checkpoint_order(port, join_deadline)
+        entry.wait_before_capture(join_deadline)
         if mode == 'reader':
             parked = threading.Event()
             def blocked(*args):
@@ -2441,6 +2514,13 @@ api_service.ApiService.serve_forever = witnessed
                 with os.fdopen(received, 'rb') as stream:
                     payload = stream.read(65537)
                 self.assertLessEqual(len(payload), 65536)
+                if force_order and not payload:
+                    self.assertTrue(failed.exists(), 'recover stopped without a checkpoint refusal')
+                    self.assertEqual(failed.read_text(), 'operation-unproved')
+                    diagnostics = (root / 'serve-diagnostics.log').read_text().splitlines()
+                    self.assertIn('relay_engine.api_service.CheckoutReadRefused',
+                                  [json.loads(line).get('exception') for line in diagnostics])
+                    self.fail('recover: zero bytes, operation-unproved, CheckoutReadRefused')
                 self.assertEqual(proc.poll(), None)
                 with self.assertRaisesRegex(store_layout.LayoutFault, 'store-locked'):
                     store_layout.IncumbentGuard.acquire(root, expected_lock=admission.idle.lock)
