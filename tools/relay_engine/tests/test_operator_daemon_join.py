@@ -479,54 +479,108 @@ const { chromium } = require(process.argv[1]);
         return json.loads(output)
 
     def test_real_guarded_reply(self):
+        from threading import Event
+        from relay_engine.operator_queue import notifier
+
+        gate = Event()
+        select_due = notifier.due_notifications
+
+        def held_selection(conn, now_ms, limit):
+            if not gate.wait(TEST_PROGRESS_S):
+                raise TimeoutError('notification gate did not open')
+            return select_due(conn, now_ms, limit)
+
+        notes = []
         notifications = []
-        self.service.queue_notifier = ('notify-send', notifications.append)
-        ready, data = self.start()
-        origin = data['bridge_origin']
-        cli = Path(__file__).resolve().parents[2] / 'adt'
-        selected = subprocess.check_output(
-            [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'], timeout=TEST_PROGRESS_S)
-        explicit = subprocess.check_output(
-            [str(cli), 'console', 'open', '--ready', str(ready), '--print'], timeout=TEST_PROGRESS_S)
-        self.assertTrue(selected.startswith(origin.encode() + b'/#launch='))
-        self.assertEqual(selected, explicit)
-        self.assertEqual(str(ready), lifecycle_paths.console_target(str(self.root)).ready_path)
-        checked = api_client.ApiClient.open(api_client.read_ready_file(str(ready)))
-        checked.close()
+        convert = notifier.notification_argv
 
-        build_assets = Path(api_operator_bridge.__file__).with_name('console_page')
-        self.assertNotEqual((self.assets / 'index.html').read_bytes(),
-                            (build_assets / 'index.html').read_bytes())
-        with self.asset_patch:
+        def record(note, notifier):
+            argv = convert(note, notifier)
+            notes.append(((note.item_id, note.revision), argv.copy()))
+            return argv
+
+        def rows():
+            return catalogue.read_catalogue(lambda conn: conn.execute(
+                'SELECT item_id,revision,state FROM queue_notifications').fetchall())
+
+        def notice_items():
+            return catalogue.read_catalogue(lambda conn: conn.execute(
+                "SELECT item_id,revision FROM queue_items WHERE kind='notice' AND subkind='bridge_refused'"
+            ).fetchall())
+
+        def diagnostics():
+            return f'{notes=} callbacks={notifications} rows={rows()}'
+
+        def wait_for(observe, label):
+            try:
+                return self.wait_until(observe, message=label)
+            except AssertionError as error:
+                self.fail(f'{error}: {diagnostics()}')
+
+        def both_in(state):
+            current = rows()
+            return all((*key, state) in current for key in expected)
+
+        self.enterContext(patch.object(notifier, 'due_notifications', held_selection))
+        self.enterContext(patch.object(notifier, 'notification_argv', record))
+        try:
+            self.service.queue_notifier = ('notify-send', notifications.append)
+            ready, data = self.start()
+            origin = data['bridge_origin']
+            cli = Path(__file__).resolve().parents[2] / 'adt'
+            selected = subprocess.check_output(
+                [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'], timeout=TEST_PROGRESS_S)
+            explicit = subprocess.check_output(
+                [str(cli), 'console', 'open', '--ready', str(ready), '--print'], timeout=TEST_PROGRESS_S)
+            self.assertTrue(selected.startswith(origin.encode() + b'/#launch='))
+            self.assertEqual(selected, explicit)
+            self.assertEqual(str(ready), lifecycle_paths.console_target(str(self.root)).ready_path)
+            checked = api_client.ApiClient.open(api_client.read_ready_file(str(ready)))
+            checked.close()
+
+            build_assets = Path(api_operator_bridge.__file__).with_name('console_page')
+            self.assertNotEqual((self.assets / 'index.html').read_bytes(),
+                                (build_assets / 'index.html').read_bytes())
+            with self.asset_patch:
+                self.check_assets(origin, build_assets)
             self.check_assets(origin, build_assets)
-        self.check_assets(origin, build_assets)
-        for target in ('/open.html', '/index.html', '/%70age.js'):
-            self.assertNotEqual(self.request(origin, target)[0], 200)
-        self.assertNotEqual(self.request(origin, '/', headers={'Host': 'invalid.test'})[0], 200)
-        status, _, body = self.request(origin, '/api/connect?min_protocol=3.0&max_protocol=3.0')
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)['result']['schema_digest'], data['schema_digest'])
+            for target in ('/open.html', '/index.html', '/%70age.js'):
+                self.assertNotEqual(self.request(origin, target)[0], 200)
+            self.assertNotEqual(self.request(origin, '/', headers={'Host': 'invalid.test'})[0], 200)
+            status, _, body = self.request(origin, '/api/connect?min_protocol=3.0&max_protocol=3.0')
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['result']['schema_digest'], data['schema_digest'])
 
-        socket = self.connect(data)
-        self.sign_in(socket)
-        raw = draft(kind='QUESTION', to='operator', needs='answer', subject='Local decision', body='Can we proceed?\n')
-        submitted = socket.call('relay.submit', {'draft_base64': base64.b64encode(raw).decode(),
-                                                 'submission_key': 'question'})
-        self.assertIn('result', submitted)
-        question = submitted['result']['relay_id']
+            socket = self.connect(data)
+            self.sign_in(socket)
+            raw = draft(kind='QUESTION', to='operator', needs='answer', subject='Local decision', body='Can we proceed?\n')
+            submitted = socket.call('relay.submit', {'draft_base64': base64.b64encode(raw).decode(),
+                                                     'submission_key': 'question'})
+            self.assertIn('result', submitted)
+            question = submitted['result']['relay_id']
 
-        headers = {'Origin': origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
-        launch = selected.decode().strip().split('#launch=', 1)[1]
-        status, session_headers, body = self.request(origin, '/api/session', payload={'launch': launch},
-                                                     headers=headers)
-        self.assertEqual(status, 200)
-        signed = {**headers, 'Cookie': session_headers['Set-Cookie'].split(';', 1)[0],
-                  'X-ADT-CSRF': json.loads(body)['csrf_token']}
-        catalogue = self.service.writer
-        item = self.wait_until(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
-            'SELECT item_id,revision FROM queue_items WHERE source_relay_id=?', (question,)).fetchone()))
-        self.wait_until(lambda: notifications)
-        self.assertEqual(len(notifications), 1)
+            headers = {'Origin': origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
+            launch = selected.decode().strip().split('#launch=', 1)[1]
+            status, session_headers, body = self.request(origin, '/api/session', payload={'launch': launch},
+                                                         headers=headers)
+            self.assertEqual(status, 200)
+            signed = {**headers, 'Cookie': session_headers['Set-Cookie'].split(';', 1)[0],
+                      'X-ADT-CSRF': json.loads(body)['csrf_token']}
+            catalogue = self.service.writer
+            item = wait_for(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
+                'SELECT item_id,revision FROM queue_items WHERE source_relay_id=?', (question,)).fetchone()),
+                'question item')
+            notices = wait_for(notice_items, 'bridge refusal')
+            self.assertEqual(len(notices), 1, diagnostics())
+            expected = [tuple(item), tuple(notices[0])]
+            wait_for(lambda: both_in('pending'), 'both notifications pending')
+        finally:
+            gate.set()
+        wait_for(lambda: both_in('delivered'), 'both notifications delivered')
+        self.assertEqual(len(notice_items()), 1, diagnostics())
+        self.assertCountEqual([key for key, _ in notes], expected, diagnostics())
+        self.assertEqual(notifications, [argv for _, argv in notes], diagnostics())
+        self.assertEqual(len(notifications), 2, diagnostics())
 
         status, _, body = self.request(origin,
             '/api/read/queue.list?scope=machine&state=pending&kind=question&page_size=100', headers=signed)
