@@ -229,7 +229,7 @@ implementation into governance seats.
 
 ### Limits
 
-1. After a top planner's window dies without signing out, a new session cannot take its seat until you unseat the dead one, on the page or at the terminal, or replace its key with `adt seat replace-top`.
+1. After a top planner's window dies without signing out, a new session cannot take its seat until you end the dead one's session with `adt seat unseat --project NAME --seat ADDRESS` at the terminal, or replace its key with `adt seat replace-top`.
 2. A project whose creation was finished by a restore, with no claim, has no team and no top planner until a session claims one.
 3. A new project's first team at pair, domain or master level has no reviewer by default: each of its design and plan claims waits in your queue as a verification item 15 minutes after its review is requested, which you can waive there, and each of its pull requests waits for your go-ahead, which you can give without review.
    In an existing project the service can also use the project's sole eligible orchestrator reviewer, even in another team.

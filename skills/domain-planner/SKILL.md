@@ -43,7 +43,7 @@ If there is none, the team's design and plan claims wait in the operator's queue
 
 If a seat you issued loses its key, file a new boot relay to that seat, then run `adt seat replace SEAT_ADDRESS --skill PLUGIN:SKILL --boot RELAY_ID` with that relay's id.
 If your window closes, reclaim the top seat from a fresh session when the seat is free.
-If its old occupancy still blocks the claim, ask the operator to unseat it or run `adt seat replace-top SEAT_ADDRESS`.
+If its old occupancy still blocks the claim, ask the operator to unseat it or to run `adt seat replace-top SEAT_ADDRESS`.
 
 
 ## Role contract

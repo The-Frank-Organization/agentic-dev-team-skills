@@ -67,7 +67,7 @@ Standalone pairs use `adt-pair:<role skill>`.
 Master-tier teams use `adt-master:<role skill>`.
 
 If your window closes, reclaim the top seat from a fresh session when the seat is free.
-If its old occupancy still blocks the claim, ask the operator to unseat it or run `adt seat replace-top SEAT_ADDRESS`.
+If its old occupancy still blocks the claim, ask the operator to unseat it or to run `adt seat replace-top SEAT_ADDRESS`.
 
 Do not spawn seats.
 Use [Managed-root setup](../sprint-doc-setup/SKILL.md#managed-root-setup) for the provisioning reference.
