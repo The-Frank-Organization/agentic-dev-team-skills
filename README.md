@@ -112,6 +112,10 @@ See [Authority hooks and their limits](tools/adapters/README.md#authority-hooks-
 A project whose `core.hooksPath` points to another folder is refused at hook setup, and its commits are not checked until it returns to Git's default hooks folder.
 Checkout registration installs the kit's Git hooks before it records the checkout.
 Without these hooks, Git does not run the kit's commit checks.
+To register a checkout, run `adt checkout register --project NAME --repository NAME --checkout PATH`.
+Registration requires Git to use its default hooks folder.
+If `core.hooksPath` is set, Git must report an absolute path to that folder.
+To unregister the checkout, run `adt checkout unregister --checkout PATH`.
 
 After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`.
 
