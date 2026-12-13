@@ -145,6 +145,23 @@ WORDS: Mapping[str, str] = {
 }
 
 PAGE_WORDS: Mapping[tuple[str, str], str] = {
+    ('unregister', 'checkout_folder_missing'):
+        'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and no registration was '
+        'changed. If this checkout is still registered and its folder was moved, put the folder back at that '
+        'path and unregister again. Removing a registration whose folder is gone is not available yet.',
+    ('unregister', 'checkout_folder_unreadable'):
+        'The checkout folder {git_common_dir} could not be opened ({error_name}: {error_message}). Nothing was '
+        "unregistered, and no registration was changed. Fix the folder's permissions or the disk, then unregister again.",
+    ('unregister', 'checkout_busy'):
+        'Another kit command is working on this checkout. Nothing changed. Wait until it has finished.',
+    ('unregister', 'checkout_lock_failed'):
+        'The kit could not lock the checkout folder {git_common_dir} ({error_name}: {error_message}). '
+        'Nothing changed. If it fails again, check the disk.',
+    ('unregister', 'checkout_id_file_unreadable'):
+        "This checkout's id file in {git_common_dir} could not be read ({error_name}: {error_message}). "
+        "Nothing changed. Fix the file's permissions or the disk.",
+    ('unregister', 'runtime_not_ready'):
+        "The engine cannot read this project's records right now. Nothing changed.",
     ('register', 'not_a_checkout'):
         '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
         'Git checkout that has its files checked out.',
@@ -251,6 +268,9 @@ _PAGE_WARNING = ('This command ends whatever registration this folder has when i
                  'If you are unsure, stop.')
 _PAGE_REGISTER_REPEAT = 'Then try again on this page; it is safe and never ends a registration.'
 _REGISTER_REPEAT = 'Then run the same command again; it is safe and never ends a registration.'
+_PAGE_UNREGISTER_REPEAT = 'To try again, unregister this checkout again from this answer.'
+_PAGE_UNREGISTER_LATE = ('To finish, unregister this checkout again from this answer; '
+                         'the kit then tries again to remove its hooks.')
 _UNREGISTER_REPEAT = ('Run the same command again only if this folder has not been registered again since: '
                       'it ends whatever registration this folder has when it runs.')
 _UNREGISTER_LATE = ('Then run the same command again, but only if this folder has not been registered again since: '
@@ -572,6 +592,7 @@ def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
     if checkout is not None:
         values.update(_targets(checkout, store_root))
     page = surface == 'page'
+    unregister_late = _PAGE_UNREGISTER_LATE if page else _UNREGISTER_LATE
     family = _act_of(view, act)
     if view.status == 'partial':
         if view.code in _REGISTER_CODES:
@@ -584,15 +605,20 @@ def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
                 lines.append(_PAGE_REGISTER_REPEAT if page else _REGISTER_REPEAT)
             return lines
         if view.code in _UNREGISTER_CODES:
-            return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [_UNREGISTER_LATE]
+            return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [unregister_late]
         raise AnswerFault('a partial answer for a code with no step words')
 
     key = render_key(view, act=act)
+    # Step b has no step d to identify the act. The register refusal has its own suffixed key.
+    if page and key in ('checkout_folder_missing', 'checkout_folder_unreadable'):
+        return [_fill(PAGE_WORDS['unregister', key], values)]
+    if page and family == 'unregister' and (family, key) in PAGE_WORDS:
+        return [_fill(PAGE_WORDS[family, key], values), _PAGE_UNREGISTER_REPEAT]
     if family == 'unregister' and key in _UNREGISTER_REFUSALS:
         return [_fill(_UNREGISTER_REFUSALS[key], values), _UNREGISTER_REPEAT]
     if key == 'checkout_id_file_unreadable.delete':
         return [_fill(WORDS[key], values), _NOT_FINISHED[family],
-                *_step_lines(view, family, values), _UNREGISTER_LATE]
+                *_step_lines(view, family, values), unregister_late]
     if key == 'checkout_id_file_unreadable.write':
         retry = 'try again on this page' if page else 'run the same command again'
         return [_fill(WORDS[key], values), _NOT_FINISHED[family], *_step_lines(view, family, values),

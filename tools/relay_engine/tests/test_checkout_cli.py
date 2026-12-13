@@ -242,12 +242,12 @@ class WordsTests(unittest.TestCase):
             (answer('refused', 'checkout_folder_missing', {'git_common_dir': COMMON}),
              'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration '
              'was changed. If this checkout is still registered and its folder was moved, put the folder back '
-             'at that path. Removing a registration whose folder is gone is not '
+             'at that path and unregister again. Removing a registration whose folder is gone is not '
              'available yet.'),
             (answer('refused', 'checkout_folder_unreadable',
                     {'git_common_dir': COMMON, 'error_name': 'EACCES', 'error_message': 'Permission denied'}),
              'The checkout folder /work/web/.git could not be opened (EACCES: Permission denied). Nothing was '
-             'unregistered, and no registration was changed. Fix the folder\'s permissions or the disk.'),
+             'unregistered, and no registration was changed. Fix the folder\'s permissions or the disk, then unregister again.'),
             (answer('refused', 'checkout_selection_stale'),
              'This checkout changed after the list was shown, so nothing was unregistered. Nothing changed. '
              'Refresh the list and try again.'),
@@ -262,6 +262,12 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(rendered(answer('refused', 'not_a_checkout', {'path': TOP}), 'terminal'),
                          '/work/web is not a Git checkout with a working tree. Nothing changed.')
         self.assertEqual(set(checkout_cli.PAGE_WORDS), {
+            ('unregister', 'checkout_folder_missing'),
+            ('unregister', 'checkout_folder_unreadable'),
+            ('unregister', 'checkout_busy'),
+            ('unregister', 'checkout_lock_failed'),
+            ('unregister', 'checkout_id_file_unreadable'),
+            ('unregister', 'runtime_not_ready'),
             ('register', 'not_a_checkout'),
             ('register', 'project_not_found'),
             ('register', 'stopped, new repository'),

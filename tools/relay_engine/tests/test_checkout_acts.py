@@ -1684,8 +1684,23 @@ class UnregistrationTests(CheckoutActFixture):
                     'hooks': hooks, 'remedy': None})
         self.assertEqual(terminal('checkout_unregister', {'git_common_dir': common}),
                          ComponentRefusal('E_API_PROTOCOL', 'invalid_args'))
-        with self.assertRaises(checkout_acts.ActFault):
-            checkout_acts.unregister_act(TERMINAL, pair, ctx=self.ctx(stand_in_hooks()), selected='x')
+        # Step c1 rejects an unknown selection before any cleanup, even on an ended route.
+        before = self.routes(), self.ledger_rows(), self.id_file(common)
+        removals = []
+
+        def record_removal(fd):
+            removals.append(fd)
+            return plain('removed', done=())
+
+        ctx = self.ctx(stand_in_hooks(remove_hooks=record_removal))
+        stale = checkout_acts.unregister_act(TERMINAL, pair, ctx=ctx, selected='x')
+        self.assertEqual(checkout_acts.answer_mapping(stale), {
+            'status': 'refused', 'code': 'checkout_selection_stale', 'values': {},
+            'steps': [{'step': 'a', 'outcome': 'verified'}, {'step': 'b', 'outcome': 'locked'},
+                      {'step': 'c', 'outcome': 'keys_read'}],
+            'hooks': None, 'remedy': None})
+        self.assertEqual((self.routes(), self.ledger_rows(), self.id_file(common)), before)
+        self.assertEqual(removals, [])
         # Control: a handler registered without a bound context fails at dispatch.
         broken = checkout_acts.bind_act(checkout_acts.unregister_act, None)
         with self.assertRaises(AttributeError):

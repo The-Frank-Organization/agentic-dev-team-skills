@@ -190,6 +190,30 @@ def _register(args, principal, checkout_port):
     return result(answer, resolved.worktree_path)
 
 
+def _unregister(args, principal, checkout_port):
+    from relay_engine.api_principals import OperatorPrincipal
+
+    if type(principal) is not OperatorPrincipal or principal.surface != 'page':
+        return ComponentRefusal('E_API_AUTH', 'not_signed_in')
+
+    from functools import partial
+    from relay_engine import checkout_acts as acts, checkout_cli
+
+    context = checkout_port.context
+    hooks = getattr(context, 'checkout_hooks', None)
+    if hooks is None:
+        return _NOT_READY
+    ctx = acts.checkout_context(context, hooks)
+    selected_act = partial(acts.unregister_act, selected=args['checkout_id'])
+    request = {key: args[key] for key in ('git_common_dir', 'worktree_path')}
+    answer = acts.bind_act(selected_act, ctx)(principal, request)
+    if isinstance(answer, ComponentRefusal):
+        return answer
+    text = checkout_cli.render(checkout_cli.answer_from_mapping(answer), surface='page', act='unregister',
+                               checkout=args['worktree_path'], store_root=context.store_root)
+    return {'answer': answer, 'text': text}
+
+
 def _list(_args, _principal, checkout_port):
     from relay_engine import api_writer, checkout_cli, checkout_route, store_layout
 
@@ -267,6 +291,30 @@ def checkout_component() -> api_compose.ApiComponent:
             ('remedy', 'CheckoutOptionalOutputText'))),
         d.TypeDef('CheckoutRegisterResult', fields(
             ('answer', 'CheckoutRegisterAnswer'), ('text', 'CheckoutOutputText'))),
+        d.TypeDef('CheckoutUnregisterArgs', fields(
+            ('checkout_id', 'OpaqueId'), ('git_common_dir', 'Utf8'), ('worktree_path', 'Utf8'))),
+        d.TypeDef('CheckoutRemovedHook', fields(('name', 'Utf8'), ('action', 'Utf8'))),
+        d.TypeDef('CheckoutRemainingHook', fields(('name', 'Utf8'), ('state', 'Utf8'))),
+        d.TypeDef('CheckoutRemovedHooks', d.Array(ref('CheckoutRemovedHook'), d.MAX_ARRAY_ITEMS)),
+        d.TypeDef('CheckoutRemainingHooks', d.Array(ref('CheckoutRemainingHook'), d.MAX_ARRAY_ITEMS)),
+        d.TypeDef('CheckoutConflictFiles', d.Array(ref('CheckoutOutputText'), 2)),
+        # The existing wire error is untagged. answer_from_mapping checks the two exact key sets.
+        d.TypeDef('CheckoutRemovalError', fields(
+            ('conflict', 'CheckoutConflictFiles', True), ('call', 'Utf8', True),
+            ('name', 'CheckoutOutputText', True), ('errno', 'UInt64', True),
+            ('message', 'CheckoutOutputText', True))),
+        d.TypeDef('CheckoutOptionalRemovalError', d.Nullable(ref('CheckoutRemovalError'))),
+        d.TypeDef('CheckoutRemoval', fields(
+            ('result', 'Utf8'), ('done', 'CheckoutRemovedHooks'), ('remaining', 'CheckoutRemainingHooks'),
+            ('error', 'CheckoutOptionalRemovalError'), ('missing', 'CheckoutNoActions'),
+            ('not_current', 'CheckoutNoActions'))),
+        d.TypeDef('CheckoutOptionalRemoval', d.Nullable(ref('CheckoutRemoval'))),
+        d.TypeDef('CheckoutUnregisterAnswer', fields(
+            ('status', 'CheckoutRegisterStatus'), ('code', 'Utf8'), ('values', 'CheckoutRegisterValues'),
+            ('steps', 'CheckoutActSteps'), ('hooks', 'CheckoutOptionalRemoval'),
+            ('remedy', 'CheckoutOptionalOutputText'))),
+        d.TypeDef('CheckoutUnregisterResult', fields(
+            ('answer', 'CheckoutUnregisterAnswer'), ('text', 'CheckoutOutputText'))),
         d.TypeDef('CheckoutListArgs', fields()),
         d.TypeDef('CheckoutProjectState', d.LiteralSet(
             ('served', 'stopped', 'not_served_yet', 'held', 'not_active'))),
@@ -314,9 +362,12 @@ def checkout_component() -> api_compose.ApiComponent:
                              error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
     register = d.OperationDef('checkout.register', ref('CheckoutRegisterArgs'), ref('CheckoutRegisterResult'),
                               error, 'operator', 'operator_confirmed_act', 'none', 'none')
-    graph = d.DefinitionGraph(types, (operation, listing, register), error)
+    unregister = d.OperationDef('checkout.unregister', ref('CheckoutUnregisterArgs'), ref('CheckoutUnregisterResult'),
+                                error, 'operator', 'operator_confirmed_act', 'none', 'none')
+    graph = d.DefinitionGraph(types, (operation, listing, register, unregister), error)
     return api_compose.ApiComponent('checkout', graph,
-                                    {_ROUTE: _route, 'checkout.list': _list, 'checkout.register': _register},
+                                    {_ROUTE: _route, 'checkout.list': _list, 'checkout.register': _register,
+                                     'checkout.unregister': _unregister},
                                     lambda context: CheckoutPort(context.port, context))
 
 

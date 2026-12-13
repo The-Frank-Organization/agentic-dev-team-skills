@@ -1,6 +1,6 @@
 """The confirmed checkout acts, each run whole in the service under the held checkout lock."""
 from collections.abc import Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 import errno
 import os
@@ -631,6 +631,23 @@ def _delete_id(held) -> bool:
         raise _IdFileError(error) from error
 
 
+def _selection_matches(conn, held, selected):
+    """Read the current and selected routes in one snapshot while holding the folder lock."""
+    try:
+        conn.execute('BEGIN').close()
+        current = _open_route(conn, held.dev, held.ino)
+        row = store_layout.checkout_route(conn, selected)
+        conn.execute('COMMIT').close()
+    except BaseException:
+        with suppress(BaseException):
+            conn.execute('ROLLBACK').close()
+        raise
+    if current is not None:
+        return current.checkout_id == selected
+    return (row is not None and row.ended_at is not None
+            and (row.dev, row.ino) == (held.dev, held.ino))
+
+
 def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: CheckoutContext,
                    selected: str | None = None) -> ActAnswer | ComponentRefusal:
     """Design r12 section 6, steps a to h, on the calling worker thread."""
@@ -639,8 +656,6 @@ def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: Checkout
         return refusal
     if not _text_args(args, UNREGISTER_ARGS):
         return _INVALID_ARGS
-    if selected is not None:
-        raise ActFault('selected_not_built')
     steps = [StepOutcome('a', 'verified')]
 
     def refused(code, values=None):
@@ -652,6 +667,16 @@ def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: Checkout
     with held:
         steps.append(StepOutcome('b', 'locked'))
         steps.append(StepOutcome('c', 'keys_read'))
+        # Page step c1 must precede every job, including cleanup for an ended registration.
+        if selected is not None:
+            try:
+                matches = ctx.catalogue_read(lambda conn: _selection_matches(conn, held, selected))
+            except refused_read_errors() as error:
+                if not is_refused_read(error):
+                    raise
+                return refused('runtime_not_ready')
+            if not matches:
+                return refused('checkout_selection_stale')
         try:
             file_id = _read_id(held)
         except _IdFileError as failure:

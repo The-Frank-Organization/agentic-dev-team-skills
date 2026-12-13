@@ -1353,6 +1353,7 @@ class SubmitServiceTests(unittest.TestCase):
         owners['checkout.route'] = 'checkout'
         owners['checkout.list'] = 'checkout'
         owners['checkout.register'] = 'checkout'
+        owners['checkout.unregister'] = 'checkout'
         owners['seat.list'] = 'seats'
         owners['seat.unseat'] = 'seats'
         self.assertEqual(self.build.composition.owners, owners)
