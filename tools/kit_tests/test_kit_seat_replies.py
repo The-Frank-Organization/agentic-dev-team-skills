@@ -47,6 +47,8 @@ XPROJECT_LINES: tuple[str, ...] = (
     'A reply from the other project travels its own direction, and is held on first use unless the operator has allowed that project to yours.',
     "A relay from another project that names you in `TO` arrives on your arrival line like one of your own, with that project's name and the command to read it: `adt read <relay_id> --source-project <project>`.",
     '`adt inbox-foreign` lists every relay other projects sent you, in `TO` or `CC`, with its project and state; it does not show which, so read one with `adt read <relay_id> --source-project <project>` to see its `TO` and `CC` lines; a relay that names you only in `CC` stays `unanswered` there and needs no reply from you.',
+    'The reply lines above are for relays of your own project; to reply to or answer a relay from another project, write it as `#<n>@<project>` or `<uuid>@<project>` in `PARENT` or `ANSWERS`, with the handle or id that relay has there, and, as above, do not name the parent or one relay twice, however it is spelled.',
+    'For such a relay, the engine refuses one that names no relay delivered to you from that project, including one that exists there but was not sent to you or not yet delivered to you (`E-PARENT-UNKNOWN` or `E-ANSWERS-UNKNOWN`), and an `ANSWERS` line for one you have not read yet (`E-ANSWERS-UNOPENED`); `PARENT` and `ANSWERS` send nothing to that project, so name a seat of that project in `TO` or `CC` for your reply to reach it, and that part is held as X7 says.',
     'If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.',
 )
 OTHER_LEAD = "**Other projects.** "
@@ -58,7 +60,10 @@ XPROJECT_PHRASES: dict[int, tuple[str, ...]] = {
     4: ("one project's outcome never changes another's", "delivered to no seat of that project"),
     7: ("names you in `TO`", "--source-project <project>"),
     8: ("`adt inbox-foreign`", "in `TO` or `CC`", "needs no reply from you"),
-    9: ("`receiver_unavailable`", "Ask your top seat and do not resend", "`admission_not_stored`",
+    9: ("`#<n>@<project>`", "`<uuid>@<project>`", "relays of your own project", "however it is spelled"),
+    10: ("`E-PARENT-UNKNOWN`", "`E-ANSWERS-UNKNOWN`", "`E-ANSWERS-UNOPENED`",
+         "send nothing to that project", "in `TO` or `CC`"),
+    11: ("`receiver_unavailable`", "Ask your top seat and do not resend", "`admission_not_stored`",
         "Send the same submission again", "Neither answer is a sign that a seat is gone"),
 }
 XPROJECT_AFTER: dict[str, str | None] = {
@@ -251,7 +256,7 @@ class TestSeatReplies(KitTreeCase):
             self.assertNotIn("`CC`", line)
         elif index == 8:
             self.assertNotIn("exit", line)
-        elif index == 9:
+        elif index == 11:
             receiver, marker, retry = line.partition("If it answers `admission_not_stored`")
             self.assertTrue(marker)
             self.assertIn("`receiver_unavailable`", receiver)
@@ -292,6 +297,8 @@ class TestSeatReplies(KitTreeCase):
             from relay_engine.errors import ERRORS, api_error_catalog
 
             self.assertIn("E-ADDRESS", ERRORS)
+            for code in ("E-PARENT-UNKNOWN", "E-ANSWERS-UNKNOWN", "E-ANSWERS-UNOPENED"):
+                self.assertIn(code, ERRORS)
             branches = {(b.cause_kind, b.remedy) for v in api_error_catalog().variants
                         if v.code == "E_API_UNAVAILABLE" for b in v.branches}
             self.assertIn(("receiver_unavailable", "ask_top_seat"), branches)
@@ -387,19 +394,21 @@ class TestSeatReplies(KitTreeCase):
             for phrase in phrases:
                 with self.subTest(index=i, removed=phrase), self.assertRaises(AssertionError):
                     self._assert_phrases(i, XPROJECT_LINES[i].replace(phrase, ""))
-        arrival, listing, refusal = XPROJECT_LINES[-3:]
+        arrival, listing = XPROJECT_LINES[7:9]
+        refusal = XPROJECT_LINES[11]
         ask = "Ask your top seat and do not resend."
         retry = "Send the same submission again, which the submission key makes safe."
         controls = [
+            (9, XPROJECT_LINES[9].replace("@<project>", "")),
             (7, arrival.replace("--source-project", "")),
             (7, arrival + " A `CC` also arrives."),
             (8, listing.replace("adt inbox-foreign", "adt inbox")),
             (8, listing + " An exit of 3 requires a reply."),
-            (9, refusal.replace(ask, "#").replace(retry, ask).replace("#", retry)),
-            (9, refusal.replace(ask, ask + " " + retry)),
-            (9, refusal.replace("nothing is stored", "", 1)),
-            (9, refusal.replace("admission_not_stored", "admission_unknown")),
-            (9, refusal.replace("Neither answer is a sign that a seat is gone", "The seat is gone")),
+            (11, refusal.replace(ask, "#").replace(retry, ask).replace("#", retry)),
+            (11, refusal.replace(ask, ask + " " + retry)),
+            (11, refusal.replace("nothing is stored", "", 1)),
+            (11, refusal.replace("admission_not_stored", "admission_unknown")),
+            (11, refusal.replace("Neither answer is a sign that a seat is gone", "The seat is gone")),
         ]
         for index, mutant in controls:
             with self.subTest(index=index, mutant=mutant), self.assertRaises(AssertionError):
