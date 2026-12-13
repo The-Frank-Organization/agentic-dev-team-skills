@@ -61,6 +61,10 @@ class CheckoutSettleDiagnostic(RuntimeError):
     """Serve diagnostics retain the qualified type but omit the message."""
 
 
+class CheckoutSettleUnmapped(CheckoutSettleDiagnostic):
+    pass
+
+
 class CheckoutSettled(CheckoutSettleDiagnostic):
     pass
 
@@ -143,7 +147,7 @@ _SETTLE_DIAGNOSTICS = {
 def _settle_log(project_id, checkout_id, outcome):
     try:
         # A fault may carry a source exception name after the fixed label.
-        diagnostic = _SETTLE_DIAGNOSTICS[outcome.partition(' ')[0]]
+        diagnostic = _SETTLE_DIAGNOSTICS.get(outcome.partition(' ')[0], CheckoutSettleUnmapped)
         strings.report_diagnostic(diagnostic(
             f'checkout settle: {project_id} {checkout_id or "-"} {outcome}'))
     except Exception:

@@ -12,11 +12,12 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import uuid
 
 from relay_engine import api_checkout, api_writer, checkout_store, store_layout, store_steps, strings, submit
-from relay_engine import serve_diagnostics
+from relay_engine import errors, serve_diagnostics
 from relay_engine.tests import test_api_writer as writer_fixture
 from relay_engine.tests.test_api_service import (P, QuietStderrTestCase, admitted_store_fixture,
                                                  seed_service_store)
@@ -383,6 +384,78 @@ class OwedEndSettleTests(SettleServiceFixture):
 
 
 class SettleDiagnosticTests(unittest.TestCase):
+    def settle(self, ledger, acknowledgement, *, read_error=None, stop_after_ledger=False):
+        from relay_engine import api_service
+
+        port = Mock()
+        port.read_declared.return_value = (SimpleNamespace(checkout_id=A),)
+        port.read_declared.side_effect = read_error
+        port.ledger_file.return_value = 'ledger'
+        port.submit.side_effect = [ledger]
+        port.submit_declared.side_effect = [acknowledgement]
+        log = Mock(wraps=api_service._settle_log)
+        with patch.object(strings, 'report_diagnostic') as report:
+            api_checkout.settle_owed_ends(port, P, now_ms=lambda: 1,
+                stopping=lambda: stop_after_ledger and port.submit.called, log=log)
+        log.assert_called_once()
+        report.assert_called_once()
+        if read_error is None:
+            port.submit.assert_called_once()
+            self.assertEqual(port.submit_declared.call_count, int(
+                isinstance(ledger, api_writer.JobOutcome) and ledger.commit and not stop_after_ledger))
+        error, = report.call_args.args
+        return log.call_args.args[2].partition(' ')[0], json.loads(serve_diagnostics.record_line(error))['exception']
+
+    def test_submission_exceptions_reach_the_diagnostic_sink(self):
+        committed = api_writer.JobOutcome(True, True)
+        for error, expected in (
+                (api_writer.TurnIndeterminate(), 'Unknown'),
+                (api_writer.WriterUnavailable('rollback_failed'), 'Unknown'),
+                (store_layout.LayoutFault('missing'), 'Refused'),
+                (api_writer.UndeclaredFile(), 'Refused'),
+                (errors.error_for('E-SCHEMA-MISMATCH', found='wrong'), 'Refused')):
+            for step in ('Ledger', 'Acknowledgement'):
+                with self.subTest(error=type(error).__name__, step=step):
+                    jobs = (error, committed) if step == 'Ledger' else (committed, error)
+                    _, name = self.settle(*jobs)
+                    self.assertEqual(name, 'relay_engine.api_service.Checkout' + step + expected)
+
+    def test_produced_labels_are_mapped(self):
+        from relay_engine import api_service
+
+        committed = api_writer.JobOutcome(True, True)
+        labels = set()
+
+        def collect(*args, **kwargs):
+            label, _ = self.settle(*args, **kwargs)
+            self.assertIn(label, api_service._SETTLE_DIAGNOSTICS)
+            labels.add(label)
+
+        collect(committed, committed, read_error=api_writer.WriterUnavailable('busy'))
+        collect(committed, committed, stop_after_ledger=True)
+        collect(committed, committed)
+        collect(committed, api_writer.JobOutcome(True, False))
+        for failure in (api_writer.WriterUnavailable('busy'), RuntimeError('job fault'),
+                        api_writer.JobOutcome(False, None, indeterminate=True),
+                        api_writer.JobOutcome(False, None)):
+            collect(failure, committed)
+            collect(committed, failure)
+        # These three labels come from the service worker outside settle_owed_ends.
+        self.assertEqual(labels, set(api_service._SETTLE_DIAGNOSTICS) - {'not_served', 'dropped', 'fault'})
+
+    def test_unmapped_label_reports_once_without_text(self):
+        from relay_engine import api_service
+
+        marker = 'unexpected-private-label'
+        with patch.object(strings, 'report_diagnostic') as report:
+            api_service._settle_log(P, A, marker)
+        report.assert_called_once()
+        error, = report.call_args.args
+        line = serve_diagnostics.record_line(error)
+        self.assertEqual(json.loads(line)['exception'], 'relay_engine.api_service.CheckoutSettleUnmapped')
+        self.assertNotIn(type(error), api_service._SETTLE_DIAGNOSTICS.values())
+        self.assertNotIn(marker.encode(), line)
+
     def record(self, outcome):
         from relay_engine import api_service
 
@@ -439,10 +512,10 @@ class SettleNeverWritesTests(SettleServiceFixture):
         calls = []
 
         def observe(port, project_id, **kwargs):
-            with patch.object(port, 'submit', wraps=port.submit) as ledger, \
-                    patch.object(port, 'submit_declared', wraps=port.submit_declared) as catalogue:
-                result = real(port, project_id, **kwargs)
-                calls.append((project_id, result, ledger.call_count, catalogue.call_count))
+            # The supervisor can submit through the same writer during this call.
+            local = Mock(wraps=port)
+            result = real(local, project_id, **kwargs)
+            calls.append((project_id, result, local.submit.call_count, local.submit_declared.call_count))
             finished.set()
             return result
 
