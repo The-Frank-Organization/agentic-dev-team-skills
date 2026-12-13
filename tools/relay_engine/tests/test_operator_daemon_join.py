@@ -97,7 +97,8 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
 
     def setUp(self):
         super().setUp()
-        service_fixture.ApiServiceTests.setUp(self)
+        service_fixture.ApiServiceTests.setUp(
+            self, cli_serve=self._testMethodName == 'test_cli_bridge_publishes_and_retires_on_term')
         self.service.bridge_port = 0
         self.service._notifier_mode = 'configured'
         env = patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''})
@@ -726,7 +727,8 @@ const { chromium } = require(process.argv[1]);
             with closing(store_layout.open_catalogue(path)) as catalogue, catalogue:
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         home = arm / 'home'
         home.mkdir(mode=0o700)
         program = arm / 'terminal-notifier'
@@ -916,7 +918,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             with closing(store_layout.open_catalogue(path)) as catalogue, catalogue:
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         home = arm / 'home'
         home.mkdir(mode=0o700)
         program = arm / 'terminal-notifier'
@@ -2120,7 +2123,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         directory = self.base / 'clean'
         directory.mkdir(mode=0o700)
         root = directory / 'store'
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service')
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seal_root=root.with_name(root.name + '-seal'))
         retired = self.clean_admitted_round(launcher, root, directory, admission, bridge=True)
         self.assert_preopen_refusal(launcher, root, directory, admission)
         self.assert_preopen_refusal(launcher, root, directory, raw=b'{}')
@@ -2157,7 +2161,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         directory = self.base / 'verified-stop'
         directory.mkdir(mode=0o700)
         root = directory / 'store'
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='verified')
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='verified', seal_root=root.with_name(root.name + '-seal'))
         self.clean_admitted_round(launcher, root, directory, admission)
 
     def check_unproved_admission_stop(self, launcher, cut):
@@ -2322,7 +2327,8 @@ time.sleep(15)
                                   "VALUES ('pending',1,'pending',0)").close()
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         reader, writer = os.pipe()
         plant_source = f"""
 import json, os, pathlib, sys, threading, time
@@ -2819,7 +2825,7 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
     def test_original_child_stop_and_reacquire(self):
         keys = {}
         fixture = service_fixture.admitted_store_fixture(
-            self.root, P, project_name='Selected',
+            self.root, P, project_name='Selected', seal_root=self.seal_root,
             seed=lambda root: service_fixture.seed_service_store(root, keys, itertools.count(1)))
         frame = store_layout._encode_idle_receipt(*fixture.receipt)
         with store_layout.IncumbentGuard.acquire(self.root, expected_lock=fixture.idle.lock) as guard:

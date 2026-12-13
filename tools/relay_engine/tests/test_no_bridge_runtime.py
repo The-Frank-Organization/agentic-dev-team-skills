@@ -63,8 +63,11 @@ class NoBridgeRuntimeTests(unittest.TestCase):
         self.root = scratch / 'store'
         self.tick = itertools.count(1)
         self.keys = {}
+        cli_serve = self._testMethodName in (
+            'test_status_and_stop_reach_no_bridge_serve', 'test_status_and_stop_reach_bridge_serve_control')
         self.admission = fixture.admitted_store_fixture(
             self.root, P, project_name='alpha',
+            seal_root=self.root.with_name('store-seal') if cli_serve else None,
             seed=lambda root: fixture.seed_service_store(root, self.keys, self.tick))
 
     # In-process services, for the folder rules.

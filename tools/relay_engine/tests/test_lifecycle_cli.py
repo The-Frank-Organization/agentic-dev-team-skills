@@ -1732,7 +1732,8 @@ class LifecycleTransferReplayTests(unittest.TestCase):
                     store_layout.reserve_project(db, receiver, 'receiver', next(ticks))
                     store_layout.activate_project(db, receiver)
 
-            admission = service.admitted_store_fixture(root, service.P, project_name='sender', seed=seed)
+            admission = service.admitted_store_fixture(
+                root, service.P, project_name='sender', seed=seed, seal_root=root.with_name(root.name + '-seal'))
             auth = keys['planner']
             key.write_text(f"adt-seat-key-v1 {auth['key_id']} {auth['key_secret']}\n")
             key.chmod(0o600)
@@ -1984,7 +1985,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 env['XDG_RUNTIME_DIR'] = str(xdg_runtime)
             lifetime.enter_context(patch.dict(os.environ, env, clear=True))
             lifetime.enter_context(patch.object(tempfile, 'tempdir', str(temporary)))
-            admission = service.admitted_store_fixture(root, service.P, project_name='sender')
+            admission = service.admitted_store_fixture(
+                root, service.P, project_name='sender', seal_root=root.with_name(root.name + '-seal'))
             confirm_live = runpy.run_path(str(adt))['confirm_with_service']
 
             def prove(message, line):
@@ -2218,7 +2220,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 env['XDG_RUNTIME_DIR'] = str(xdg_runtime)
             lifetime.enter_context(patch.dict(os.environ, env, clear=True))
             lifetime.enter_context(patch.object(tempfile, 'tempdir', str(temporary)))
-            admission = service.admitted_store_fixture(root, service.P, project_name='sender', seed=self.seed)
+            admission = service.admitted_store_fixture(
+                root, service.P, project_name='sender', seed=self.seed, seal_root=root.with_name(root.name + '-seal'))
             confirm_live = runpy.run_path(str(adt))['confirm_with_service']
 
             def prove(message, line):

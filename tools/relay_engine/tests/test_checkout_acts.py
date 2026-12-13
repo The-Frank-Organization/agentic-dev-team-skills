@@ -2544,12 +2544,14 @@ class ServiceIntakeTests(unittest.TestCase):
         # Control: adt_cli with the keyword dropped at its ApiService call.
         source = inspect.getsource(adt_cli)
         call = "notifier_mode='configured' if use_notifier else 'off',\n" \
+               "                                             project_join=store_join.project_join,\n" \
                "                                             checkout_hooks=checkout_hooks)"
         self.assertEqual(source.count(call), 1)
         spec = importlib.util.spec_from_loader('relay_engine.adt_cli_dropped_hooks', loader=None)
         mutant = importlib.util.module_from_spec(spec)
         mutant.__dict__.update(__package__='relay_engine', __file__=adt_cli.__file__)
-        exec(compile(source.replace(call, "notifier_mode='configured' if use_notifier else 'off')"),
+        without_hooks = call.rsplit(',', 1)[0] + ')'
+        exec(compile(source.replace(call, without_hooks),
                      adt_cli.__file__, 'exec'), mutant.__dict__)
         self.assert_control_fails(lambda: self.assertEqual(serve(mutant), [hooks]))
 

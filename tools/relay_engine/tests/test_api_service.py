@@ -46,7 +46,26 @@ class AdmissionFixture:
         return self.idle, self.proof
 
 
-def admitted_store_fixture(root, project_id, *, project_name, seed=None):
+def _bind_serve_ledgers(root, seal_root):
+    """Bind the seeded ledgers under the seal root used by the CLI child."""
+    from relay_engine import approval_seal, approvals
+
+    with approval_seal.install_for_root(seal_root, clock_ms=lambda: 1, report=lambda _: None):
+        for path in sorted(Path(root).glob('projects/*/ledger.sqlite3')):
+            project = path.parent.name
+            with closing(store_layout.open_ledger(root, project)) as conn:
+                # A seed can add a receiver without going through store creation.
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE').close()
+                    if store_layout._row(conn, 'SELECT 1 FROM approval_chains WHERE project_id=? LIMIT 1',
+                                         (project,)) is None:
+                        approvals.mint_chain(conn, project, predecessor=None, job_id=None)
+                    chain = approvals._current_chain(conn, project)
+                with path.open('rb') as ledger:
+                    store_steps.ensure_first_pointer(project, chain, ledger.fileno())
+
+
+def admitted_store_fixture(root, project_id, *, project_name, seed=None, seal_root=None):
     from relay_engine import approval_seal
 
     store_id = str(uuid4())
@@ -62,6 +81,8 @@ def admitted_store_fixture(root, project_id, *, project_name, seed=None):
                 guard._materialize_birth(armed, project_name=project_name, now_ms=1)
         if seed is not None:
             seed(root)
+        if seal_root is not None:
+            _bind_serve_ledgers(root, seal_root)
         proof = guard._retirement_proof(armed, b'disposable fixture Store handles closed')
         idle = guard.retire(armed, proof)
     return AdmissionFixture(idle, proof)
@@ -328,7 +349,7 @@ class ApiServiceTests(QuietStderrTestCase):
     def _assert_expected_stderr(self, diagnostics, expected):
         self.assertEqual(diagnostics.getvalue(), ''.join(expected))
 
-    def setUp(self):
+    def setUp(self, *, cli_serve=False):
         self.tmp = tempfile.TemporaryDirectory(prefix='as-', dir='/tmp')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
@@ -351,6 +372,7 @@ class ApiServiceTests(QuietStderrTestCase):
         self.tick = itertools.count(10000)
         self.admitted = admitted_store_fixture(
             self.root, P, project_name='service',
+            seal_root=self.root.with_name('store-seal') if cli_serve else None,
             seed=lambda root: seed_service_store(root, self.keys, self.tick))
         self.service = self.m.ApiService(str(self.root), clock=lambda: next(self.tick),
                                          admission=self.admitted.receipt)
