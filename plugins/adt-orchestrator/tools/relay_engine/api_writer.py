@@ -2632,13 +2632,20 @@ class StoreWriter:
             attempt = approvals.reserved_attempt(conn)
             check_turn(released=True)
 
+        drain_fault = None
+
+        def release_commit(ledger):
+            nonlocal drain_fault
+            drain_fault = approvals.commit(ledger)
+
         def settle_commit(ledger):
-            approvals.commit(ledger)
+            release_commit(ledger)
             # The durable settlement did not cross the release's commit gate.
             with self._lock:
                 request.committing = False
 
         def rollback(original=None, *, prove=False):
+            nonlocal drain_fault
             reservation = attempt or approvals.reserved_attempt(conn)
             try:
                 conn.execute('ROLLBACK').close()
@@ -2652,7 +2659,7 @@ class StoreWriter:
             if reservation is not None and isinstance(original, Exception):
                 release_committing = request.committing
                 try:
-                    restore_cancel.settle_refused_release(
+                    drain_fault = restore_cancel.settle_refused_release(
                         conn, project, reservation.ordinal, original, permit_commit=self._permit_commit)
                 except approvals.OutcomeUnknown as unresolved:
                     return unresolved
@@ -2692,6 +2699,9 @@ class StoreWriter:
                 result, error = self._run_job(
                     request.job, run=settle, rollback=rollback,
                     before_commit=lambda: check_turn(released=False), commit=settle_commit)
+                if drain_fault is not None and error is None:
+                    # Settlement committed, but the restore release must not run.
+                    result, error = None, WriterUnavailable('held')
             if settle is None or (
                     error is None and result is not None and not result.indeterminate
                     and result.fault is None and (result.commit or result.value == 'nothing-open')):
@@ -2707,7 +2717,7 @@ class StoreWriter:
                 else:
                     result, error = self._run_job(request.job, run=run, rollback=rollback,
                                                   before_commit=before_release_commit,
-                                                  commit=approvals.commit)
+                                                  commit=release_commit)
         finally:
             self._active_project, self._conn = previous_project, previous_conn
             # Settlement can drain even during rollback. Close the reader before
@@ -2743,7 +2753,12 @@ class StoreWriter:
         if result is not None and result.indeterminate:
             with self._lock:
                 self._rollback_errors.setdefault(project, RuntimeError(result.fault))
-        if result is not None and result.commit and error is None:
+        if drain_fault is not None:
+            # The drain follows COMMIT. Keep the answer or original rollback error.
+            with self._lock:
+                self._held[project] = Hold('seal', drain_fault.cause)
+                self._release_intent.pop(project, None)
+        elif result is not None and result.commit and error is None:
             with self._lock:
                 if project not in self._rollback_errors and self._held.get(project) == request.release_hold:
                     self.end_hold(project, rejoin=True)

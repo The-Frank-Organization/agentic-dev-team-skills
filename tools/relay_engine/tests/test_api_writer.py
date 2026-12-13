@@ -6974,7 +6974,7 @@ class ServiceReleaseFixture:
         records_seal.retire(self)
         service = fixture.m.ApiService(str(self.root), clock=lambda: next(fixture.tick),
                                        admission=fixture.admitted.receipt, seal_root=seal,
-                                       project_join=None if restore else store_join.project_join)
+                                       project_join=store_join.project_join)
         self.addCleanup(service.stop)
         service.arm_foreground()
         fixture.start(service)
@@ -6989,6 +6989,52 @@ class ServiceReleaseFixture:
         from relay_engine.api_principals import OperatorPrincipal
         port = api_authority._AuthorityPort(SimpleNamespace(port=self.writer, clock=lambda: 5))
         return port.end_hold(OperatorPrincipal('terminal'), {'project_id': P})
+
+    @contextmanager
+    def fail_drain(self):
+        from relay_engine import approval_seal
+        from relay_engine.seal_types import SealUnusable
+
+        renderer = approval_seal._installed().renderer
+        original = renderer._drain
+        fault = SealUnusable('folder_unusable', self.chain)
+        injected = []
+
+        def drain(owner, chain, through):
+            if owner.project == P and chain == self.chain and through and not injected:
+                self.assertEqual(owner.ident, threading.get_ident())
+                self.assertIsNotNone(owner.reader)
+                self.assertFalse(owner.closing)
+                injected.append(through)
+                raise fault
+            return original(owner, chain, through)
+
+        with mock.patch.object(renderer, '_drain', drain):
+            yield fault
+        self.assertEqual(injected, [1], ('live drain required', self.writer._rollback_errors))
+
+    def assert_seal_hold(self, fault):
+        with self.writer._lock:
+            self.assertEqual(self.writer._held.get(P), api_writer.Hold('seal', fault.cause))
+            self.assertNotIn(P, self.writer._release_intent)
+            self.assertNotIn(P, self.writer._join_slot)
+        self.assertNotIn(P, self.writer.served_projects())
+
+    def assert_restore_void(self):
+        path = store_layout.ledger_path(self.root, P)
+        with closing(store_layout._immutable_incumbent_read(path)) as db:
+            self.assertIsNotNone(restore_cancel.held(db, P))
+            self.assertEqual([e.kind for e in approvals.events_after(db, P, self.chain, 0)], ['void'])
+
+    def clear_to_restore(self, fault):
+        self.writer.seal_cleared(P, fault.cause)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with self.writer._lock:
+                if self.writer._held.get(P) == api_writer.Hold('other', 'restore_held'):
+                    return
+            time.sleep(0.01)
+        self.fail('restore hold did not return after seal clearance')
 
     def assert_rejoined(self):
         import time
@@ -7030,3 +7076,32 @@ class ServiceReleaseTests(ServiceReleaseFixture, unittest.TestCase):
             self.assertEqual([e.kind for e in approvals.events_after(db, P, self.chain, 0)], ['void'])
         self.assertIs(raised.exception, fault, repr(raised.exception.__cause__))
         self.assertEqual(approval_seal.rendered_through(P, self.chain), 1)
+
+    def test_end_hold_settle_drain_fault_holds_seal(self):
+        self.held_service(restore=True)
+        with self.fail_drain() as fault:
+            result = self.end_hold()
+        self.assert_seal_hold(fault)
+        self.assertEqual((result.code, result.cause_kind), ('E_API_UNAVAILABLE', 'runtime_not_ready'))
+        self.assert_restore_void()
+        self.clear_to_restore(fault)
+        self.assertEqual(self.end_hold(), {'outcome': 'ended'})
+        self.assert_rejoined()
+
+    def test_end_hold_rollback_void_drain_fault_holds_seal(self):
+        self.held_service(restore=True, pending=False)
+        failure = RuntimeError('release event write failed')
+        write_event = approvals._write_event
+
+        def write(conn, project, chain, number, kind, canonical):
+            if kind == 'restore-released':
+                raise failure
+            return write_event(conn, project, chain, number, kind, canonical)
+
+        with self.fail_drain() as fault, mock.patch.object(approvals, '_write_event', write):
+            with self.assertRaises(RuntimeError) as raised:
+                self.end_hold()
+        self.assert_restore_void()
+        self.assertIs(raised.exception, failure)
+        self.assert_seal_hold(fault)
+        self.clear_to_restore(fault)

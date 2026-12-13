@@ -782,7 +782,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_writer.py",
-    "sha256": "3805d361bc5db126fcce30112bf68111ea2db2d15b3eb086abd4db24170cc911",
+    "sha256": "d7d1eac2c3015bce3f684a35eadce44adb668cde2fc4531a2daa1a655be7e849",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -1220,7 +1220,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/restore_cancel.py",
-    "sha256": "935a062bc5360b33e0770137485ad6e88e04755a2bd54beda7e39f3ec852c6e5",
+    "sha256": "2ad712ce7dc11597ed468b06b16cb003e6e52465b99f5e1e8997549e295d0fab",
     "source": "tools/relay_engine/restore_cancel.py"
   },
   {
@@ -2072,7 +2072,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_writer.py",
-    "sha256": "3805d361bc5db126fcce30112bf68111ea2db2d15b3eb086abd4db24170cc911",
+    "sha256": "d7d1eac2c3015bce3f684a35eadce44adb668cde2fc4531a2daa1a655be7e849",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -2510,7 +2510,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/restore_cancel.py",
-    "sha256": "935a062bc5360b33e0770137485ad6e88e04755a2bd54beda7e39f3ec852c6e5",
+    "sha256": "2ad712ce7dc11597ed468b06b16cb003e6e52465b99f5e1e8997549e295d0fab",
     "source": "tools/relay_engine/restore_cancel.py"
   },
   {
@@ -3266,7 +3266,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_writer.py",
-    "sha256": "3805d361bc5db126fcce30112bf68111ea2db2d15b3eb086abd4db24170cc911",
+    "sha256": "d7d1eac2c3015bce3f684a35eadce44adb668cde2fc4531a2daa1a655be7e849",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -3704,7 +3704,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/restore_cancel.py",
-    "sha256": "935a062bc5360b33e0770137485ad6e88e04755a2bd54beda7e39f3ec852c6e5",
+    "sha256": "2ad712ce7dc11597ed468b06b16cb003e6e52465b99f5e1e8997549e295d0fab",
     "source": "tools/relay_engine/restore_cancel.py"
   },
   {

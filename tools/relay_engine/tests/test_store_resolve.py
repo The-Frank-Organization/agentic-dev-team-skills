@@ -407,3 +407,15 @@ class ServiceAnswerTests(ServiceReleaseFixture, unittest.TestCase):
 
     def test_answer_owner_close_none(self):
         self.close_answer(None)
+
+    def test_answer_drain_fault_holds_seal(self):
+        with self.fail_drain() as fault:
+            answer = self.answer()
+        self.assertEqual(answer.kind, 'completed')
+        self.assert_seal_hold(fault)
+        with closing(store_layout.open_catalogue_readonly(self.root)) as cat:
+            self.assertIsNone(store_items.read_item(cat, self.question.raise_id).end_id)
+        self.writer.seal_cleared(P, fault.cause)
+        self.assert_rejoined()
+        with closing(store_layout.open_catalogue_readonly(self.root)) as cat:
+            self.assertIsNotNone(store_items.read_item(cat, self.question.raise_id).end_id)
