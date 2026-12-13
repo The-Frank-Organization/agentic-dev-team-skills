@@ -261,7 +261,26 @@ class WordsTests(unittest.TestCase):
                 self.assertNotIn('\n', rendered(mapping, 'page'))
         self.assertEqual(rendered(answer('refused', 'not_a_checkout', {'path': TOP}), 'terminal'),
                          '/work/web is not a Git checkout with a working tree. Nothing changed.')
-        self.assertEqual(checkout_cli.PAGE_WORDS.keys(), {'not_a_checkout'})
+        self.assertEqual(set(checkout_cli.PAGE_WORDS), {
+            ('register', 'not_a_checkout'),
+            ('register', 'project_not_found'),
+            ('register', 'stopped, new repository'),
+            ('register', 'hooks_dir_elsewhere, global or system scope'),
+            ('register', 'hooks_dir_elsewhere, local, worktree or included'),
+            ('register', 'hooks_dir_elsewhere, relative in the tracked tree'),
+            ('register', 'hooks_not_a_folder'),
+            ('register', 'local_hook_conflict'),
+            ('register', 'hooks_unreadable'),
+            ('register', 'checkout_busy'),
+            ('register', 'checkout_folder_unreadable.register'),
+            ('register', 'checkout_id_file_unreadable'),
+            ('register', 'checkout_lock_failed'),
+            ('register', 'runtime_not_ready'),
+            ('register', 'runtime_not_ready.late'),
+            ('register', 'runtime_not_ready.incomplete'),
+            ('register', 'new_unservable.late'),
+            ('register', 'new_unservable.incomplete'),
+        })
 
     def test_step_lines_whole(self):
         registration = {

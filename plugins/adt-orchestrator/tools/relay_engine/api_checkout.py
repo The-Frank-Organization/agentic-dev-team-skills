@@ -149,6 +149,47 @@ def _route(args, _principal, checkout_port):
                 ledger_ended=flag(holder.ledger_ended), holder_state=holder.holder_state)}
 
 
+def _register(args, principal, checkout_port):
+    from relay_engine.api_principals import OperatorPrincipal
+
+    if type(principal) is not OperatorPrincipal or principal.surface != 'page':
+        return ComponentRefusal('E_API_AUTH', 'not_signed_in')
+
+    from relay_engine import addresses, checkout_acts as acts, checkout_cli
+
+    context = checkout_port.context
+    names = {'project': args['project'], 'repository': args['repository']}
+
+    def result(answer, checkout=None):
+        if isinstance(answer, ComponentRefusal):
+            return answer
+        view = checkout_cli.answer_from_mapping(answer)
+        text = checkout_cli.render(view, surface='page', act='register', checkout=checkout,
+                                   step_names=names, store_root=context.store_root)
+        return {'answer': answer, 'text': text}
+
+    try:
+        addresses.validate_name('repository', args['repository'])
+    except addresses.AddressRefused:
+        refusal = acts.ActAnswer('refused', 'repository_name_invalid', (acts.StepOutcome('a', 'verified'),),
+                                 values={'name': args['repository']})
+        return result(acts.answer_mapping(refusal))
+
+    hooks = getattr(context, 'checkout_hooks', None)
+    if hooks is None:
+        return _NOT_READY
+    ctx = acts.checkout_context(context, hooks)
+    try:
+        resolved = acts.resolve_in_service(args['worktree_path'], resolve=ctx.resolve_checkout_path)
+    except acts.ActFault:
+        return acts.HANDLER_FAULT
+    if isinstance(resolved, acts.ActAnswer):
+        return result(acts.answer_mapping(resolved))
+    request = dict(names, git_common_dir=resolved.git_common_dir, worktree_path=resolved.worktree_path)
+    answer = acts.bind_act(acts.register_act, ctx)(principal, request)
+    return result(answer, resolved.worktree_path)
+
+
 def _list(_args, _principal, checkout_port):
     from relay_engine import api_writer, checkout_cli, checkout_route, store_layout
 
@@ -199,6 +240,33 @@ def checkout_component() -> api_compose.ApiComponent:
                               for name, type_name, *extra in specs))
 
     types = (
+        d.TypeDef('CheckoutRegisterArgs', fields(
+            ('project', 'Utf8'), ('repository', 'Utf8'), ('worktree_path', 'Utf8'))),
+        d.TypeDef('CheckoutRegisterStatus', d.LiteralSet(('ok', 'refused', 'partial'))),
+        # Preserve outside text in both copies. The encoded response must fit one frame.
+        d.TypeDef('CheckoutOutputText', d.String(r'[^\x00]*', 0, None)),
+        d.TypeDef('CheckoutOptionalOutputText', d.Nullable(ref('CheckoutOutputText'))),
+        d.TypeDef('CheckoutRegisterValues', fields(*(
+            (key, 'CheckoutOutputText', True) for key in (
+                'project', 'repository', 'other_project', 'other_repository', 'worktree_path',
+                'git_common_dir', 'error_name', 'error_message', 'name', 'scope', 'value',
+                'own_hooks', 'path', 'target', 'git_message', 'found_version')))),
+        d.TypeDef('CheckoutActStep', fields(('step', 'Utf8'), ('outcome', 'Utf8'))),
+        d.TypeDef('CheckoutActSteps', d.Array(ref('CheckoutActStep'), 10)),
+        d.TypeDef('CheckoutHookNames', d.Array(ref('Utf8'), d.MAX_ARRAY_ITEMS)),
+        # Registration only reports inspection. Removal actions never occur in this answer.
+        d.TypeDef('CheckoutNoActions', d.Array(ref('Utf8'), 0)),
+        d.TypeDef('CheckoutInspection', fields(
+            ('result', 'Utf8'), ('done', 'CheckoutNoActions'), ('remaining', 'CheckoutNoActions'),
+            ('error', 'CheckoutOptionalOutputText'), ('missing', 'CheckoutHookNames'),
+            ('not_current', 'CheckoutHookNames'))),
+        d.TypeDef('CheckoutOptionalInspection', d.Nullable(ref('CheckoutInspection'))),
+        d.TypeDef('CheckoutRegisterAnswer', fields(
+            ('status', 'CheckoutRegisterStatus'), ('code', 'Utf8'), ('values', 'CheckoutRegisterValues'),
+            ('steps', 'CheckoutActSteps'), ('hooks', 'CheckoutOptionalInspection'),
+            ('remedy', 'CheckoutOptionalOutputText'))),
+        d.TypeDef('CheckoutRegisterResult', fields(
+            ('answer', 'CheckoutRegisterAnswer'), ('text', 'CheckoutOutputText'))),
         d.TypeDef('CheckoutListArgs', fields()),
         d.TypeDef('CheckoutProjectState', d.LiteralSet(
             ('served', 'stopped', 'not_served_yet', 'held', 'not_active'))),
@@ -244,8 +312,11 @@ def checkout_component() -> api_compose.ApiComponent:
                                error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
     listing = d.OperationDef('checkout.list', ref('CheckoutListArgs'), ref('CheckoutListResult'),
                              error, 'unsigned', 'pure_observation', 'read_repeat', 'none')
-    return api_compose.ApiComponent('checkout', d.DefinitionGraph(types, (operation, listing), error),
-                                    {_ROUTE: _route, 'checkout.list': _list},
+    register = d.OperationDef('checkout.register', ref('CheckoutRegisterArgs'), ref('CheckoutRegisterResult'),
+                              error, 'operator', 'operator_confirmed_act', 'none', 'none')
+    graph = d.DefinitionGraph(types, (operation, listing, register), error)
+    return api_compose.ApiComponent('checkout', graph,
+                                    {_ROUTE: _route, 'checkout.list': _list, 'checkout.register': _register},
                                     lambda context: CheckoutPort(context.port, context))
 
 

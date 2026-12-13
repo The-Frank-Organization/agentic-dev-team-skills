@@ -727,3 +727,24 @@ def bind_act(act: Callable[..., ActAnswer | ComponentRefusal],
             return answer
         return answer_mapping(answer)
     return handler
+
+
+@dataclass(frozen=True)
+class Resolved:
+    git_common_dir: str
+    worktree_path: str
+
+
+def resolve_in_service(worktree_path: str, *, resolve: Callable[[str], AdapterResult]) -> Resolved | ActAnswer:
+    """Use Adapter's bounded resolver once, after the page checks the name."""
+    verified = (StepOutcome('a', 'verified'),)
+    if not os.path.isabs(worktree_path):
+        return ActAnswer('refused', 'path_not_absolute', verified)
+    result = resolve(worktree_path)
+    kind = _kind('resolve_checkout_path', result)
+    if kind == 'resolved':
+        return Resolved(result.git_common_dir, result.worktree_path)
+    values = {'path': worktree_path}
+    if kind == 'git_no_answer' and result.git_message is not None:
+        values['git_message'] = result.git_message
+    return ActAnswer('refused', kind, verified, values=values)

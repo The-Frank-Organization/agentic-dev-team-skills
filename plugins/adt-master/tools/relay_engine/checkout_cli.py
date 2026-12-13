@@ -144,9 +144,73 @@ WORDS: Mapping[str, str] = {
         'registration.',
 }
 
-PAGE_WORDS: Mapping[str, str] = {
-    'not_a_checkout': '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
-                      'Git checkout that has its files checked out.',
+PAGE_WORDS: Mapping[tuple[str, str], str] = {
+    ('register', 'not_a_checkout'):
+        '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
+        'Git checkout that has its files checked out.',
+    ('register', 'project_not_found'):
+        'There is no project named {project}. Nothing changed. Check the name, then try again on this'
+        ' page.',
+    ('register', 'stopped, new repository'):
+        'The project {project} is stopped, and {repository} is a new repository name for it. Nothing '
+        'changed. Start the project, then try again on this page.',
+    ('register', 'hooks_dir_elsewhere, global or system scope'):
+        "This checkout's Git runs hooks from {value}, set in your {scope} Git settings. The kit only "
+        "installs its hooks into the checkout's own hooks folder. Nothing changed. Set "
+        '`core.hooksPath` in this checkout to {own_hooks}; your other repositories keep theirs. Then '
+        'try again on this page.',
+    ('register', 'hooks_dir_elsewhere, local, worktree or included'):
+        "This checkout's Git runs hooks from {value}, set in {scope}. The kit only installs its hooks"
+        " into the checkout's own hooks folder. Nothing changed. Move these hooks into {own_hooks} "
+        'and remove the setting, then try again on this page.',
+    ('register', 'hooks_dir_elsewhere, relative in the tracked tree'):
+        "This checkout's Git runs hooks from {value}, a folder of the project's own tracked files. "
+        "The kit only installs its hooks into the checkout's own hooks folder and does not write into"
+        " the project's files. Nothing changed. Move these hooks into {own_hooks} and remove the "
+        'setting, then try again on this page.',
+    ('register', 'hooks_not_a_folder'):
+        "The checkout's hooks folder {path} is {link_or_file}, not a folder. Nothing changed. Replace"
+        ' it with a folder, then try again on this page.',
+    ('register', 'local_hook_conflict'):
+        '{name} and {name}.adt-local both hold hooks of this project. Nothing changed. Keep the one '
+        'you want at {name} and delete the other, then try again on this page.',
+    ('register', 'hooks_unreadable'):
+        "The kit could not finish installing this checkout's hooks ({git_message}), so this "
+        'registration attempt did not finish. The hooks may have changed. Fix what the message names,'
+        ' then try again on this page; it is safe and never ends a registration.',
+    ('register', 'checkout_busy'):
+        'Another kit command is working on this checkout. Nothing changed. Try again on this page '
+        'when it has finished.',
+    ('register', 'checkout_folder_unreadable.register'):
+        'The checkout folder {git_common_dir} could not be opened ({error_name}: {error_message}). '
+        "Nothing changed. Fix the folder's permissions or the disk, then try again on this page.",
+    ('register', 'checkout_id_file_unreadable'):
+        "This checkout's id file in {git_common_dir} could not be read ({error_name}: "
+        "{error_message}). Nothing changed. Fix the file's permissions or the disk, then try again on"
+        ' this page.',
+    ('register', 'checkout_lock_failed'):
+        'The kit could not lock the checkout folder {git_common_dir} ({error_name}: {error_message}).'
+        ' Nothing changed. Try again on this page; if it fails again, check the disk.',
+    ('register', 'runtime_not_ready'):
+        "The engine cannot read this project's records right now. Nothing changed. Try again on this "
+        'page later.',
+    ('register', 'runtime_not_ready.late'):
+        "The engine cannot read this project's records right now, so this registration attempt did "
+        'not finish.\n{effects}\nTry again on this page later; it is safe and never ends a '
+        'registration.',
+    ('register', 'runtime_not_ready.incomplete'):
+        "The engine cannot read this project's records right now, so this registration attempt did "
+        'not finish.\nWhat this attempt did to this checkout before stopping could not be read.\nTry '
+        'again on this page later; it is safe and never ends a registration.',
+    ('register', 'new_unservable.late'):
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\n{effects}\nStart the project, then try again on this '
+        'page; it is safe and never ends a registration.',
+    ('register', 'new_unservable.incomplete'):
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\nWhat this attempt did to this checkout before stopping '
+        'could not be read.\nStart the project, then try again on this page; it is safe and never ends'
+        ' a registration.',
 }
 
 # Design erratum 6 r2 W2, keyed by (command code family, step, outcome); plan r4 erratum 3 S3.
@@ -182,6 +246,10 @@ _HANDLER_FAULT = 'The engine reported a fault while it ran the act, so whether e
 NOT_SENT_LINE = 'The act was not sent to the engine, so nothing changed.'
 _REGISTER_SAFE = ('Running the same command again is safe: it registers this checkout, says it is already '
                   'registered, or refuses; it never ends a registration.')
+_PAGE_WARNING = ('This command ends whatever registration this folder has when it runs. '
+                 'Use it only if this folder has not been registered again since this answer. '
+                 'If you are unsure, stop.')
+_PAGE_REGISTER_REPEAT = 'Then try again on this page; it is safe and never ends a registration.'
 _REGISTER_REPEAT = 'Then run the same command again; it is safe and never ends a registration.'
 _UNREGISTER_REPEAT = ('Run the same command again only if this folder has not been registered again since: '
                       'it ends whatever registration this folder has when it runs.')
@@ -466,7 +534,7 @@ def _changes_read_whole(view: AnswerView, act: str) -> bool | None:
 
 
 def _late_refusal(words: str, view: AnswerView, act: str, values: Mapping, whole: bool,
-                  step_names: Mapping) -> list[str]:
+                  step_names: Mapping, *, page: bool) -> list[str]:
     """X1: drop "Nothing changed.", say the act did not finish, and name each changing step that ran.
 
     The step lines name the requested project and repository, which the command passes as `step_names`:
@@ -486,7 +554,8 @@ def _late_refusal(words: str, view: AnswerView, act: str, values: Mapping, whole
                                         tuple(entry for entry in view.steps if entry[0] in changing),
                                         None, None), act, {**values, **step_names})
     else:
-        lines.append(_UNREADABLE_PROGRESS)
+        lines.append('What this attempt did to this checkout before stopping could not be read.'
+                     if page else _UNREADABLE_PROGRESS)
     if remedy:
         lines.append(_fill(remedy, values))
     return lines
@@ -498,8 +567,11 @@ def _targets(checkout: str, store_root: str | None) -> dict[str, str]:
 
 
 def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
-           step_names: Mapping | None = None, *, checkout: str = '.', store_root: str | None = None) -> list[str]:
-    values = {**_derived(view), **_targets(checkout, store_root)}
+           step_names: Mapping | None = None, *, checkout: str | None = '.', store_root: str | None = None) -> list[str]:
+    values = _derived(view)
+    if checkout is not None:
+        values.update(_targets(checkout, store_root))
+    page = surface == 'page'
     family = _act_of(view, act)
     if view.status == 'partial':
         if view.code in _REGISTER_CODES:
@@ -509,7 +581,7 @@ def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
                 values['found'] = _after_check_found(view.hooks)
                 lines.append(_fill(WORDS['after-check not clean'], values))
             if dirty or _step(view, 'i') == 'owed':
-                lines.append(_REGISTER_REPEAT)
+                lines.append(_PAGE_REGISTER_REPEAT if page else _REGISTER_REPEAT)
             return lines
         if view.code in _UNREGISTER_CODES:
             return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [_UNREGISTER_LATE]
@@ -522,23 +594,27 @@ def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
         return [_fill(WORDS[key], values), _NOT_FINISHED[family],
                 *_step_lines(view, family, values), _UNREGISTER_LATE]
     if key == 'checkout_id_file_unreadable.write':
+        retry = 'try again on this page' if page else 'run the same command again'
         return [_fill(WORDS[key], values), _NOT_FINISHED[family], *_step_lines(view, family, values),
-                "Fix the folder's permissions or the disk, then run the same command again; "
-                "it is safe and never ends a registration."]
+                f"Fix the folder's permissions or the disk, then {retry}; it is safe and never ends a registration."]
     if key in ('runtime_not_ready.late', 'new_unservable.late'):
         values['effects'] = '\n'.join(_step_lines(view, 'register', {**values, **(step_names or {})}))
-    words = PAGE_WORDS.get(key, WORDS[key]) if surface == 'page' else WORDS[key]
+    words = WORDS[key]
+    if page:
+        words = PAGE_WORDS.get((family, key), words)
+        if view.code in ('checkout_registered_elsewhere', 'checkout_route_unmatched'):
+            words = words.replace(_NOTHING_CHANGED, _NOTHING_CHANGED + ' ' + _PAGE_WARNING)
     if view.status == 'refused' and view.code not in ('runtime_not_ready', 'new_unservable'):
         whole = _changes_read_whole(view, family)
         if whole is not None:
-            return _late_refusal(words, view, family, values, whole, step_names or {})
+            return _late_refusal(words, view, family, values, whole, step_names or {}, page=page)
     return _fill(words, values).split('\n')
 
 
 def render(view: AnswerView, *, surface: Literal['terminal', 'page'] = 'terminal',
-           act: Literal['register', 'unregister'] | None = None, checkout: str = '.',
-           store_root: str | None = None) -> str:
-    return '\n'.join(_lines(view, surface, act, checkout=checkout, store_root=store_root))
+           act: Literal['register', 'unregister'] | None = None, checkout: str | None = '.',
+           store_root: str | None = None, step_names: Mapping | None = None) -> str:
+    return '\n'.join(_lines(view, surface, act, step_names, checkout=checkout, store_root=store_root))
 
 
 def _exit_for(view: AnswerView) -> int:

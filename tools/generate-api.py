@@ -352,10 +352,16 @@ def emit_rust(registry, artifact: api_schema.SchemaArtifact) -> bytes:
     for name, node in registry.types.items():
         shape = node.shape
         if isinstance(shape, d.String):
-            check = 'v.string().is_ok_and(|s|{let n=s.chars().count(); ' + (f'n>={shape.min_length}' if shape.min_length else 'true')
+            bounded = shape.min_length > 0 or shape.max_length is not None
+            match_pattern = not any(isinstance(rule, d.CanonicalBase64) for rule in node.rules)
+            parameter = 's' if bounded or match_pattern else '_'
+            check = 'v.string().is_ok_and(|' + parameter + '|{'
+            if bounded:
+                check += 'let n=s.chars().count(); '
+            check += f'n>={shape.min_length}' if shape.min_length else 'true'
             if shape.max_length is not None:
                 check += f' && n<={shape.max_length}'
-            if not any(isinstance(rule, d.CanonicalBase64) for rule in node.rules):
+            if match_pattern:
                 check += ' && regex_match(' + _rust_regex(shape.pattern) + ',s)'
             check += '})'
         elif isinstance(shape, d.Record):
