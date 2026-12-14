@@ -1,0 +1,277 @@
+"""First-use transcript tests. No Docker or real account access."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+def load(name):
+    path = Path(__file__).resolve().parents[1] / "release_first_use" / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+w = load("walk")
+driver = load("run_walk")
+README = """## Install
+plugins/adt-<tier>/skills/* ~/.claude/skills/
+plugins/adt-<tier>/tools/ plugins/adt-<tier>/vendor/ plugins/adt-<tier>/LICENSES/
+python3 KIT/tools/adt engine install
+Put ~/.adt/bin on PATH and run command -v adt
+Check KIT_VERSION, reported target and Python 3.11
+## Usage
+adt sign-in --host HOST --host-session-id ID --key PATH
+ADT_SESSION_ID from session_id and ADT_KEY_FILE
+adt lint DRAFT
+adt submit DRAFT
+adt read RELAY_ID
+## Start your first project
+adt seat claim planner --project NAME --team TEAM
+By default, adt seat claim, adt connect --key PATH and adt sign-in find it.
+adt seat issue SEAT_ADDRESS --skill PLUGIN:SKILL --boot RELAY_ID
+Open the boot file.
+## Running the engine
+adt operator install-check
+adt engine run --store-root ROOT --project-id ID
+Choose a lowercase UUID. Use ~/.adt/store and add --initialize --project-name NAME
+adt engine status --json
+adt engine stop
+"""
+
+
+class FirstUse(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.out = self.root / "out"
+        self.out.mkdir()
+        self.docs = w.Instructions(README)
+
+    def row(self, step):
+        return json.loads((self.out / f"{step}.json").read_text())
+
+    def test_step_anchors_in_their_sections(self):
+        for step in range(1, 9):
+            self.docs.check(step, {"lines": []})
+        missing = README.replace("command -v adt", "") + "\ncommand -v adt"
+        with self.assertRaisesRegex(w.Failure, "Missing instruction in Install"):
+            w.Instructions(missing).check(2, {"lines": []})
+
+    def test_walk_stops_at_first_failure(self):
+        calls = []
+
+        def run(step, row):
+            calls.append(step)
+            if step == 3:
+                raise w.Failure("failed")
+
+        self.assertEqual(w.walk(self.docs, run, self.out), 1)
+        self.assertEqual(calls, [1, 2, 3])
+        self.assertFalse(self.row(3)["passed"])
+        self.assertEqual(self.row(3)["owner"], "Platform")
+        self.assertTrue(self.row(2)["passed"])
+
+    def test_record_has_no_secret(self):
+        key = self.root / "key"
+        key.write_text("fake-key-contents")
+        password = b"fake-password"
+        prompt = b"Operator check interpreter: /usr/bin/python3\n[sudo] password for walker: "
+        runner = w.Runner(self.root, self.docs, self.out, password)
+        runner.row = dict(step=3, commands=[])
+        with (mock.patch.object(w, "terminal", return_value=(40, 41)),
+              mock.patch.object(w, "drain", side_effect=[prompt, password + b"\n", None]),
+              mock.patch.object(w.termios, "tcgetattr", return_value=[0] * 4),
+              mock.patch.object(os, "write") as send, mock.patch.object(os, "close"),
+              mock.patch.object(os, "waitpid", return_value=(40, 0))):
+            runner.check()
+            send.assert_called_once_with(41, password + b"\n")
+        fake = subprocess.CompletedProcess([], 0, key.read_bytes(), password)
+        with mock.patch.object(subprocess, "run", return_value=fake):
+            runner.run("adt", "sign-in", "--key", str(key), private=True)
+        w.save(self.out, runner.row)
+        for path in self.out.iterdir():
+            for secret in (password, key.read_bytes(), b"[sudo]"):
+                self.assertNotIn(secret, path.read_bytes())
+
+    def simulate(self, outcome):
+        calls = []
+        active = False
+
+        def fake(*args, **kwargs):
+            nonlocal active
+            calls.append(args)
+            if args[0] == "run":
+                active = True
+                if outcome:
+                    raise outcome
+                for step in range(1, 9):
+                    w.save(self.out, dict(step=step, passed=True))
+            elif args[0] == "rm":
+                active = False
+            elif args[0] == "ps":
+                return "container" if active else ""
+
+        code = driver.launch(self.root, self.out, {"image": "fixture"}, fake)
+        self.assertFalse(active)
+        self.assertTrue(json.loads((self.out / "driver.json").read_text())["removed"])
+        self.assertEqual(calls[2], ("rm", "-f", "-v", calls[0][calls[0].index("--name") + 1]))
+        return code, calls[0]
+
+    def test_driver_removes_what_it_made(self):
+        for outcome in (None, subprocess.CalledProcessError(1, "docker")):
+            code, args = self.simulate(outcome)
+            self.assertEqual(code, int(outcome is not None))
+            self.assertEqual(args[args.index("--network") + 1], "none")
+            self.assertIn("--rm", args)
+            self.assertIn(f"{self.root}:/candidate:ro", args)
+            self.assertIn(f"{self.out}:/walk-out:rw", args)
+        with self.assertRaises(KeyboardInterrupt):
+            self.simulate(KeyboardInterrupt())
+
+    def test_image_tag_follows_dockerfile_hash(self):
+        self.assertEqual(driver.tag_for(b"a"), driver.tag_for(b"a"))
+        self.assertNotEqual(driver.tag_for(b"a"), driver.tag_for(b"b"))
+
+    def test_execution_order(self):
+        runner = w.Runner(self.root, self.docs, self.out, b"")
+        runner.skills = self.root / "skills"
+        skill = runner.skills / "pair-planner/SKILL.md"
+        version = runner.skills / "tools/relay_engine/version.py"
+        skill.parent.mkdir(parents=True)
+        version.parent.mkdir(parents=True)
+        skill.write_text("adt seat claim planner --project NAME")
+        version.write_text('KIT_VERSION = "3.0.0-alpha.1"')
+        boot = self.root / "issued"
+        address = "walk-team.implementer@walk-project"
+        boot.write_text(f"adt-pair:pair-implementer\n{address}\nadt connect --key second\nadt read r1\n")
+        calls = []
+        environments = []
+
+        def run(*args, **kwargs):
+            calls.append(args)
+            environments.append(runner.env.copy())
+            if args[0] == "python3":
+                return (f"Installed {self.root}/.adt/bin/adt for Kit 3.0.0-alpha.1 "
+                        f"with Python 3.13.5. It runs {runner.skills}/tools/adt.")
+            if args[0] == "sh":
+                return str(self.root / ".adt/bin/adt")
+            if args[1] == "sign-in":
+                return json.dumps({"session_id": args[-1] + "-session"})
+            if args[1] == "read":
+                return "to: walk-team.implementer\n\n" + w.BODY
+            if args[1] == "submit":
+                return '{"relay_id":"r1"}'
+            if args[1:3] == ("seat", "claim"):
+                return "walk-team.planner@walk-project first"
+            if args[1:3] == ("seat", "issue"):
+                return f"{address} {boot}"
+            if args[1:3] == ("engine", "status"):
+                if runner.pid:
+                    project = dict(project_id=runner.project_id, state="served")
+                    return json.dumps(dict(state="running", projects=[project], held_causes=[]))
+                return json.dumps(dict(state="stopped", stopped_by="walker", stopped_at="now"))
+            return ""
+
+        def start(args, env):
+            calls.append(tuple(args))
+            environments.append(env.copy())
+            return 42, 43
+
+        runner.env = {"PATH": "/bin"}
+        with (mock.patch.dict(os.environ, HOME=str(self.root)),
+              mock.patch.object(runner, "install", side_effect=lambda: run("copy", "skills")),
+              mock.patch.object(runner, "operator", side_effect=run),
+              mock.patch.object(runner, "run", side_effect=run),
+              mock.patch.object(w, "terminal", side_effect=start),
+              mock.patch.object(w, "drain", return_value=b""),
+              mock.patch.object(os, "close"), mock.patch.object(os, "waitpid", return_value=(42, 0)),
+              mock.patch.object(runner, "alive")):
+            result = w.walk(self.docs, runner, self.out)
+        self.assertEqual(result, 0, calls)
+        self.assertEqual([args[1] for args in calls], [
+            "skills", str(runner.skills / "tools/adt"), "-c", "operator", "engine", "engine", "seat",
+            "sign-in", "lint", "submit", "seat", "sign-in", "read", "engine", "engine"])
+        self.assertEqual(calls[4][2], "run")
+        self.assertEqual(calls[6][2:4], ("claim", "planner"))
+        self.assertNotIn("ADT_KEY_FILE", environments[11])
+        for index, key in ((9, "first"), (12, "second")):
+            self.assertEqual(environments[index]["ADT_KEY_FILE"], key)
+            self.assertEqual(environments[index]["ADT_SESSION_ID"], key + "-session")
+        self.assertEqual(self.row(7)["retrieved"], self.row(6)["boot_relay_id"])
+        self.assertFalse(self.row(7)["monitor_delivery_tested"])
+        self.assertEqual(self.row(8)["engine_exit"], 0)
+
+    def test_failure_record_survives(self):
+        docs = w.Instructions(README.replace("command -v adt", ""))
+        code = w.walk(docs, lambda *args: None, self.out)
+        self.assertEqual(code, 1)
+        self.simulate(subprocess.CalledProcessError(code, "docker"))
+        self.assertFalse(self.row(2)["passed"])
+        self.assertIn("command -v adt", self.row(2)["reason"])
+        self.assertFalse((self.out / "3.json").exists())
+
+    def test_deadline_cleans_up(self):
+        self.assertEqual(w.walk(self.docs, mock.Mock(side_effect=TimeoutError), self.out), 1)
+        self.assertEqual(self.row(1)["reason"], "Deadline expired")
+        self.assertEqual(self.simulate(subprocess.TimeoutExpired("docker", 1200))[0], 124)
+
+    def test_engine_stopped_state(self):
+        record = dict(state="stopped", stopped_at="now", stopped_by="walker")
+        for field in record:
+            with self.assertRaises(w.Failure):
+                w.status_fields({**record, field: None}, True)
+        runner = w.Runner(self.root, self.docs, self.out, b"")
+        runner.pid, runner.fd, runner.base_env = 1, 2, {}
+        runner.row, runner.start_row, runner.engine = {}, {"step": 4}, {}
+        with (mock.patch.object(w, "drain"), mock.patch.object(os, "close"),
+              mock.patch.object(os, "waitpid", return_value=(1, 0)),
+              mock.patch.object(runner, "operator"),
+              mock.patch.object(runner, "run", return_value=json.dumps(record))):
+            runner.row["lines"] = []
+            runner.stop()
+        self.assertEqual(runner.row["engine_exit"], 0)
+
+    def test_image_reuse_checks_identity(self):
+        receipt = self.root / "pin.json"
+        tag = driver.tag_for(driver.DOCKERFILE.read_bytes())
+        pin = "sha256:" + "1" * 64
+        driver.write(receipt, dict(tag=tag, image=pin))
+        fake = mock.Mock(return_value="sha256:" + "2" * 64)
+        with self.assertRaises(RuntimeError):
+            driver.resolve(receipt, True, fake)
+        fake.assert_called_once_with("image", "ls", "--no-trunc", "--quiet", tag)
+        fake.return_value = pin
+        self.assertEqual(driver.resolve(receipt, False, fake)["image"], pin)
+
+    def test_installed_files_match_candidate(self):
+        repo = self.root / "repo"
+        src = repo / w.PLUGIN / "skills/pair-planner"
+        src.mkdir(parents=True)
+        (src / "SKILL.md").write_text("original")
+        run = driver.command
+        run("git", "init", "-q", str(repo))
+        run("git", "-C", str(repo), "add", ".")
+        tree = run("git", "-C", str(repo), "write-tree")
+        git = ("git", "-C", str(repo), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.org")
+        commit = run(*git, "commit-tree", tree, "-m", "fixture")
+        run(*git, "update-ref", "HEAD", commit)
+        installed = self.root / "installed"
+        shutil.copytree(src.parent, installed)
+        w.verify_files(repo, installed, {}, run)
+        file = installed / "pair-planner/SKILL.md"
+        for case in ("changed", "missing", "extra"):
+            with self.subTest(case=case), self.assertRaises(w.Failure):
+                if case == "changed":
+                    file.write_text("modified")
+                elif case == "missing":
+                    file.unlink()
+                else:
+                    file.write_text("original")
+                    (installed / "extra").touch()
+                w.verify_files(repo, installed, {}, run)
