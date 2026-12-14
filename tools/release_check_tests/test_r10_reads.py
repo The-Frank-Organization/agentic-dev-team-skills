@@ -71,7 +71,7 @@ class R10Reads(unittest.TestCase):
 
     def test_copied_source_uses_preserved_scratch(self):
         migrate, store, turns, _, job = self.fixture._check_fixture('copied')
-        migrate.import_staging(store, turns, job)
+        migrate.import_staging(store, turns, job, self.fixture.import_time)
         phase, data = self.fixture.checkpoint(store, job)
         self.assertEqual(phase, 'import')
         with self.audit(store) as scope, self.runner._store_read_scratch(store.parent):

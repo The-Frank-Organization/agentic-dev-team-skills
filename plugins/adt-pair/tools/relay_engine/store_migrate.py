@@ -389,7 +389,6 @@ def start(root, turns: store_steps.TurnRunner, manifest: MigrationManifest, now_
         'project_name': name,
         'mode': manifest.mode,
         'prior_job': prior_job,
-        'marked_at_ms': now_ms,
         'roots': sources,
     }
 
@@ -915,20 +914,23 @@ def _prepared_receipt(staging, ledger):
         return {'size': info.st_size, 'sha256': digest}
 
 
-def import_staging(root, turns: store_steps.TurnRunner, job_id: str) -> store_import.Report:
+def import_staging(root, turns: store_steps.TurnRunner, job_id: str, now_ms: int) -> store_import.Report:
     """Build a private prepared ledger from the job's verified committed copies."""
     with _job(store_layout.resolve_root(root), job_id) as (job, journal):
         phase, data = journal.last_checkpoint()
         _bound_turn(turns, data)
         sources = _read_committed_sources(job, phase, data, job_id, prepared_ok=True)
-        return _import_staging(job, journal, turns, phase, data, sources)
+        return _import_staging(job, journal, turns, phase, data, sources, now_ms)
 
 
-def _import_staging(job, journal, turns, phase, data, sources):
+def _import_staging(job, journal, turns, phase, data, sources, now_ms):
     staging = job / 'staging'
     ledger = staging / 'ledger.sqlite3'
-    fixed = _fixed_import_inputs(data)
     attempt = data.get('import_attempt')
+    if phase == 'copy' and attempt is None:
+        # The final legacy notice follows start. Replace even a pre-upgrade manifest time.
+        data = {**data, 'marked_at_ms': now_ms}
+    fixed = _fixed_import_inputs(data)
     if attempt is None:
         if phase in ('import', 'check'):
             raise strings.named_refusal(
@@ -996,7 +998,16 @@ def _import_staging(job, journal, turns, phase, data, sources):
 
 
 
+def _require_import_marker(data):
+    if 'marked_at_ms' not in data:
+        raise strings.named_refusal(
+            ValueError('missing import marker time'),
+            'store-migration-refusal-import-inputs-missing',
+        )
+
+
 def _fixed_import_inputs(data):
+    _require_import_marker(data)
     return {key: data[key] for key in (
         'job_id', 'store_id', 'project_id', 'project_name', 'marked_at_ms', 'rendered_receipts',
     )}
@@ -1025,6 +1036,7 @@ def decide(root, turns: store_steps.TurnRunner, job_id: str,
         )
         if row is not None:
             raise CutoverStarted(f'cutover already started for migration {job_id}')
+        _require_import_marker(data)
 
     with _job(store_layout.resolve_root(root), job_id, read_check=check_before_write) as (job, journal):
         phase, data = journal.last_checkpoint()
@@ -1045,7 +1057,7 @@ def decide(root, turns: store_steps.TurnRunner, job_id: str,
                 'import_attempt': {**_fixed_import_inputs(data), 'decisions': choices}}
         data.pop('prepared', None)
         _bound_turn(turns, data, lambda: journal.checkpoint('copy', data))
-        report = _import_staging(job, journal, turns, 'copy', data, sources)
+        report = _import_staging(job, journal, turns, 'copy', data, sources, data['marked_at_ms'])
 
         def finish():
             _publish_report(job, report)

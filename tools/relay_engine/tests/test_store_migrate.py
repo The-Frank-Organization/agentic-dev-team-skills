@@ -87,6 +87,8 @@ def run_cutover(migrate, root, turns, job, stamp):
 
 
 class StoreMigrationCopyTests(unittest.TestCase):
+    import_time = NOW_MS
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -676,7 +678,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
 
         self.assertTrue(callable(getattr(migrate, 'import_staging', None)),
                         'reached committed copy: missing store_migrate.import_staging')
-        report = migrate.import_staging(root, turns, job_id)
+        report = migrate.import_staging(root, turns, job_id, NOW_MS)
         self.assertIsInstance(report, store_import.Report)
         self.assertEqual((report.store_id, report.project_id), (copied['store_id'], copied['project_id']))
         self.assertEqual(self.checkpoint(root, job_id)[0], 'import')
@@ -706,7 +708,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
             provenance = rows(db, 'SELECT relay_id,root_uuid,seq,rendered_path,origin,headers_json,'
                                   'source_sha256,delivery_marked_at FROM imported_relays ORDER BY root_uuid,seq')
             relay_ids = {'parent': parent_id, 'reply': reply_id}
-            marked = copied['marked_at_ms']
+            marked = self.checkpoint(root, job_id)[1]['marked_at_ms']
             self.assertEqual([(rid, source, seq, path, origin, json.loads(headers), sha, marker)
                               for rid, source, seq, path, origin, headers, sha, marker in provenance],
                              [(relay_ids[name], source, seq, path, origin, headers, sha, marked)
@@ -738,14 +740,11 @@ class StoreMigrationCopyTests(unittest.TestCase):
         turns.run(store_steps.Declared('read', {}), private_catalogue)
         self.assertEqual({legacy: source_snapshot(legacy) for legacy in (legacy_a, legacy_b)}, source_before)
 
-    def _copied_import_fixture(self, label, rows, *, cutover=False, takeover_project=None,
-                               paired=False, third=False, marker_folders=('seats', 'drafts')):
+    def _write_legacy_rows(self, legacy, rows, stamp='20260801-120000'):
         import json
 
         from relay_engine.tests.test_store_import import LEGACY_DDL
 
-        migrate = self.producer('copy')
-        root, turns, legacy = self.fixture(label)
         seed = legacy.parent / 'import-controls.sqlite3'
         with closing(sqlite3.connect(seed)) as db, db:
             db.executescript(LEGACY_DDL).close()
@@ -769,13 +768,18 @@ class StoreMigrationCopyTests(unittest.TestCase):
                     'INSERT INTO relays (seq,stamp,rendered_path,phase,role,dispatch_id,'
                     'run_id,from_seat,to_seats,cc_seats,subject,headers_json,body,'
                     'body_sha256,content_hash,origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (seq, '20260801-120000', path, 'SITREP',
+                    (seq, stamp, path, 'SITREP',
                      'Pair Planner' if sender == 'fixture.planner' else 'Pair Implementer',
                      name, 'fixture', sender, json.dumps([to]), json.dumps(cc), name,
                      json.dumps(headers), document, digest, digest, 'hand'),
                 ).close()
         (legacy / '.engine' / 'ledger.db').write_bytes(seed.read_bytes())
 
+    def _copied_import_fixture(self, label, rows, *, cutover=False, takeover_project=None,
+                               paired=False, third=False, marker_folders=('seats', 'drafts')):
+        migrate = self.producer('copy')
+        root, turns, legacy = self.fixture(label)
+        self._write_legacy_rows(legacy, rows)
         if cutover:
             for folder in marker_folders:
                 directory = legacy / '.engine' / folder
@@ -807,7 +811,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         migrate, root, turns, _, job_id = self._copied_import_fixture('first-chain', (
             ('first', 'fixture.planner', 'fixture.implementer', ('operator',), ()),
         ))
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         phase, data = self.checkpoint(root, job_id)
         self.assertEqual(phase, 'import')
         ledger = self.job_path(root, job_id) / 'staging' / 'ledger.sqlite3'
@@ -825,11 +829,12 @@ class StoreMigrationCopyTests(unittest.TestCase):
         self.assertEqual(rows[0], (data['project_id'], data['first_chain'], None, None, None))
         expected_digest = hashlib.sha256(ledger.read_bytes()).hexdigest()
         self.assertEqual(data['prepared']['sha256'], expected_digest)
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         self.assertEqual(chains(), rows)
         self.assertEqual(self.checkpoint(root, job_id), (phase, data))
 
     def _assert_copy_retained_for_import(self, root, job_id, copied):
+        copied = {**copied, 'marked_at_ms': NOW_MS}
         attempt = {key: copied[key] for key in (
             'job_id', 'store_id', 'project_id', 'project_name', 'marked_at_ms',
             'rendered_receipts',
@@ -852,8 +857,6 @@ class StoreMigrationCopyTests(unittest.TestCase):
             ('second', implementer, planner, ('operator',), ('parent', 'answered')),
         )
         migrate, root, turns, _, job_id = self._copied_import_fixture('answers', rows)
-        _, copied = self.checkpoint(root, job_id)
-        marked = copied['marked_at_ms']
         ledger = self.job_path(root, job_id) / 'staging' / 'ledger.sqlite3'
         write_relay = imports.import_relay_step
         ids = {}
@@ -867,7 +870,8 @@ class StoreMigrationCopyTests(unittest.TestCase):
             return relay_id
 
         with mock.patch.object(imports, 'import_relay_step', side_effect=observe):
-            report = migrate.import_staging(root, turns, job_id)
+            report = migrate.import_staging(root, turns, job_id, NOW_MS)
+        marked = self.checkpoint(root, job_id)[1]['marked_at_ms']
         self.assertEqual(report.unresolved(), ['team needs finished-or-running choice: fixture'])
         self.assertEqual(report.answers_listed(), [])
         self.assertEqual(self.checkpoint(root, job_id)[0], 'import')
@@ -935,7 +939,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
 
                 if case == 'answer':
                     with mock.patch.object(imports, 'import_relay_step', side_effect=unfiltered):
-                        report = migrate.import_staging(root, turns, job_id)
+                        report = migrate.import_staging(root, turns, job_id, NOW_MS)
                     self.assertEqual(report.answers_listed(), [(2, 'relays/denied.md', 'not-received')])
                     self.assertIn(
                         'import refused: the import answers must name earlier relays of this project '
@@ -944,17 +948,17 @@ class StoreMigrationCopyTests(unittest.TestCase):
                     )
                 elif case == 'identity':
                     with mock.patch.object(identity_import, 'import_identities_step', side_effect=wrong_top):
-                        report = migrate.import_staging(root, turns, job_id)
+                        report = migrate.import_staging(root, turns, job_id, NOW_MS)
                     self.assertIn(f"top_seat_mismatch: {copied['project_id']}", report.unresolved())
                 else:
                     with mock.patch.object(imports, 'import_relay_step', side_effect=unexpected):
                         with self.assertRaisesRegex(RuntimeError, '^unexpected fixture failure after a real relay step$'):
-                            migrate.import_staging(root, turns, job_id)
+                            migrate.import_staging(root, turns, job_id, NOW_MS)
 
                 attempt = self._assert_copy_retained_for_import(root, job_id, copied)
                 self.assertEqual(source_snapshot(legacy), original)
                 self.assertEqual(source_snapshot(job / 'source'), committed)
-                recovered = migrate.import_staging(root, turns, job_id)
+                recovered = migrate.import_staging(root, turns, job_id, NOW_MS)
                 phase, prepared = self.checkpoint(root, job_id)
                 self.assertEqual(phase, 'import')
                 self.assertEqual(prepared['import_attempt'], attempt)
@@ -973,7 +977,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         receipt.write_bytes(receipt.read_bytes() + b' ')
         damaged = source_snapshot(job / 'source')
         with self.assertRaises(migrate.CopiedSourceError) as failure:
-            migrate.import_staging(root, turns, job_id)
+            migrate.import_staging(root, turns, job_id, NOW_MS)
         error = failure.exception
         self.assertEqual((error.reason, error.job_id, error.root_index, error.path),
                          ('copy-input-invalid', job_id, 0, receipt.name))
@@ -999,7 +1003,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         ledger = job / 'staging' / 'ledger.sqlite3'
         original = source_snapshot(legacy)
         committed = source_snapshot(job / 'source')
-        marked = copied['marked_at_ms']
+        marked = NOW_MS
         write_relay = imports.import_relay_step
 
         def read_rows(db, query):
@@ -1056,13 +1060,13 @@ class StoreMigrationCopyTests(unittest.TestCase):
         with mock.patch.object(migrate, '_IMPORT_BATCH_SIZE', 1):
             with mock.patch.object(imports, 'import_relay_step', side_effect=stop_in_second_batch):
                 with self.assertRaisesRegex(RuntimeError, '^stop after the first committed batch$'):
-                    migrate.import_staging(root, turns, job_id)
+                    migrate.import_staging(root, turns, job_id, NOW_MS)
             attempt = self._assert_copy_retained_for_import(root, job_id, copied)
             self.assertEqual(source_snapshot(job / 'source'), committed)
 
             with mock.patch.object(store_steps, 'prepare_database', side_effect=capture_before_prepare):
                 with self.assertRaisesRegex(RuntimeError, '^stop after both committed batches'):
-                    migrate.import_staging(root, turns, job_id)
+                    migrate.import_staging(root, turns, job_id, NOW_MS)
             self.assertEqual(self._assert_copy_retained_for_import(root, job_id, copied), attempt)
             self.assertEqual(len(expected), 1)
 
@@ -1070,7 +1074,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
             with mock.patch.object(time, 'time', return_value=earlier_ms / 1_000), mock.patch.object(
                     time, 'time_ns', return_value=earlier_ms * 1_000_000):
                 self.assertLess(time.time_ns() // 1_000_000, marked)
-                report = migrate.import_staging(root, turns, job_id)
+                report = migrate.import_staging(root, turns, job_id, earlier_ms)
 
         self.assertEqual(report.unresolved(), ['team needs finished-or-running choice: fixture'])
         self.assertEqual((report.store_id, report.project_id), (attempt['store_id'], attempt['project_id']))
@@ -1079,11 +1083,79 @@ class StoreMigrationCopyTests(unittest.TestCase):
             first_chain = self._staging_first_chain(db, report.project_id)
         receipt = {'size': ledger.stat().st_size, 'sha256': hashlib.sha256(ledger.read_bytes()).hexdigest()}
         self.assertEqual(self.checkpoint(root, job_id),
-                         ('import', {**copied, 'import_attempt': attempt, 'prepared': receipt,
+                         ('import', {**copied, 'marked_at_ms': marked, 'import_attempt': attempt, 'prepared': receipt,
                                      'first_chain': first_chain}))
         self.assertEqual(set(ledger.parent.iterdir()), {ledger})
         self.assertEqual(source_snapshot(legacy), original)
         self.assertEqual(source_snapshot(job / 'source'), committed)
+
+    def file_final_notice(self, legacy):
+        stamp = '20260921-071321'
+        self.assertEqual(store_import.created_at_ms(stamp, 0, None), NOW_MS + 1000)
+        self._write_legacy_rows(legacy, (
+            ('final', 'fixture.planner', 'fixture.implementer', ('operator',), ()),
+        ), stamp)
+        for name in ('seats', 'drafts'):
+            (legacy / '.engine' / name).mkdir(mode=0o700)
+
+    def _copy_final_notice(self):
+        migrate = self.producer('copy')
+        root, turns, legacy = self.fixture('final-notice')
+        job = self.start(migrate, root, turns, legacy)
+        self.file_final_notice(legacy)
+        self.quiet(migrate, root, turns, job)
+        migrate.copy(root, turns, job)
+        return migrate, root, turns, job
+
+    def _assert_import_time(self, root, job, marked):
+        _, data = self.checkpoint(root, job)
+        self.assertEqual(data['marked_at_ms'], marked)
+        self.assertEqual(data['import_attempt']['marked_at_ms'], marked)
+        ledger = self.job_path(root, job) / 'staging' / 'ledger.sqlite3'
+        with closing(sqlite3.connect(ledger.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+            rows = db.execute('SELECT role, delivered_at, opened_at FROM recipients ORDER BY role').fetchall()
+            self.assertEqual(rows, [('cc', None, marked), ('to', marked, marked)])
+
+    def test_final_notice_after_start_imports(self):
+        migrate, root, turns, job = self._copy_final_notice()
+        report = migrate.import_staging(root, turns, job, NOW_MS + 2000)
+        self.assertEqual(report.unresolved(), ['team needs finished-or-running choice: fixture'])
+        self._assert_import_time(root, job, NOW_MS + 2000)
+        self.assertFalse(migrate.decide(root, turns, job, {'fixture': 'finished'}).unresolved())
+
+    def test_rebuild_keeps_first_import_marker(self):
+        migrate, root, turns, job = self._copy_final_notice()
+        # A copy from the previous version has a manifest time but no import attempt.
+        with closing(store_steps.open_journal(self.job_path(root, job))) as journal:
+            phase, data = journal.last_checkpoint()
+            self.assertNotIn('import_attempt', data)
+            journal.checkpoint(phase, {**data, 'marked_at_ms': NOW_MS})
+        migrate.import_staging(root, turns, job, NOW_MS + 2000)
+        self._assert_import_time(root, job, NOW_MS + 2000)
+        self.assertFalse(migrate.decide(root, turns, job, {'fixture': 'running'}).unresolved())
+        self._assert_import_time(root, job, NOW_MS + 2000)
+        before = self.checkpoint(root, job)
+        self.assertEqual(before[0], 'check')
+        self.assertFalse(migrate.import_staging(root, turns, job, NOW_MS + 3000).unresolved())
+        self.assertEqual(self.checkpoint(root, job), before)
+        self._assert_import_time(root, job, NOW_MS + 2000)
+
+    def test_relay_after_import_marker_refused(self):
+        migrate, root, turns, job = self._copy_final_notice()
+        report = migrate.import_staging(root, turns, job, NOW_MS + 999)
+        self.assertIn('import refused: the import time must follow the project and precede its marker',
+                      report.unresolved())
+        self.assertFalse((self.job_path(root, job) / 'staging').exists())
+
+    def test_decide_without_marker_refuses(self):
+        migrate, root, turns, _, job = self._check_fixture('missing-marker')
+        folder = self.job_path(root, job)
+        self.assertNotIn('marked_at_ms', self.checkpoint(root, job)[1])
+        before = source_snapshot(folder)
+        with self.assertRaises(ValueError) as refused:
+            migrate.decide(root, turns, job, {'fixture': 'finished'})
+        self.assertEqual(refused.exception.store_refusal, ('store-migration-refusal-import-inputs-missing', {}))
+        self.assertEqual(source_snapshot(folder), before)
 
     def _check_fixture(self, label):
         return self._copied_import_fixture(label, (
@@ -1192,7 +1264,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         job = self.job_path(root, job_id)
         ledger = job / 'staging' / 'ledger.sqlite3'
         planned = store_import.plan_relays(migrate.read_copied_sources(root, turns, job_id)).relays
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         marked = self.checkpoint(root, job_id)[1]['marked_at_ms']
         real_build = migrate._write_import_batches
         attempts = []
@@ -1226,7 +1298,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
     def test_decide_refuses_drift(self):
         migrate, root, turns, legacy, job_id = self._check_fixture('decide-drift')
         job = self.job_path(root, job_id)
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         migrate.decide(root, turns, job_id, {'fixture': 'finished'})
         before = source_snapshot(job)
         changed = legacy / 'relays' / 'second.md'
@@ -1241,7 +1313,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
                 label = 'decide-link-' + relative.replace('/', '-')
                 migrate, root, turns, legacy, job_id = self._check_fixture(label)
                 job = self.job_path(root, job_id)
-                migrate.import_staging(root, turns, job_id)
+                migrate.import_staging(root, turns, job_id, NOW_MS)
                 self.assertFalse(migrate.decide(root, turns, job_id, {'fixture': 'finished'}).unresolved())
                 before = source_snapshot(job)
                 changed = legacy / relative
@@ -1258,7 +1330,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
     def test_validation_needs_resolved_items(self):
         migrate, root, turns, _, job_id = self._check_fixture('decide-validate')
         job = self.job_path(root, job_id)
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         report = migrate.decide(root, turns, job_id, {})
         self.assertEqual(report.unresolved(), ['team needs finished-or-running choice: fixture'])
         self.assertTrue((job / 'staging' / 'ledger.sqlite3').is_file())
@@ -1333,7 +1405,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         ledger = job / 'staging' / 'ledger.sqlite3'
         planned = store_import.plan_relays(migrate.read_copied_sources(root, turns, job_id)).relays
         self.maxDiff = None
-        migrate.import_staging(root, turns, job_id)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         decisions = {'fixture': 'running'}
         self.assertFalse(migrate.decide(root, turns, job_id, decisions).unresolved())
         _, original = self.checkpoint(root, job_id)
@@ -1367,7 +1439,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
                 with mock.patch.object(migrate, '_write_import_batches',
                                        wraps=migrate._write_import_batches) as writer:
                     if boundary in ('import', 'check'):
-                        self.assertFalse(migrate.import_staging(root, turns, job_id).unresolved())
+                        self.assertFalse(migrate.import_staging(root, turns, job_id, NOW_MS).unresolved())
                         writer.assert_not_called()
                         self.assertEqual(hashlib.sha256(ledger.read_bytes()).hexdigest(),
                                          durable['prepared']['sha256'])
@@ -1439,7 +1511,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
         before = source_snapshot(job)
         with closing(sqlite3.connect(store_layout.catalogue_path(root))) as conn, conn:
             conn.execute('UPDATE catalogue_identity SET store_id=? WHERE id=1', (PRIOR_STORE,)).close()
-        for phase, args in ((migrate.import_staging, ()), (migrate.decide, ({'fixture': 'running'},))):
+        for phase, args in ((migrate.import_staging, (NOW_MS,)), (migrate.decide, ({'fixture': 'running'},))):
             with self.subTest(phase=phase.__name__), mock.patch.object(
                     migrate, '_fingerprint', side_effect=AssertionError('orphan fingerprinted')):
                 with self.assertRaises(migrate.JobOrphaned):
@@ -1711,6 +1783,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
             ('second', 'fixture.implementer', 'fixture.planner', ('operator',), ('first',)),
         ), cutover=True, takeover_project=takeover_project, paired=paired, third=third,
             marker_folders=marker_folders)
+        migrate.import_staging(root, turns, job_id, NOW_MS)
         self.assertFalse(migrate.decide(root, turns, job_id, {'fixture': 'running'}).unresolved())
         return migrate, root, turns, legacy, job_id
 
@@ -1775,6 +1848,7 @@ class StoreMigrationCopyTests(unittest.TestCase):
                             stamp)
         self.quiet(migrate, root, turns, job)
         migrate.copy(root, turns, job)
+        migrate.import_staging(root, turns, job, stamp)
         self.assertFalse(migrate.decide(root, turns, job, {'fixture': 'running'}).unresolved())
         return migrate, root, turns, legacy, job
 
@@ -2532,6 +2606,7 @@ Fixture claim.
                                NOW_MS + 10)
         self.quiet(migrate, root, turns, second)
         migrate.copy(root, turns, second)
+        migrate.import_staging(root, turns, second, NOW_MS + 10)
         self.assertFalse(migrate.decide(root, turns, second, {'fixture': 'running'}).unresolved())
         run_cutover(migrate, root, turns, second, NOW_MS + 11)
         return turns, second
