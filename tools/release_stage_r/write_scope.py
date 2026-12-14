@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 _ACTIVE = ContextVar('r10_write_scope', default=None)
 _READ_ONLY_URI = ContextVar('r10_read_only_uri', default=None)
+_PRODUCT_READS = ContextVar('r10_product_reads', default=None)
 _INSTALLED = False
 _WRITE_OPEN = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _PATH_EVENTS = {'os.mkdir': 2, 'os.remove': 1, 'os.rmdir': 1, 'os.chmod': 2, 'os.chown': 3,
@@ -91,7 +92,19 @@ def _hook(event, args):
         uri = urlsplit(value)
         if value == _READ_ONLY_URI.get():
             return
-        scope.check(event, _path(unquote(uri.path) if uri.scheme == 'file' else value))
+        product_read = _PRODUCT_READS.get() is scope
+        if product_read and isinstance(args[0], str) and value == ':memory:':
+            return
+        decoded = unquote(uri.path) if uri.scheme == 'file' else value
+        path = _path(decoded)
+        # The audit event omits uri=True. Only the two Store readers use this
+        # window, and both construct their connection string with Path.as_uri().
+        if (product_read and uri.scheme == 'file' and os.path.isabs(decoded)
+                and uri.query in ('mode=ro', 'mode=ro&immutable=1')
+                and path.is_relative_to(scope.root)
+                and value == Path(decoded).as_uri() + '?' + uri.query):
+            return
+        scope.check(event, path)
 
 
 class WriteScope:
@@ -122,6 +135,14 @@ class WriteScope:
         finally:
             sys.dont_write_bytecode = previous_bytecode
             _ACTIVE.reset(token)
+
+    @contextmanager
+    def product_reads(self):
+        token = _PRODUCT_READS.set(self)
+        try:
+            yield
+        finally:
+            _PRODUCT_READS.reset(token)
 
     @contextmanager
     def child(self, kind, argv, cwd):

@@ -227,6 +227,10 @@ class Runner:
             self.alive()
         try:
             methods[step - 1]()
+        except (TimeoutError, subprocess.TimeoutExpired):
+            if step == 4 and self.pid:
+                self.engine["timeout"] = True
+            raise
         finally:
             if self.pid and step < 8:
                 self.alive()
@@ -320,10 +324,39 @@ class Runner:
         except json.JSONDecodeError:
             raise Failure("Documented status lacks machine fields", "Kit") from None
 
+    def start_prompt(self, data):
+        # Keep only a partial line in memory. Never copy terminal bytes into a record.
+        marker = b"Password to confirm: "
+        if self.engine["answered"]:
+            require(marker not in self.pending + data,
+                    "Repeated start confirmation", "Platform")
+            self.pending = (self.pending + data)[-len(marker):]
+            return
+        self.pending = (self.pending + data)[-8192:]
+        if marker not in self.pending:
+            return
+        if not self.pending.endswith(b": ") or self.pending.endswith(marker):
+            return
+        self.engine.update(asked=True, asked_at=time.time())
+        expected = marker + self.start_act.encode() + b": "
+        require(self.pending.splitlines()[-1] == expected and self.pending.count(marker) == 1,
+                "Unexpected start confirmation", "Platform")
+        self.engine["act"] = self.start_act
+        self.engine["echo_off"] = not (termios.tcgetattr(self.fd)[3] & termios.ECHO)
+        require(self.engine["echo_off"], "Start confirmation would echo input", "Platform")
+        self.pending = b""
+        sent = os.write(self.fd, self.password + b"\n")
+        require(sent == len(self.password) + 1, "Incomplete start confirmation", "Platform")
+        self.engine.update(answered=True, answered_at=time.time())
+        save(self.out, self.start_row)
+
     def alive(self):
         for _ in range(32):
-            if not drain(self.fd, 0):
+            data = drain(self.fd, 0)
+            if not data:
                 break
+            if self.row is self.start_row:
+                self.start_prompt(data)
         done, status = os.waitpid(self.pid, os.WNOHANG)
         if done:
             self.pid = None
@@ -350,15 +383,24 @@ class Runner:
                 "--project-id", self.project_id, "--initialize", "--project-name", PROJECT]
         self.start_row = self.row
         self.engine = self.action(args)
-        self.pid, self.fd = terminal(args, self.env)
+        self.engine.update(asked=False, answered=False, echo_off=False)
+        self.start_act = f"Initialize Store {args[4]} and start project {PROJECT} ({self.project_id})"
+        self.pending = b""
         deadline = time.monotonic() + 60
+        self.pid, self.fd = terminal(args, self.env)
         while time.monotonic() < deadline:
             self.alive()
+            if not self.engine["answered"]:
+                data = drain(self.fd, 0.1)
+                if data:
+                    self.start_prompt(data)
+                continue
             state = self.status(timeout=max(0.01, deadline - time.monotonic()))
             if state and state["state"] == "running":
                 require(state["held_causes"] == [], "Engine reports a hold")
                 if any(p["project_id"] == self.project_id and p["state"] == "served"
                        for p in state["projects"]):
+                    self.pending = b""
                     return
             time.sleep(0.25)
         raise TimeoutError

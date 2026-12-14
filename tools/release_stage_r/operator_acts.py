@@ -1,7 +1,6 @@
 """Run only checked product acts with the operator on the native terminal."""
 
 import os
-import selectors
 import signal
 import subprocess
 import sys
@@ -11,7 +10,13 @@ from pathlib import Path
 from .rows import StepRecord
 from .write_scope import permit_r10_child
 
-ACT_TIMEOUT = 180
+# Only the two synthetic producers stop after filing their final notices.
+_FIXTURE_TEAMS = {'r10-fixture': 'r10fixture', 'r10-undo': 'r10undo'}
+QUESTIONS = {
+    'store-migration-team-prompt': ('team', 'f'),
+    'store-migration-yes-prompt': ('project', 'yes'),
+}
+
 _CHECKED = (
     ("store", "migrate", "start"),
     ("store", "migrate", "continue"),
@@ -58,7 +63,7 @@ def _signal_group(group, sig):
         os.killpg(group, sig)
     except (ProcessLookupError, PermissionError):
         # A privileged descendant can remain after our direct child exits.
-        # A denied signal must not replace the act's timeout result.
+        # A denied signal must not replace the original exception.
         return False
     return True
 
@@ -74,33 +79,26 @@ def _stop_group(proc):
         proc.wait()
 
 
-def _observe_line(proc, expected, timeout):
+def _observe_line(proc, expected):
     # Observe stdout only. The child still reads directly from the terminal.
-    deadline = time.monotonic() + timeout
     matched = False
     pending = bytearray()
-    with selectors.DefaultSelector() as selector:
-        selector.register(proc.stdout, selectors.EVENT_READ)
-        while selector.get_map():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not selector.select(remaining):
-                raise subprocess.TimeoutExpired(proc.args, timeout)
-            data = os.read(proc.stdout.fileno(), 4096)
-            if not data:
-                break
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
-            for byte in data:
-                if byte == 10:
-                    matched |= pending == expected
-                    pending.clear()
-                elif len(pending) <= len(expected):
-                    pending.append(byte)
-        remaining = max(0, deadline - time.monotonic())
-        return proc.wait(timeout=remaining), expected if matched else None
+    while True:
+        data = os.read(proc.stdout.fileno(), 4096)
+        if not data:
+            break
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        for byte in data:
+            if byte == 10:
+                matched |= pending == expected
+                pending.clear()
+            elif len(pending) <= len(expected):
+                pending.append(byte)
+    return proc.wait(), expected if matched else None
 
 
-def _run_foreground(command, *, cwd, timeout, observe_line=None, env=None):
+def _run_foreground(command, *, cwd, observe_line=None, env=None):
     tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     original = os.getpgrp()
     try:
@@ -115,13 +113,11 @@ def _run_foreground(command, *, cwd, timeout, observe_line=None, env=None):
                                         stdout=subprocess.PIPE if observe_line is not None else None, env=env)
             _foreground(tty, proc.pid)
             os.write(write_fd, b"1")
-            try:
-                if observe_line is None:
-                    status, line = proc.wait(timeout=timeout), None
-                else:
-                    status, line = _observe_line(proc, observe_line, timeout)
-            except subprocess.TimeoutExpired as error:
-                raise subprocess.TimeoutExpired(command, timeout) from error
+            # The operator controls the foreground act, including Control-C.
+            if observe_line is None:
+                status, line = proc.wait(), None
+            else:
+                status, line = _observe_line(proc, observe_line)
             return subprocess.CompletedProcess(command, status, stdout=line)
         except BaseException:
             if proc is not None:
@@ -148,6 +144,27 @@ class Session:
         self.scratch = scratch
         self.terminal = has_terminal if terminal is None else terminal
         self.run = _run_foreground if run is None else run
+        self._fixture_project = None
+
+    def _guidance(self, phase, args):
+        if phase == 'real-root':
+            print('Answer truthfully about your own teams. The harness records the decisions '
+                  'in the answer pin.', file=sys.stderr, flush=True)
+        elif phase == 'fixture':
+            # Each fixture start is followed by its own continue in the same scratch.
+            if args[:3] == ('store', 'migrate', 'start'):
+                self._fixture_project = args[3]
+            elif args[:3] == ('store', 'migrate', 'continue'):
+                from relay_engine import strings
+
+                project = self._fixture_project
+                if project not in _FIXTURE_TEAMS:
+                    raise ValueError('No fixture answers for this migration')
+                fields = {'project': project, 'team': _FIXTURE_TEAMS[project]}
+                print('Fixture only. If prompted, use these answers.', file=sys.stderr)
+                for key, (field, answer) in QUESTIONS.items():
+                    print(strings.render(key, **{field: fields[field]}), answer,
+                          file=sys.stderr, flush=True)
 
     def act(self, *args):
         command = (sys.executable, str(self.repo / "tools/adt"), *args)
@@ -166,6 +183,7 @@ class Session:
 
             scratch = step_scratch(self.scratch)
             options['env'] = _fixtures_env(scratch)
+            self._guidance(scratch.name, args)
         else:
             scratch = self.repo
         if args[:2] == ('store', 'unmark') and len(args) >= 3:
@@ -176,10 +194,8 @@ class Session:
         try:
             # Inherit stdin and stderr. Only unmark observes one stdout line,
             # and the observer displays its output immediately on the terminal.
-            result = self.run(command, cwd=scratch, timeout=ACT_TIMEOUT, **options)
+            result = self.run(command, cwd=scratch, **options)
             code = result.returncode
-        except subprocess.TimeoutExpired:
-            return StepRecord(label, command, 124, f"{label}: timed out after {ACT_TIMEOUT}s", expected)
         except OSError as error:
             return StepRecord(label, command, 1, f"{label}: could not start ({error.strerror or str(error)})", expected)
         message = f"{label}: exit {code}"
