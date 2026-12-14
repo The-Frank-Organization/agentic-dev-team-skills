@@ -10,4 +10,6 @@ def account_home() -> str:
 
 
 def store_root() -> Path:
-    return Path(account_home()) / '.adt'
+    from relay_engine import account_layout
+
+    return account_layout.store_root(account_home())

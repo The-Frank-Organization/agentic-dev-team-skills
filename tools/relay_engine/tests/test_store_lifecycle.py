@@ -16,6 +16,9 @@ import unittest
 from unittest.mock import patch
 
 from relay_engine import restore_cancel, store_layout, submit
+from relay_engine.tests import owner_home
+
+setUpModule = owner_home.guard_module
 
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -742,6 +745,7 @@ def _spawn_probe(root, pipe):
 
 class TestIncumbentOwnerTransitions(unittest.TestCase):
     def setUp(self):
+        owner_home.fixture(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / 'store'
@@ -977,6 +981,8 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
             calls.append((root, store, project, parent_identity))
 
         def observe_mkdir(path, *args, dir_fd=None, **kwargs):
+            if dir_fd is None and path == Path(submit._home()) / '.adt':
+                return mkdir(path, *args, **kwargs)
             self.assertEqual(path, self.root.name)
             self.assertEqual(calls, [(self.root, _INCUMBENT_STORE_ID, P, expected_parent)])
             self.assertEqual(store_layout._inode(os.fstat(dir_fd)), expected_parent)
@@ -1092,13 +1098,13 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
             consumed.append(attempt)
 
         with (patch.object(store_layout, 'production_root', return_value=root),
-              patch.object(os, 'mkdir') as mkdir,
+              patch.object(os, 'mkdir', wraps=os.mkdir) as mkdir,
               patch.object(sqlite3, 'connect') as opens):
             with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
                 store_layout.IncumbentGuard._create_new(
                     root, _INCUMBENT_STORE_ID, P, kind='production',
                     consume_production_birth=consume)
-            mkdir.assert_not_called()
+            mkdir.assert_called_once_with(Path(submit._home()) / '.adt', mode=0o700)
             opens.assert_not_called()
         self.assertEqual(observed, [(root, _INCUMBENT_STORE_ID, P, replacement_parent)])
         self.assertEqual(consumed, [])

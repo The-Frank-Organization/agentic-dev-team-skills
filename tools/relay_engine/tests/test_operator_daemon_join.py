@@ -1733,12 +1733,13 @@ store_layout.sqlite3.connect = refused
         from relay_engine.tests.test_owner_start import installed_key
 
         home = self.home.resolve()
-        root = home / '.adt'
-        moved = home.with_name('signed-home')
+        root = home / '.adt' / 'store'
+        root.parent.mkdir(mode=0o700)
+        moved = root.parent.with_name('signed-parent')
         owner_directory = home / '.adt-owner' / 'receipts'
         owner_directory.parent.mkdir(mode=0o700)
         owner_directory.mkdir(mode=0o700)
-        original_parent = store_layout._inode(home.stat())
+        original_parent = store_layout._inode(root.parent.stat())
         key = self.base / 'ephemeral-signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
                        check=True, capture_output=True, timeout=10)
@@ -1774,9 +1775,9 @@ store_layout.sqlite3.connect = refused
                 observations.append(('consume', parent))
                 consume(selected_root, store, project, parent)
 
-            home.rename(moved)
-            home.mkdir(mode=0o700)
-            replacement = store_layout._inode(home.stat())
+            root.parent.rename(moved)
+            root.parent.mkdir(mode=0o700)
+            replacement = store_layout._inode(root.parent.stat())
             with patch.object(store_layout.sqlite3, 'connect', wraps=store_layout.sqlite3.connect) as sqlite:
                 with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
                     owner_start.production_birth(selection, observe)
@@ -1786,8 +1787,8 @@ store_layout.sqlite3.connect = refused
             self.assertFalse(root.exists())
             self.assertFalse((moved / root.name).exists())
             spawn.assert_not_called()
-            home.rmdir()
-            moved.rename(home)
+            root.parent.rmdir()
+            moved.rename(root.parent)
 
             frame = owner_start.production_birth(selection, observe)
             self.assertEqual(observations, [('consume', replacement), ('consume', original_parent),
@@ -1883,7 +1884,7 @@ elif sys.argv[1:3] == ['engine', 'serve']:
     adt_cli.main = main
 """)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(overlay), HOME=str(home))
-        command = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(home / '.adt'),
+        command = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(home / '.adt' / 'store'),
                    '--project-id', P, '--bridge-port', '0', '--initialize', '--project-name', 'selected-project']
         terminal_pid, terminal = pty.fork()
         if terminal_pid == 0:
@@ -1956,7 +1957,7 @@ elif sys.argv[1:3] == ['engine', 'serve']:
         package.rename(drop_in)
         launcher = drop_in / 'tools' / 'adt'
         installed = launcher.parent
-        root = home / '.adt'
+        root = home / '.adt' / 'store'
         overlay = scratch / 'synthetic'
         overlay.mkdir(mode=0o700)
         trace = scratch / 'installed.jsonl'
@@ -2188,7 +2189,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         infrastructure = scratch / 'infrastructure'
         infrastructure.mkdir(mode=0o700)
         receipt_directory(infrastructure)
-        partial_root = infrastructure / '.adt'
+        partial_root = infrastructure / '.adt' / 'store'
+        partial_root.parent.mkdir(mode=0o700)
         partial_root.mkdir(mode=0o700)
         infrastructure_file = partial_root / store_layout._INCUMBENT_LOCK
         infrastructure_file.touch(mode=0o600)
@@ -2725,8 +2727,9 @@ def foreground_fixture_main():
     mode, root, key, *argv = sys.argv[1:]
     root, key = Path(root), Path(key)
     from relay_engine import account_paths
-    os.environ['HOME'] = str(root.parent)
-    account_paths.account_home = lambda: str(root.parent)
+    home = root.parent.parent if root.parent.name == '.adt' else root.parent
+    os.environ['HOME'] = str(home)
+    account_paths.account_home = lambda: str(home)
     pub = key.with_suffix('.pub')
 
     def prove(message):
@@ -2741,7 +2744,7 @@ def foreground_fixture_main():
             selection, owner_start.NativeIdentity.current(), prove=prove, show=lambda _: None)
 
     def unexpected_open(*_args, **_kwargs):
-        (root.parent / 'ordinary-open').touch()
+        (home / 'ordinary-open').touch()
         raise AssertionError('parent performed an ordinary Store open')
 
     if argv[:1] == ['child']:
@@ -2755,7 +2758,7 @@ def foreground_fixture_main():
 
         with (patch.object(store_layout, 'production_root', return_value=root),
               patch.object(approval_seal, 'production_root',
-                           return_value=(root.parent / 'birth-seal').resolve()),
+                           return_value=(home / 'birth-seal').resolve()),
               patch.object(operator_terminal, '_installed_key', return_value=installed_key(pub, None))):
             if mode == 'real-birth-later-cut':
                 def cut_armed_child(guard, idle, owner):
@@ -2774,7 +2777,7 @@ def foreground_fixture_main():
 
                 def record_ack(*args, **kwargs):
                     acknowledge(*args, **kwargs)
-                    (root.parent / 'witness-acknowledged').touch()
+                    (home / 'witness-acknowledged').touch()
 
                 owner_start.witness_child_epoch = record_ack
             if mode in ('real-birth-serving', 'recovered-restart'):
@@ -2784,9 +2787,9 @@ def foreground_fixture_main():
                     try:
                         service_fixture.wait_for_served(service, P)
                     except AssertionError as error:
-                        (root.parent / 'served').write_text(str(error))
+                        (home / 'served').write_text(str(error))
                         raise
-                    (root.parent / 'served').write_text(str(os.getpid()))
+                    (home / 'served').write_text(str(os.getpid()))
                     return serve(service)
 
                 api_service.ApiService.serve_forever = report_join
@@ -2797,7 +2800,7 @@ def foreground_fixture_main():
     class TracedChild(subprocess.Popen):
         def send_signal(self, signum):
             if signum in (signal.SIGTERM, signal.SIGINT):
-                with (root.parent / 'forwarded').open('a') as log:
+                with (home / 'forwarded').open('a') as log:
                     print(int(signum), file=log)
             super().send_signal(signum)
 
@@ -2809,14 +2812,14 @@ def foreground_fixture_main():
             birth, boot = lifecycle_paths._native_identity(child.pid)
         except (OSError, ValueError, IndexError):
             birth = boot = None
-        marker = root.parent / 'child'
+        marker = home / 'child'
         temporary = marker.with_suffix('.tmp')
         temporary.write_text(json.dumps({'owner_pid': os.getpid(), 'pid': child.pid,
                                          'birth': birth, 'boot': boot}))
         temporary.replace(marker)
         if mode == 'spawn-barrier':
             limit = time.monotonic() + 5
-            while not (root.parent / 'release-spawn').exists():
+            while not (home / 'release-spawn').exists():
                 if time.monotonic() >= limit:
                     child.kill()
                     child.wait()
@@ -2827,9 +2830,9 @@ def foreground_fixture_main():
     read_child_epoch = owner_start.read_child_epoch
 
     def at_witness(*args, **kwargs):
-        (root.parent / 'witness-pending').touch()
+        (home / 'witness-pending').touch()
         deadline = time.monotonic() + 2
-        while not (root.parent / 'release-witness').exists():
+        while not (home / 'release-witness').exists():
             if time.monotonic() >= deadline:
                 raise AssertionError('test did not release witness')
             time.sleep(0.01)
@@ -2848,7 +2851,7 @@ def foreground_fixture_main():
           patch.object(owner_start, 'run_owner', side_effect=run_owner)):
         if mode.startswith('real-birth'):
             from relay_engine import approval_seal
-            approval_seal.production_root = lambda: root.parent / 'birth-seal'
+            approval_seal.production_root = lambda: home / 'birth-seal'
         if mode in ('real-birth-cut', 'real-birth-after-project', 'real-birth-empty-catalogue'):
             materialize = store_layout.IncumbentGuard._materialize_birth
 
@@ -3367,7 +3370,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.temp.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.temp)))
         owner_home.fixture(self, self.base)
-        self.root = self.base / '.adt'
+        self.root = self.base / '.adt' / 'store'
         self.receipts = self.base / '.adt-owner' / 'receipts'
         self.receipts.parent.mkdir(mode=0o700)
         self.receipts.mkdir(mode=0o700)

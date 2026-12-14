@@ -208,6 +208,10 @@ def isolated_selection(root, project, *, seal_root, initialize, project_name,
                 or len(os.fsencode(root)) > 1024 or not str(root).isprintable()
                 or root.resolve() != root or type(initialize) is not bool):
             raise StartupRefused('startup_selection')
+        # Isolated receipts live under the workspace. Never share the account's receipts.
+        home = Path(account_paths.account_home())
+        if root.parent in (home, home.resolve()):
+            raise StartupRefused('startup_selection')
         production_paths = (production, production.resolve())
         for prod in production_paths:
             if (root.parent == prod.parent or root == prod
@@ -223,6 +227,7 @@ def isolated_selection(root, project, *, seal_root, initialize, project_name,
             workspace = os.fstat(fd)
             if (workspace.st_uid != os.geteuid() or stat.S_IMODE(workspace.st_mode) != 0o700
                     or not os.path.samestat(workspace, root.parent.lstat())
+                    or os.path.samestat(workspace, home.stat())
                     or any(_same_production_parent(workspace, prod)
                            for prod in production_paths)):
                 raise StartupRefused('startup_selection')
@@ -1504,6 +1509,7 @@ def run_owner(root, project, *, initialize, project_name, bridge_port, authorize
     store_layout._canonical_id(project)
     with _owner_stop() as stop:
         if initialize:
+            account_layout.ensure_account_folder(account_paths.account_home())
             with _receipt_directory(root, create=True):
                 pass
             store = str(uuid4())

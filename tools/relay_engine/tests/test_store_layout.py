@@ -50,7 +50,7 @@ class TestStoreLayout(unittest.TestCase):
         try:
             os.environ['HOME'] = '/ambient-home-must-not-win'
             with mock.patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir='/password-home')):
-                self.assertEqual(store_layout.production_root(), Path('/password-home/.adt'))
+                self.assertEqual(store_layout.production_root(), Path('/password-home/.adt/store'))
         finally:
             if previous is None:
                 os.environ.pop('HOME', None)

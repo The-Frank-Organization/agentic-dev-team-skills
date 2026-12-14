@@ -19,7 +19,10 @@ import unittest
 from unittest import mock
 
 from relay_engine import api_service, api_writer, approvals, store_layout, store_steps, strings, submit, catalogue, restore_cancel
+from relay_engine.tests import owner_home
 from relay_engine.tests.writer_support import serve_for_test
+
+setUpModule = owner_home.guard_module
 
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -7324,6 +7327,7 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         import json
         from relay_engine import owner_start
 
+        owner_home.fixture(self)
         frame = store_layout._encode_idle_receipt(*self._fixture(base))
         selection = owner_start.isolated_selection(self.root, P, seal_root=self.seal_path,
                                                     initialize=False, project_name=None)

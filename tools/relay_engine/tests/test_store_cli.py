@@ -58,7 +58,7 @@ class TestStoreRootDefault(unittest.TestCase):
                  mock.patch.object(store_cli, 'held_store',
                                    side_effect=store_cli.StoreBusy(None)) as held_store:
                 for command in commands:
-                    for given, expected in (((), account_home / '.adt'),
+                    for given, expected in (((), account_home / '.adt' / 'store'),
                                             (('--store-root', str(ambient_home)), ambient_home)):
                         with self.subTest(command=command, given=given):
                             held_store.reset_mock()

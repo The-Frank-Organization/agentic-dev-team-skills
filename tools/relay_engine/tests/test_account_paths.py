@@ -27,18 +27,18 @@ class AccountPathsTests(unittest.TestCase):
                                return_value=SimpleNamespace(pw_dir=str(alias))) as passwd):
                 self.assertEqual(account_paths.account_home(), str(home))
                 self.assertEqual(submit._home(), str(home))
-                self.assertEqual(account_paths.store_root(), home / '.adt')
+                self.assertEqual(account_paths.store_root(), home / '.adt' / 'store')
                 production_root = store_layout.production_root()
                 self.assertIsInstance(production_root, Path)
-                self.assertEqual(production_root, home / '.adt')
+                self.assertEqual(production_root, home / '.adt' / 'store')
             self.assertEqual([call.args for call in passwd.call_args_list], [(12345,)] * 4)
 
             sentinel = root / 'redirected-home'
             with patch.object(account_paths, 'account_home', return_value=str(sentinel)):
                 self.assertEqual(submit._home(), str(sentinel))
-                self.assertEqual(store_layout.production_root(), sentinel / '.adt')
+                self.assertEqual(store_layout.production_root(), sentinel / '.adt' / 'store')
             with patch.object(submit, '_home', return_value=str(sentinel)):
-                self.assertEqual(store_layout.production_root(), sentinel / '.adt')
+                self.assertEqual(store_layout.production_root(), sentinel / '.adt' / 'store')
 
     def test_account_paths_cold(self):
         tools = Path(__file__).resolve().parents[2]

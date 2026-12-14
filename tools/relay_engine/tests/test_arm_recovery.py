@@ -70,7 +70,7 @@ def child():
         if kind == 'production':
             stack.enter_context(owner_home.selected(base))
             key = signed.installed_key(Path(pub), None)
-            stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt'))
+            stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt' / 'store'))
             stack.enter_context(patch.object(approval_seal, 'production_root', return_value=base / 'seal'))
             stack.enter_context(patch.object(operator_terminal, '_installed_key', return_value=key))
         if '--bridge-port' in command:
@@ -92,12 +92,10 @@ class Restart(unittest.TestCase):
         owner_home.fixture(self, home)
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.folder)))
-        self.root = self.folder / '.adt'
+        self.select_root(self.folder / 'store')
         with owner._receipt_directory(self.root, create=True):
             pass
         self.seal = self.folder / 'seal'
-        self.receipt = self.folder / '.adt-owner' / 'receipts' / owner._receipt_name(self.root, P)
-        self.pending = self.receipt.with_suffix('.receipt.pending')
         self.served = self.folder / 'served'
         self.retired = self.folder / 'retired'
         self.children = []
@@ -123,6 +121,11 @@ class Restart(unittest.TestCase):
         self.production = False
         self.projects = [P]
         self.enterContext(patch.object(operator_terminal, '_installed_key', return_value=self.raw_key))
+
+    def select_root(self, root):
+        self.root = root
+        self.receipt = self.folder / '.adt-owner' / 'receipts' / owner._receipt_name(root, P)
+        self.pending = self.receipt.with_suffix('.receipt.pending')
 
     def birth(self, selection, consume):
         frame = signed.synthetic_birth(selection, consume)
@@ -208,6 +211,7 @@ class Restart(unittest.TestCase):
         if production:
             self.production = True
             self.projects.append(Q)
+            self.select_root(self.folder / '.adt' / 'store')
             owner_home.fixture(self, self.folder)
             self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
@@ -286,6 +290,7 @@ class Restart(unittest.TestCase):
     def test_idle_without_delivery(self):
         self.production = True
         self.projects.append(Q)
+        self.select_root(self.folder / '.adt' / 'store')
         owner_home.fixture(self, self.folder)
         self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
@@ -307,6 +312,8 @@ def fixture(uid):
     row = lookup(uid)
     return pwd.struct_passwd((*row[:5], home, row.pw_shell)) if uid == os.getuid() else row
 pwd.getpwuid = fixture
+from relay_engine import account_paths
+account_paths.account_home = lambda: home
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name='__main__')
 """

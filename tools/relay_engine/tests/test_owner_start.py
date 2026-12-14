@@ -98,8 +98,9 @@ class StartableProjectsTests(unittest.TestCase):
         self.layout = store_layout
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         owner_home.fixture(self, self.home)
-        self.root = self.home / '.adt'
+        self.root = self.home / '.adt' / 'store'
         self.enterContext(patch.object(self.layout, 'production_root', return_value=self.root))
+        self.root.parent.mkdir(mode=0o700)
         self.frame = self.birth(self.root)
         self.directory = self.home / '.adt-owner' / 'receipts'
         self.directory.parent.mkdir(mode=0o700)
@@ -465,9 +466,10 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
             workspace.mkdir(mode=0o700)
             link = base / 'link'
             link.symlink_to(home, target_is_directory=True)
-            prod = home / '.adt'
-            with patch.object(owner_start, '_production_root', return_value=prod):
-                for parent in (home, link):
+            account = home / '.adt'
+            account.mkdir(mode=0o700)
+            with owner_home.selected(home):
+                for parent in (home, link, account):
                     with self.subTest(parent=parent):
                         with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
                             owner_start.isolated_selection(
@@ -476,16 +478,18 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                     workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='example')
                 self.assertEqual(good.root, workspace / 'new')
 
-                # Make the production parent report the same inode as the
-                # separately spelled open directory, as with a mount alias.
+                # Simulate mount aliases for both protected directories.
                 real_stat = Path.stat
-                with patch.object(Path, 'stat', autospec=True,
-                                  side_effect=lambda path, **kw: real_stat(
-                                      workspace if path == home else path, **kw)):
-                    with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
-                        owner_start.isolated_selection(
-                            workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='example')
-            self.assertFalse(list(home.iterdir()))
+                for alias in (home, account):
+                    with self.subTest(alias=alias), patch.object(
+                            Path, 'stat', autospec=True,
+                            side_effect=lambda path, **kw: real_stat(workspace if path == alias else path, **kw)):
+                        with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
+                            owner_start.isolated_selection(
+                                workspace / 'new', PROJECT, seal_root=workspace / 'seal',
+                                initialize=True, project_name='example')
+            self.assertEqual(list(home.iterdir()), [account])
+            self.assertFalse(list(account.iterdir()))
             self.assertFalse(list(workspace.iterdir()))
 
     def test_darwin_boot_read_checks_length_and_call_failures(self):
@@ -820,7 +824,7 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
         self.startup = owner_start
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         owner_home.fixture(self, self.home)
-        self.root = self.home / '.adt'
+        self.root = self.home / '.adt' / 'store'
         self.owner_dir = self.home / '.adt-owner'
         self.receipts = self.owner_dir / 'receipts'
         self.enterContext(patch.object(store_layout, 'production_root', return_value=self.root))
@@ -839,13 +843,18 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     def test_isolated_store_selection_leaves_the_account_alone(self):
-        with tempfile.TemporaryDirectory() as directory:
-            area = Path(directory).resolve()
-            selected = self.startup.isolated_selection(
-                area / 'store', PROJECT, seal_root=area / 'seal', initialize=True, project_name='fixture')
-            self.assertEqual(selected.root, area / 'store')
-            self.assertEqual(list(self.home.iterdir()), [])
-            self.assertEqual(list(area.iterdir()), [])
+        for present in (False, True):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                if present:
+                    self.root.parent.mkdir(mode=0o700)
+                area = Path(directory).resolve()
+                selected = self.startup.isolated_selection(
+                    area / 'store', PROJECT, seal_root=area / 'seal', initialize=True, project_name='fixture')
+                self.assertEqual(selected.root, area / 'store')
+                self.assertEqual(list(self.home.iterdir()), [self.root.parent] if present else [])
+                if present:
+                    self.assertFalse(list(self.root.parent.iterdir()))
+                self.assertFalse(list(area.iterdir()))
 
     def test_runtime_fallback_uses_the_layout_components(self):
         from relay_engine import account_layout, lifecycle_paths
@@ -2546,6 +2555,140 @@ class IsolatedBridgeStartTests(unittest.TestCase):
                                                               initialize=True, project_name='example',
                                                               bridge_port=port)
                     self.assertEqual(selected.bridge_port, port)
+
+
+class MovedAccountTests(unittest.TestCase):
+    def setUp(self):
+        from relay_engine import account_layout, owner_start, store_layout
+
+        self.layout = account_layout
+        self.store = store_layout
+        self.startup = owner_start
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        owner_home.fixture(self, self.home)
+        self.folder = self.home / '.adt'
+        self.root = self.folder / 'store'
+
+    def test_direct_birth_creates_parent(self):
+        selection = SimpleNamespace(root=self.root, store=STORE, project=PROJECT, project_name='example')
+        synthetic_birth(selection, lambda *_: None)
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+        self.assertTrue(self.store.catalogue_path(self.root).is_file())
+
+    def test_isolated_birth(self):
+        for present in (False, True):
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as workspace:
+                if present:
+                    self.folder.mkdir(mode=0o700)
+                root = Path(workspace).resolve() / 'store'
+                guard, proof = self.store.IncumbentGuard._create_new(root, STORE, PROJECT)
+                with guard:
+                    guard.enroll_new(proof)
+                self.assertEqual(self.folder.exists(), present)
+                if present:
+                    self.assertEqual(list(self.folder.iterdir()), [])
+
+    def start(self, initialize, name):
+        def authorize(selection):
+            return SimpleNamespace(selection=selection, consume_production_birth=lambda *_: None)
+
+        class LaunchReached(Exception):
+            pass
+
+        with patch.object(self.startup, '_run_child', side_effect=LaunchReached) as launch:
+            with self.assertRaises(LaunchReached):
+                self.startup.run_owner(self.root, PROJECT, initialize=initialize, project_name=name,
+                                       bridge_port=None, authorize=authorize, launch=Mock(),
+                                       birth_provider=synthetic_birth, show=Mock())
+        return launch.call_args.args[0].selection
+
+    def test_first_start_and_restart(self):
+        first = self.start(True, 'example')
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+        records = self.home / '.adt-owner' / 'receipts'
+        self.assertEqual(records, self.layout.owner_receipts(self.home))
+        self.assertTrue((records / self.startup._receipt_name(self.root, PROJECT)).is_file())
+        self.assertEqual(self.start(False, None).store, first.store)
+
+    def test_first_start_preserves_windows(self):
+        windows = self.folder / 'windows'
+        self.folder.mkdir(mode=0o700)
+        windows.mkdir()
+        record = windows / 'record'
+        record.write_bytes(b'keep')
+        before = windows.stat()
+        self.start(True, 'example')
+        self.assertTrue(os.path.samestat(before, windows.stat()))
+        self.assertEqual(record.read_bytes(), b'keep')
+
+    def test_first_start_repairs_excess_access(self):
+        self.folder.mkdir()
+        self.folder.chmod(0o755)
+        self.start(True, 'example')
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+
+    def test_bad_name_leaves_home_empty(self):
+        with self.assertRaisesRegex(self.startup.StartupRefused, '^project_name_invalid$'):
+            self.start(True, 'bad\nname')
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_layout_pins(self):
+        from adapters import hook_files
+        from relay_engine import account_paths, guardrail, lifecycle_paths
+
+        self.assertEqual(self.store.production_root(), self.root)
+        self.assertEqual(account_paths.store_root(), self.root)
+        self.assertEqual(self.layout.store_root(self.home), self.root)
+        self.assertEqual(guardrail.KIT_LAUNCHER_SUFFIX, '/' + self.layout.LAUNCHER)
+        for name in hook_files.HOOK_NAMES:
+            stub = hook_files.stub_text(name).decode()
+            self.assertIn('$HOME/' + self.layout.LAUNCHER, stub)
+            self.assertIn('$HOME/' + self.layout.SESSIONS, stub)
+        self.assertEqual(lifecycle_paths.runtime_bases(platform='darwin', home=str(self.home), environ={}),
+                         (str(self.home.joinpath(*self.layout.RUNTIME_COMPONENTS)),))
+
+    def test_account_path_literals(self):
+        import re
+
+        tools = Path(__file__).resolve().parents[2]
+        literal = re.compile(r"""(?:^|['"/])\.adt(?=/|['"]|$)""")
+        paths = []
+        for source in tools.rglob('*'):
+            relative = source.relative_to(tools)
+            if any(part.endswith('tests') or part == 'fixtures' for part in relative.parts):
+                continue
+            if relative == Path('relay_engine/account_layout.py') or source.name.startswith(('test_', 'test-')):
+                continue
+            if source.suffix not in ('.py', '.sh', '.js', '.mjs', '') or not source.is_file():
+                continue
+            text = source.read_text(encoding='utf-8', errors='replace')
+            for number, line in enumerate(text.splitlines(), 1):
+                if literal.search(line):
+                    paths.append((str(relative), number))
+        self.assertEqual(sorted(paths), [])
+
+    def test_window_before_initialize(self):
+        from relay_engine import owner_start, store_layout
+
+        home = self.home
+        script = Path(__file__).resolve().parents[2] / 'adapters' / 'relay-monitor.py'
+        lock = runpy.run_path(str(script))['WindowLock']('w-s', home=home)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        self.assertTrue(lock.stamp('fixture'))
+        windows = home / '.adt' / 'windows'
+
+        def snapshot():
+            return windows.stat().st_ino, {p.name: p.read_bytes() for p in windows.iterdir()}
+
+        before = snapshot()
+        root = store_layout.production_root()
+        selection = owner_start.StartSelection.checked(
+            root, STORE, PROJECT, initialize=True, project_name='example')
+        synthetic_birth(selection, lambda *_: None)
+        self.assertEqual(root, home / '.adt' / 'store')
+        self.assertTrue(store_layout.catalogue_path(root).is_file())
+        self.assertEqual(snapshot(), before)
 
 
 if __name__ == '__main__':
