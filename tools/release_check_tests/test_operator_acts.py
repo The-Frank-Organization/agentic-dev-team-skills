@@ -1,6 +1,7 @@
 """The macOS operator runner never uses live authentication in these tests."""
 
 import ast
+import errno
 import io
 import json
 import os
@@ -98,12 +99,26 @@ class OperatorActsTests(TestCase):
                 time.sleep(1.2)
                 if not result.exists():
                     os.write(tty, b'f\n')
+            # macOS can wait for terminal output to drain during child exit.
+            os.set_blocking(tty, False)
             while time.monotonic() < deadline:
                 if os.waitpid(pid, os.WNOHANG)[0] == pid:
                     reaped = True
                     break
-                time.sleep(0.02)
-            self.assertTrue(reaped, 'operator harness did not return')
+                try:
+                    chunk = os.read(tty, 4096)
+                except BlockingIOError:
+                    chunk = b''
+                except OSError as error:
+                    # Linux reports EIO when the last slave closes.
+                    if error.errno != errno.EIO:
+                        raise
+                    chunk = b''
+                if chunk:
+                    observed.extend(chunk)
+                else:
+                    time.sleep(0.02)
+            self.assertTrue(reaped, f'operator harness did not return, output {observed!r}')
             code, restored = json.loads(result.read_text())
             self.assertTrue(restored)
             return code
@@ -321,6 +336,8 @@ class OperatorActsTests(TestCase):
         pid, tty = pty.fork()
         if pid == 0:
             try:
+                # Background test jobs can inherit an ignored SIGINT.
+                signal.signal(signal.SIGINT, signal.default_int_handler)
                 try:
                     step = operator_acts.Session(self.home).act('store', 'migrate', 'continue', 'fixture')
                 except KeyboardInterrupt:
