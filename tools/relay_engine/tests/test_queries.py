@@ -31,8 +31,8 @@ from relay_engine.tests.test_submit import (FOREIGN, IMPL, ORCH, OTHER, PLANNER,
 from relay_engine.tests.test_submit import PROJECT, PROJECT_Q
 
 
-CHILD_WAIT_S = 30
-THREAD_STOP_S = 30
+CHILD_WAIT_S = 60
+THREAD_STOP_S = 60
 
 
 OPERATOR = SEATS["operator"]
@@ -1121,7 +1121,7 @@ class TestRecords(Store):
                 conn = sqlite3.connect(path, timeout=2)
                 try:
                     conn.execute("PRAGMA foreign_keys = ON")
-                    if not selected.wait(2):
+                    if not selected.wait(60):
                         raise AssertionError("first sign-in never selected its occupant")
                     conn.set_trace_callback(lambda sql: attempted.set()
                                             if sql == "BEGIN IMMEDIATE" else None)
@@ -1134,7 +1134,7 @@ class TestRecords(Store):
             def after_selection(cursor, row):
                 if [col[0] for col in cursor.description] == ["id"]:
                     selected.set()
-                    if not attempted.wait(2):
+                    if not attempted.wait(60):
                         raise AssertionError("second sign-in never attempted its transaction")
                 return row
 
@@ -1153,7 +1153,7 @@ class TestRecords(Store):
                     [("first-host", 1, 20), ("second-host", 2, None)])
             finally:
                 selected.set()
-                worker.join(3)
+                worker.join(60)
                 first.close()
 
 

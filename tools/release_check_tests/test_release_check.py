@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -24,6 +25,12 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "tools" / "release-check.py"
+
+sys.path.insert(0, str(REPO / "tools"))
+try:
+    from relay_engine.tests.wait_support import wait_until
+finally:
+    sys.path.pop(0)
 
 
 _GIT_LOCAL_ENV_VARS = frozenset({
@@ -92,7 +99,7 @@ def alive(pid):
     return bool(state) and not state.startswith("Z")
 
 
-def wait_gone(pid, seconds=5.0):
+def wait_gone(pid, seconds=60.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not alive(pid):
@@ -374,7 +381,7 @@ class SealGuard(unittest.TestCase):
                                 env={**os.environ, "PYTHONPATH": str(REPO / "tools")})
         child = None
         try:
-            self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "guarded child did not start")
+            self.assertTrue(select.select([proc.stdout], [], [], 60)[0], "guarded child did not start")
             child = int(proc.stdout.readline())
             proc.send_signal(signum)
             if ignored:
@@ -383,7 +390,7 @@ class SealGuard(unittest.TestCase):
                 self.assertTrue(alive(child), "ignored signal stopped the child")
                 signum = signal.SIGTERM
                 proc.send_signal(signum)
-            code = proc.wait(timeout=15)
+            code = proc.wait(timeout=60)
             self.assertEqual(code, 128 + signum)
             self.assertFalse(alive(child), "guarded child still runs")
             result = json.loads((evidence / "result.json").read_text())
@@ -684,7 +691,7 @@ class Sweep(unittest.TestCase):
                         while True:
                             if os.fork() == 0:
                                 open(os.path.join({str(forked)!r}, str(os.getpid())), "w").close()
-                                time.sleep(30)
+                                time.sleep(600)
                                 os._exit(0)
                             while True:
                                 try:
@@ -698,9 +705,14 @@ class Sweep(unittest.TestCase):
         ''')
         code, err = repo.run("--workers", "1")
         self.assertEqual(code, 0, err)
-        time.sleep(1)
-        survivors = [int(e.name) for e in forked.iterdir() if alive(int(e.name))]
-        self.assertEqual(survivors, [], f"{len(survivors)} of {len(list(forked.iterdir()))} forked children survived")
+
+        survivors = []
+
+        def all_gone():
+            survivors[:] = [int(e.name) for e in forked.iterdir() if alive(int(e.name))]
+            return not survivors
+
+        wait_until(all_gone, describe=lambda: f"live forked child PIDs: {survivors}")
 
 
 DRIVER = textwrap.dedent('''
@@ -744,7 +756,7 @@ IGNORES_SIGTERM = '''
 '''
 
 
-def wait_for_path(path, seconds=20.0):
+def wait_for_path(path, seconds=60.0):
     """Wait until path exists; a .json record must also be complete (it ends with a newline)."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -754,7 +766,7 @@ def wait_for_path(path, seconds=20.0):
     return False
 
 
-def wait_for(path, seconds=20.0):
+def wait_for(path, seconds=60.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if path.exists() and path.read_text():
@@ -798,7 +810,7 @@ class MainSignals(unittest.TestCase):
 
             def leg(*args, **kwargs):
                 Path(ready).write_text("ready")
-                deadline = time.monotonic() + 15
+                deadline = time.monotonic() + 60
                 while not Path(finish).exists():
                     if time.monotonic() >= deadline:
                         raise TimeoutError("parent did not release the leg")
@@ -815,10 +827,10 @@ class MainSignals(unittest.TestCase):
              ready, finish, str(int(inherited))],
             start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            self.assertTrue(wait_for(ready, seconds=10), "stub leg did not start")
+            self.assertTrue(wait_for(ready), "stub leg did not start")
             child.send_signal(signal.SIGHUP)
             finish.touch()
-            output, _ = child.communicate(timeout=20)
+            output, _ = child.communicate(timeout=60)
             self.assertEqual(child.returncode, 0, output)
             summary = json.loads((repo.out / "release-check.json").read_text())
             self.assertIs(summary["interrupted"], interrupted)
@@ -1394,7 +1406,7 @@ class StartedLog(unittest.TestCase):
             import json
             class T(unittest.TestCase):
                 def test_reads(self):
-                    deadline = time.monotonic() + 5
+                    deadline = time.monotonic() + 60
                     while time.monotonic() < deadline:
                         rows = [json.loads(line) for line in open({str(log)!r})] if os.path.exists({str(log)!r}) else []
                         mine = [r for r in rows if r["id"] == "relay_engine.tests.test_a_reads"]
@@ -1489,6 +1501,41 @@ class StepsAndResults(unittest.TestCase):
             self.assertEqual(seen[0]["env"][key], seen[1]["env"][key], key)
         self.assertNotEqual(seen[0]["env"]["ADT_RELEASE_STEP"], seen[1]["env"]["ADT_RELEASE_STEP"])
 
+    def test_leg_records_open_file_limits(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.commit()
+        with mock.patch.object(resource, "getrlimit", return_value=(1024, 4096)) as limits:
+            code, err = repo.run()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(repo.results()["open_files"], {"soft": 1024, "hard": 4096})
+        limits.assert_called_once_with(resource.RLIMIT_NOFILE)
+
+    def test_open_file_limit_unlimited(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.commit()
+        with mock.patch.object(resource, "getrlimit", return_value=(256, resource.RLIM_INFINITY)):
+            code, err = repo.run()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(repo.results()["open_files"], {"soft": 256, "hard": "unlimited"})
+
+    def test_both_legs_record_open_file_limits(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.tool("AGENTS.md", "fixture")
+        with mock.patch.object(rc, "_run_linux_host", side_effect=local_transport_for(repo.commit())), \
+             mock.patch.object(resource, "getrlimit", wraps=resource.getrlimit) as limits:
+            code, err = repo.run("--leg", "both", "--workers", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(limits.call_args_list, [mock.call(resource.RLIMIT_NOFILE)] * 2)
+        for leg in ("mac", "linux"):
+            with self.subTest(leg=leg):
+                results = json.loads((repo.out / leg / "results.json").read_text())
+                self.assertEqual(set(results["open_files"]), {"soft", "hard"})
+                for value in results["open_files"].values():
+                    self.assertTrue(type(value) is int or value == "unlimited", value)
+
     def test_results_file_fields(self):
         repo = FixtureRepo(self)
         repo.passing("test_a_ok")
@@ -1498,9 +1545,9 @@ class StepsAndResults(unittest.TestCase):
         code, err = repo.run(exclusions=[exclusion])
         self.assertEqual(code, 0, err)
         results = repo.results()
-        for field in ("leg", "commit", "os", "python", "workers", "load", "claude_bin",
-                      "claude_version", "cap_seconds", "started", "finished", "exclusions",
-                      "steps", "exit", "unattributed", "error"):
+        for field in ("leg", "commit", "os", "python", "workers", "load", "open_files",
+                      "claude_bin", "claude_version", "cap_seconds", "started", "finished",
+                      "exclusions", "steps", "exit", "unattributed", "error"):
             self.assertIn(field, results)
         self.assertEqual(results["leg"], "mac")
         self.assertEqual(results["commit"], commit)
@@ -2226,7 +2273,7 @@ class LinuxLeg(unittest.TestCase):
                     os._exit(0)
                 orphan = int(os.read(read, 32))
                 os.kill(orphan, signal.SIGKILL)
-                deadline = time.monotonic() + 3
+                deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     try:
                         os.kill(orphan, 0)

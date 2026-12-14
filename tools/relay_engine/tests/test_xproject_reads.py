@@ -303,7 +303,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
             observations.append((project, self.opened(relay)))
             if len(observations) == 1:
                 entered.set()
-                if not release.wait(3):
+                if not release.wait(60):
                     raise TimeoutError('test did not release note worker')
                 raise RuntimeError('first note fails')
             try:
@@ -314,11 +314,11 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         with mock.patch.object(self.writer, 'submit', side_effect=submit):
             first = service.read(args, binding)
             self.assertIsInstance(first, dict, first)
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             self.assertTrue(service._note_thread.daemon)
             self.assertEqual(service.read(args, binding), first)
             release.set()
-            self.assertTrue(settled.wait(3))
+            self.assertTrue(settled.wait(60))
 
         def activity(conn):
             with closing(conn.execute('SELECT seat_id,last_request_at FROM seat_activity')) as cursor:
@@ -346,7 +346,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
             calls.append(project)
             if len(calls) == 1:
                 entered.set()
-                if not release.wait(10):
+                if not release.wait(60):
                     raise TimeoutError('test did not release note worker')
             if len(calls) == 65:
                 drained.set()
@@ -355,18 +355,20 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         with mock.patch.object(self.writer, 'submit', side_effect=submit):
             first = service.read(args, binding)
             self.assertIsInstance(first, dict, first)
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             for _ in range(65):
                 self.assertEqual(service.read(args, binding), first)
             self.assertEqual(calls, [Q])
             release.set()
-            self.assertTrue(drained.wait(3))
+            self.assertTrue(drained.wait(60))
             service.close(time.monotonic() + 3)
             self.assertEqual(service.read(args, binding), first)
         self.assertFalse(service._note_thread.is_alive())
         self.assertEqual(calls, [Q] * 65)
 
     def test_service_stop_abandons_queued_note_and_joins_before_writer_settle(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         relay = self.make_relay()
         binding = remote_binding(self, lambda: 21000, 'foreign-note-stop')
         service = RelayReadsService(self.context)
@@ -383,7 +385,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
                 return original_submit(project, job)
             ordering.append(('submit', project))
             entered.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise TimeoutError('test did not release note worker')
             try:
                 return original_submit(project, job)
@@ -401,7 +403,8 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         def release_in_flight():
             # Let the job enter submit after close abandons the queued job.
             with service._note_ready:
-                service._note_ready.wait_for(lambda: service._notes_closed, timeout=1)
+                if not service._note_ready.wait_for(lambda: service._notes_closed, timeout=60):
+                    wait_failures.append('release_in_flight: _notes_closed wait returned False')
             release.set()
 
         def settle_writer(actual_attempt):
@@ -415,7 +418,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         with mock.patch.object(self.writer, 'submit', side_effect=submit):
             first = service.read(args, binding)
             self.assertIsInstance(first, dict, first)
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             self.assertEqual(service.read(args, binding), first)
             attempt = api_service._StopAttempt(time.monotonic())
             signal = threading.Thread(target=release_in_flight, daemon=True)
@@ -430,7 +433,8 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
                     close.assert_called_once_with(attempt.work)
             finally:
                 release.set()
-                signal.join(3)
+                signal.join(60)
+            self.assertFalse(signal.is_alive(), 'release thread still alive after join')
             self.assertLess(time.monotonic(), attempt.work)
         self.assertEqual(ordering, [('submit', Q), 'supervisor-stopped', 'writer-settle'])
         self.assertEqual(len(failures), 1)

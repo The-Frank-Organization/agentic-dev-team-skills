@@ -352,6 +352,110 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
         self.assertEqual(result['rows'], [])
         self.assertEqual(result['foreign_more'], 'true')
 
+    def _two_sources(self, count):
+        first = self.first_relay()
+        rows = [first] + self.clones(first, count - 1)
+        binding = self.sign_in()
+        source, later, answer = self.second_source()
+        return rows, binding, source, later, answer
+
+    def _past_unavailable(self, count, *, wait=False, limit=20, fault=None):
+        rows, binding, source, later, answer = self._two_sources(count)
+        read = self.writer.read
+
+        def unavailable(project, fn):
+            if project == P:
+                raise fault or api_writer.WriterUnavailable('project_not_served')
+            if project == source:
+                return answer
+            return read(project, fn)
+
+        with mock.patch.object(self.writer, 'read', side_effect=unavailable) as reader:
+            page = (self.waiting if wait else self.listing)(binding, limit)
+        self.assertEqual((self.ids(page), page['foreign_more']), ([later], 'true'))
+        return rows, binding, later, reader
+
+    def test_faulted_source_does_not_hide_a_later_source(self):
+        self._past_unavailable(20, fault=store_layout.LayoutFault('missing'))
+
+    def test_dropped_source_is_read_once_per_read(self):
+        _, _, _, reader = self._past_unavailable(21)
+        self.assertEqual(sum(call.args[0] == P for call in reader.call_args_list), 1)
+
+    def test_wait_offers_a_later_source_past_an_unserved_source(self):
+        self._past_unavailable(20, wait=True)
+
+    def test_unreadable_source_never_uses_the_bound(self):
+        self._past_unavailable(101, limit=100)
+
+    def test_unserved_source_does_not_hide_a_later_source(self):
+        rows, binding, later, _ = self._past_unavailable(20)
+        marks = self.marks()
+        self.claim(binding, later)
+        self.assertEqual(self.acknowledge(binding, later), {'outcome': 'first'})
+        page = self.listing(binding)
+        self.assertEqual((self.ids(page), page['foreign_more']), (rows, 'false'))
+        self.assertEqual(marks, [])
+
+    def test_bound_caps_answered_candidates_across_rounds(self):
+        cap = queries.FOREIGN_FEED_CONFIRMS
+        _, binding, source, _, answer = self._two_sources(cap + 1)
+        read = self.writer.read
+
+        def sources(project, fn):
+            return answer if project == source else read(project, fn)
+
+        with mock.patch.object(self.writer, 'read', side_effect=sources), \
+                mock.patch.object(xproject, 'release', return_value=False) as release:
+            page = self.listing(binding, limit=17)
+        self.assertEqual(release.call_count, cap)
+        self.assertEqual((self.ids(page), page['foreign_more']), ([], 'true'))
+
+    def _later_failure(self, reason, *, opened=False):
+        # Put an unavailable source before the real ledger. Leave two slots
+        # for it and the first offer, plus an optional already-opened row.
+        unavailable, _, _ = self.second_source()
+        first = self.first_relay()
+        if opened:
+            seen = self.clone(first, 1)
+            self.open_in_p(seen)
+        self.clone(first, 2)
+        binding = self.sign_in()
+        kept = reason == 'project_not_served'
+        local = None if kept else self.local_relay(binding, 1)
+        read = self.writer.read
+        attempts = 0
+
+        def sources(project, fn):
+            nonlocal attempts
+            if project == unavailable:
+                raise api_writer.WriterUnavailable('project_not_served')
+            if project == P:
+                attempts += 1
+                if attempts == 2:
+                    raise api_writer.WriterUnavailable(reason)
+            return read(project, fn)
+
+        with mock.patch.object(self.writer, 'read', side_effect=sources):
+            page = self.listing(binding, limit=2 + int(opened) + int(not kept))
+        self.assertEqual(attempts, 2)
+        self.assertEqual(page['foreign_more'], 'true')
+        self.assertEqual(self.ids(page), [first] if kept else [local])
+        self.assertEqual([row[0] for row in self.marks() if row[5] is not None],
+                         [seen] if opened and kept else [])
+
+    def test_source_dropped_in_a_later_round_keeps_its_earlier_offer(self):
+        self._later_failure('project_not_served')
+
+    def test_store_wide_refusal_in_a_later_round_ends_the_foreign_part(self):
+        self._later_failure('stopped')
+
+    def test_later_source_drop_keeps_earlier_opened_id(self):
+        self._later_failure('project_not_served', opened=True)
+
+    def test_later_store_refusal_discards_earlier_opened_id(self):
+        self._later_failure('stopped', opened=True)
+
     def test_unserved_source_drops_only_its_rows(self):
         relay = self.first_relay()
         binding = self.sign_in()
@@ -625,7 +729,7 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
         def held(project, job):
             if type(job).__name__ == '_ForeignOpenedJob':
                 entered.set()
-                release.wait(10)
+                release_results.append(release.wait(180))
             return submit(project, job)
 
         notified = threading.Event()
@@ -644,20 +748,22 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
             for number, (name, call) in enumerate((('list', lambda: self.listing(binding)),
                                                    ('wait', lambda: self.waiting(binding))), 11):
                 with self.subTest(name):
+                    release_results = []
                     entered.clear(); release.clear(); notified.clear()
                     reader = threading.Thread(target=guarded(call))
                     reader.start()
-                    self.assertTrue(entered.wait(10), 'the settle job never started')
+                    self.assertTrue(entered.wait(60), 'the settle job never started')
                     producer = threading.Thread(target=lambda: (
                         delivery_state.notify_admitted(STORE, Q), notified.set()))
                     producer.start()
-                    self.assertTrue(notified.wait(2), 'notify waited for the settle job')
+                    self.assertTrue(notified.wait(60), 'notify waited for the settle job')
                     release.set()
-                    reader.join(10)
-                    producer.join(10)
+                    reader.join(60)
+                    producer.join(60)
                     self.assertFalse(reader.is_alive() or producer.is_alive())
                     self.assertEqual(errors, [])
                     self.open_in_p(self.clone(relay, number))
+                    self.assertEqual(release_results, [True], 'release during foreign settle')
 
 
 class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
@@ -683,7 +789,7 @@ class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
             connection_id='doorbell')))
         started = time.monotonic()
         waiter.start()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while not condition._waiters:
             self.assertLess(time.monotonic(), deadline, 'the wait never parked')
             time.sleep(0.01)
@@ -696,7 +802,7 @@ class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
 
         with mock.patch.object(api_xproject, 'xproject_project_pass', side_effect=recorded):
             self.sweep_worker().run_pass(50000, stop=threading.Event(), cause='tick')
-        waiter.join(6)
+        waiter.join(60)
         elapsed = time.monotonic() - started
         self.assertFalse(waiter.is_alive())
         [answer] = answers

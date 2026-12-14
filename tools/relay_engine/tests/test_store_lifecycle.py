@@ -16,6 +16,9 @@ import unittest
 from unittest.mock import patch
 
 from relay_engine import restore_cancel, store_layout, submit
+from relay_engine.tests import owner_home
+
+setUpModule = owner_home.guard_module
 
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -496,7 +499,7 @@ except LayoutFault as fault:
     print(fault.cause)
 """
         result = subprocess.run([sys.executable, '-c', script, str(alias)],
-                                capture_output=True, text=True, check=True, timeout=10)
+                                capture_output=True, text=True, check=True, timeout=60)
         self.assertEqual(result.stdout.strip(), 'store-locked')
         linked = self.root / 'lock-alias'
         os.link(self.lock, linked)
@@ -603,7 +606,7 @@ with store_layout.IncumbentGuard.acquire(sys.argv[1]) as guard:
         raise AssertionError('arm unexpectedly verified')
 """
         result = subprocess.run([sys.executable, '-c', script, str(readback_root), P],
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 17, result.stderr)
         with store_layout.IncumbentGuard.acquire(readback_root, expected_lock=readback_lock) as fresh:
             with patch.object(store_layout.sqlite3, 'connect') as opens:
@@ -742,6 +745,7 @@ def _spawn_probe(root, pipe):
 
 class TestIncumbentOwnerTransitions(unittest.TestCase):
     def setUp(self):
+        owner_home.fixture(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / 'store'
@@ -780,7 +784,7 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
         try:
             if process.is_alive():
                 process.kill()
-            process.join(10)
+            process.join(60)
             if process.exitcode is None:
                 record[2] = ('blocked', f'owned child {pid} still alive')
                 return
@@ -805,7 +809,7 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
         self.assertIsNone(tracker._pid)
 
     def receive(self, pipe):
-        self.assertTrue(pipe.poll(20), 'fixture child must report its observation')
+        self.assertTrue(pipe.poll(60), 'fixture child must report its observation')
         return pipe.recv()
 
     def test_spawn_cleanup_stops_resource_tracker(self):
@@ -977,6 +981,8 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
             calls.append((root, store, project, parent_identity))
 
         def observe_mkdir(path, *args, dir_fd=None, **kwargs):
+            if dir_fd is None and path == Path(submit._home()) / '.adt':
+                return mkdir(path, *args, **kwargs)
             self.assertEqual(path, self.root.name)
             self.assertEqual(calls, [(self.root, _INCUMBENT_STORE_ID, P, expected_parent)])
             self.assertEqual(store_layout._inode(os.fstat(dir_fd)), expected_parent)
@@ -1092,13 +1098,13 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
             consumed.append(attempt)
 
         with (patch.object(store_layout, 'production_root', return_value=root),
-              patch.object(os, 'mkdir') as mkdir,
+              patch.object(os, 'mkdir', wraps=os.mkdir) as mkdir,
               patch.object(sqlite3, 'connect') as opens):
             with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
                 store_layout.IncumbentGuard._create_new(
                     root, _INCUMBENT_STORE_ID, P, kind='production',
                     consume_production_birth=consume)
-            mkdir.assert_not_called()
+            mkdir.assert_called_once_with(Path(submit._home()) / '.adt', mode=0o700)
             opens.assert_not_called()
         self.assertEqual(observed, [(root, _INCUMBENT_STORE_ID, P, replacement_parent)])
         self.assertEqual(consumed, [])
@@ -1300,7 +1306,7 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
         with self.assertRaisesRegex(store_layout.LayoutFault, 'store-locked'):
             store_layout.IncumbentGuard.acquire(self.root, expected_lock=lock)
         pipe.send('exit')
-        process.join(10)
+        process.join(60)
         self.assertEqual(process.exitcode, 17)
         _INCUMBENT_LOG.info('original owner: pid=%s birth=%s boot=%s epoch=%s exit=%s '
                             'lock=%s held-before-exit=true notifier=%s',
@@ -1364,14 +1370,14 @@ class TestIncumbentOwnerTransitions(unittest.TestCase):
                 with self.assertRaisesRegex(store_layout.LayoutFault, 'store-locked'):
                     store_layout.IncumbentGuard.acquire(self.root, expected_lock=lock)
                 pipe.send('exit')
-                process.join(10)
+                process.join(60)
                 self.assertEqual(process.exitcode, 17)
                 with store_layout.IncumbentGuard.acquire(self.root, expected_lock=lock) as guard:
                     idle = guard.read()
                     self.assertEqual(idle.phase, 'idle')
                 successor, reply = self.start_process(_incumbent_fresh, lock, idle, proof)
                 held, failures, opens, fresh, project = self.receive(reply)
-                successor.join(10)
+                successor.join(60)
                 self.assertEqual(successor.exitcode, 0)
                 self.assertEqual(held, lock)
                 self.assertEqual(failures, ['idle-unverified', 'idle-unverified',

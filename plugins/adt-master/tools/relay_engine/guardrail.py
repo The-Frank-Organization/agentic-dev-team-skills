@@ -128,9 +128,6 @@ def table() -> dict:
     }
 
 
-KIT_LAUNCHER_SUFFIX = '/.adt/bin/adt'
-
-
 @dataclass(frozen=True)
 class ClassifierContext:
     hooks_dir: str | None
@@ -139,9 +136,10 @@ class ClassifierContext:
     kit_hook_files: tuple[str, ...]
     kit_entry_files: Mapping[str, str]
     resolve: Callable[[str], str]
+    kit_launcher: str
 
 
-def kit_entries(settings_text: str, home: str | None) -> frozenset[tuple[str, str, str]] | None:
+def kit_entries(settings_text: str, home: str | None, *, launcher: str) -> frozenset[tuple[str, str, str]] | None:
     """Keep each kit launcher entry's event, matcher and exact command spelling."""
     try:
         settings = json.loads(settings_text)
@@ -152,9 +150,10 @@ def kit_entries(settings_text: str, home: str | None) -> frozenset[tuple[str, st
     hooks = settings.get('hooks', {})
     if not isinstance(hooks, dict):
         return None
-    launchers = {prefix + KIT_LAUNCHER_SUFFIX for prefix in ('~', '$HOME', '${HOME}')}
+    suffix = '/' + launcher
+    launchers = {prefix + suffix for prefix in ('~', '$HOME', '${HOME}')}
     if home is not None:
-        launchers.add(home.rstrip('/') + KIT_LAUNCHER_SUFFIX)
+        launchers.add(home.rstrip('/') + suffix)
     entries = set()
     for event, rows in hooks.items():
         if not isinstance(rows, list):
@@ -295,7 +294,8 @@ def _file_disable(name: str, payload: Mapping[str, object], context: ClassifierC
     if target in context.host_config_paths and _host_off(text, target, fragment):
         return Match('hook-disable')
     if current is not None:
-        before, after = kit_entries(current, home), kit_entries(text, home)
+        before = kit_entries(current, home, launcher=context.kit_launcher)
+        after = kit_entries(text, home, launcher=context.kit_launcher)
         if after is None or before is not None and not before <= after:
             return Match('hook-disable')
     return None

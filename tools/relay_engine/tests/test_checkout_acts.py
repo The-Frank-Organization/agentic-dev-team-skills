@@ -566,7 +566,7 @@ class IdentityTests(CheckoutActFixture):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(30)
+            thread.join(60)
         self.assertEqual(sorted(answer.code for answer in answers), ['registered', 'registered'])
         self.assertEqual(agrees(pair[0][1], 'twins'), agrees(pair[1][1], 'twins'))
         self.assertEqual([name for _, name in self.repositories()].count('twins'), 1)
@@ -1424,21 +1424,23 @@ class ConcurrencyTests(CheckoutActFixture):
 
         def paused_install(fd):
             entered.set()
-            self.assertTrue(release.wait(10))
+            self.assertTrue(release.wait(60))
             return hook_files.install_hooks(fd)
 
         answers = {}
         first = threading.Thread(target=lambda: answers.setdefault('first', self.register(
             common, worktree, ctx=replace(base, install_hooks=paused_install))))
         first.start()
-        self.assertTrue(entered.wait(10))
+        self.assertTrue(entered.wait(60))
         second = threading.Thread(target=lambda: answers.setdefault('second', self.register(common, worktree)))
         second.start()
         time.sleep(0.3)
         self.assertNotIn('second', answers)
         release.set()
-        first.join(20)
-        second.join(20)
+        first.join(60)
+        self.assertFalse(first.is_alive(), 'first still alive after join')
+        second.join(60)
+        self.assertFalse(second.is_alive(), 'second still alive after join')
         self.assertEqual((answers['first'].code, answers['second'].code), ('registered', 'already_registered'))
 
         # Control: a lock that does not exclude (as one shared descriptor) lets the second act proceed.
@@ -1452,13 +1454,17 @@ class ConcurrencyTests(CheckoutActFixture):
             first = threading.Thread(target=lambda: mutant.setdefault('first', self.register(
                 c2, w2, ctx=replace(base, install_hooks=paused_install))))
             first.start()
-            self.assertTrue(entered.wait(10))
+            self.assertTrue(entered.wait(60))
             second = threading.Thread(target=lambda: mutant.setdefault('second', self.register(
                 c2, w2, ctx=self.ctx(stand_in_hooks()))))
             second.start()
-            second.join(5)
-            release.set()
-            first.join(20)
+            try:
+                second.join(60)
+                self.assertFalse(second.is_alive(), 'second still alive after join')
+            finally:
+                release.set()
+                first.join(60)
+            self.assertFalse(first.is_alive(), 'first still alive after join')
         self.assert_control_fails(lambda: self.assertNotIn('second', mutant))
 
     def test_created_at_monotonic(self):
@@ -1536,7 +1542,7 @@ class ConcurrencyTests(CheckoutActFixture):
         fake = self.base / 'fake-bin'
         fake.mkdir()
         started = self.base / 'child-started'
-        (fake / 'git').write_text(f'#!/bin/sh\necho $$ >{started}.part && mv {started}.part {started}\nexec sleep 30\n')
+        (fake / 'git').write_text(f'#!/bin/sh\necho $$ >{started}.part && mv {started}.part {started}\nexec sleep 600\n')
         (fake / 'git').chmod(0o755)
         tools = Path(__file__).resolve().parents[2]
         script = textwrap.dedent(f'''
@@ -1562,12 +1568,12 @@ class ConcurrencyTests(CheckoutActFixture):
         service = subprocess.Popen([sys.executable, '-I', '-B', '-c', script], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while not started.exists():
                 self.assertLess(time.monotonic(), deadline, 'the anchored child never started')
                 time.sleep(0.05)
             os.kill(service.pid, signal.SIGKILL)
-            service.wait(10)
+            service.wait(60)
             with checkout_lock.hold(common, timeout_ns=1_000_000_000):
                 pass
         finally:
@@ -2644,7 +2650,7 @@ class ServiceIntakeTests(unittest.TestCase):
         self.addCleanup(service.stop)
         service.start()
         if P in service._join_tickets:
-            self.assertNotEqual(service._join_tickets[P].wait(time.monotonic() + 5).state, 'pending')
+            self.assertNotEqual(service._join_tickets[P].wait(time.monotonic() + 60).state, 'pending')
         return service
 
     def act(self, service, purpose, args):

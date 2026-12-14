@@ -103,7 +103,7 @@ class OperatorActsTests(TestCase):
                 os._exit(0)
         try:
             observed = bytearray()
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 60
             while line.encode() not in observed:
                 left = max(0, deadline - time.monotonic())
                 self.assertTrue(select.select([tty], [], [], left)[0], 'stub stdout was hidden')
@@ -112,7 +112,7 @@ class OperatorActsTests(TestCase):
             self.assertFalse(result.exists(), 'the stub had already exited')
         finally:
             released.touch()
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 60
             while os.waitpid(pid, os.WNOHANG)[0] != pid:
                 if time.monotonic() >= deadline:
                     os.kill(pid, signal.SIGTERM)
@@ -229,7 +229,7 @@ class OperatorActsTests(TestCase):
             finally:
                 os._exit(0)
 
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 60
         owned = ()
         reaped = False
         try:
@@ -245,7 +245,7 @@ class OperatorActsTests(TestCase):
             self.assertTrue(owned, 'the stub did not start both processes')
             self.assertEqual(foreground, 1, 'the stub did not own the original terminal')
             self.assertEqual(result.read_text(), '124 1', 'timeout did not restore foreground ownership')
-            deadline = time.monotonic() + 2
+            deadline = time.monotonic() + 60
             while any(_running(process) for process in owned) and time.monotonic() < deadline:
                 time.sleep(0.02)
             self.assertFalse([process for process in owned if _running(process)], 'act process survived timeout')
@@ -258,7 +258,7 @@ class OperatorActsTests(TestCase):
                         pass
             if not reaped:
                 checked.touch()
-                deadline = time.monotonic() + 1
+                deadline = time.monotonic() + 60
                 while time.monotonic() < deadline:
                     if os.waitpid(pid, os.WNOHANG)[0] == pid:
                         break

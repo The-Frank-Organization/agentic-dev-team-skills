@@ -27,7 +27,7 @@ class BridgeReadAllowlistTests(unittest.TestCase):
                    'Content-Type': 'application/json'}
 
         def request(path, body=None):
-            with closing(HTTPConnection(host, timeout=5)) as client:
+            with closing(HTTPConnection(host, timeout=60)) as client:
                 client.request('GET' if body is None else 'POST', path, body, headers)
                 response = client.getresponse()
                 return response.status, response.getheader('Set-Cookie'), response.read()

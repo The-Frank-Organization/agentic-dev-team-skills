@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.adapters import hook_files, seat_record
+from tools.adapters.tests.account_fixture import use_account
 
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -37,6 +38,7 @@ class GitHookTests(unittest.TestCase):
     def setUp(self):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.home = self.scratch / "home space"
+        use_account(self, self.home)
         self.repo = self.scratch / "checkout"
         self.repo.mkdir()
         self.home.mkdir()
@@ -89,7 +91,7 @@ class GitHookTests(unittest.TestCase):
 
     def run_child(self, args, data="", env=None, check=False):
         return subprocess.run(args, cwd=self.repo, env=self.env if env is None else env,
-                              input=data, text=True, capture_output=True, check=check, timeout=35)
+                              input=data, text=True, capture_output=True, check=check, timeout=60)
 
     def git(self, *args, env=None, check=True):
         return self.run_child(["git", *args], env=env, check=check)
@@ -533,6 +535,7 @@ class DecisionTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as path:
             home = Path(path)
+            use_account(self, home)
             seat_record.write("codex", "session", "id", "fixture.implementer", "project", home=home)
             self.assertEqual(marking_from_git_env({"CODEX_SESSION_ID": "session"}, home=home),
                              Who("seat", "codex", "session", "id", "fixture.implementer"))

@@ -910,6 +910,7 @@ def confirm_owner_start(selection):
 
 def _engine_owner_group():
     def build(engine):
+        engine.add_parser('install').set_defaults(handler=_install_launcher)
         owner = engine.add_parser('run')
         owner.add_argument('--store-root', required=True)
         owner.add_argument('--project-id', required=True)
@@ -919,6 +920,22 @@ def _engine_owner_group():
         owner.set_defaults(handler=_run_selected_owner)
 
     return CommandGroup('engine-run', build, engine_subcommands=True)
+
+
+def _install_launcher(args):
+    from adapters.launcher_install import install_launcher
+    from relay_engine import account_paths, version
+
+    try:
+        target = Path(__file__).resolve()
+        launcher = install_launcher(account_paths.account_home(), target=target, interpreter=sys.executable)
+    except (OSError, ValueError):
+        print('adt: The launcher was not changed.', file=sys.stderr)
+        return 1
+    print(f'Installed {launcher} for Kit {version.KIT_VERSION} with Python {sys.version.split()[0]}. It runs {target}.')
+    if str(launcher.parent) not in os.get_exec_path():
+        print(f'Add {launcher.parent} to PATH before you run adt.')
+    return 0
 
 
 def _run_selected_owner(args):
@@ -987,6 +1004,8 @@ def _operator_check_command(args, *, run: Callable = _operator_run) -> int:
         files = install.install_plan(sys.platform, helper.read_bytes(), interpreter)
         payload = install.invocation_payload(sys.platform, interpreter, pwd.getpwuid(os.getuid()).pw_name, files)
         print(f'Operator check interpreter: {interpreter}', file=sys.stderr)
+        if not uninstalling and not os.path.lexists('/opt'):
+            print('/opt', file=sys.stderr)
         for path, _, _, _ in files:
             print(path, file=sys.stderr)
         if not uninstalling:

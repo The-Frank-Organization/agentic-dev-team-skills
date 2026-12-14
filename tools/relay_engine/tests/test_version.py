@@ -28,6 +28,7 @@ EXPECTED_ROSTER = (
     "relay",
     "relay_engine/README.md",
     "relay_engine/__init__.py",
+    "relay_engine/account_layout.py",
     "relay_engine/account_paths.py",
     "relay_engine/addresses.py",
     "relay_engine/act_lookup.py",
@@ -260,6 +261,12 @@ def _load_generator():
 
 
 class TestVersion(unittest.TestCase):
+    def setUp(self):
+        from relay_engine import account_paths
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(account_paths, "account_home", return_value=home))
+        self.enterContext(mock.patch.dict(os.environ, HOME=home))
+
     def assert_reason(self, tools_dir, reason):
         with self.assertRaises(FingerprintError) as raised:
             fingerprint(tools_dir)

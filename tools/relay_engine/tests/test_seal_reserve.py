@@ -405,15 +405,15 @@ class SealReserveTests(unittest.TestCase):
         barrier = threading.Barrier(3); errors = []
         def run(call):
             try:
-                barrier.wait(timeout=30); call()
+                barrier.wait(timeout=60); call()
             except BaseException as exc:
                 errors.append(exc)
         threads = [threading.Thread(target=run, args=(lambda: self.reserve(),)),
                    threading.Thread(target=run, args=(lambda: self.a.set_current(
                        P, C, ledger_fd=other, expected=C, bind='rebind'),))]
         for t in threads:t.start()
-        barrier.wait(timeout=30)
-        for t in threads:t.join(30); self.assertFalse(t.is_alive())
+        barrier.wait(timeout=60)
+        for t in threads:t.join(60); self.assertFalse(t.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(self.a.counter_head(P, C), 1)
         self.assertTrue(self.a.ledger_matches(P, C, other))

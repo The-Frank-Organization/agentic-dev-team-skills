@@ -12,7 +12,7 @@ import sys
 import time
 import tomllib
 
-from relay_engine import account_paths, approval_seal, errors, guardrail, lifecycle_paths, strings
+from relay_engine import account_layout, account_paths, approval_seal, errors, guardrail, lifecycle_paths, strings
 
 from . import authority_hooks as auth
 from .host_detect import hook_host
@@ -179,11 +179,11 @@ def _classifier_context(host, cwd, environ, home, deadline):
     entries = {}
     for file in claude_paths:
         raw = _read_text(file) if deadline.left() else None
-        if raw is not None and guardrail.kit_entries(raw, str(home)):
+        if raw is not None and guardrail.kit_entries(raw, str(home), launcher=account_layout.LAUNCHER):
             entries[file] = raw
     kit = _kit_hook_paths(claude_dir, codex_dir, codex_paths, claude=claude, codex=codex, deadline=deadline)
     return guardrail.ClassifierContext(hooks_dir, git_config, tuple(dict.fromkeys((*claude_paths, *codex_paths))),
-                                       kit, entries, os.path.realpath)
+                                       kit, entries, os.path.realpath, kit_launcher=account_layout.LAUNCHER)
 
 
 def classifier_context(host: str, cwd: str, environ: Mapping[str, str], *, home: Path):
@@ -257,7 +257,7 @@ def _ask(who, row, action, cwd, home, environ, deadline):
         if target is not None:
             args.extend(("--target", target))
     args.extend(("--seat", who.seat_id) if seated else ("--no-record",))
-    return auth.run_act(args, launcher=home / ".adt/bin/adt", deadline_ms=ms, deadline=deadline,
+    return auth.run_act(args, launcher=account_layout.launcher(home), deadline_ms=ms, deadline=deadline,
                         waiting=seated, cwd=cwd or None, environ=environ)
 
 
@@ -274,7 +274,7 @@ def _key_folders(record, home):
     projects = store / "projects"
     refused = tuple(map(os.path.realpath, (approval_seal.production_root(), store / "operator",
                                           projects / "*" / "keys")))
-    if (record is not None and home is not None and os.path.realpath(home) == os.path.realpath(store.parent)
+    if (record is not None and home is not None and os.path.realpath(home) == os.path.realpath(account_paths.account_home())
             and _CANONICAL_ID.fullmatch(record.project_id) and _CANONICAL_ID.fullmatch(record.seat_id)):
         return refused, (os.path.realpath(projects / record.project_id / "keys" / record.seat_id),)
     return refused, ()

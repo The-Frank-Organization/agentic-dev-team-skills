@@ -866,10 +866,12 @@ def foreign_settlement(conn_q, seat_id: str, generation: int
 
 
 def foreign_inbox_scan(conn_catalogue, receiver_project_id: str, seat_id: str, *,
-                       skip: frozenset[str], want: int) -> tuple[tuple[str, str], ...]:
+                       skip: frozenset[str], want: int,
+                       dropped_sources: frozenset[str] = frozenset()) -> tuple[tuple[str, str], ...]:
     """Read the seat's TO rows oldest first in one snapshot, skipping ids in skip, until want are found.
 
-    The rows are candidates only, one per relay id. Each settled row costs one catalogue row.
+    The rows are candidates only, one per relay id. Rows from sources already
+    unavailable in this read consume no candidate slots.
     """
     found = []
     seen = set(skip)
@@ -890,6 +892,8 @@ def foreign_inbox_scan(conn_catalogue, receiver_project_id: str, seat_id: str, *
                 after = seq
                 if relay_id not in seen:
                     seen.add(relay_id)
+                    if source in dropped_sources:
+                        continue
                     found.append((source, relay_id))
                     if len(found) == want:
                         break

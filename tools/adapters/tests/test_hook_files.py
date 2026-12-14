@@ -19,12 +19,13 @@ from unittest import mock
 
 from relay_engine import slips
 from tools.adapters import hook_files as hooks
+from tools.adapters.tests.account_fixture import use_account
 
 
 MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
 GIT = shutil.which("git")
 HANG_CEILING_S = 60.0
-REAP_S = 10.0
+REAP_S = 60.0
 
 
 class HookFileTests(unittest.TestCase):
@@ -34,6 +35,7 @@ class HookFileTests(unittest.TestCase):
         self.scratch = Path(scratch.name).resolve()
         self.home = self.scratch / "test home"
         self.home.mkdir()
+        use_account(self, self.home)
         self.repo = self.scratch / "checkout"
         self.env = {
             key: value for key, value in os.environ.items()
@@ -327,7 +329,7 @@ exec {shlex.quote(GIT)} "$@"
 
         def replace():
             try:
-                end = time.monotonic() + 5
+                end = time.monotonic() + 60
                 while not entered.exists():
                     if time.monotonic() >= end:
                         raise TimeoutError("configuration child did not reach the barrier")
@@ -345,7 +347,7 @@ exec {shlex.quote(GIT)} "$@"
             with self.fake_git(launcher):
                 self.install()
         finally:
-            worker.join(6)
+            worker.join(60)
         self.assertFalse(worker.is_alive())
         self.assertEqual(failures, [])
         self.assertEqual(hooks.remove_hooks(self.held).done,

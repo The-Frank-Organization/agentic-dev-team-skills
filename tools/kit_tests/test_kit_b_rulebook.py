@@ -15,11 +15,108 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from test_kit_stage_a import KitTreeCase, ROOT
+from test_kit_stage_a import KitTreeCase, ROOT, TIERS
 
 BASE = "76777cfc08bcdf271d1daacc3bb8b4f49523ccbb"
 CENSUS = ROOT / "tools/kit_tests/data/protocol-census-76777cf.tsv"
-CHILD_START_S = 30
+CHILD_START_S = 60
+
+
+class TestInstalledRulebook(KitTreeCase):
+    scope = 'Role scope: `master-planner`, `master-reviewer`, `orchestrator-planner`, `orchestrator-reviewer`, `domain-planner`, `domain-reviewer`, `pair-planner`, `pair-implementer` and `planner`.'
+    guide = 'agentic-dev-team-skills repository only — Read `tools/TESTING.md` for everyday checks; do not copy its commands into role instructions.'
+    practice = "In the agentic-dev-team-skills repository, read `tools/TESTING.md` for test practice and its trap list before selecting checks; in another repository, read that repository's own test guide if it has one."
+    filing = 'In 2.9.7, for filing paths use `_rendered_path` in `tools/relay_engine/ledger.py`; do not invent a receipt or rewrite a filed path.\nIn v3, use `relay_id` for RELAY_ID.'
+    version = "Current stable release: v2.9.7.\nThis tree is Kit 3.0.0-alpha.1, an alpha; each plugin's `.claude-plugin/plugin.json` and `tools/relay_engine/version.py` report `3.0.0-alpha.1`."
+    fallback = '  Fallback (air-gapped installs, or any other `.agents/skills` host): choose one skills root, `.agents/skills/` in the project or `~/.agents/skills/` for the user.\n  Copy `plugins/adt-<tier>/skills/*` into that root, and copy `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/` and `plugins/adt-<tier>/LICENSES/` into the same root as `tools/`, `vendor/` and `LICENSES/`.\n  `~/.codex/skills` remains a working deprecated destination.\n  Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).'
+
+    def check_once(self, text, block, section):
+        self.assertEqual(text.count(block), 1, block)
+        self.assertIn(block, section)
+
+    def protocol_blocks(self, text):
+        pointers = text.partition("## Tool pointers")[2].partition("\n## ")[0]
+        return ((self.scope, "\n".join(text.splitlines()[:8])), (self.guide, pointers), (self.filing, pointers))
+
+    def check_protocol(self, text):
+        for block, section in self.protocol_blocks(text):
+            self.check_once(text, block, section)
+
+    def test_protocol_and_skills(self):
+        protocols = [ROOT / "shared/protocol.md"]
+        skills = [ROOT / "skills" / variant / "pair-implementer/SKILL.md" for variant in ("", "variants")]
+        for tier in TIERS:
+            folder = ROOT / "plugins" / tier / "skills"
+            copies = list(folder.glob("*/protocol.md"))
+            self.assertTrue(copies)
+            protocols.extend(copies)
+            skills.append(folder / "pair-implementer/SKILL.md")
+        for path in protocols:
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                for block, section in self.protocol_blocks(text):
+                    with self.subTest(block=block):
+                        self.check_once(text, block, section)
+        for path in skills:
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                self.check_once(text, self.practice, text.partition("### IMPL\n")[2].partition("\n#")[0])
+
+    def check_guides(self, text):
+        for line in text.splitlines():
+            if "tools/TESTING.md" in line:
+                self.assertIn("agentic-dev-team-skills repository", line)
+
+    def test_testing_guide_scope(self):
+        for folder in ("shared", "skills"):
+            for path in (ROOT / folder).rglob("*.md"):
+                with self.subTest(path=path):
+                    self.check_guides(path.read_text(encoding="utf-8"))
+
+    def check_version(self, text):
+        self.check_once(text, self.version, text.partition("## Install")[0])
+        version = runpy.run_path(str(ROOT / "tools/relay_engine/version.py"))["KIT_VERSION"]
+        self.assertIn(f"This tree is Kit {version},", self.version)
+        for tier in TIERS:
+            manifest = ROOT / "plugins" / tier / ".claude-plugin/plugin.json"
+            self.assertEqual(json.loads(manifest.read_text(encoding="utf-8"))["version"], version)
+
+    def check_routes(self, text):
+        install = text.partition("## Install")[2].partition("\n## ")[0]
+        manual = install.partition("Manual/drop-in:")[2].partition("- Codex:")[0]
+        codex = install.partition("- Codex:")[2].partition("Do not install")[0]
+        self.check_once(text, self.fallback, codex)
+        for route in (manual, self.fallback):
+            self.assertEqual(set(re.findall(r"plugins/adt-<tier>/(\w+)/", route)),
+                             {"skills", "tools", "vendor", "LICENSES"})
+        for root in (".agents/skills/", "~/.agents/skills/"):
+            self.assertIn(f"`{root}`", self.fallback.splitlines()[0])
+        destinations = self.fallback.splitlines()[1]
+        self.assertIn("into that root", destinations)
+        self.assertIn("into the same root as `tools/`, `vendor/` and `LICENSES/`", destinations)
+        self.assertNotIn(".agents/", destinations)
+
+    def test_readme(self):
+        text = self.canonical_text("README.md")
+        for check in (self.check_version, self.check_routes):
+            with self.subTest(check=check.__name__):
+                check(text)
+
+    def test_controls(self):
+        protocol = "\n".join([self.scope, "## Tool pointers", self.guide, self.filing])
+        readme = "\n".join([self.version, "## Install", "Manual/drop-in:", self.fallback.splitlines()[1],
+                             "- Codex:", self.fallback])
+        for check, text, old, new in (
+            (self.check_protocol, protocol, "orchestrator-reviewer", "missing"),
+            (self.check_guides, protocol, "agentic-dev-team-skills repository", "repository"),
+            (self.check_version, readme, "This tree is Kit 3.0.0-alpha.1", "This tree is Kit 2.9.7"),
+            (self.check_routes, readme, "plugins/adt-<tier>/vendor/", "missing"),
+            (self.check_routes, readme, "into the same root", "into the user root"),
+        ):
+            with self.subTest(check=check.__name__):
+                check(text)
+                with self.assertRaises(AssertionError):
+                    check(text.replace(old, new))
 
 
 def split_sentences(text: str) -> list[tuple[int, str]]:

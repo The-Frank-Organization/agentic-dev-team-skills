@@ -17,7 +17,7 @@ import sys
 import time
 from uuid import UUID, uuid4
 
-from relay_engine import schema, submit
+from relay_engine import account_layout, schema, submit
 
 
 class LayoutFault(Exception):
@@ -98,7 +98,15 @@ def _canonical_id(value):
 
 def production_root():
     """Use the engine user's password-database home, never ambient HOME."""
-    return Path(submit._home()) / '.adt'
+    return account_layout.store_root(submit._home())
+
+
+def _same_production_parent(fd, canonical_root):
+    try:
+        parent = canonical_root.parent.stat()
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(os.fstat(fd), parent)
 
 
 def ledger_path(root, project_id: str):
@@ -1249,6 +1257,7 @@ class IncumbentGuard:
                 raise LayoutFault('wrong-kind')
             if consume_production_birth is None:
                 raise LayoutFault('birth-unproved')
+            account_layout.ensure_account_folder(submit._home())
         elif (kind != 'isolated' or root == canonical_root
               or resolve_root(root) == resolve_root(canonical_root)):
             raise LayoutFault('wrong-kind')
@@ -1256,7 +1265,7 @@ class IncumbentGuard:
         with closing(_DirectoryHandle(os.open(root.parent, _DIRECTORY))) as parent:
             # An absent leaf has no inode to resolve on a case-insensitive volume.
             if (kind == 'isolated' and root.name.casefold() == canonical_root.name.casefold()
-                    and os.path.samestat(os.fstat(parent.fd), canonical_root.parent.stat())):
+                    and _same_production_parent(parent.fd, canonical_root)):
                 raise LayoutFault('wrong-kind')
             if kind == 'production':
                 consume_production_birth(canonical_root, store, project, _inode(os.fstat(parent.fd)))

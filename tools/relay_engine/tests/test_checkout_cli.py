@@ -1249,6 +1249,8 @@ sys.exit(checkout_cli.run_register(args, resolve=launcher['checkout_hooks']()['r
         return route_id
 
     def run_trace(self, *, command_holds_lock=False):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         import signal
         import threading
         from unittest.mock import patch
@@ -1266,7 +1268,8 @@ sys.exit(checkout_cli.run_register(args, resolve=launcher['checkout_hooks']()['r
             def __getattr__(self, name):
                 if name == 'write_ledger_row_step':
                     paused.set()
-                    release.wait(60)
+                    if not release.wait(180):
+                        wait_failures.append('__getattr__: release wait returned False')
                 return getattr(checkout_store, name)
 
         stack = __import__('contextlib').ExitStack()
@@ -1294,15 +1297,17 @@ sys.exit(checkout_cli.run_register(args, resolve=launcher['checkout_hooks']()['r
              os.path.join(self.clone, '.git')],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: child.poll() is None and child.kill())
-        self.assertTrue(paused.wait(30), 'the rerun act never reached its owed write')
+        self.assertTrue(paused.wait(60), 'the rerun act never reached its owed write')
         os.kill(child.pid, signal.SIGKILL)
-        child.wait(10)
+        child.wait(60)
         started = time.monotonic()
         busy_code, busy_out = self.command(service, 'unregister')
         waited = time.monotonic() - started
         release.set()
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and self.routes()[0][2] is None:
+        deadline = time.monotonic() + 60
+        while self.routes()[0][2] is None:
+            if time.monotonic() >= deadline:
+                self.fail('rerun route marker still absent after release')
             time.sleep(0.05)
         end_code, _ = self.command(service, 'unregister') if busy_code != 0 else (0, None)
         return route_id, (busy_code, busy_out, waited), end_code

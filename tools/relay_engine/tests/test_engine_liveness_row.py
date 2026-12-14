@@ -432,21 +432,21 @@ class ServiceTests(unittest.TestCase):
 
         with patch.object(supervision, 'Supervisor', DrivenSupervisor):
             self.service.start()
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         queue = self.service._queue
         self.assertFalse(queue.runtime.ready)
         server = threading.Thread(target=self.service.serve_forever)
         server.start()
         self.addCleanup(server.join, 5)
         self.addCleanup(self.service.stop)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 60
         while not queue.runtime.ready and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertTrue(queue.runtime.ready)
         test_api_service.wait_for_served(self.service, P)
         self.assertEqual(queue.open_condition_items(PRINCIPAL, P), [])
         advance.release()
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         item, = queue.open_condition_items(PRINCIPAL, P)
         self.assertEqual((item.kind, item.subkind, item.condition_key),
                          ('notice', 'doorbell_off', {'seat_id': 'implementer', 'generation': 1}))

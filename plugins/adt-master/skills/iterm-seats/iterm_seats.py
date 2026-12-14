@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field, replace
@@ -46,6 +47,7 @@ SKILL_SHAPE = re.compile(r"[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?\Z")
 OTHER_PROJECT = "other project"
 RETIRED_ROLE = "retired role word"
 RELATIVE_KEY = "relative key path"
+BOOT_FILE = "boot file, not a key"
 REPEATED = "repeated address"
 
 # The fixed AppleScript source. Every command line, name and title reaches it
@@ -233,6 +235,8 @@ def parse_seat_file(text: str) -> Plan:
             reason = RETIRED_ROLE
         elif not os.path.isabs(key):
             reason = RELATIVE_KEY
+        elif key.endswith(".boot"):
+            reason = BOOT_FILE
         seats.append(Seat(0, address, key if not reason else "", skill, role=role, team=team, group=team,
                           left_out=reason, line=number))
     # The first word of every seat line counts toward a repeat, so that a malformed
@@ -375,7 +379,7 @@ def start_prompt(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
         f"Load the {seat.skill} skill.",
         f"Project folder, always passed literally: {repo}",
         f"Your seat key, the only one you use: {seat.key}",
-        f"Connect to relay delivery first: adt connect --key {seat.key}",
+        f"Connect to relay delivery first: adt connect --key {shlex.quote(seat.key)}",
         "If you have filed nothing yet, read your boot relay next.",
         "If you have filed before, read your own latest relays and the evidence they name.",
     ]
@@ -434,10 +438,12 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
     """The tabs of the new window, in order."""
     live = [s for s in plan.seats if not s.left_out and not choice_for(plan, s).out]
     if seat is not None:
-        chosen = [s for s in plan.seats if seat in (s.address, s.name) and not s.left_out]
-        if not chosen:
+        s = next((row for row in live if seat in (row.address, row.name)), None)
+        if s is None:
+            for row in plan.seats:
+                if not row.left_out and seat in (row.address, row.name) and choice_for(plan, row).out:
+                    raise Refused(f"seat {seat} is left out; put it back with {row.number} in first")
             raise Refused(f"no seat {seat} that gives a pane")
-        s = chosen[0]
         return [Tab(s.name, (Pane(s.name, seat_command(plan, s, repo, reads)),), ())]
     if team is not None:
         if team not in teams(plan):

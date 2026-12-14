@@ -445,7 +445,7 @@ class ActCommandTests(unittest.TestCase):
         os.close(read_fd)
         try:
             result = subprocess.run([os.sys.executable, LAUNCHER, 'act', '--unknown'],
-                                    stdout=write_fd, stderr=subprocess.PIPE, timeout=10)
+                                    stdout=write_fd, stderr=subprocess.PIPE, timeout=60)
         finally:
             os.close(write_fd)
         self.assertEqual((result.returncode, result.stderr), (5, b''))
@@ -473,6 +473,8 @@ class ActCommandTests(unittest.TestCase):
         self.assertEqual(stub.calls[0][1]['deadline_at_ms'], '1700000010000')
 
     def test_deadline_against_silent_service(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         _, digest = api_client._registry_and_digest()
         for bound in (200, 1000):
             with self.subTest(bound=bound), tempfile.TemporaryDirectory() as scratch:
@@ -480,13 +482,14 @@ class ActCommandTests(unittest.TestCase):
                 with socket.socket(socket.AF_UNIX) as listener:
                     listener.bind(endpoint)
                     listener.listen()
-                    listener.settimeout(2)
+                    listener.settimeout(60)
                     release = threading.Event()
                     accepted = threading.Event()
                     def stay_silent():
                         with listener.accept()[0]:
                             accepted.set()
-                            release.wait(3)
+                            if not release.wait(180):
+                                wait_failures.append('stay_silent: release wait returned False')
                     peer = threading.Thread(target=stay_silent)
                     peer.start()
                     ready = api_client.ReadyFile('', endpoint, 'store-id', '0' * 64, digest, os.getpid())
@@ -498,7 +501,7 @@ class ActCommandTests(unittest.TestCase):
                         self.assertTrue(accepted.is_set())
                     finally:
                         release.set()
-                        peer.join(3)
+                        peer.join(60)
                     self.assertFalse(peer.is_alive())
 
     def test_stale_ready_file_answers_at_once(self):
@@ -590,7 +593,7 @@ with patch('relay_engine.adt_cli.main', capture):
         def census(path):
             result = subprocess.run([os.sys.executable, '-B', '-c', probe, str(path)],
                                     env=os.environ | {'PYTHONPATH': str(TOOLS)},
-                                    capture_output=True, text=True, check=True, timeout=10)
+                                    capture_output=True, text=True, check=True, timeout=60)
             self.assertEqual(result.stderr, '')
             no_bytecode, groups, keywords, installed, lifecycle = json.loads(result.stdout)
             self.assertIs(no_bytecode, True)

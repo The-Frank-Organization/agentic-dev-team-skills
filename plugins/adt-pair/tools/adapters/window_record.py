@@ -10,6 +10,8 @@ import re
 import stat
 import tempfile
 
+from relay_engine import account_layout
+
 
 @dataclass(frozen=True)
 class WindowRecord:
@@ -32,7 +34,7 @@ def _path(window_key: str, *, home: Path) -> Path:
             or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}", window_key) is None
             or ".." in window_key):
         raise ValueError("invalid-window-key")
-    return Path(home) / ".adt" / "windows" / (window_key + ".json")
+    return account_layout.windows(home) / (window_key + ".json")
 
 
 def _decode(data: bytes, window_key: str) -> WindowRecord:
@@ -80,7 +82,8 @@ def write(record: WindowRecord, *, home: Path) -> None:
     _decode(data, record.window_key)
     if len(data) > 65536:
         raise ValueError("window record too large")
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    account_layout.ensure_account_folder(home)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
     folder_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if os.fstat(folder_fd).st_uid != os.getuid():

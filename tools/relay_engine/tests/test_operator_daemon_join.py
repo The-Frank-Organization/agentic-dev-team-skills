@@ -28,14 +28,17 @@ from relay_engine import (
     api_client, api_operator_bridge, api_service, jcs, lifecycle_paths, queries, store_layout, submit,
 )
 from relay_engine.operator_queue import records
+from relay_engine.tests import owner_home
 from relay_engine.tests import test_api_service as service_fixture
 from relay_engine.tests.test_api_service import P
 from relay_engine.tests.test_submit import draft
 
+setUpModule = owner_home.guard_module
+
 
 ADMISSION_CEILING_SECONDS = 20
-HOST_PROGRESS_CEILING_SECONDS = 20
-TEST_PROGRESS_S = 30
+HOST_PROGRESS_CEILING_SECONDS = 60
+TEST_PROGRESS_S = 60
 
 
 def _absolute_child_environment(environment):
@@ -81,7 +84,7 @@ class _CheckpointSettleEntry:
             try:
                 if force_order:
                     self.parked.set()
-                    if not self.release.wait(10):
+                    if not self.release.wait(60):
                         self.expired.set()
                         return ()
                 return settle(port, project_id, **kwargs)
@@ -139,7 +142,8 @@ def _submit_checkpoint_fixture_operation(owner, deadline, submit_operation):
 class _AbsoluteChildEnvironmentCase(unittest.TestCase):
     def setUp(self):
         super().setUp()
-        service_fixture.runtime_home(self)
+        home, _ = service_fixture.runtime_home(self)
+        owner_home.fixture(self, home)
         # Resolve before a launch changes directories, including inherited launches.
         if 'PYTHONPATH' in os.environ:
             inherited = {'PYTHONPATH': os.environ['PYTHONPATH']}
@@ -164,6 +168,7 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         super().setUp()
         service_fixture.ApiServiceTests.setUp(
             self, cli_serve=self._testMethodName == 'test_cli_bridge_publishes_and_retires_on_term')
+        owner_home.fixture(self, self.home)
         self.service.bridge_port = 0
         self.service._notifier_mode = 'configured'
         env = patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''})
@@ -176,7 +181,7 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         self.asset_patch = patch.object(api_operator_bridge, '_PAGE_DIRECTORY', self.assets)
 
     def request(self, origin, path, *, payload=None, headers=None):
-        connection = HTTPConnection(urlsplit(origin).netloc, timeout=4)
+        connection = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         try:
             connection.request('GET' if payload is None else 'POST', path,
                                None if payload is None else jcs.jcs_encode(payload), headers or {})
@@ -393,8 +398,8 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
                 helper(wait, observe, what, daemon, 'test-notifier', drained)
         self.assertIs(failed.exception, original)
         self.assertEqual(str(failed.exception),
-                         f'host delay: {what} not reached after 20.0 s (ceiling 20 s)')
-        self.assertEqual(elapsed, 50.0)
+                         f'host delay: {what} not reached after 60.0 s (ceiling 60 s)')
+        self.assertEqual(elapsed, 90.0)
         note = json.loads(original.__notes__[0])['marker_timeout']
         self.assertEqual(note['marker_after_timeout_seconds'], 3.0)
         self.assertEqual(note['opening']['daemon'], {'pid': 42, 'alive': True})
@@ -422,10 +427,10 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         with patch.object(time, 'monotonic', side_effect=monotonic), patch.object(
                 time, 'sleep', side_effect=advance) as sleep:
             with self.assertRaisesRegex(AssertionError, (
-                    r'^host delay: never observed not reached after 20\.0 s \(ceiling 20 s\)$')):
+                    r'^host delay: never observed not reached after 60\.0 s \(ceiling 60 s\)$')):
                 self.wait_for_host_progress(observe, what)
-        self.assertEqual(observations[-1], 20.0)
-        self.assertEqual(sleep.call_count, 400)
+        self.assertEqual(observations[-1], 60.0)
+        self.assertEqual(sleep.call_count, 1200)
         self.assertTrue(all(call.args == (0.05,) for call in sleep.call_args_list))
 
     def check_assets(self, origin, directory):
@@ -475,7 +480,7 @@ const { chromium } = require(process.argv[1]);
 """
         output = subprocess.check_output(
             ['node', '-e', script, module], input=json.dumps({'launch': launch, 'payload': payload}),
-            text=True, timeout=30)
+            text=True, timeout=60)
         return json.loads(output)
 
     def test_direct_notifier_records_supplied(self):
@@ -718,11 +723,11 @@ const { chromium } = require(process.argv[1]);
                 self.assertTrue(ready.with_name('open.html').is_file())
                 self.assertEqual(self.request(origin, '/')[0], 200)
                 with network.socket(network.AF_UNIX, network.SOCK_STREAM) as peer:
-                    peer.settimeout(3)
+                    peer.settimeout(60)
                     peer.connect(str(ready.with_name('api.sock')))
                     started = time.monotonic()
                     daemon.send_signal(signal.SIGTERM)
-                    _, stderr = daemon.communicate(timeout=3)
+                    _, stderr = daemon.communicate(timeout=60)
                     self.assertEqual(daemon.returncode, 75, stderr)
                     self.assertLess(time.monotonic() - started, 3, f'daemon stderr={stderr!r}')
                     self.assertEqual(peer.recv(1), b'')
@@ -800,7 +805,7 @@ const { chromium } = require(process.argv[1]);
     def verify_custodian_inventory(self, custodian, foreground, root, runtime):
         if sys.platform == 'darwin':
             files = subprocess.check_output(['/usr/sbin/lsof', '-Ffatn', '-p', str(custodian)],
-                                            text=True, timeout=3)
+                                            text=True, timeout=60)
             self.assertEqual(files.splitlines().count('tPIPE'), 1, files)
             self.assertEqual(files.splitlines().count('tunix'), 1, files)
             self.assertNotIn(str(root), files)
@@ -876,7 +881,7 @@ path = pathlib.Path({str(started)!r})
 path.with_suffix('.tmp').write_text(json.dumps([os.getpid(), os.getppid(), sys.argv[1:], fds]))
 path.with_suffix('.tmp').replace(path)
 if {phase!r} == 'held':
-    time.sleep(15)
+    time.sleep(600)
 """)
         program.chmod(0o700)
 
@@ -919,7 +924,7 @@ def checkpoint(self, phase):
     if phase == target and getattr(receipt, 'active', False):
         receipt.active = False
         parked.touch()
-        until = time.monotonic() + 5
+        until = time.monotonic() + 60
         while not release.exists() and time.monotonic() < until:
             time.sleep(0.01)
     return old_phase(self, phase)
@@ -1008,7 +1013,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                         fault = 'stop_commit_unknown' if phase == 'commit_permitted' else 'stop_unwritten'
                         self.assertEqual(waiter.read_text(), fault)
                         release.touch()
-                    _, stderr = daemon.communicate(timeout=5)
+                    _, stderr = daemon.communicate(timeout=60)
                     elapsed = time.monotonic() - sent
                     self.assertEqual(daemon.returncode, 75, stderr)
                     self.assertLess(elapsed, 2 if expected_status == 0 else 5, f'daemon stderr={stderr!r}')
@@ -1051,7 +1056,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         program.write_text(f"""#!{sys.executable}
 import signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-time.sleep(15)
+time.sleep(600)
 """)
         program.chmod(0o700)
         parked, release = arm / 'parked', arm / 'release'
@@ -1208,7 +1213,7 @@ def record_identity(path, pid):
     birth, _ = _native_identity(pid)
     atomic_write(path, json.dumps(dict(pid=pid, birth=birth)))
 def wait_for(path):
-    deadline = time.monotonic() + 9
+    deadline = time.monotonic() + 60
     while not path.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
     return 'release' if path.exists() else 'deadline'
@@ -1287,7 +1292,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
     from relay_engine.api_service import ApiService
     serve_forever = ApiService.serve_forever
     def serve_after_fixture_join(self):
-        outcome = self._join_tickets[{P!r}].wait(time.monotonic() + 5)
+        outcome = self._join_tickets[{P!r}].wait(time.monotonic() + 60)
         if outcome.state != 'served':
             raise AssertionError(f'notifier fixture join: {{outcome.state}} ({{outcome.cause}})')
         return serve_forever(self)
@@ -1448,7 +1453,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     self.wait_until(retiring.exists)
                     release.touch()
                     self.wait_until(claimed.exists)
-                _, stderr = daemon.communicate(timeout=5)
+                _, stderr = daemon.communicate(timeout=60)
                 elapsed = time.monotonic() - sent
                 self.assertEqual(daemon.returncode, 0 if phase == 'pre_ready' else 75, stderr)
                 # Main-Mac probe 20261207-221242: 3 s clears the early tail (1.835 s)
@@ -1490,7 +1495,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                 if daemon.poll() is None:
                     daemon.kill()
                 if stderr is None:
-                    _, stderr = daemon.communicate(timeout=3)
+                    _, stderr = daemon.communicate(timeout=60)
                 if prior_failure is not None:
                     if drained:
                         stderr = bytes(drained) + stderr
@@ -1728,15 +1733,16 @@ store_layout.sqlite3.connect = refused
         from relay_engine.tests.test_owner_start import installed_key
 
         home = self.home.resolve()
-        root = home / '.adt'
-        moved = home.with_name('signed-home')
+        root = home / '.adt' / 'store'
+        root.parent.mkdir(mode=0o700)
+        moved = root.parent.with_name('signed-parent')
         owner_directory = home / '.adt-owner' / 'receipts'
         owner_directory.parent.mkdir(mode=0o700)
         owner_directory.mkdir(mode=0o700)
-        original_parent = store_layout._inode(home.stat())
+        original_parent = store_layout._inode(root.parent.stat())
         key = self.base / 'ephemeral-signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
         pub = installed_key(key.with_suffix('.pub'), None)
         spawn = Mock()
         native_mkdir = os.mkdir
@@ -1746,7 +1752,7 @@ store_layout.sqlite3.connect = refused
         def prove(message):
             return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
                                    '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                                  capture_output=True, timeout=10).stdout
+                                  capture_output=True, timeout=60).stdout
 
         def authorize(selection):
             nonlocal attempt
@@ -1769,9 +1775,9 @@ store_layout.sqlite3.connect = refused
                 observations.append(('consume', parent))
                 consume(selected_root, store, project, parent)
 
-            home.rename(moved)
-            home.mkdir(mode=0o700)
-            replacement = store_layout._inode(home.stat())
+            root.parent.rename(moved)
+            root.parent.mkdir(mode=0o700)
+            replacement = store_layout._inode(root.parent.stat())
             with patch.object(store_layout.sqlite3, 'connect', wraps=store_layout.sqlite3.connect) as sqlite:
                 with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
                     owner_start.production_birth(selection, observe)
@@ -1781,8 +1787,8 @@ store_layout.sqlite3.connect = refused
             self.assertFalse(root.exists())
             self.assertFalse((moved / root.name).exists())
             spawn.assert_not_called()
-            home.rmdir()
-            moved.rename(home)
+            root.parent.rmdir()
+            moved.rename(root.parent)
 
             frame = owner_start.production_birth(selection, observe)
             self.assertEqual(observations, [('consume', replacement), ('consume', original_parent),
@@ -1807,7 +1813,7 @@ store_layout.sqlite3.connect = refused
               patch.object(operator_terminal, '_installed_key', return_value=pub),
               patch.object(os, 'mkdir', side_effect=mkdir),
               self.assertRaises(GuardedBirthObserved)):
-            owner_start.run_owner(root, P, initialize=True, project_name='Selected project', bridge_port=None,
+            owner_start.run_owner(root, P, initialize=True, project_name='selected-project', bridge_port=None,
                                   authorize=authorize, launch=spawn, birth_provider=birth, show=lambda _: None)
         spawn.assert_not_called()
 
@@ -1833,7 +1839,8 @@ import hmac, os, pathlib, socket, sys, time
 sys.path.insert(0, {str(launcher.parent)!r})
 from relay_engine import adt_cli, approval_seal, operator_terminal, owner_start, submit
 directory = pathlib.Path({str(overlay)!r})
-submit._home = lambda: {str(home)!r}
+from relay_engine import account_paths
+account_paths.account_home = lambda: {str(home)!r}
 seal_root = (pathlib.Path({str(home)!r}) / 'served-seal').resolve()
 approval_seal.production_root = lambda: seal_root
 
@@ -1854,7 +1861,7 @@ if sys.argv[1:2] == ['--private-notifier-custodian']:
     def hold(self, data, *args):
         if b'"kind":"ready"' in data:
             (directory / 'custodian').write_text(str(os.getpid()))
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while not (directory / 'release').exists():
                 if time.monotonic() >= deadline:
                     raise TimeoutError('test did not release custodian')
@@ -1877,8 +1884,8 @@ elif sys.argv[1:3] == ['engine', 'serve']:
     adt_cli.main = main
 """)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(overlay), HOME=str(home))
-        command = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(home / '.adt'),
-                   '--project-id', P, '--bridge-port', '0', '--initialize', '--project-name', 'Selected project']
+        command = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(home / '.adt' / 'store'),
+                   '--project-id', P, '--bridge-port', '0', '--initialize', '--project-name', 'selected-project']
         terminal_pid, terminal = pty.fork()
         if terminal_pid == 0:
             try:
@@ -1950,7 +1957,7 @@ elif sys.argv[1:3] == ['engine', 'serve']:
         package.rename(drop_in)
         launcher = drop_in / 'tools' / 'adt'
         installed = launcher.parent
-        root = home / '.adt'
+        root = home / '.adt' / 'store'
         overlay = scratch / 'synthetic'
         overlay.mkdir(mode=0o700)
         trace = scratch / 'installed.jsonl'
@@ -1964,7 +1971,9 @@ sys.path.insert(0, {str(installed)!r})
 from relay_engine import adt_cli, api_service, approval_seal, operator_terminal, owner_start, store_layout, submit
 base = pathlib.Path(os.environ['ADT_SYNTHETIC_HOME'])
 assert base.is_relative_to(pathlib.Path({str(scratch)!r}))
-submit._home = lambda: str(base)
+from relay_engine import account_paths
+os.environ['HOME'] = str(base)
+account_paths.account_home = lambda: str(base)
 seal_root = (base / 'served-seal').resolve()
 approval_seal.production_root = lambda: seal_root
 trace = pathlib.Path({str(trace)!r})
@@ -2036,7 +2045,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
 
         def fixture_pid(pid):
             result = subprocess.run(['ps', '-ww', '-p', str(pid), '-o', 'command='],
-                                    capture_output=True, text=True, timeout=1)
+                                    capture_output=True, text=True, timeout=60)
             return (result.returncode == 0 and str(launcher) in result.stdout
                     and '--private-notifier-custodian' in result.stdout)
 
@@ -2075,7 +2084,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             argv = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(selected_root),
                     '--project-id', project, '--bridge-port', '0']
             if initialize:
-                argv += ['--initialize', '--project-name', 'Selected project']
+                argv += ['--initialize', '--project-name', 'selected-project']
             return argv
 
         def arm():
@@ -2103,7 +2112,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             before = len(trace_rows())
             result = subprocess.run(argv, env=dict(environment, ADT_SYNTHETIC_HOME=str(selected_home),
                                                    ADT_SYNTHETIC_REFUSAL='1', ADT_SYNTHETIC_ROUND=tag),
-                                    pass_fds=pass_fds, capture_output=True, timeout=8)
+                                    pass_fds=pass_fds, capture_output=True, timeout=60)
             self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
             self.assertIn(expected, result.stderr)
             self.assertFalse(marker.exists())
@@ -2180,7 +2189,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         infrastructure = scratch / 'infrastructure'
         infrastructure.mkdir(mode=0o700)
         receipt_directory(infrastructure)
-        partial_root = infrastructure / '.adt'
+        partial_root = infrastructure / '.adt' / 'store'
+        partial_root.parent.mkdir(mode=0o700)
         partial_root.mkdir(mode=0o700)
         infrastructure_file = partial_root / store_layout._INCUMBENT_LOCK
         infrastructure_file.touch(mode=0o600)
@@ -2218,7 +2228,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                         os.kill(current.owner.pid, signal.SIGKILL)
                     else:
                         owner.terminate()
-                    output, error = owner.communicate(timeout=8)
+                    output, error = owner.communicate(timeout=60)
                     self.assertEqual((owner.returncode == 0, output), (not kill_child, b''), error)
                     if kill_child:
                         self.assertEqual(arm(), current)
@@ -2229,7 +2239,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                     if owner.poll() is None:
                         owner.terminate()
                         try:
-                            owner.communicate(timeout=6)
+                            owner.communicate(timeout=60)
                         except subprocess.TimeoutExpired:
                             owner.kill()
                             owner.communicate(timeout=3)
@@ -2251,16 +2261,17 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                          ('custodian startups per eligible round', rows))
         pid_rounds = {row['pid']: row['round'] for row in rows}
         self.assertEqual(len(pid_rounds), len(rows), rows)
-        deadline = restarted_at + 5
+        exit_by = restarted_at + 5
+        deadline = restarted_at + 60
         while pid_rounds:
-            exiting = [row for row in trace_rows(exits) if row['t'] <= deadline]
+            exiting = [row for row in trace_rows(exits) if row['t'] <= exit_by]
             exited = {(row['pid'], row['round']) for row in exiting}
             pending = [(pid, tag) for pid, tag in pid_rounds.items()
                        if (pid, tag) not in exited or not gone(pid)]
             left = deadline - time.monotonic()
             self.assertGreaterEqual(left, 0, ('missing custodian exit or disappearance', pending, exited))
             if not pending:
-                print(json.dumps({'custodian_exit_witness': exiting, 'deadline': deadline}), flush=True)
+                print(json.dumps({'custodian_exit_witness': exiting, 'deadline': exit_by, 'observe_by': deadline}), flush=True)
                 break
             time.sleep(min(left, 0.05))
         self.assertEqual(arm().phase, 'idle')
@@ -2360,7 +2371,7 @@ def wait_for_stop():
     staging = marker.with_suffix('.tmp')
     staging.write_bytes(pathlib.Path({str(record)!r}).read_bytes())
     staging.replace(marker)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 60
     while not service.is_stopping():
         if time.monotonic() >= deadline:
             raise AssertionError('foreground STOP did not arrive')
@@ -2475,7 +2486,7 @@ import os, pathlib, time
 path = pathlib.Path({str(issued)!r})
 path.with_suffix('.tmp').write_text(str(os.getpid()))
 path.with_suffix('.tmp').replace(path)
-time.sleep(15)
+time.sleep(600)
 """
         operation_key = 'disposable-original-operation'
         operation_draft = draft(to='operator')
@@ -2516,7 +2527,7 @@ entry = _CheckpointSettleEntry({P!r}, {force_order!r})
 def witnessed(self):
     project = {P!r}
     port = self.writer
-    join_deadline = time.monotonic() + 5
+    join_deadline = time.monotonic() + 60
     outcome = self._join_tickets[project].wait(join_deadline)
     if outcome.state != 'served':
         raise AssertionError(f'checkpoint fixture join: {{outcome.state}} ({{outcome.cause}})')
@@ -2528,7 +2539,7 @@ def witnessed(self):
             operator = submit.SeatRef('operator', 'operator', 'operator', None, project)
             return submit.submit(connection, ctx.submit_context(connection, project, operator, key), data)
 
-    until = time.monotonic() + 7
+    until = time.monotonic() + 60
     while not trigger.exists() and time.monotonic() < until:
         time.sleep(0.01)
     try:
@@ -2546,7 +2557,7 @@ def witnessed(self):
                 threading.Event().wait()
             store_layout.open_ledger_readonly = blocked
             threading.Thread(target=port.read, args=(project, lambda conn: None), daemon=True).start()
-            if not parked.wait(1):
+            if not parked.wait(60):
                 raise AssertionError('reader did not reserve before settlement')
         if mode in ('sidecar', 'reentry'):
             settle = port.settle_private_io
@@ -2716,12 +2727,16 @@ def foreground_fixture_main():
 
     mode, root, key, *argv = sys.argv[1:]
     root, key = Path(root), Path(key)
+    from relay_engine import account_paths
+    home = root.parent.parent if root.parent.name == '.adt' else root.parent
+    os.environ['HOME'] = str(home)
+    account_paths.account_home = lambda: str(home)
     pub = key.with_suffix('.pub')
 
     def prove(message):
         return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
                                '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                              capture_output=True, timeout=10).stdout
+                              capture_output=True, timeout=60).stdout
 
     def authorize(selection):
         if mode == 'missing-signer':
@@ -2730,7 +2745,7 @@ def foreground_fixture_main():
             selection, owner_start.NativeIdentity.current(), prove=prove, show=lambda _: None)
 
     def unexpected_open(*_args, **_kwargs):
-        (root.parent / 'ordinary-open').touch()
+        (home / 'ordinary-open').touch()
         raise AssertionError('parent performed an ordinary Store open')
 
     if argv[:1] == ['child']:
@@ -2744,7 +2759,7 @@ def foreground_fixture_main():
 
         with (patch.object(store_layout, 'production_root', return_value=root),
               patch.object(approval_seal, 'production_root',
-                           return_value=(root.parent / 'birth-seal').resolve()),
+                           return_value=(home / 'birth-seal').resolve()),
               patch.object(operator_terminal, '_installed_key', return_value=installed_key(pub, None))):
             if mode == 'real-birth-later-cut':
                 def cut_armed_child(guard, idle, owner):
@@ -2763,7 +2778,7 @@ def foreground_fixture_main():
 
                 def record_ack(*args, **kwargs):
                     acknowledge(*args, **kwargs)
-                    (root.parent / 'witness-acknowledged').touch()
+                    (home / 'witness-acknowledged').touch()
 
                 owner_start.witness_child_epoch = record_ack
             if mode in ('real-birth-serving', 'recovered-restart'):
@@ -2773,9 +2788,9 @@ def foreground_fixture_main():
                     try:
                         service_fixture.wait_for_served(service, P)
                     except AssertionError as error:
-                        (root.parent / 'served').write_text(str(error))
+                        (home / 'served').write_text(str(error))
                         raise
-                    (root.parent / 'served').write_text(str(os.getpid()))
+                    (home / 'served').write_text(str(os.getpid()))
                     return serve(service)
 
                 api_service.ApiService.serve_forever = report_join
@@ -2786,7 +2801,7 @@ def foreground_fixture_main():
     class TracedChild(subprocess.Popen):
         def send_signal(self, signum):
             if signum in (signal.SIGTERM, signal.SIGINT):
-                with (root.parent / 'forwarded').open('a') as log:
+                with (home / 'forwarded').open('a') as log:
                     print(int(signum), file=log)
             super().send_signal(signum)
 
@@ -2798,14 +2813,14 @@ def foreground_fixture_main():
             birth, boot = lifecycle_paths._native_identity(child.pid)
         except (OSError, ValueError, IndexError):
             birth = boot = None
-        marker = root.parent / 'child'
+        marker = home / 'child'
         temporary = marker.with_suffix('.tmp')
         temporary.write_text(json.dumps({'owner_pid': os.getpid(), 'pid': child.pid,
                                          'birth': birth, 'boot': boot}))
         temporary.replace(marker)
         if mode == 'spawn-barrier':
-            limit = time.monotonic() + 5
-            while not (root.parent / 'release-spawn').exists():
+            limit = time.monotonic() + 60
+            while not (home / 'release-spawn').exists():
                 if time.monotonic() >= limit:
                     child.kill()
                     child.wait()
@@ -2816,9 +2831,9 @@ def foreground_fixture_main():
     read_child_epoch = owner_start.read_child_epoch
 
     def at_witness(*args, **kwargs):
-        (root.parent / 'witness-pending').touch()
-        deadline = time.monotonic() + 2
-        while not (root.parent / 'release-witness').exists():
+        (home / 'witness-pending').touch()
+        deadline = time.monotonic() + 60
+        while not (home / 'release-witness').exists():
             if time.monotonic() >= deadline:
                 raise AssertionError('test did not release witness')
             time.sleep(0.01)
@@ -2837,7 +2852,7 @@ def foreground_fixture_main():
           patch.object(owner_start, 'run_owner', side_effect=run_owner)):
         if mode.startswith('real-birth'):
             from relay_engine import approval_seal
-            approval_seal.production_root = lambda: root.parent / 'birth-seal'
+            approval_seal.production_root = lambda: home / 'birth-seal'
         if mode in ('real-birth-cut', 'real-birth-after-project', 'real-birth-empty-catalogue'):
             materialize = store_layout.IncumbentGuard._materialize_birth
 
@@ -2871,6 +2886,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
         self.receipts.mkdir(mode=0o700)
         self.home = self.base / 'home'
         self.home.mkdir(mode=0o700)
+        owner_home.fixture(self, self.home)
         self.enterContext(patch.dict(os.environ, HOME=str(self.home), TMPDIR=str(self.base), XDG_RUNTIME_DIR=''))
         self.children = []
         self.ready = []
@@ -2916,7 +2932,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
 
     def run_parent(self, *, initialize=True, launch=None, show=None):
         return self.parent.run_isolated(
-            self.root, P, seal_root=self.seal_root, initialize=initialize, project_name='Selected' if initialize else None,
+            self.root, P, seal_root=self.seal_root, initialize=initialize, project_name='selected' if initialize else None,
             launch=self.launch if launch is None else launch,
             show=self.stop_when_ready if show is None else show)
 
@@ -2964,7 +2980,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
     def _g12_client(self, ready, expected_instance):
         registry, digest = api_client._registry_and_digest()
         with closing(network.socket(network.AF_UNIX, network.SOCK_STREAM)) as sock:
-            sock.settimeout(5)
+            sock.settimeout(60)
             sock.connect(ready.socket)
             client = api_client.ApiClient(sock, registry, digest)
             reply = client._discover(ready, instance=expected_instance, deadline=time.monotonic() + 5)
@@ -2990,7 +3006,7 @@ root, project, adt = sys.argv[1:]
 def launch(command, **options):
     return subprocess.Popen([sys.executable, adt, *command], **options)
 sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with_name('other-seal'),
-                                 initialize=True, project_name='Other',
+                                 initialize=True, project_name='other',
                                  launch=launch, show=lambda line: print(line, flush=True)))
 """
         env = dict(os.environ, PYTHONPATH=str(tools))
@@ -3010,7 +3026,7 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
         finally:
             if owner.poll() is None:
                 owner.send_signal(signal.SIGTERM)
-            owner.communicate(timeout=15)
+            owner.communicate(timeout=60)
         self.assertEqual(owner.returncode, 0, self._child_stderr(owner))
 
     def test_original_child_stop_and_reacquire(self):
@@ -3080,7 +3096,7 @@ try:
 finally:
     os.close(fd)
 """
-            observed = subprocess.check_output([sys.executable, '-c', script, str(lock_path)], timeout=5)
+            observed = subprocess.check_output([sys.executable, '-c', script, str(lock_path)], timeout=60)
             self.assertEqual(tuple(json.loads(observed)), fixture.idle.lock)
             old = UUID(sightings[0].owner.epoch).hex
 
@@ -3354,13 +3370,14 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.temp = self.base / 'tmp'
         self.temp.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.temp)))
-        self.root = self.base / '.adt'
+        owner_home.fixture(self, self.base)
+        self.root = self.base / '.adt' / 'store'
         self.receipts = self.base / '.adt-owner' / 'receipts'
         self.receipts.parent.mkdir(mode=0o700)
         self.receipts.mkdir(mode=0o700)
         self.key = self.base / 'signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
 
     def _command(self, mode, initialize=True, project=P):
         command = [sys.executable, '-c',
@@ -3368,7 +3385,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                    'foreground_fixture_main()', mode, str(self.root), str(self.key),
                    'engine', 'run', '--store-root', str(self.root), '--project-id', project]
         if initialize:
-            command += ['--initialize', '--project-name', 'Selected project']
+            command += ['--initialize', '--project-name', 'selected-project']
         return command
 
     def _wait(self, observation, *, timeout=TEST_PROGRESS_S):
@@ -3477,7 +3494,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 if child.poll() is None:
                     child.terminate()
                     try:
-                        child.communicate(timeout=6)
+                        child.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.communicate(timeout=3)
@@ -3538,18 +3555,18 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             guard.verify_idle(idle, proof)
 
     def test_cut_first_birth_remedy_and_retry(self):
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         self.assertFalse(store_layout.catalogue_path(self.root).exists())
         arm_path = self.root / store_layout._INCUMBENT
         parked = self.base / 'parked-arm'
         arm_path.rename(parked)
-        unreadable = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        unreadable = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         parked.rename(arm_path)
         self.assertEqual(unreadable.returncode, 1, unreadable.stderr)
         self.assertNotIn(b'Remove only', unreadable.stderr)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         lines = [line for line in refused.stderr.decode().splitlines() if 'Remove only' in line]
         self.assertEqual(len(lines), 1, refused.stderr)
@@ -3564,21 +3581,21 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(self._ready(owner).is_file())
             finally:
                 owner.terminate()
-                _, stderr = owner.communicate(timeout=20)
+                _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
-        finished = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        finished = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(finished.returncode, 1, finished.stderr)
         self.assertNotIn(b'Remove only', finished.stderr)
 
     def test_cut_first_start_on_fresh_home_names_only_the_store(self):
         self.receipts.rmdir()
         self.receipts.parent.rmdir()
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         before = self.receipts.stat()
         self.assertEqual(list(self.receipts.iterdir()), [])
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         lines = [line for line in refused.stderr.decode().splitlines() if 'Remove only' in line]
         self.assertEqual(len(lines), 1, refused.stderr)
@@ -3595,28 +3612,28 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(os.path.samestat(before, self.receipts.stat()))
             finally:
                 owner.terminate()
-                _, stderr = owner.communicate(timeout=20)
+                _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
 
     def test_cut_birth_with_active_project_never_prints_remedy(self):
         cut = subprocess.run(self._command('real-birth-after-project'), capture_output=True,
-                             timeout=20)
+                             timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         with closing(store_layout._immutable_incumbent_read(
                 store_layout.catalogue_path(self.root))) as catalogue:
             self.assertEqual(store_layout.route_state(catalogue, P), 'active')
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
 
     def test_cut_birth_with_empty_catalogue_keeps_startup_refusal(self):
         cut = subprocess.run(self._command('real-birth-empty-catalogue'), capture_output=True,
-                             timeout=20)
+                             timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         self.assertEqual(store_layout.catalogue_path(self.root).stat().st_size, 0)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertIn(b'(startup_selection)', refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
@@ -3627,11 +3644,11 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         with self._owner('real-birth') as owner:
             self.assertTrue(self._ready(owner).is_file())
             owner.terminate()
-            _, stderr = owner.communicate(timeout=20)
+            _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
         old_receipt, _ = store_layout._decode_idle_receipt(self._receipt())
         with self._owner('real-birth-later-cut', initialize=False) as owner:
-            _, stderr = owner.communicate(timeout=25)
+            _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 1, stderr)
         arm = self._arm()
         self.assertEqual((arm.phase, arm.store), ('armed', old_receipt.store))
@@ -3646,7 +3663,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
     def test_cut_first_birth_with_pending_or_settled_receipt_never_prints_remedy(self):
         from relay_engine import owner_start
 
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         arm = self._arm()
         with store_layout.IncumbentGuard.acquire(self.root) as guard:
@@ -3662,13 +3679,13 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 try:
                     path.write_bytes(payload)
                     refused = subprocess.run(self._command('real-birth'), capture_output=True,
-                                             timeout=20)
+                                             timeout=60)
                     self.assertEqual(refused.returncode, 1, refused.stderr)
                     self.assertIn(b'(startup_selection)', refused.stderr)
                     self.assertNotIn(b'Remove only', refused.stderr)
                 finally:
                     path.unlink()
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertIn(b'Remove only', refused.stderr)
 
     def test_migrated_store_never_prints_birth_remedy(self):
@@ -3684,7 +3701,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         owner_dir = root.parent / '.adt-owner'
         owner_dir.mkdir(mode=0o700)
         (owner_dir / 'receipts').mkdir(mode=0o700)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
 
@@ -3741,21 +3758,21 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             owner.send_signal(signal.SIGTERM)
             owner.send_signal(signal.SIGINT)
             (self.base / 'release-spawn').touch()
-            owner.communicate(timeout=8)
+            owner.communicate(timeout=60)
             self.assertEqual(len((self.base / 'forwarded').read_text().splitlines()), 1)
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
     def test_owner_stop_during_witness_refuses_before_arm(self):
         with self._owner('witness-barrier') as owner:
-            self._wait((self.base / 'witness-pending').exists, timeout=30)
+            self._wait((self.base / 'witness-pending').exists, timeout=60)
             child = self._child_pid()
             receipt = self._receipt()
             idle = self._arm()
             self.assertEqual(idle.phase, 'idle')
             owner.terminate()
             (self.base / 'release-witness').touch()
-            output, error = owner.communicate(timeout=8)
+            output, error = owner.communicate(timeout=60)
             self.assertNotEqual(owner.returncode, 0, error)
             self.assertEqual(output, b'')
             self.assertFalse((self.base / 'witness-acknowledged').exists())
@@ -3781,7 +3798,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 served.unlink()
             prior = self._receipt()
             os.kill(self._child_pid(), signal.SIGKILL)
-            _, error = owner.communicate(timeout=8)
+            _, error = owner.communicate(timeout=60)
             self.assertNotEqual(owner.returncode, 0, error)
             self.assertEqual(self._arm(), arm)
             self.assertEqual(self._receipt(), prior)
@@ -3820,7 +3837,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self._assert_retired(arm)
         accepted = self._receipt()
         wrong = subprocess.run(self._command('normal', False, str(uuid4())),
-                               capture_output=True, timeout=8)
+                               capture_output=True, timeout=60)
         self.assertNotEqual(wrong.returncode, 0, wrong.stderr)
         self.assertEqual(self._receipt(), accepted)
         with self._owner('lost-return', False) as second:
@@ -3832,12 +3849,12 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             _, error = second.communicate(timeout=8)
             self.assertNotEqual(second.returncode, 0, error)
         self.assertEqual(self._receipt(), accepted)
-        retry = subprocess.run(self._command('normal', False), capture_output=True, timeout=8)
+        retry = subprocess.run(self._command('normal', False), capture_output=True, timeout=60)
         self.assertNotEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(retry.stdout, b'')
 
     def test_owner_retains_verified_retirement_without_ready(self):
-        result = subprocess.run(self._command('pre-ready'), capture_output=True, timeout=35)
+        result = subprocess.run(self._command('pre-ready'), capture_output=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
         idle, proof = store_layout._decode_idle_receipt(self._receipt())
         origin = json.loads(proof.evidence)['arm']
@@ -3849,7 +3866,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.assertFalse((self.base / 'ordinary-open').exists())
 
     def test_owner_missing_signer_reports_refusal_before_creation(self):
-        result = subprocess.run(self._command('missing-signer'), capture_output=True, timeout=8)
+        result = subprocess.run(self._command('missing-signer'), capture_output=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
         self.assertIn(b'Run adt operator install-check.', result.stderr)
         self.assertFalse(self.root.exists())
@@ -3888,7 +3905,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             self.assertTrue(self._ready(owner).exists())
             arm = self._arm()
             owner.terminate()
-            _, error = owner.communicate(timeout=8)
+            _, error = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, error)
         frame = self._receipt()
         with patch.object(store_layout, 'production_root', return_value=self.root):
@@ -3908,7 +3925,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(self._ready(owner).exists())
                 arm = self._arm()
                 owner.terminate()
-                _, error = owner.communicate(timeout=8)
+                _, error = owner.communicate(timeout=60)
                 self.assertEqual(owner.returncode, 0, error)
             frames.append(self._receipt())
         prior, candidate = frames

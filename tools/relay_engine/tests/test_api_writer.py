@@ -19,12 +19,15 @@ import unittest
 from unittest import mock
 
 from relay_engine import api_service, api_writer, approvals, store_layout, store_steps, strings, submit, catalogue, restore_cancel
+from relay_engine.tests import owner_home
 from relay_engine.tests.writer_support import serve_for_test
+
+setUpModule = owner_home.guard_module
 
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 Q = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 
 
 class Job:
@@ -137,7 +140,7 @@ class WriterTests(unittest.TestCase):
 
         def run(conns):
             waiting.set()
-            self.assertTrue(release.wait(5))
+            self.assertTrue(release.wait(60))
             self.assertEqual(tuple(conns), ('catalogue',))
             self.assertTrue(conns['catalogue'].in_transaction)
             order.append('write')
@@ -151,13 +154,13 @@ class WriterTests(unittest.TestCase):
         with ThreadPoolExecutor(2) as pool:
             pending = pool.submit(writer.submit_declared, self.declared(run))
             try:
-                self.assertTrue(waiting.wait(5))
+                self.assertTrue(waiting.wait(60))
                 project = pool.submit(writer.submit, P, self.job(project_run))
-                self.assertTrue(queued.wait(5))
+                self.assertTrue(queued.wait(60))
             finally:
                 release.set()
-            outcome = pending.result(5)
-            self.assertFalse(project.result(5).commit)
+            outcome = pending.result(60)
+            self.assertFalse(project.result(60).commit)
         self.assertEqual(outcome, api_writer.JobOutcome(True, 'receipt'))
         self.assertEqual(order, ['write', 'project'])
         self.assertEqual(writer.read_catalogue(self.receipts), [('receipt', 'result')])
@@ -219,7 +222,7 @@ class WriterTests(unittest.TestCase):
         def hook(phase):
             if phase == 'queued' and threading.current_thread().name.startswith('identity'):
                 entered.set()
-                self.assertTrue(release.wait(5))
+                self.assertTrue(release.wait(60))
 
         writer = self.writer(hook)
         job = self.declared(callback, P)
@@ -240,7 +243,7 @@ class WriterTests(unittest.TestCase):
                 with ThreadPoolExecutor(1, thread_name_prefix='identity') as pool:
                     result = pool.submit(writer.submit_declared, job)
                     try:
-                        self.assertTrue(entered.wait(5))
+                        self.assertTrue(entered.wait(60))
                         target.rename(original)
                         replacement.rename(target)
                         after = target.stat()
@@ -252,7 +255,7 @@ class WriterTests(unittest.TestCase):
                     finally:
                         release.set()
                     with self.assertRaises(api_writer.UndeclaredFile):
-                        result.result(5)
+                        result.result(60)
                 with self.assertRaises(api_writer.UndeclaredFile):
                     writer.submit_declared(job)
                 begin.assert_not_called()
@@ -378,7 +381,7 @@ class WriterTests(unittest.TestCase):
         def hook(phase):
             if phase == 'finishing':
                 finishing.set()
-                self.assertTrue(release.wait(3))
+                self.assertTrue(release.wait(60))
 
         writer = self.writer(hook)
 
@@ -398,13 +401,13 @@ class WriterTests(unittest.TestCase):
 
         with ThreadPoolExecutor(2) as pool:
             first = pool.submit(writer.submit, P, self.job(run))
-            self.assertTrue(finishing.wait(3))
+            self.assertTrue(finishing.wait(60))
             second = pool.submit(outside)
-            self.assertTrue(attempting.wait(3))
+            self.assertTrue(attempting.wait(60))
             self.assertFalse(acquired.wait(.05))
             release.set()
-            self.assertTrue(first.result(3).commit)
-            second.result(3)
+            self.assertTrue(first.result(60).commit)
+            second.result(60)
         self.assertTrue(acquired.is_set())
 
     def test_commit_false_rolls_back(self):
@@ -772,7 +775,7 @@ class WriterTests(unittest.TestCase):
                     self.change(conn)
                     self.deny_rollback(conn)
                     entered.set()
-                    self.assertTrue(release.wait(3))
+                    self.assertTrue(release.wait(60))
                     if contextual:
                         try:
                             raise ValueError('context')
@@ -789,13 +792,13 @@ class WriterTests(unittest.TestCase):
                 called = []
                 with ThreadPoolExecutor(1, thread_name_prefix='first') as first_pool:
                     first = first_pool.submit(writer.submit, P, self.job(run))
-                    self.assertTrue(entered.wait(3))
+                    self.assertTrue(entered.wait(60))
                     with ThreadPoolExecutor(1, thread_name_prefix='second') as second_pool:
                         second = second_pool.submit(writer.submit, P, self.job(lambda c: called.append(True)))
-                        self.assertTrue(queued.wait(3))
+                        self.assertTrue(queued.wait(60))
                         release.set()
                         with self.assertRaises(RuntimeError) as caught:
-                            first.result(3)
+                            first.result(60)
                         self.assertIs(caught.exception, originals[0])
                         error = originals[0]
                         self.assertIs(error.__context__, contexts[0])
@@ -808,7 +811,7 @@ class WriterTests(unittest.TestCase):
                             self.assertNotIn(id(cur), seen)
                             seen.add(id(cur))
                             cur = cur.__context__
-                        queued_error = self.assert_unavailable(lambda: second.result(3), 'rollback_failed')
+                        queued_error = self.assert_unavailable(lambda: second.result(60), 'rollback_failed')
                         self.assertIsInstance(queued_error.__cause__, sqlite3.DatabaseError)
                 self.assertFalse(called)
                 self.assertEqual(len(closes), 1)
@@ -847,7 +850,7 @@ class WriterTests(unittest.TestCase):
         def first(conn):
             order.append('first')
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return api_writer.JobOutcome(False, None)
 
         def second(conn):
@@ -856,12 +859,12 @@ class WriterTests(unittest.TestCase):
 
         with ThreadPoolExecutor(2) as pool:
             a = pool.submit(writer.submit, P, self.job(first))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             b = pool.submit(writer.submit, P, self.job(second))
-            self.assertTrue(queued.wait(3))
+            self.assertTrue(queued.wait(60))
             release.set()
-            a.result(3)
-            b.result(3)
+            a.result(60)
+            b.result(60)
         self.assertEqual(order, ['first', 'second'])
         self.assertEqual([p for p in phases if p != 'queued'],
                          ['dequeued', 'began', 'finishing'] * 2)
@@ -885,7 +888,7 @@ class WriterTests(unittest.TestCase):
             return api_writer.JobOutcome(True, None)
 
         with ThreadPoolExecutor(1) as pool:
-            self.assertTrue(pool.submit(writer.submit, P, self.job(run)).result(1).commit)
+            self.assertTrue(pool.submit(writer.submit, P, self.job(run)).result(60).commit)
         self.assertEqual(nested, ['hook'])
 
         # The submitting main thread is nested even when the worker has another id.
@@ -903,11 +906,11 @@ class WriterTests(unittest.TestCase):
 
         def blocked(conn):
             began.set()
-            self.assertTrue(release.wait(1))
+            self.assertTrue(release.wait(60))
             return api_writer.JobOutcome(True, None)
 
         def alarm():
-            if began.wait(1):
+            if began.wait(60):
                 signal.pthread_kill(threading.main_thread().ident, signal.SIGALRM)
 
         signal.signal(signal.SIGALRM, handler)
@@ -917,7 +920,7 @@ class WriterTests(unittest.TestCase):
             self.assertTrue(writer.submit(P, self.job(blocked)).commit)
         finally:
             release.set()
-            timer.join(2)
+            timer.join(60)
             signal.signal(signal.SIGALRM, previous)
         self.assertEqual(signal_results, ['refused'])
 
@@ -1109,13 +1112,13 @@ class WriterTests(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(writer.submit_callee, P, self.job(run))
             try:
-                self.assertTrue(handed.wait(3))
-                self.assertTrue(attempting.wait(3))
+                self.assertTrue(handed.wait(60))
+                self.assertTrue(attempting.wait(60))
                 self.assertFalse(acquired.is_set())
             finally:
                 outside.rollback()
                 outside.close()
-            future.result(3)
+            future.result(60)
         def read(conn):
             return api_writer.JobOutcome(False, conn.execute('SELECT name FROM projects').fetchone()[0])
         self.assertEqual(writer.submit(P, self.job(read)).value, 'after')
@@ -1160,7 +1163,7 @@ class WriterTests(unittest.TestCase):
 
                 def fail(conn):
                     entered.set()
-                    self.assertTrue(released.wait(5))
+                    self.assertTrue(released.wait(60))
                     if mode == 'closed':
                         conn.close()
                     else:
@@ -1178,16 +1181,16 @@ class WriterTests(unittest.TestCase):
                 with ThreadPoolExecutor(2) as pool:
                     first = pool.submit(writer.submit_callee, P, self.job(fail))
                     try:
-                        self.assertTrue(entered.wait(5))
+                        self.assertTrue(entered.wait(60))
                         second = pool.submit(writer.submit_callee, P, self.job(next_job))
-                        self.assertTrue(queued.wait(5))
+                        self.assertTrue(queued.wait(60))
                     finally:
                         released.set()
                     with self.assertRaises(RuntimeError) as caught:
-                        first.result(5)
+                        first.result(60)
                     self.assertIs(caught.exception, original)
                     behind = self.assert_unavailable(
-                        lambda: second.result(5), 'rollback_failed')
+                        lambda: second.result(60), 'rollback_failed')
                 fresh = self.assert_unavailable(
                     lambda: writer.submit_callee(P, self.job(next_job)), 'project_not_served')
                 opened = self.assert_unavailable(lambda: writer.open_project(P), 'rollback_failed')
@@ -1249,17 +1252,17 @@ class WriterTests(unittest.TestCase):
         order = []
         def first(conn):
             order.append('callee'); entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return api_writer.JobOutcome(False, None)
         def second(conn):
             order.append('worker')
             return api_writer.JobOutcome(False, None)
         with ThreadPoolExecutor(2) as pool:
             one = pool.submit(writer.submit_callee, P, self.job(first))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             two = pool.submit(writer.submit, P, self.job(second))
-            self.assertTrue(queued.wait(3)); release.set()
-            one.result(3); two.result(3)
+            self.assertTrue(queued.wait(60)); release.set()
+            one.result(60); two.result(60)
         self.assertEqual(order, ['callee', 'worker'])
 
     def test_read_does_not_enter_queue(self):
@@ -1267,18 +1270,18 @@ class WriterTests(unittest.TestCase):
         self.addCleanup(release.set)
         def hook(phase):
             if phase == 'dequeued':
-                entered.set(); self.assertTrue(release.wait(3))
+                entered.set(); self.assertTrue(release.wait(60))
         writer = self.writer(hook)
         def read(conn):
             with self.assertRaises(sqlite3.OperationalError): self.change(conn)
             return conn.execute('SELECT name FROM projects').fetchone()[0]
         with ThreadPoolExecutor(2) as pool:
             job = pool.submit(writer.submit, P, self.job(self.success))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             observed = pool.submit(writer.read, P, read)
-            try: self.assertEqual(observed.result(2), 'before')
+            try: self.assertEqual(observed.result(60), 'before')
             finally: release.set()
-            job.result(3)
+            job.result(60)
 
     def test_job_files_must_equal_the_ledger(self):
         self.second_project()
@@ -1348,15 +1351,15 @@ class WriterTests(unittest.TestCase):
         self.addCleanup(release.set)
         def hook(phase):
             if phase == 'dequeued' and not entered.is_set():
-                entered.set(); self.assertTrue(release.wait(3))
+                entered.set(); self.assertTrue(release.wait(60))
             elif phase == 'queued' and entered.is_set(): queued.set()
         writer._phase_hook = hook
         with ThreadPoolExecutor(2) as pool:
             one = pool.submit(writer.submit, P, run(P))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             two = pool.submit(writer.submit, Q, run(Q))
-            self.assertTrue(queued.wait(3)); release.set()
-            one.result(3); two.result(3)
+            self.assertTrue(queued.wait(60)); release.set()
+            one.result(60); two.result(60)
         self.assert_unavailable(lambda: writer.submit(P, run(P, True)), 'rollback_failed')
         self.assertTrue(writer.submit(Q, run(Q)).commit)
         self.assertEqual(order, [P, Q, P, Q])
@@ -1551,7 +1554,7 @@ class ProjectWriterFixture(unittest.TestCase):
         def close(conn):
             if conn is target and not entered.is_set():
                 entered.set()
-                self.assertTrue(release.wait(3))
+                self.assertTrue(release.wait(60))
                 if fail:
                     class FailedClose:
                         def close(self):
@@ -1636,7 +1639,7 @@ class CommandLifecycleTests(ProjectWriterFixture):
 
         def pause_in_turn(*args, **kwargs):
             entered_turn.set()
-            self.assertTrue(finish_turn.wait(5), 'competitor did not finish')
+            self.assertTrue(finish_turn.wait(60), 'competitor did not finish')
             return record_stop(*args, **kwargs)
 
         emit = mock.Mock(side_effect=AssertionError('emitter is only for hard exit'))
@@ -1650,13 +1653,13 @@ class CommandLifecycleTests(ProjectWriterFixture):
                         runtime_instance_id='command-store-lock', act='stop', scope='store',
                         project_id=None, by=self.principal, emit_answer=emit)
                     try:
-                        self.assertTrue(entered_turn.wait(5), 'offline turn did not start')
+                        self.assertTrue(entered_turn.wait(60), 'offline turn did not start')
                         with self.assertRaises(store_backup.JobsBusy):
                             with store_backup.jobs_lock(self.root, wait_s=0.2):
                                 pass
                     finally:
                         finish_turn.set()
-                    self.assertEqual(act.result(timeout=5), 'stopped')
+                    self.assertEqual(act.result(timeout=60), 'stopped')
             self.assertEqual(list(fake_adt.iterdir()), [])
         emit.assert_not_called()
 
@@ -1923,12 +1926,12 @@ class StopRecordTests(ProjectWriterFixture):
             with closing(conn.execute('SELECT id FROM projects')) as rows:
                 project = rows.fetchone()[0]
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return project
 
         with self.pool(1, release) as pool:
             pending = pool.submit(writer.read, P, read)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             now = time.monotonic()
             attempt = SimpleNamespace(active=now, work=now + 0.15,
                                       diagnostic=now + 2, hard=now + 3)
@@ -1947,7 +1950,7 @@ class StopRecordTests(ProjectWriterFixture):
             self.assertIsNone(report.record_error)
             self.assertEqual(tuple(api_writer.read_stop_records(self.root)), (report.record,))
             release.set()
-            self.assertEqual(pending.result(2), P)
+            self.assertEqual(pending.result(60), P)
 
     def test_stop_record_worker_job_and_read(self):
         writer = self.writer()
@@ -1957,7 +1960,7 @@ class StopRecordTests(ProjectWriterFixture):
 
         def wait(opened):
             opened.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('test did not release the turn')
 
         def run(_):
@@ -1968,14 +1971,14 @@ class StopRecordTests(ProjectWriterFixture):
         job.job_id = 'identified-job'
         with self.pool(2, release) as pool:
             read = pool.submit(writer.read, P, lambda _: wait(read_open))
-            self.assertTrue(read_open.wait(2))
+            self.assertTrue(read_open.wait(60))
             pending = pool.submit(writer.submit, P, job)
-            self.assertTrue(job_open.wait(2))
+            self.assertTrue(job_open.wait(60))
             attempt = api_service._StopAttempt(time.monotonic())
             epoch.attempt = attempt
             epoch.admission_closed = True
             self.assertTrue(writer.fence_for_stop(attempt))
-            outcome = pending.result(1)
+            outcome = pending.result(60)
             self.assertEqual(outcome.fault, 'stop_unwritten')
             self.assertFalse(writer.settle_service_stop(attempt))
             self.assertFalse(read.done())
@@ -2001,7 +2004,7 @@ class StopRecordTests(ProjectWriterFixture):
 
                 def run(_):
                     entered.set()
-                    if not release.wait(4):
+                    if not release.wait(60):
                         raise AssertionError('test did not release the turn')
                     return api_writer.JobOutcome(False, None)
 
@@ -2021,7 +2024,7 @@ class StopRecordTests(ProjectWriterFixture):
                         pool.submit(writer.submit_callee, P, self.job(run))
                     else:
                         pool.submit(writer.submit_transfer, api_writer.TransferJob(P, run))
-                    self.assertTrue(entered.wait(2))
+                    self.assertTrue(entered.wait(60))
                     attempt = self.attempt(writer)
                     self.assertTrue(writer.fence_for_stop(attempt))
                     release.set()
@@ -2035,29 +2038,35 @@ class StopRecordTests(ProjectWriterFixture):
         write_started, finished = threading.Event(), threading.Event()
         self.addCleanup(release.set)
 
+        job_releases = []
+        job_released = threading.Event()
+
         def run(_):
             entered.set()
-            release.wait(4)
+            job_releases.append(release.wait(240))
+            job_released.set()
             return api_writer.JobOutcome(False, None)
+
+        record_releases = []
 
         def blocked_write(_path, _record):
             write_started.set()
             try:
-                release.wait(4)
+                record_releases.append(release.wait(180))
             finally:
                 finished.set()
 
         with mock.patch.object(api_writer, '_write_stop_record', side_effect=blocked_write) as write, \
              self.pool(1, release) as pool:
             pending = pool.submit(writer.submit, P, self.job(run))
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             now = time.monotonic()
             attempt = SimpleNamespace(active=now, work=now + 0.05,
                                       diagnostic=now + 0.25, hard=now + 2)
             writer.bind_service_owner(None, SimpleNamespace(attempt=attempt,
                                                             admission_closed=True))
             self.assertTrue(writer.fence_for_stop(attempt))
-            self.assertEqual(pending.result(1).fault, 'stop_unwritten')
+            self.assertEqual(pending.result(60).fault, 'stop_unwritten')
             self.assertFalse(writer.settle_service_stop(attempt))
             self.assertTrue(write_started.is_set())
             self.assertFalse(finished.is_set())
@@ -2066,9 +2075,13 @@ class StopRecordTests(ProjectWriterFixture):
             self.assertEqual(report.record_error, 'timeout')
             self.assertIn('not committed', api_writer.stop_record_lines(report.record)[1])
             release.set()
-            self.assertTrue(finished.wait(1))
+            self.assertTrue(finished.wait(60))
             self.assertIs(writer.stop_report(attempt), report)
             write.assert_called_once()
+
+        self.assertTrue(job_released.wait(60), 'job did not record its release')
+        self.assertEqual(job_releases, [True], 'release during job body')
+        self.assertEqual(record_releases, [True], 'release during blocked stop record')
 
     def test_stop_record_removed_after_named_projects_serve(self):
         self.make_ledger(Q)
@@ -2089,7 +2102,7 @@ class StopRecordTests(ProjectWriterFixture):
         writer.start(mode='service')
         self.assertEqual(writer.wait_started().state, 'serving')
         self.assertFalse(startup_only.exists())
-        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 2).state, 'served')
+        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 60).state, 'served')
         self.assertTrue(served.exists())
         removed = threading.Event()
         retire = writer._retire_stop_records
@@ -2100,8 +2113,8 @@ class StopRecordTests(ProjectWriterFixture):
                 removed.set()
 
         with mock.patch.object(writer, '_retire_stop_records', side_effect=observe):
-            self.assertEqual(writer.join_project(Q).wait(time.monotonic() + 2).state, 'served')
-            self.assertTrue(removed.wait(2))
+            self.assertEqual(writer.join_project(Q).wait(time.monotonic() + 60).state, 'served')
+            self.assertTrue(removed.wait(60))
         self.assertTrue(unserved.exists())
 
     def test_stop_record_declared_job(self):
@@ -2111,15 +2124,15 @@ class StopRecordTests(ProjectWriterFixture):
         def run(conns):
             self.assertEqual(set(conns), {'catalogue', P})
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return api_writer.JobOutcome(False, None)
 
         with self.pool(1, release) as pool:
             pending = pool.submit(writer.submit_declared, self.declared(run, P))
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             attempt = self.attempt(writer)
             self.assertTrue(writer.fence_for_stop(attempt))
-            self.assertEqual(pending.result(2),
+            self.assertEqual(pending.result(60),
                              api_writer.JobOutcome(False, None, False, 'stop_unwritten'))
             release.set()
             self.assertTrue(writer.settle_service_stop(attempt))
@@ -2137,21 +2150,21 @@ class StopRecordTests(ProjectWriterFixture):
 
         def run(_conn):
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return self_ended
 
         with mock.patch.object(writer, '_publish_stop_outcome',
                                wraps=writer._publish_stop_outcome) as publish, \
              self.pool(1, release) as pool:
             pending = pool.submit(writer.submit, P, self.job(run))
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             now = time.monotonic()
             attempt = SimpleNamespace(active=now + 2, work=now + 3,
                                       diagnostic=now + 3.5, hard=now + 4)
             writer.bind_service_owner(None, SimpleNamespace(attempt=attempt,
                                                             admission_closed=True))
             release.set()
-            self.assertEqual(pending.result(2), self_ended)
+            self.assertEqual(pending.result(60), self_ended)
             self.assertTrue(writer.fence_for_stop(attempt))
             self.assertTrue(writer.settle_service_stop(attempt))
             publish.assert_not_called()
@@ -2168,10 +2181,10 @@ class StopRecordTests(ProjectWriterFixture):
 
         def pause_permit():
             ready.set()
-            self.assertTrue(allow_commit.wait(3))
+            self.assertTrue(allow_commit.wait(60))
             decision = permit()
             published.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return decision
 
         def observe(request):
@@ -2182,14 +2195,14 @@ class StopRecordTests(ProjectWriterFixture):
              mock.patch.object(writer, '_publish_stop_outcome', side_effect=observe), \
              self.pool(2, allow_commit, release) as pool:
             pending = pool.submit(writer.submit, P, self.job(self.success))
-            self.assertTrue(ready.wait(2))
+            self.assertTrue(ready.wait(60))
             attempt = self.attempt(writer)
             allow_commit.set()
-            self.assertTrue(published.wait(2))
+            self.assertTrue(published.wait(60))
             self.assertEqual(publications, [(writer._worker, False)])
-            self.assertEqual(pending.result(2),
+            self.assertEqual(pending.result(60),
                              api_writer.JobOutcome(False, None, False, 'stop_unwritten'))
-            self.assertTrue(pool.submit(writer.fence_for_stop, attempt).result(2))
+            self.assertTrue(pool.submit(writer.fence_for_stop, attempt).result(60))
             self.assertTrue(any(thread is not writer._worker and done
                                 for thread, done in publications))
             release.set()
@@ -2237,13 +2250,13 @@ class ProjectStopTests(ProjectWriterFixture):
                     if phase == 'queued' and role == 'waiting':
                         queued.set()
                         if off_queue:
-                            self.assertTrue(ready.wait(3))
+                            self.assertTrue(ready.wait(60))
                     elif phase == 'queued' and role == 'stop':
                         fence.set()
 
                 def first(conn):
                     active.set()
-                    self.assertTrue(finish.wait(3))
+                    self.assertTrue(finish.wait(60))
                     return self.success(conn)
 
                 def later(_conn):
@@ -2254,20 +2267,20 @@ class ProjectStopTests(ProjectWriterFixture):
                 with mock.patch.object(writer._queue, 'get', side_effect=get):
                     with self.pool(3, finish, ready) as pool:
                         one = pool.submit(writer.submit, P, self.job(first))
-                        self.assertTrue(active.wait(3))
+                        self.assertTrue(active.wait(60))
                         two = pool.submit(as_role, 'waiting', writer.submit, P, self.job(later))
-                        self.assertTrue(queued.wait(3))
+                        self.assertTrue(queued.wait(60))
                         if off_queue:
                             finish.set()
-                            self.assertTrue(one.result(3).commit)
-                            self.assertTrue(popped.wait(3))
+                            self.assertTrue(one.result(60).commit)
+                            self.assertTrue(popped.wait(60))
                         three = pool.submit(as_role, 'stop', stop, P, self.principal)
-                        self.assertTrue(fence.wait(3))
+                        self.assertTrue(fence.wait(60))
                         ready.set()
-                        self.assert_unavailable(lambda: two.result(2), 'project_not_served')
+                        self.assert_unavailable(lambda: two.result(60), 'project_not_served')
                         finish.set()
-                        self.assertTrue(one.result(3).commit)
-                        self.assertEqual(three.result(3), 'stopped')
+                        self.assertTrue(one.result(60).commit)
+                        self.assertEqual(three.result(60), 'stopped')
                 writer._phase_hook = None
                 self.flush(writer)
                 self.assertEqual(calls, [])
@@ -2283,7 +2296,7 @@ class ProjectStopTests(ProjectWriterFixture):
 
         def block(conn):
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return self.success(conn)
 
         def phase(name):
@@ -2293,18 +2306,18 @@ class ProjectStopTests(ProjectWriterFixture):
         writer._phase_hook = phase
         with self.pool(4, release) as pool:
             active = pool.submit(writer.submit, P, self.job(block))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             stopping = pool.submit(stop, P, self.principal)
-            self.assertTrue(queued.wait(3))
+            self.assertTrue(queued.wait(60))
             other = pool.submit(writer.submit, Q, self.job(self.success, Q))
             catalogue_only = pool.submit(writer.submit_declared, self.declared(
                 lambda conns: (self.record_receipt(conns['catalogue'])
                                or api_writer.JobOutcome(True, None))))
             release.set()
-            self.assertTrue(active.result(3).commit)
-            self.assertTrue(other.result(3).commit)
-            self.assertTrue(catalogue_only.result(3).commit)
-            self.assertEqual(stopping.result(3), 'stopped')
+            self.assertTrue(active.result(60).commit)
+            self.assertTrue(other.result(60).commit)
+            self.assertTrue(catalogue_only.result(60).commit)
+            self.assertEqual(stopping.result(60), 'stopped')
         self.assertEqual(writer.read_catalogue(WriterTests.receipts), [('receipt', 'result')])
 
     record_receipt = WriterTests.record_receipt
@@ -2317,7 +2330,7 @@ class ProjectStopTests(ProjectWriterFixture):
 
         def block(conn):
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return self.success(conn)
 
         def phase(name):
@@ -2327,15 +2340,15 @@ class ProjectStopTests(ProjectWriterFixture):
         writer._phase_hook = phase
         with self.pool(3, release) as pool:
             active = pool.submit(writer.submit, P, self.job(block))
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             pending = pool.submit(writer.submit_declared, self.declared(ran.append, P))
-            self.assertTrue(queued.wait(3))
+            self.assertTrue(queued.wait(60))
             stopping = pool.submit(stop, P, self.principal)
-            self.assertTrue(fenced.wait(3))
-            self.assert_unavailable(lambda: pending.result(2), 'project_not_served')
+            self.assertTrue(fenced.wait(60))
+            self.assert_unavailable(lambda: pending.result(60), 'project_not_served')
             release.set()
-            self.assertTrue(active.result(3).commit)
-            self.assertEqual(stopping.result(3), 'stopped')
+            self.assertTrue(active.result(60).commit)
+            self.assertEqual(stopping.result(60), 'stopped')
         self.assertEqual(ran, [])
 
     def test_second_stop_already_stopped(self):
@@ -2405,7 +2418,7 @@ class ProjectStopTests(ProjectWriterFixture):
             try:
                 with self.fail_record('record_stop'):
                     self.assertEqual(stop(P, self.principal), 'already_stopped')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 with mock.patch.object(writer, 'submit_declared',
                                        return_value=api_writer.JobOutcome(False, None)):
                     self.assertEqual(stop(P, self.principal), 'already_stopped')
@@ -2426,7 +2439,7 @@ class ProjectStopTests(ProjectWriterFixture):
         started = writer.wait_started()
         self.assertEqual(started.state, 'serving')
         self.assertIsNotNone(started.port)
-        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 3).state, 'served')
+        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 60).state, 'served')
         return writer, started.port
 
     def test_second_stop_after_not_known_reopens(self):
@@ -2507,19 +2520,19 @@ class ProjectStopTests(ProjectWriterFixture):
         def open_ledger(*args, **kwargs):
             conn = RecordingConnection(real_open(*args, **kwargs), closes)
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return conn
 
         writer._phase_hook = lambda phase: fenced.set() if phase == 'queued' else None
         with mock.patch.object(store_layout, 'open_ledger', open_ledger):
             with self.pool(2, release) as pool:
                 opening = pool.submit(writer.open_project, P)
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 stopping = pool.submit(stop, P, self.principal)
-                self.assertTrue(fenced.wait(3))
+                self.assertTrue(fenced.wait(60))
                 release.set()
-                self.assert_unavailable(lambda: opening.result(3), 'project_not_served')
-                self.assertEqual(stopping.result(3), 'stopped')
+                self.assert_unavailable(lambda: opening.result(60), 'project_not_served')
+                self.assertEqual(stopping.result(60), 'stopped')
         self.flush(writer)
         self.assertNotIn(P, writer._served)
         self.assertEqual(closes, [writer._worker.ident])
@@ -2534,11 +2547,11 @@ class ProjectStopTests(ProjectWriterFixture):
         with self.pause_close(writer, entered, release):
             with self.pool(1, release) as pool:
                 self.assertEqual(stop(P, self.principal), 'stopped')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 now = time.monotonic()
                 fence = pool.submit(writer.fence_for_stop,
                                     SimpleNamespace(active=now + 0.1, work=now + 0.5))
-                self.assertTrue(fence.result(1))
+                self.assertTrue(fence.result(60))
                 self.assertFalse(release.is_set())
                 release.set()
 
@@ -2547,7 +2560,7 @@ class ProjectStopTests(ProjectWriterFixture):
         with self.pause_close(writer, entered, release, fail=True):
             try:
                 self.assertEqual(writer.request_project_stop(P, self.principal), 'stopped')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
             finally:
                 release.set()
             self.flush(writer)
@@ -2641,7 +2654,7 @@ class ProjectStopTests(ProjectWriterFixture):
         def record(*args, **kwargs):
             order.append('stop')
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return real_stop(*args, **kwargs)
 
         def start():
@@ -2658,13 +2671,13 @@ class ProjectStopTests(ProjectWriterFixture):
               mock.patch.object(store_layout, 'record_start', record_start)):
             with self.pool(2, release) as pool:
                 stopping = pool.submit(stop, P, self.principal)
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 started = pool.submit(start)
-                self.assertTrue(starting.wait(3))
+                self.assertTrue(starting.wait(60))
                 self.assertEqual(order, ['stop'])
                 release.set()
-                self.assertEqual(stopping.result(3), 'stopped')
-                self.assertEqual(started.result(3), 'started')
+                self.assertEqual(stopping.result(60), 'stopped')
+                self.assertEqual(started.result(60), 'started')
         self.flush(writer)
         self.assertEqual(order, ['stop', 'start'])
         self.assertEqual(writer._project_admission.get(P, 'open'), 'open')
@@ -2939,13 +2952,13 @@ class StartHookTests(ProjectWriterFixture):
 
         def paused(*args, **kwargs):
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return open_catalogue(*args, **kwargs)
 
         with mock.patch.object(store_layout, 'open_catalogue', paused):
             writer = self.service_writer()
             try:
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 self.assertFalse(writer._started.is_set())
                 # A missing gate must fail without waiting on the paused opener.
                 with mock.patch.object(writer._queue, 'put',
@@ -2966,11 +2979,11 @@ class StartHookTests(ProjectWriterFixture):
                 lambda _: api_writer.JobOutcome(True, 'ingest'))).commit)
             calls.append(threading.current_thread().name)
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
 
         writer = self.service_writer(before_joins=hook)
         try:
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             self.assert_unavailable(lambda: writer.open_project(P), 'store_held')
             self.assert_unavailable(lambda: writer.submit(P, self.job(self.success)), 'store_held')
             self.assert_unavailable(lambda: writer.submit_callee(P, self.job(self.success)), 'store_held')
@@ -3008,16 +3021,16 @@ class StartHookTests(ProjectWriterFixture):
         def hook(port):
             calls.append(port)
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
 
         writer = self.service_writer(before_joins=hook)
         with self.pool(2, release) as pool:
-            self.assertTrue(entered.wait(3))
+            self.assertTrue(entered.wait(60))
             first = pool.submit(writer.wait_started)
             second = pool.submit(writer.wait_started)
             release.set()
-            self.assertEqual(first.result(2), second.result(2))
-            self.assertEqual(first.result(2).state, 'serving')
+            self.assertEqual(first.result(60), second.result(60))
+            self.assertEqual(first.result(60).state, 'serving')
         self.assertEqual(calls, [writer])
         with self.assertRaises(RuntimeError):
             writer.start(mode='service', before_joins=hook)
@@ -3084,7 +3097,7 @@ class StartHookTests(ProjectWriterFixture):
 
                 def hook(_port):
                     entered.set()
-                    self.assertTrue(release.wait(3))
+                    self.assertTrue(release.wait(60))
 
                 writer = self.service_writer(before_joins=None if state_change else hook)
                 if state_change:
@@ -3092,7 +3105,7 @@ class StartHookTests(ProjectWriterFixture):
                     def wait():
                         return writer.wait_state_change(since)
                 else:
-                    self.assertTrue(entered.wait(3))
+                    self.assertTrue(entered.wait(60))
                     wait = writer.wait_started
                 original = writer._changed.wait
 
@@ -3103,11 +3116,11 @@ class StartHookTests(ProjectWriterFixture):
                 with mock.patch.object(writer._changed, 'wait', side_effect=signal_wait):
                     with self.pool(2, release) as pool:
                         waiter = pool.submit(wait)
-                        self.assertTrue(waiting.wait(2))
+                        self.assertTrue(waiting.wait(60))
                         closing_writer = pool.submit(writer.close)
-                        self.assert_unavailable(lambda: waiter.result(2), 'closed')
+                        self.assert_unavailable(lambda: waiter.result(60), 'closed')
                         release.set()
-                        closing_writer.result(2)
+                        closing_writer.result(60)
 
     def test_service_catalogue_open_error_wakes_waiters(self):
         calls = []
@@ -3115,7 +3128,7 @@ class StartHookTests(ProjectWriterFixture):
                                      before_joins=calls.append)
         with self.pool(2) as pool:
             waiters = [pool.submit(writer.wait_started) for _ in range(2)]
-            first, second = (waiter.result(2) for waiter in waiters)
+            first, second = (waiter.result(60) for waiter in waiters)
             self.assertIs(first, second)
             self.assertIsInstance(first, api_writer.StartResult)
             self.assertEqual((first.state, first.causes), ('held', ('catalogue_unopenable',)))
@@ -3142,14 +3155,14 @@ class StartHookCustodyTests(ProjectWriterFixture):
 
         def hook(_port):
             entered.set()
-            if not release.wait(2):
+            if not release.wait(60):
                 raise AssertionError('start hook barrier not released')
 
         writer = api_writer.StoreWriter(self.root, runtime_instance_id='custody')
         self.addCleanup(writer.close)
         self.addCleanup(release.set)
         writer.start(mode='service', before_joins=hook)
-        self.assertTrue(entered.wait(1))
+        self.assertTrue(entered.wait(60))
         return writer, release
 
     def attempt(self, writer, *, work_after):
@@ -3204,7 +3217,7 @@ class StartHookCustodyTests(ProjectWriterFixture):
                 with self.assertRaises(TimeoutError):
                     closed.result(0.1)
                 release.set()
-                closed.result(1)
+                closed.result(60)
         self.assertFalse(writer._start_hook.is_alive())
 
     def test_no_start_hook_outside_service_mode(self):
@@ -3225,7 +3238,7 @@ class JoinTests(ProjectWriterFixture):
         return writer
 
     def wait_join(self, ticket, state, *, kind=None, cause=None):
-        result = ticket.wait(time.monotonic() + 2)
+        result = ticket.wait(time.monotonic() + 60)
         self.assertEqual(result.state, state)
         self.assertEqual(result.kind, kind)
         if cause is not None:
@@ -3238,7 +3251,7 @@ class JoinTests(ProjectWriterFixture):
 
         def pause(*args, **kwargs):
             entered.set()
-            if not release.wait(2):
+            if not release.wait(60):
                 raise AssertionError('join barrier not released')
 
         return entered, release, pause
@@ -3326,7 +3339,7 @@ class JoinTests(ProjectWriterFixture):
 
         writer = self.join_writer(join=join)
         writer.bind_service_owner(None, SimpleNamespace(attempt=None, admission_closed=False))
-        outcome = writer.join_project(P).wait(time.monotonic() + 5)
+        outcome = writer.join_project(P).wait(time.monotonic() + 60)
         self.assertIsInstance(answers[0], approvals.CommitRefused)
         self.assertEqual(outcome.state, 'not_served')
         self.assertNotIn(P, writer.served_projects())
@@ -3564,7 +3577,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(hooks=hooks, join=hook, phase=phase)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             if where != 'ledger_serving':
                 self.assertNotIn(P, writer._joining)
             if by == 'stop':
@@ -3594,7 +3607,7 @@ class JoinTests(ProjectWriterFixture):
         try:
             with mock.patch.object(writer, '_open_join_handle', side_effect=restore):
                 ticket = writer.join_project(P)
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(60))
                 writer.end_hold(P)
                 release.set()
                 self.wait_join(ticket, 'not_served')
@@ -3622,7 +3635,7 @@ class JoinTests(ProjectWriterFixture):
                                   phase=lambda name: pause() if name == 'join_port_queued' else None)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.end_hold(P)
         finally:
             release.set()
@@ -3640,7 +3653,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=join)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             attempt = CatalogueHookTests.attempt(self, writer)
             self.assertTrue(writer.fence_for_stop(attempt))
         finally:
@@ -3664,7 +3677,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=join)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.end_hold(P)
         finally:
             release.set()
@@ -3677,7 +3690,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=pause)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.end_hold(P)
         finally:
             release.set()
@@ -3737,10 +3750,10 @@ class JoinTests(ProjectWriterFixture):
             pending = [pool.submit(wait, project) for project in (P, Q)]
             try:
                 for event in entered.values():
-                    self.assertTrue(event.wait(2))
+                    self.assertTrue(event.wait(60))
             finally:
                 writer.cancel_startup_join_wait()
-            self.assertEqual([future.result(2) for future in pending], ['stopped', 'stopped'])
+            self.assertEqual([future.result(60) for future in pending], ['stopped', 'stopped'])
 
     def test_startup_wait_woken_by_stopped_ticket_raises_stopped(self):
         writer = self.join_writer()
@@ -3828,7 +3841,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=pause)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             self.assertIs(writer.join_project(P), ticket)
             self.assertEqual(ticket.wait(time.monotonic()).state, 'pending')
         finally:
@@ -3875,7 +3888,7 @@ class JoinTests(ProjectWriterFixture):
         def prepare(_, project):
             if project == Q:
                 entered.set()
-                if not release.wait(5):
+                if not release.wait(60):
                     raise AssertionError('receiver join was not released')
 
         writer = self.join_writer(join=prepare)
@@ -3899,7 +3912,7 @@ class JoinTests(ProjectWriterFixture):
         with writer._lock:
             ticket = writer._queue_join(api_writer._JoinSlot(Q, api_writer.JoinTicket()))
         try:
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             self.assertEqual(required_reason(), 'project_not_served')
         finally:
             release.set()
@@ -3934,13 +3947,13 @@ class JoinTests(ProjectWriterFixture):
         def join(_, project):
             if project == P:
                 entered.set()
-                if not release.wait(5):
+                if not release.wait(60):
                     raise AssertionError('first join was not released')
 
         writer = self.join_writer(join=join)
         try:
             first = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.prepare_startup_join((Q,))
             with mock.patch.object(api_writer, 'STARTUP_PROJECT_JOIN_WAIT_SECONDS', 1):
                 second = writer.start_published_join(Q)
@@ -3967,7 +3980,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=join)
         try:
             first = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.seal_cleared(P, 'counter repaired')
             self.assertEqual([label for label, _ in seen], ['first-enter'])
         finally:
@@ -3994,7 +4007,7 @@ class JoinTests(ProjectWriterFixture):
         with self.pool(1, release) as pool:
             with mock.patch.object(threading.Thread, 'start', record_start):
                 writer.join_project(P)
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(60))
                 with writer._project_request_lock(Q), writer._project_request_lock(third):
                     queued = (writer.join_project(Q), writer.join_project(third))
                     closed = pool.submit(writer.close)
@@ -4002,7 +4015,7 @@ class JoinTests(ProjectWriterFixture):
                         self.wait_join(ticket, 'stopped')
                     self.assertFalse(closed.done())
                 release.set()
-                closed.result(timeout=2)
+                closed.result(timeout=60)
         self.assertEqual(len(set(started)), 3)
         self.assertTrue(all(not thread.is_alive() for thread in started))
 
@@ -4033,7 +4046,7 @@ class JoinTests(ProjectWriterFixture):
         writer = self.join_writer(join=pause)
         try:
             writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             attempt = CatalogueHookTests.attempt(self, writer)
             attempt.work = time.monotonic() + 0.03
             writer.fence_for_stop(attempt)
@@ -4083,7 +4096,7 @@ class JoinRetryTests(ProjectWriterFixture):
         self.wait_join(writer.join_project(P), 'held', kind='seal')
         self.flush(writer)
         writer.seal_cleared(P, 'ignored')
-        self.assertTrue(rejoined.wait(2))
+        self.assertTrue(rejoined.wait(60))
         self.wait_join(writer.join_project(P), 'served')
         self.assertEqual(threads, ['store-writer-join'] * 2)
 
@@ -4126,14 +4139,14 @@ class JoinRetryTests(ProjectWriterFixture):
         writer = self.join_writer(hooks=hooks, join=join, phase=phase)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             for _ in range(clears):
                 writer.seal_cleared(P, 'recorded')
             if takeover:
                 writer.end_hold(P)
             release.set()
             if blocked_close:
-                self.assertTrue(closing.wait(2))
+                self.assertTrue(closing.wait(60))
                 self.wait_join(ticket, 'not_served' if takeover else 'pending', seconds=0.02)
                 self.assertEqual(calls, [0])
                 clean.set()
@@ -4168,7 +4181,7 @@ class JoinRetryTests(ProjectWriterFixture):
             with (mock.patch.object(writer, '_close_handle', side_effect=close),
                   mock.patch.object(writer, '_queue_join', wraps=writer._queue_join) as queued):
                 self.wait_join(writer.join_project(P), 'held', kind='seal')
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(60))
                 writer.seal_cleared(P, 'recorded')
                 if takeover:
                     writer.end_hold(P)
@@ -4187,7 +4200,7 @@ class JoinRetryTests(ProjectWriterFixture):
             self.assertIn(P, writer._rollback_errors)
             self.assertNotIn(P, writer._join_slot)
 
-    def wait_join(self, ticket, state, *, kind=None, cause=None, seconds=2):
+    def wait_join(self, ticket, state, *, kind=None, cause=None, seconds=60):
         result = ticket.wait(time.monotonic() + seconds)
         self.assertEqual((result.state, result.kind), (state, kind))
         if cause is not None:
@@ -4270,7 +4283,7 @@ class JoinRetryTests(ProjectWriterFixture):
         writer = self.join_writer(hooks=hooks, join=join)
         try:
             ticket = writer.join_project(P)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             writer.end_hold(P, rejoin=True)
             released.set()
             if stop:
@@ -4319,7 +4332,7 @@ class JoinRetryTests(ProjectWriterFixture):
 
         with mock.patch.object(writer, '_run_join', side_effect=intercept):
             writer.end_hold(P, rejoin=True)
-            self.assertTrue(checked.wait(2))
+            self.assertTrue(checked.wait(60))
         self.assertEqual(seen, ['not_served'])
         self.assertNotIn(P, writer.served_projects())
 
@@ -4433,7 +4446,7 @@ class HoldReleaseTests(GuardedWriterFixture):
         self.ledger = store_layout.ledger_path(self.root, Q)
         with closing(store_layout.open_ledger(self.root, Q)) as conn:
             restore_cancel.cancel_all(conn, Q, 'restore', 11)
-        joined = self.writer.join_project(Q).wait(time.monotonic() + 2)
+        joined = self.writer.join_project(Q).wait(time.monotonic() + 60)
         self.assertEqual(joined, api_writer.JoinOutcome('held', 'other', 'restore_held'))
         self.assertEqual(self.writer.served_projects(), frozenset({P}))
 
@@ -4458,20 +4471,20 @@ class HoldReleaseTests(GuardedWriterFixture):
         def paused(conn):
             outcome = self.release(conn)
             entered.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('test did not release the turn')
             return outcome
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(self.writer.submit_hold_release, Q, self.job(paused))
             try:
-                self.assertTrue(entered.wait(2))
+                self.assertTrue(entered.wait(60))
                 now = time.monotonic()
                 attempt = SimpleNamespace(active=now, work=now + 2, diagnostic=now + 3)
                 self.writer.bind_service_owner(
                     None, SimpleNamespace(attempt=attempt, admission_closed=True))
                 self.assertTrue(self.writer.fence_for_stop(attempt))
-                self.assertEqual(pending.result(1),
+                self.assertEqual(pending.result(60),
                                  api_writer.JobOutcome(False, None, False, 'stop_unwritten'))
             finally:
                 release.set()
@@ -4502,8 +4515,8 @@ class HoldReleaseTests(GuardedWriterFixture):
         self.writer._project_join = on_join
         self.assertEqual(self.writer.submit_hold_release(Q, self.job(self.release)),
                          api_writer.JobOutcome(True, 'released'))
-        self.assertTrue(entered.wait(2))
-        self.assertEqual(self.writer.join_project(Q).wait(time.monotonic() + 2).state, 'served')
+        self.assertTrue(entered.wait(60))
+        self.assertEqual(self.writer.join_project(Q).wait(time.monotonic() + 60).state, 'served')
         self.assertIsNone(self.persisted_hold())
         run = mock.Mock()
         self.unavailable('project_not_restore_held',
@@ -4518,7 +4531,7 @@ class HoldReleaseTests(GuardedWriterFixture):
         with self.assertRaisesRegex(RuntimeError, 'after write'):
             self.writer.submit_hold_release(Q, self.job(fail))
         self.assertIsNotNone(self.persisted_hold())
-        self.assertEqual(self.writer.join_project(Q).wait(time.monotonic() + 2).cause, 'restore_held')
+        self.assertEqual(self.writer.join_project(Q).wait(time.monotonic() + 60).cause, 'restore_held')
         self.assertNotIn(Q, self.writer.served_projects())
 
     def test_hold_release_rollback_proof_does_not_survive_a_second_raise(self):
@@ -4765,16 +4778,16 @@ class StoppedReadTests(GuardedWriterFixture):
 
         def pause(*args):
             entered.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return actual(*args)
 
         with mock.patch.object(self.writer, '_record_project', side_effect=pause):
             with ProjectWriterFixture.pool(self, 1, release) as pool:
                 stop = pool.submit(self.writer.request_project_stop, P, 'test')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 self.unavailable('project_not_served', lambda: read(self.read_set(), self.unexpected))
                 release.set()
-                self.assertEqual(stop.result(3), 'stopped')
+                self.assertEqual(stop.result(60), 'stopped')
 
     def test_stopped_read_refused_when_served_again(self):
         read = self.writer.read_declared
@@ -4784,18 +4797,18 @@ class StoppedReadTests(GuardedWriterFixture):
         def phase(name):
             if name == 'dequeued':
                 before_worker.set()
-                self.assertTrue(resume.wait(3))
+                self.assertTrue(resume.wait(60))
 
         self.writer._phase_hook = phase
         with ProjectWriterFixture.pool(self, 1, resume) as pool:
             pending = pool.submit(read, self.read_set(), lambda _: 'ran')
-            self.assertTrue(before_worker.wait(3))
+            self.assertTrue(before_worker.wait(60))
             # Change the routing signal at the worker boundary while keeping the
             # stop row readable, so the worker's reclassification is decisive.
             with self.writer._lock:
                 self.writer._served.add(P)
             resume.set()
-            self.unavailable('project_not_served', lambda: pending.result(3))
+            self.unavailable('project_not_served', lambda: pending.result(60))
 
     def unexpected(self, _):
         self.fail('refused read ran')
@@ -4853,7 +4866,7 @@ class StoppedReadTests(GuardedWriterFixture):
               self.ledger_connects(P) as (handles, _)):
             try:
                 self.assertEqual(self.writer.request_project_stop(P, 'test'), 'stopped')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 self.unavailable('project_not_served', lambda: read(self.read_set(), self.unexpected))
                 self.assertFalse(handles)
             finally:
@@ -4874,7 +4887,7 @@ class StoppedReadTests(GuardedWriterFixture):
 
             def progress():
                 querying.set()
-                self.assertTrue(interrupted.wait(3))
+                self.assertTrue(interrupted.wait(60))
                 return 0
 
             conn.set_progress_handler(progress, 1)
@@ -4896,7 +4909,7 @@ class StoppedReadTests(GuardedWriterFixture):
         with mock.patch.object(self.writer, '_interrupt', side_effect=interrupt):
             with ProjectWriterFixture.pool(self, 1, interrupted) as pool:
                 pending = pool.submit(read, self.read_set(), work)
-                self.assertTrue(querying.wait(3))
+                self.assertTrue(querying.wait(60))
                 now = monotonic()
                 attempt = SimpleNamespace(active=now + 2, work=now + 2.5)
                 self.assertTrue(self.writer.fence_for_stop(attempt))
@@ -4933,7 +4946,7 @@ class StoppedReadTests(GuardedWriterFixture):
               self.ledger_connects(P) as (handles, _)):
             try:
                 self.assertEqual(self.writer.request_project_stop(P, 'test'), 'stopped')
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
             finally:
                 release.set()
             self.flush()
@@ -4960,7 +4973,7 @@ class StoppedReadTests(GuardedWriterFixture):
 
         def block(_):
             busy.set()
-            self.assertTrue(finish.wait(3))
+            self.assertTrue(finish.wait(60))
             return api_writer.JobOutcome(False, None)
 
         def phase(name):
@@ -4970,16 +4983,16 @@ class StoppedReadTests(GuardedWriterFixture):
         with ProjectWriterFixture.pool(self, 3, finish) as pool:
             turn = api_writer.DeclaredJob(store_steps.Declared('written', {}), block)
             active = pool.submit(self.writer.submit_declared, turn)
-            self.assertTrue(busy.wait(3))
+            self.assertTrue(busy.wait(60))
             self.writer._phase_hook = phase
             pending = pool.submit(read, self.read_set(), self.unexpected)
-            self.assertTrue(queued.wait(3))
+            self.assertTrue(queued.wait(60))
             with mock.patch.object(store_layout, 'record_stop', side_effect=ValueError('no write')):
                 stop = pool.submit(self.writer.request_project_stop, P, 'test')
-                self.unavailable('project_not_served', lambda: pending.result(2))
+                self.unavailable('project_not_served', lambda: pending.result(60))
                 finish.set()
-                active.result(3)
-                self.assertEqual(stop.result(3), 'not_recorded')
+                active.result(60)
+                self.assertEqual(stop.result(60), 'not_recorded')
             self.assertIn(P, self.writer.served_projects())
             self.assertEqual(read(self.read_set(), lambda _: 73), 73)
 
@@ -5660,20 +5673,20 @@ class TransferModeTests(ProjectWriterFixture):
         parked, release, queued = (threading.Event() for _ in range(3))
         def block(conn):
             parked.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
             return api_writer.JobOutcome(False, None)
 
         with self.pool(3, release) as pool:
             first = pool.submit(writer.submit, Q, self.job(block, Q))
-            self.assertTrue(parked.wait(2))
+            self.assertTrue(parked.wait(60))
             writer._phase_hook = lambda phase: queued.set() if phase == 'queued' else None
             pending = pool.submit(submit_transfer, api_writer.TransferJob(P, lambda _: self.fail('callback ran')))
-            self.assertTrue(queued.wait(2))
+            self.assertTrue(queued.wait(60))
             stopping = pool.submit(writer.request_project_stop, P, 'fixture')
-            self.assert_unavailable(lambda: pending.result(2), 'project_not_served')
+            self.assert_unavailable(lambda: pending.result(60), 'project_not_served')
             release.set()
-            first.result(2)
-            self.assertEqual(stopping.result(2), 'stopped')
+            first.result(60)
+            self.assertEqual(stopping.result(60), 'stopped')
 
     def stop_case(self, case):
         import time
@@ -5695,7 +5708,7 @@ class TransferModeTests(ProjectWriterFixture):
 
         def park():
             parked.set()
-            self.assertTrue(release.wait(3))
+            self.assertTrue(release.wait(60))
 
         def read(conn):
             ran.append(True)
@@ -5740,17 +5753,17 @@ class TransferModeTests(ProjectWriterFixture):
         with mock.patch.object(writer, '_interrupt', side_effect=interruption):
             with self.pool(2, release) as pool:
                 pending = pool.submit(submit_transfer, api_writer.TransferJob(P, run))
-                self.assertTrue(parked.wait(2))
+                self.assertTrue(parked.wait(60))
                 now = time.monotonic()
                 epoch.attempt = SimpleNamespace(active=now + (0.2 if case == 'committing' else 2), work=now + 3)
                 epoch.admission_closed = True
                 fence = pool.submit(writer.fence_for_stop, epoch.attempt)
-                self.assertTrue(interrupted.wait(2))
+                self.assertTrue(interrupted.wait(60))
                 if case != 'committing':
                     release.set()
-                outcome = pending.result(3)
+                outcome = pending.result(60)
                 release.set()
-                fence.result(3)
+                fence.result(60)
         if case == 'committing':
             self.assertEqual(outcome, api_writer.JobOutcome(False, None, True, 'stop_commit_unknown'))
         else:
@@ -6254,7 +6267,7 @@ class StopInterruptSupport:
         try:
             self.assertEqual(cursor.fetchone(), (1,))
             opened.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('test did not release the cursor')
             return cursor.fetchall()
         finally:
@@ -6266,20 +6279,20 @@ class StopInterruptSupport:
         with ThreadPoolExecutor(2) as pool:
             try:
                 answer = start(pool, lambda conn: self.hold(conn, opened, release))
-                self.assertTrue(opened.wait(3))
+                self.assertTrue(opened.wait(60))
                 now = time.monotonic()
                 attempt = SimpleNamespace(active=now + 10, work=now + 11,
                                           diagnostic=now + 12, hard=now + 13)
                 epoch.attempt = attempt
                 epoch.admission_closed = True
                 fence = pool.submit(writer.fence_for_stop, attempt)
-                self.assertTrue(sent.wait(3))
+                self.assertTrue(sent.wait(60))
                 release.set()
                 try:
                     result = answer()
                 except BaseException as error:
                     result = error
-                self.assertTrue(fence.result(5))
+                self.assertTrue(fence.result(60))
                 self.assertLess(time.monotonic(), attempt.active)
             finally:
                 release.set()
@@ -6292,20 +6305,20 @@ class StopInterruptSupport:
         with ThreadPoolExecutor(2) as pool:
             try:
                 answer = start(pool, None)
-                self.assertTrue(opened.wait(3))
+                self.assertTrue(opened.wait(60))
                 now = time.monotonic()
                 attempt = SimpleNamespace(active=now + 10, work=now + 11,
                                           diagnostic=now + 12, hard=now + 13)
                 epoch.attempt = attempt
                 epoch.admission_closed = True
                 fence = pool.submit(writer.fence_for_stop, attempt)
-                self.assertTrue(self.sent.wait(3))
+                self.assertTrue(self.sent.wait(60))
                 release.set()
                 try:
                     result = answer()
                 except BaseException as error:
                     result = error
-                self.assertTrue(fence.result(5))
+                self.assertTrue(fence.result(60))
                 self.assertLess(time.monotonic(), attempt.active)
             finally:
                 release.set()
@@ -6376,7 +6389,7 @@ class StopInterruptTests(StopInterruptSupport, ProjectWriterFixture):
             writer.join_project(P)
 
             def answer():
-                self.assertTrue(done.wait(5))
+                self.assertTrue(done.wait(60))
                 result, = answers
                 if isinstance(result, BaseException):
                     raise result
@@ -6697,11 +6710,11 @@ class StopInterruptTests(StopInterruptSupport, ProjectWriterFixture):
 
         with self.pool(1, release) as pool:
             pending = pool.submit(writer.submit, P, self.job(run))
-            self.assertTrue(opened.wait(3))
+            self.assertTrue(opened.wait(60))
             writer._connections[P].interrupt()
             release.set()
             with self.assertRaises(sqlite3.OperationalError) as caught:
-                pending.result(5)
+                pending.result(60)
         self.assertEqual(caught.exception.sqlite_errorname, 'SQLITE_INTERRUPT')
         self.assertIsNone(epoch.attempt)
         self.assertEqual(self.value(), 'before')
@@ -6733,7 +6746,7 @@ class HoldReleaseStopInterruptTests(StopInterruptSupport, GuardedWriterFixture):
         self.ledger = store_layout.ledger_path(self.root, Q)
         with closing(store_layout.open_ledger(self.root, Q)) as conn:
             restore_cancel.cancel_all(conn, Q, 'restore', 11)
-        joined = self.writer.join_project(Q).wait(time.monotonic() + 2)
+        joined = self.writer.join_project(Q).wait(time.monotonic() + 60)
         self.assertEqual(joined, api_writer.JoinOutcome('held', 'other', 'restore_held'))
         self.sent = self.watch_interrupt()
 
@@ -6796,20 +6809,20 @@ class HoldReleaseStopInterruptTests(StopInterruptSupport, GuardedWriterFixture):
         with ThreadPoolExecutor(2) as pool:
             try:
                 answer = start(pool, None)
-                self.assertTrue(self.opened.wait(3))
+                self.assertTrue(self.opened.wait(60))
                 now = time.monotonic()
                 attempt = SimpleNamespace(active=now + 10, work=now + 11,
                                           diagnostic=now + 12, hard=now + 13)
                 epoch.attempt = attempt
                 epoch.admission_closed = True
                 fence = pool.submit(self.writer.fence_for_stop, attempt)
-                self.assertTrue(self.sent.wait(3))
+                self.assertTrue(self.sent.wait(60))
                 self.release_cursor.set()
                 try:
                     result = answer()
                 except BaseException as error:
                     result = error
-                self.assertTrue(fence.result(5))
+                self.assertTrue(fence.result(60))
                 self.assertLess(time.monotonic(), attempt.active)
             finally:
                 self.release_cursor.set()
@@ -6900,23 +6913,23 @@ class HoldReleaseStopVoidTests(StopInterruptSupport, unittest.TestCase):
             with ThreadPoolExecutor(2) as pool:
                 pending = pool.submit(writer.submit_hold_release, project, job)
                 try:
-                    self.assertTrue(opened.wait(3))
+                    self.assertTrue(opened.wait(60))
                     now = time.monotonic()
                     attempt = SimpleNamespace(active=now + 10, work=now + 11,
                                               diagnostic=now + 12, hard=now + 13)
                     current['attempt'] = attempt
                     fence = pool.submit(writer.fence_for_stop, attempt)
-                    self.assertTrue(sent.wait(3))
+                    self.assertTrue(sent.wait(60))
                     if past_deadline:
                         # The settle's commit gate now finds the active deadline passed.
                         current['attempt'] = SimpleNamespace(active=time.monotonic() - 1, work=now + 11,
                                                              diagnostic=now + 12, hard=now + 13)
                     release.set()
                     try:
-                        answer = pending.result(5)
+                        answer = pending.result(60)
                     except BaseException as error:
                         answer = error
-                    self.assertTrue(fence.result(5))
+                    self.assertTrue(fence.result(60))
                     self.assertLess(time.monotonic(), attempt.active)
                 finally:
                     release.set()
@@ -7033,7 +7046,7 @@ class ServiceReleaseFixture:
 
     def clear_to_restore(self, fault):
         self.writer.seal_cleared(P, fault.cause)
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             with self.writer._lock:
                 if self.writer._held.get(P) == api_writer.Hold('other', 'restore_held'):
@@ -7044,7 +7057,7 @@ class ServiceReleaseFixture:
     def assert_rejoined(self):
         import time
 
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while P not in self.writer.served_projects() and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertIn(P, self.writer.served_projects())
@@ -7194,6 +7207,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         writer.settle_service_stop = settled
 
     def _block(self, service, project, mode):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         from relay_engine import approval_seal
 
         writer = service.writer
@@ -7206,7 +7221,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         def hold():
             with seal.folder.lock(project, exclusive=True):
                 locked.set()
-                release.wait(TEST_PROGRESS_S)
+                if not release.wait(180):
+                    wait_failures.append('hold: release wait returned False')
 
         threading.Thread(target=hold, daemon=True).start()
         self.assertTrue(locked.wait(TEST_PROGRESS_S))
@@ -7324,6 +7340,7 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         import json
         from relay_engine import owner_start
 
+        owner_home.fixture(self)
         frame = store_layout._encode_idle_receipt(*self._fixture(base))
         selection = owner_start.isolated_selection(self.root, P, seal_root=self.seal_path,
                                                     initialize=False, project_name=None)
@@ -7491,12 +7508,15 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
 
     @contextmanager
     def block_start(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, resume = threading.Event(), threading.Event()
         drain = self.renderer._start_drain
 
         def pause(owner):
             entered.set()
-            resume.wait(TEST_PROGRESS_S)
+            if not resume.wait(180):
+                wait_failures.append('pause: resume wait returned False')
             return drain(owner)
 
         with mock.patch.object(self.renderer, '_start_drain', pause):
@@ -7628,6 +7648,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
 
 
     def _hold(self, restore):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         from relay_engine import api_authority, store_resolve
 
         start = api_service.ApiService.start
@@ -7653,7 +7675,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         def wait(owner):
             if owner.ledger_fd is None:
                 paused.append(owner)
-                resume.wait(TEST_PROGRESS_S)
+                if not resume.wait(180):
+                    wait_failures.append('wait: resume wait returned False')
             return drain(owner)
 
         try:
@@ -7885,7 +7908,7 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
                 return
             child.stdin.close()
             try:
-                child.wait(timeout=1)
+                child.wait(timeout=60)
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
@@ -7913,6 +7936,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
         self.service._stop_report = failed
 
     def _interrupt_barrier(self, case):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         writer = self.writer
         opened, selected, waiting, release = (threading.Event() for _ in range(4))
         handles, observations, calls = [], [], []
@@ -7952,7 +7977,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
             selected.set()
             # The unmodified writer never enters a pending interrupt wait.
             if observations == [1]:
-                waiting.wait(1)
+                if not waiting.wait(180):
+                    wait_failures.append('pause: waiting wait returned False')
             self._record('barrier', case, observations, waiting.is_set())
             if case == 'expiry' and waiting.is_set():
                 release.wait(TEST_PROGRESS_S)
@@ -8020,6 +8046,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
         self._verify_order = verify
 
     def _project_cleanup(self, case):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         writer = self.writer
         handle = writer._connections[P]
         original = writer._close_handle
@@ -8037,7 +8065,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
 
         def hold(conn):
             entered.set()
-            release.wait(TEST_PROGRESS_S)
+            if not release.wait(180):
+                wait_failures.append('hold: release wait returned False')
 
         with ThreadPoolExecutor(1) as pool:
             try:

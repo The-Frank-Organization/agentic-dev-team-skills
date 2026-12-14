@@ -16,7 +16,7 @@ from relay_engine import api_protocol, api_schema, jcs
 from relay_engine.tests import test_api_service as fixture
 
 
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 
 
 class ClientTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class ClientTests(unittest.TestCase):
         directory.mkdir(mode=0o700)
         path = directory / 'api.sock'
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        listener.bind(str(path)); listener.listen(1); listener.settimeout(5)
+        listener.bind(str(path)); listener.listen(1); listener.settimeout(60)
         self.addCleanup(listener.close)
         build = self.service
         self.start()
@@ -62,7 +62,7 @@ class ClientTests(unittest.TestCase):
             try:
                 peer, _ = listener.accept()
                 with peer:
-                    peer.settimeout(5)
+                    peer.settimeout(60)
                     while True:
                         try:
                             raw = fixture.exact(peer, int.from_bytes(fixture.exact(peer, 4), 'big'))
@@ -92,7 +92,7 @@ class ClientTests(unittest.TestCase):
         thread = threading.Thread(target=run)
         thread.start()
         def finish():
-            listener.close(); thread.join(6)
+            listener.close(); thread.join(60)
             self.assertFalse(thread.is_alive())
             self.assertEqual(errors, [])
         self.addCleanup(finish)

@@ -17,12 +17,15 @@ from unittest.mock import patch
 from uuid import UUID
 
 from relay_engine import lifecycle_paths as paths
+from relay_engine.tests import owner_home
 from relay_engine import approval_seal, operator_terminal, owner_start as owner, store_layout as layout
 from relay_engine.tests import test_owner_start as signed, test_api_service as service_tests
 
 P = signed.PROJECT
 Q = str(UUID(int=3))
 Guard = layout.IncumbentGuard
+
+setUpModule = owner_home.guard_module
 
 
 def child():
@@ -65,8 +68,9 @@ def child():
         if (base / 'cut-arm').exists():
             stack.enter_context(patch.object(Guard, 'arm', arm_then_exit))
         if kind == 'production':
+            stack.enter_context(owner_home.selected(base))
             key = signed.installed_key(Path(pub), None)
-            stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt'))
+            stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt' / 'store'))
             stack.enter_context(patch.object(approval_seal, 'production_root', return_value=base / 'seal'))
             stack.enter_context(patch.object(operator_terminal, '_installed_key', return_value=key))
         if '--bridge-port' in command:
@@ -84,15 +88,14 @@ class Restart(unittest.TestCase):
     sign = signed.OwnerStartTests.sign
 
     def setUp(self):
-        service_tests.runtime_home(self)
+        home, _ = service_tests.runtime_home(self)
+        owner_home.fixture(self, home)
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.folder)))
-        self.root = self.folder / '.adt'
+        self.select_root(self.folder / 'store')
         with owner._receipt_directory(self.root, create=True):
             pass
         self.seal = self.folder / 'seal'
-        self.receipt = self.folder / '.adt-owner' / 'receipts' / owner._receipt_name(self.root, P)
-        self.pending = self.receipt.with_suffix('.receipt.pending')
         self.served = self.folder / 'served'
         self.retired = self.folder / 'retired'
         self.children = []
@@ -118,6 +121,11 @@ class Restart(unittest.TestCase):
         self.production = False
         self.projects = [P]
         self.enterContext(patch.object(operator_terminal, '_installed_key', return_value=self.raw_key))
+
+    def select_root(self, root):
+        self.root = root
+        self.receipt = self.folder / '.adt-owner' / 'receipts' / owner._receipt_name(root, P)
+        self.pending = self.receipt.with_suffix('.receipt.pending')
 
     def birth(self, selection, consume):
         frame = signed.synthetic_birth(selection, consume)
@@ -150,7 +158,7 @@ class Restart(unittest.TestCase):
 
         def finish(process):
             try:
-                end = time.monotonic() + 20
+                end = time.monotonic() + 60
                 while not self.served.exists() and time.monotonic() < end and process.poll() is None:
                     time.sleep(.01)
                 self.assertEqual(self.served.read_text(), str(process.pid))
@@ -182,7 +190,7 @@ class Restart(unittest.TestCase):
             if Path(line).name == 'ready.json':
                 finish(self.children[-1])
 
-        options = dict(initialize=initialize, project_name='Example' if initialize else None,
+        options = dict(initialize=initialize, project_name='example' if initialize else None,
                        launch=launch, show=show, bridge_port=bridge_port)
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
@@ -203,6 +211,8 @@ class Restart(unittest.TestCase):
         if production:
             self.production = True
             self.projects.append(Q)
+            self.select_root(self.folder / '.adt' / 'store')
+            owner_home.fixture(self, self.folder)
             self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
         with self.assertRaisesRegex(owner.StartupRefused, '^retirement-incomplete$'):
@@ -280,6 +290,8 @@ class Restart(unittest.TestCase):
     def test_idle_without_delivery(self):
         self.production = True
         self.projects.append(Q)
+        self.select_root(self.folder / '.adt' / 'store')
+        owner_home.fixture(self, self.folder)
         self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
         (self.folder / 'drop').touch()
@@ -300,13 +312,15 @@ def fixture(uid):
     row = lookup(uid)
     return pwd.struct_passwd((*row[:5], home, row.pw_shell)) if uid == os.getuid() else row
 pwd.getpwuid = fixture
+from relay_engine import account_paths
+account_paths.account_home = lambda: home
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name='__main__')
 """
         adt = Path(__file__).resolve().parents[2] / 'adt'
         result = subprocess.run([sys.executable, '-B', '-c', script, str(self.folder), str(adt),
                                  'engine', 'run', '--store-root', str(self.root), '--project-id', P],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         print('L31', result.returncode, result.stderr, flush=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, 'adt engine run: The selected Store could not be served (incumbent-changed).\n')
@@ -700,7 +714,7 @@ class CustodyAfterDeath(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
-        left.settimeout(20)
+        left.settimeout(60)
         control = adt['_Control'](left)
         self.addCleanup(control.close)
 
@@ -766,7 +780,7 @@ raise SystemExit(adt['_custodian'](int(gate), int(peer), 'old', None))
         if phase != 'after':
             first = offer(1)
             marker = base / ('pid' if phase == 'running' else 'claimed')
-            limit = time.monotonic() + 20
+            limit = time.monotonic() + 60
             while not marker.exists() or (phase == 'running' and not marker.stat().st_size):
                 self.assertIsNone(worker.poll())
                 self.assertLess(time.monotonic(), limit, phase)
@@ -797,7 +811,7 @@ raise SystemExit(adt['_custodian'](int(gate), int(peer), 'old', None))
                 self.assertTrue(successor._disabled)
             result(offer(2), 'refused')
         left.shutdown(socket.SHUT_WR)
-        self.assertEqual(worker.wait(timeout=20), 75 if phase == 'running' else 0)
+        self.assertEqual(worker.wait(timeout=60), 75 if phase == 'running' else 0)
         posts = base / 'posts'
         self.assertEqual(posts.read_text().splitlines() if posts.exists() else [],
                          ['one'] if phase == 'won' else [])

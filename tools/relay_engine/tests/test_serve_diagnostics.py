@@ -339,7 +339,7 @@ class WorkerLoopTests(unittest.TestCase):
 
         def blocking_sink(error):
             entered.set()
-            self.assertTrue(release.wait(5))
+            self.assertTrue(release.wait(60))
             kept.append(type(error).__name__)
 
         strings.set_diagnostic_sink(blocking_sink)
@@ -351,13 +351,13 @@ class WorkerLoopTests(unittest.TestCase):
         loop = self.real_thread(target=self.threads[0].target)
         loop.start()
         try:
-            self.assertTrue(entered.wait(5))
+            self.assertTrue(entered.wait(60))
             reader = self.real_thread(target=lambda: (self.supervisor.status(), read.set()))
             reader.start()
-            self.assertTrue(read.wait(2), 'a heartbeat read waited on the blocked sink')
+            self.assertTrue(read.wait(60), 'a heartbeat read waited on the blocked sink')
         finally:
             release.set()
-            loop.join(5)
+            loop.join(60)
         self.assertEqual(kept, ['OSError'])
 
 
@@ -393,7 +393,7 @@ class ServedEngineTests(unittest.TestCase):
             server.start()
             self.addCleanup(server.join, 5)
             self.addCleanup(fixture.service.stop)
-            self.assertTrue(second.wait(10), 'the pass did not run again after its report')
+            self.assertTrue(second.wait(60), 'the pass did not run again after its report')
             self.assertFalse(fixture.service.is_stopping())
             kept = records(root)
         self.assertGreaterEqual(len(kept), 2)
@@ -452,7 +452,7 @@ class OwnerBirthTests(unittest.TestCase):
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
             selection = owner_start.StartSelection.checked(
                 str(root), test_owner_start.STORE, test_owner_start.PROJECT,
-                project_name='sink fixture', initialize=True)
+                project_name='sink-fixture', initialize=True)
             owner_start.production_birth(selection, lambda *_: None)
             return root
 

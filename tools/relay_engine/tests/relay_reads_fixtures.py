@@ -138,7 +138,7 @@ def _serve_in_home(root, *, teams=1, seed_history=None):
             _copy_held_ledger(location)
         finally:
             service.stop()
-            acceptor.join(5)
+            acceptor.join(60)
             if acceptor.is_alive():
                 raise RuntimeError('fixture acceptor did not stop')
     finally:

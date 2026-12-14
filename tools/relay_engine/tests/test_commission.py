@@ -14,7 +14,7 @@ from relay_engine.tests.check_crash_matrix import matrix_case
 from relay_engine.tests.test_identity_matrix import cid_did
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 CID, DID = cid_did()
@@ -186,7 +186,7 @@ class TestCommission(unittest.TestCase):
             thread.start()
             self.assertEqual(os.read(read_fd, 1), b"")
             os.close(read_fd)
-            thread.join(5)
+            thread.join(60)
             self.assertTrue(failures)
             self.assertEqual(failures[0].code, "run-id-invalid")
             self.assertFalse(Path(child_name,

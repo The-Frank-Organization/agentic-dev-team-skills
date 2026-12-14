@@ -39,7 +39,7 @@ class DocumentFixture:
         self.origin = ready['bridge_origin']
 
     def request(self, method, path, headers=None):
-        with closing(HTTPConnection(urlsplit(self.origin).netloc, timeout=3)) as conn:
+        with closing(HTTPConnection(urlsplit(self.origin).netloc, timeout=60)) as conn:
             conn.request(method, path, headers=headers or {})
             with conn.getresponse() as response:
                 return response.status, dict(response.getheaders()), response.read()

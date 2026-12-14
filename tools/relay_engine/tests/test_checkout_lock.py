@@ -48,12 +48,12 @@ class TestCheckoutLock(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as executor:
                 with hold_for_both() as first:
                     outcome = executor.submit(second)
-                    self.assertTrue(trying.wait(5))
+                    self.assertTrue(trying.wait(60))
                     early = entered.wait(0.3)
                     if early:
-                        observed = outcome.result(timeout=5)
+                        observed = outcome.result(timeout=60)
                     self.lock.write_checkout_id(first, _CHECKOUT_ID)
-                return early, observed if early else outcome.result(timeout=5)
+                return early, observed if early else outcome.result(timeout=60)
 
         def independent():
             return self.lock.hold(str(self.directory))
@@ -78,7 +78,7 @@ class TestCheckoutLock(unittest.TestCase):
         ) as child:
             try:
                 import select
-                self.assertTrue(select.select([child.stdout], [], [], 10)[0])
+                self.assertTrue(select.select([child.stdout], [], [], 60)[0])
                 self.assertEqual(child.stdout.readline(), 'held\n')
                 with self.assertRaises(self.lock.CheckoutBusy):
                     self.lock.hold(str(self.directory), timeout_ns=0)

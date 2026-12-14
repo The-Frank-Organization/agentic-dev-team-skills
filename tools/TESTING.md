@@ -1,5 +1,9 @@
 # Testing practice
 
+Use `wait_until` to wait for a test event, with a ceiling of at least 60 seconds.
+Report the last observed state if the wait expires.
+List each wait that must stay short in `tools/release_check_tests/wait_ceilings.json` with its class and reason.
+
 This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other documents point here instead of restating it.
 
 ## Everyday
@@ -248,6 +252,7 @@ It runs every step on two legs side by side: `mac` on this host and `linux` in a
 Each leg is cut at 30 minutes, and anything unfinished at the cap counts as failed.
 A failure on either leg fails the check, and the runner never turns a failure green.
 The results go to `<out>/release-check.json`, with one `results.json` per leg; `--out` must be under `$HOME`, since macOS purges `/tmp` and `/var/folders`.
+Each leg's `results.json` records the runner's soft and hard open-file limits as `open_files`, read before the first step, since a test that opens many descriptors depends on them.
 At the release head, add `--release`, which requires both legs, a cap of at most 1800 seconds per leg, and an exact match to the reviewed exclusion paths, reasons and omitted steps.
 A mismatch or uncovered discovered unit stops the run before either leg starts.
 The release summary records `release`, `cap_seconds`, the legs run and the validated literal exclusions also written to the Linux plan and both leg results.

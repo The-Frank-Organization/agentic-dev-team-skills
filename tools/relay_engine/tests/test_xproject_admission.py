@@ -656,7 +656,7 @@ class CrossProjectAdmission(_SubmitServiceFixture, unittest.TestCase):
         def pause(site):
             if site == phase and getattr(self.writer._active_request, 'kind', None) == kind:
                 parked.set()
-                if not release.wait(10):
+                if not release.wait(60):
                     raise RuntimeError('test did not release the parked writer')
 
         def submit_job(*args):
@@ -671,16 +671,16 @@ class CrossProjectAdmission(_SubmitServiceFixture, unittest.TestCase):
               ThreadPoolExecutor(1) as pool):
             pending = pool.submit(call or (lambda: self.send(key=f'{kind}-{phase}')))
             try:
-                self.assertTrue(parked.wait(4),
+                self.assertTrue(parked.wait(60),
                                 f'{kind} did not reach {phase}: {pending.result() if pending.done() else ""}')
                 now = time.monotonic()
                 epoch.attempt = SimpleNamespace(active=now, work=now + 3)
                 epoch.admission_closed = True
                 self.assertTrue(self.writer.fence_for_stop(epoch.attempt))
-                response = pending.result(4)
+                response = pending.result(60)
             finally:
                 release.set()
-            worker.join(10)
+            worker.join(60)
             self.assertFalse(worker.is_alive(), 'writer did not join after its stop')
         outcome, = outcomes
         return response, outcome
@@ -1026,7 +1026,7 @@ class CrossProjectAdmission(_SubmitServiceFixture, unittest.TestCase):
             if active.kind == 'transfer':
                 request = active
                 parked.set()
-                self.assertTrue(release.wait(4))
+                self.assertTrue(release.wait(60))
 
         def interrupt(conns):
             real_interrupt(conns)
@@ -1038,24 +1038,24 @@ class CrossProjectAdmission(_SubmitServiceFixture, unittest.TestCase):
                 mock.patch.object(self.writer, '_interrupt', interrupt), ThreadPoolExecutor(2) as pool:
             pending = pool.submit(self.send, key=f'stop-{committing}')
             try:
-                self.assertTrue(parked.wait(2), 'actual transfer did not reach stop seam')
+                self.assertTrue(parked.wait(60), 'actual transfer did not reach stop seam')
                 now = time.monotonic()
                 epoch.attempt = SimpleNamespace(active=now + (0.2 if committing else 0), work=now + 3)
                 epoch.admission_closed = True
                 fence = pool.submit(self.writer.fence_for_stop, epoch.attempt)
-                self.assertTrue(interrupted.wait(2))
+                self.assertTrue(interrupted.wait(60))
                 if not committing:
                     release.set()
-                self.refused(pending.result(3), 'admission_unknown' if committing
+                self.refused(pending.result(60), 'admission_unknown' if committing
                              else 'admission_not_stored')
                 self.assertEqual(outcomes[0].fault, 'stop_commit_unknown' if committing else 'stop_unwritten')
             finally:
                 release.set()
-            fence.result(3)
+            fence.result(60)
             # The stop fence can answer before the writer has finished the transfer.
             with self.writer._changed:
                 self.assertTrue(self.writer._changed.wait_for(
-                    lambda: self.writer._active_request is not request, 3),
+                    lambda: self.writer._active_request is not request, 60),
                     'writer did not retire the transfer before restoring the epoch')
         if not committing:
             self.assertEqual(self.durable("SELECT id FROM relays WHERE submission_key='stop-False'"), [])

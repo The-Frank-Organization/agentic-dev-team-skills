@@ -398,7 +398,7 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
                 '--workspace', str(area), '--root', str(store), '--seal-root', str(seal_root),
                 '--project', anchor, '--head', self.head)
         if initialize:
-            argv += ('--initialize', '--project-name', 'R10 anchor')
+            argv += ('--initialize', '--project-name', 'r10-anchor')
         transcript = area / ('service-initialize.log' if initialize else 'service-restart.log')
         ready = False
         with os.fdopen(os.open(transcript, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as log:

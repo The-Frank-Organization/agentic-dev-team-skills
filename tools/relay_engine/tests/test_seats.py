@@ -15,7 +15,7 @@ from relay_engine.tests.check_crash_matrix import matrix_case
 from relay_engine.tests.test_identity_matrix import cid_did
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 CID, DID = cid_did()

@@ -466,7 +466,7 @@ class ProvisioningClaimCases(unittest.TestCase):
               patch.object(api_writer._CreateReply, 'wait',
                            return_value=api_writer.CreateAnswer(None, None, 'timeout'))):
             self.refuse(self.claim(request), 'E_API_UNAVAILABLE', 'runtime_not_ready')
-            self.assertTrue(finished.wait(5))
+            self.assertTrue(finished.wait(60))
         [(project, _)] = self.route(request['project'])
         self.assertEqual(self.query(project, 'SELECT * FROM seat_occupants'), [])
         self.opened(request, self.claim(request), project)

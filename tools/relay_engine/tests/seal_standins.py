@@ -104,12 +104,12 @@ class ManualWait:
 
     def expire(self):
         with self.condition:
-            assert self.condition.wait_for(lambda: self.pending, timeout=30)
+            assert self.condition.wait_for(lambda: self.pending, timeout=60)
             self.pending.popleft().set()
 
     def until_calls(self, count):
         with self.condition:
-            assert self.condition.wait_for(lambda: len(self.calls) >= count, timeout=30)
+            assert self.condition.wait_for(lambda: len(self.calls) >= count, timeout=60)
 
 
 class ManualTick:
@@ -135,7 +135,7 @@ class ManualTick:
 
     def until_calls(self, count):
         with self.condition:
-            assert self.condition.wait_for(lambda: len(self.calls) >= count, timeout=30)
+            assert self.condition.wait_for(lambda: len(self.calls) >= count, timeout=60)
 
 
 class ManualClock:

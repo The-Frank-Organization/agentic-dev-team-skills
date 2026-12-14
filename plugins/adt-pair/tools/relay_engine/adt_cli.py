@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from relay_engine import api_client, api_service, approval_seal, serve_diagnostics, strings, store_join, store_layout, version
+from relay_engine import api_client, api_service, approval_seal, lifecycle_paths, serve_diagnostics, strings, store_join, store_layout, version
 
 
 @dataclass(frozen=True)
@@ -136,6 +136,8 @@ def _resolve(args, resolver):
             raise api_client.LocalRefusal('mixed_credentials')
     if ready is None and record is not None:
         ready = record.ready_path
+    if ready is None:
+        ready = lifecycle_paths.running_ready_path()
     return pair[0], pair[1], ready
 
 
@@ -346,6 +348,8 @@ def inbox_command(args: argparse.Namespace, resolver: WindowResolver | None) -> 
         window = resolver()
         if window is not None:
             ready = window.ready_path
+    if ready is None:
+        ready = lifecycle_paths.running_ready_path()
     request = {'seat_address': args.seat_address, 'limit': args.limit}
     if args.since is not None:
         request['since_ms'] = str(args.since)
@@ -596,7 +600,7 @@ def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_proce
     except api_client.LocalRefusal as error:
         result = {'local': error.kind}
         if error.kind == 'no_session':
-            result['remedy'] = 'run adt connect'
+            result['remedy'] = 'run adt connect --key PATH'
         strings.emit('stderr', 'adt-local-refusal', result=strings.machine_result(result))
         return 1
     except api_client.EndpointUnavailable as error:

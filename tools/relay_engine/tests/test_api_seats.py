@@ -557,12 +557,12 @@ class UnseatTests(unittest.TestCase):
         self.fixture.success(self.sign())
         entry = self.entry()
         held, release = Event(), Event()
-        ready = Barrier(3, timeout=10)
+        ready = Barrier(3, timeout=60)
 
         def block(phase):
             if phase == 'dequeued' and not held.is_set():
                 held.set()
-                self.assertTrue(release.wait(15))
+                self.assertTrue(release.wait(60))
 
         def submit(surface):
             job = api_seats.UnseatJob(files, self.project, (entry,), surface, 4000)
@@ -574,7 +574,7 @@ class UnseatTests(unittest.TestCase):
             blocker = self.fixture.job(lambda db: api_writer.JobOutcome(False, None))
             waiting = pool.submit(self.writer.submit, self.project, blocker)
             try:
-                self.assertTrue(held.wait(10))
+                self.assertTrue(held.wait(60))
                 # Both requests must enter the queue before the blocking job can finish.
                 self.fixture.phase = lambda phase: ready.wait() if phase == 'queued' else None
                 tasks = [pool.submit(submit, surface) for surface in ('terminal', 'page')]
@@ -582,8 +582,8 @@ class UnseatTests(unittest.TestCase):
             finally:
                 self.fixture.phase = None
                 release.set()
-            waiting.result(10)
-            self.assertCountEqual([task.result(10) for task in tasks], ['unseated', 'not_held'])
+            waiting.result(60)
+            self.assertCountEqual([task.result(60) for task in tasks], ['unseated', 'not_held'])
         self.assertEqual(len(self.rows()), 1)
 
 

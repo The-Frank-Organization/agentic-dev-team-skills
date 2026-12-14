@@ -957,7 +957,7 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
             results = {address: (seen, resends) for address, seen, resends
                        in (queue.get(timeout=120) for _ in workers)}
             for worker in workers:
-                worker.join(30)
+                worker.join(60)
             self.assertEqual([worker.exitcode for worker in workers], [0, 0])
             report = _resend_report(results)
             print(report, file=sys.stderr)
@@ -987,9 +987,10 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
             inside, release, result = threading.Event(), threading.Event(), {}
             read_file = refs.read_file
 
+            release_results = []
             def slow(target, keep):
                 inside.set()
-                release.wait(30)
+                release_results.append(release.wait(180))
                 return read_file(target, keep)
 
             def first():
@@ -1005,7 +1006,7 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
                 thread = threading.Thread(target=first)
                 thread.start()
                 try:
-                    self.assertTrue(inside.wait(30))
+                    self.assertTrue(inside.wait(60))
                     conn = sqlite3.connect(path, timeout=0.5)  # a held write lock fails fast
                     conn.execute("PRAGMA foreign_keys = ON")
                     try:
@@ -1019,7 +1020,8 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
                         conn.close()
                 finally:
                     release.set()
-                    thread.join(30)
+                    thread.join(60)
+        self.assertEqual(release_results, [True], 'release during reference resolution')
         self.assertIsInstance(result["a"], submit.Admitted)
         self.assertEqual((second.handle, result["a"].handle), (1, 2))
 

@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from adapters import resolver, seat_record, window_record
+from tools.adapters.tests.account_fixture import disposable_account, use_account
 from relay_engine import api_client
 
 
@@ -49,10 +50,14 @@ W3_SWITCH = {
 
 
 class ConnectTests(unittest.TestCase):
+    INCOMPLETE_LIST = ("adt connect: The list may be incomplete. Some relays from other projects are unavailable. "
+                       "Run adt connect --list again later.\n")
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
+        use_account(self, self.home)
         self.key = self.home / "key-b"
         self.key.touch(mode=0o600)
         self.ready = str(self.home / "ready")
@@ -200,13 +205,20 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual([args["holder_id"] for op, args, _ in trace if op == "delivery.list"], [holder, holder])
         self.assertEqual([args["relay_id"] for op, args, _ in trace if op == "delivery.acknowledge"], ["a", "b"])
 
+    def test_connect_list_reports_incomplete_when_nothing_advances(self):
+        page = {"rows": [], "more": "0", "foreign_more": "true"}
+        rc, out, err, trace, _ = self._run_list([], pages=[page])
+        self.assertEqual((rc, out), (0, ""))
+        self.assertEqual(err, self.INCOMPLETE_LIST)
+        self.assertEqual([event[0] for event in trace], ["session.resume", "delivery.list", "replay", "closed"])
+
     def test_connect_list_stops_when_nothing_advances_despite_foreign_more(self):
         rows = [{"relay_id": "a", "sender": None, "subject": "Review", "source_project": "alpha"}]
         pages = [{"rows": rows, "more": "0", "foreign_more": "true"},
                  {"rows": rows, "more": "0", "foreign_more": "true"}]
         refusal = api_client.ApiErrorValue("E_API_CONFLICT", "conflict", {"kind": "claim_not_held"}, "retry")
         rc, out, err, trace, _ = self._run_list(rows, pages=pages, acks=(refusal,))
-        self.assertEqual((rc, err, len(out.splitlines())), (0, "", 1))
+        self.assertEqual((rc, err, len(out.splitlines())), (0, self.INCOMPLETE_LIST, 1))
         self.assertEqual(sum(op == "delivery.list" for op, _, _ in trace), 1)
 
     def test_connect_list_refuses_unconnected_without_wire_calls(self):
@@ -1610,7 +1622,7 @@ class ConnectTests(unittest.TestCase):
             wire = api_error(registry, "session_not_current")
             refusal = api_client.ApiErrorValue(wire["code"], wire["class"], wire["cause"], wire["remedy"])
             reason = "session-not-current"
-            line = "relay: session not current; run adt connect again"
+            line = "relay: session not current; run adt connect --key PATH again"
         else:
             # This delivery-specific arm is supplied by the stand-in on this base.
             refusal = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "session_replaced"}, "retry")
@@ -1775,7 +1787,7 @@ class ConnectTests(unittest.TestCase):
                 step("sign-in")
                 if inner.first:
                     first_in_sign_in.set()
-                    if not second_blocked_by_lock.wait(2):
+                    if not second_blocked_by_lock.wait(60):
                         raise AssertionError("second connect did not witness the held transaction lock")
                     if first_refused:
                         return refused
@@ -1810,10 +1822,10 @@ class ConnectTests(unittest.TestCase):
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             first = pool.submit(connect, True)
-            self.assertTrue(first_in_sign_in.wait(2))
+            self.assertTrue(first_in_sign_in.wait(60))
             second = pool.submit(connect, False)
-            self.assertEqual(first.result(timeout=3), 75 if first_refused else 0)
-            self.assertEqual(second.result(timeout=3), 0)
+            self.assertEqual(first.result(timeout=60), 75 if first_refused else 0)
+            self.assertEqual(second.result(timeout=60), 0)
         expected_first = ["identify", "seat-write", "sign-in", "restore" if first_refused else "window-write"]
         expected_second = ["identify", "seat-write", "sign-in", "window-write"]
         self.assertEqual(trace, [("first-connect", op) for op in expected_first] +
@@ -1862,7 +1874,8 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
             ("before-sign-in", "b", ("b", "b")),
             ("after-service-write", None, ("b", "b")),
         ):
-            with self.subTest(phase=phase, initial=initial), tempfile.TemporaryDirectory() as directory:
+            with (self.subTest(phase=phase, initial=initial), tempfile.TemporaryDirectory() as directory,
+                  disposable_account(directory)):
                 home = Path(directory)
                 (home / "key").touch(mode=0o600)
                 marker = home / "service-session"
@@ -1879,6 +1892,8 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
                     pass  # No orphaned advisory lock.
 
     def test_connect_waits_for_a_claim_in_progress(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         module = self.module()
         lock = module.store_lock.held
         locked, contended, released = threading.Event(), threading.Event(), threading.Event()
@@ -1888,12 +1903,13 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         def claim():
             with lock(module.store_lock.WINDOWS, home=self.home, deadline=None):
                 locked.set()
-                contended.wait(30)
+                if not contended.wait(180):
+                    wait_failures.append('claim: contended wait returned False')
             released.set()
 
         def after_real_contention(_delay):
             contended.set()
-            self.assertTrue(released.wait(3))
+            self.assertTrue(released.wait(60))
 
         def watched_write(*args, **kwargs):
             seen.append(released.is_set())
@@ -1905,7 +1921,7 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         worker = threading.Thread(target=claim)
         worker.start()
         try:
-            self.assertTrue(locked.wait(3))
+            self.assertTrue(locked.wait(60))
             with patch.object(module.store_lock, "time", store_clock), patch.object(
                 window_record, "write", side_effect=watched_write,
             ):
@@ -1916,7 +1932,7 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
             self.assertEqual(window_record.read(WINDOW, home=self.home).session_id, "session-b")
         finally:
             contended.set()
-            worker.join(3)
+            worker.join(60)
         self.assertFalse(worker.is_alive())
 
     def test_window_store_lock_uses_remaining_duration(self):

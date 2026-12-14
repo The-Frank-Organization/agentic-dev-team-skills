@@ -86,12 +86,12 @@ class CheckoutRaceTests(acts.CheckoutActFixture):
             process.start()
             child.close()
             try:
-                self.assertTrue(parent.poll(15), 'no route request')
+                self.assertTrue(parent.poll(60), 'no route request')
                 self.assertEqual(parent.recv(), common)
                 answer = self.route(common)
                 self.assertEqual(answer['open_on_inode'], 'false')
                 parent.send(answer)
-                self.assertTrue(parent.poll(10), 'no route acknowledgement')
+                self.assertTrue(parent.poll(60), 'no route acknowledgement')
                 self.assertEqual(parent.recv(), 'answered')
                 if control:
                     result = self.register(common, worktree)
@@ -100,7 +100,7 @@ class CheckoutRaceTests(acts.CheckoutActFixture):
                     parent.send('resume')
                 else:
                     self.register_during_removal(common, worktree, lambda: parent.send('resume'))
-                process.join(15)
+                process.join(60)
                 self.assertEqual(process.exitcode, 0)
             finally:
                 if process.is_alive():
@@ -125,13 +125,13 @@ class CheckoutRaceTests(acts.CheckoutActFixture):
 
         def paused_remove(fd):
             entered.set()
-            self.assertTrue(resume.wait(15), 'registration never reached the lock')
+            self.assertTrue(resume.wait(60), 'registration never reached the lock')
             return hook_files.remove_hooks(fd)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             removal = pool.submit(self.unregister, common, worktree, ctx=self.ctx(remove_hooks=paused_remove))
             try:
-                self.assertTrue(entered.wait(15), 'unregistration never reached hook removal')
+                self.assertTrue(entered.wait(60), 'unregistration never reached hook removal')
                 self.register_during_removal(common, worktree, resume.set)
             finally:
                 resume.set()

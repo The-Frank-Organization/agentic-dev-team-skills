@@ -70,6 +70,8 @@ def _claim(args, resolver):
         window = resolver()
         if window is not None:
             ready = window.ready_path
+    if ready is None:
+        ready = lifecycle_paths.running_ready_path()
     request = {'role': args.role, 'project': args.project, 'team': args.team,
                'key_id': new_uuid7(time.time_ns() // 1000000)}
     if args.parent is not None:
@@ -106,10 +108,7 @@ def _replace_top(args, confirm):
     ready = args.ready if args.ready is not None else os.environ.get('ADT_READY_FILE')
     try:
         if ready is None:
-            target = lifecycle_paths.console_target(str(store_layout.production_root()))
-            if isinstance(target, lifecycle_paths.ConsoleTargetUnavailable):
-                return local_refusal('endpoint_not_selected')
-            ready = target.ready_path
+            ready = lifecycle_paths.running_ready_path()
         client = api_client.ApiClient.open(api_client.read_ready_file(ready))
         try:
             result = confirm(client, 'seat_replace_top', request,

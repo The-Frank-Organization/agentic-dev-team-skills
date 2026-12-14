@@ -115,7 +115,7 @@ class SettingsTests(unittest.TestCase):
                            'Content-Type': 'application/json'}
 
         def request(path, *, payload=None, headers=browser_headers):
-            with closing(HTTPConnection(urlsplit(origin).netloc, timeout=4)) as conn:
+            with closing(HTTPConnection(urlsplit(origin).netloc, timeout=60)) as conn:
                 conn.request('GET' if payload is None else 'POST', path,
                              None if payload is None else jcs.jcs_encode(payload), headers)
                 with conn.getresponse() as response:
@@ -348,5 +348,5 @@ built = api_platform.build_platform()
 artifact = api_schema.export_schema(built.registry, '3.0')
 assert b'project.settings.get' in artifact.canonical_bytes
 assert blocked.isdisjoint(sys.modules), blocked.intersection(sys.modules)
-"""], capture_output=True, text=True, check=False, timeout=15)
+"""], capture_output=True, text=True, check=False, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)

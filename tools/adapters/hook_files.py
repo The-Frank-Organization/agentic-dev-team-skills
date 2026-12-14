@@ -14,7 +14,7 @@ import time
 from types import MappingProxyType
 from typing import Literal, Mapping
 
-from relay_engine import slips
+from relay_engine import account_layout, slips
 
 
 HOOK_NAMES: tuple[str, ...] = ("reference-transaction", "pre-push")
@@ -161,13 +161,13 @@ home_is_absolute() {
 }
 
 status=126
-if home_is_absolute && [ -x "$HOME/.adt/bin/adt" ]; then
+if home_is_absolute && [ -x "$HOME/@LAUNCHER@" ]; then
     # Preserve stdout and the refusal on stderr, suppressing shell diagnostics
     # and any partial stderr output from a launcher that failed.
     exec 3>&1
     launcher_error=$(
         {
-            "$HOME/.adt/bin/adt" hook @NAME@ "$@" < "$input" 1>&3 2>&4
+            "$HOME/@LAUNCHER@" hook @NAME@ "$@" < "$input" 1>&3 2>&4
         } 4>&1 2>/dev/null
     )
     status=$?
@@ -191,7 +191,7 @@ record_or_hash_fault() {
         return 0
     fi
     digest=${digest%% *}
-    record="$HOME/.adt/sessions/$1-$digest"
+    record="$HOME/@SESSIONS@/$1-$digest"
     [ -e "$record" ] || [ -L "$record" ]
 }
 
@@ -210,6 +210,8 @@ def stub_text(name: str) -> bytes:
     state_check = '[ "${1:-}" = prepared ] || exit 0\n' if name == "reference-transaction" else ""
     body = _STUB_INPUT + state_check + _STUB_LAUNCH
     body = (body.replace("@NAME@", name)
+                .replace("@LAUNCHER@", account_layout.LAUNCHER)
+                .replace("@SESSIONS@", account_layout.SESSIONS)
                 .replace("@FAULT_REASON@", shlex.quote(f"refused: {reason} (fault)"))
                 .replace("@FAULT_REMEDY@", shlex.quote(f"next: {remedy}; ask operator if you cannot")))
     return _SHEBANG + _CURRENT_MARKER + body.encode("utf-8")

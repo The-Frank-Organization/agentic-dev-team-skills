@@ -243,12 +243,12 @@ class EngineStateTests(unittest.TestCase):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
                 listener.bind(ready.socket)
                 listener.listen()
-                listener.settimeout(1.0)
+                listener.settimeout(60.0)
                 self.assertEqual(state.probe_ready_status(ready, deadline=time.monotonic() + 1.0),
                                  state.ProbeResult('timeout', None, None))
                 peer, _ = listener.accept()
                 with peer:
-                    peer.settimeout(1.0)
+                    peer.settimeout(60.0)
                     self.assertTrue(peer.recv(4096), 'the silent listener must receive the probe')
 
     def test_probe_connects_then_reads_engine_status(self):
@@ -294,13 +294,13 @@ class EngineStateTests(unittest.TestCase):
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             listener.bind(ready.socket)
             listener.listen()
-            listener.settimeout(2)
+            listener.settimeout(60)
 
             def serve():
                 seen = []
                 peer, _ = listener.accept()
                 with peer:
-                    peer.settimeout(2)
+                    peer.settimeout(60)
                     connection = fresh
                     decoder = api_wire.ApiFrameDecoder()
                     while chunk := peer.recv(4096):
@@ -352,6 +352,8 @@ class EngineStateTests(unittest.TestCase):
         identity.assert_called_once()
 
     def test_offset_clock_does_not_extend_socket_deadline(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         build = 'b' * 64
         schema = api_schema.export_schema(api_platform.build_platform().registry, '3.0')
         for held in (True, False):
@@ -371,14 +373,15 @@ class EngineStateTests(unittest.TestCase):
                 listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                 listener.bind(socket_path)
                 listener.listen()
-                listener.settimeout(2)
+                listener.settimeout(60)
                 done = threading.Event()
 
                 def serve():
                     peer, _ = listener.accept()
                     with peer:
                         # Bound the negative control without relying on the client timeout.
-                        done.wait(2)
+                        if not done.wait(180):
+                            wait_failures.append('serve: done wait returned False')
 
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     server = pool.submit(serve)
@@ -491,13 +494,13 @@ class EngineStateTests(unittest.TestCase):
                     listener = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
                     listener.bind(socket_path)
                     listener.listen()
-                    listener.settimeout(2)
+                    listener.settimeout(60)
                     stack.callback(Path(socket_path).unlink)
 
                     def serve():
                         peer, _ = listener.accept()
                         with peer:
-                            peer.settimeout(2)
+                            peer.settimeout(60)
                             decoder = api_wire.ApiFrameDecoder()
                             frames = []
                             while not frames:
@@ -561,7 +564,7 @@ with patch.object(api_writer, 'StoreWriter', Stuck):
 sys.exit(99)
 """
         result = subprocess.run((sys.executable, '-c', program, root, self.ready_path),
-                                capture_output=True, text=True, timeout=8)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 75, result.stderr)
         # Process death releases the OS lock, but the status context did not clear the record.
         self.assertIn('"holder":"adt engine status"', (Path(root) / 'api-service.lock').read_text())

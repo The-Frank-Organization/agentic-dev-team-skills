@@ -340,7 +340,7 @@ else:
     raise AssertionError("factory accepted an invalid context")
 """
         subprocess.run([sys.executable, '-I', '-B', '-c', program, path], check=True,
-                       stdin=subprocess.DEVNULL, timeout=20)
+                       stdin=subprocess.DEVNULL, timeout=60)
 
     def test_package_import_boundary_and_exports(self):
         path = str(Path(__file__).resolve().parents[2])
@@ -389,7 +389,7 @@ for name in exports:
         for order in ('package-first', 'component-first', 'records-first'):
             with self.subTest(order=order):
                 result = subprocess.run([sys.executable, '-I', '-B', '-c', program, path, order],
-                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_cross_project_pins_need_restore_job(self):
@@ -1281,7 +1281,7 @@ class RegisteredWriterTests(unittest.TestCase):
             if waiting.is_set():
                 return real_submit(job)
             waiting.set()
-            if not resume.wait(timeout=10):
+            if not resume.wait(timeout=60):
                 raise AssertionError('fixture did not release the competing answer')
             run = job.run
             def observe_callback(conns):
@@ -1297,14 +1297,14 @@ class RegisteredWriterTests(unittest.TestCase):
               patch.object(self.writer, 'submit_declared', side_effect=pause_before_admission)):
             pending = worker.submit(self.answer_request)
             try:
-                self.assertTrue(waiting.wait(timeout=10))
+                self.assertTrue(waiting.wait(timeout=60))
                 original = self.answer_request(first_text)['result']
                 draft = self.stored_answer().draft
                 durable = self.f.snapshot()
                 self.fence_project()
             finally:
                 resume.set()
-            competing = pending.result(timeout=10)
+            competing = pending.result(timeout=60)
         self.assertFalse(entered)
         self.assertEqual(len(declines), 1)
         self.assertIn(declines[0], ('project_not_served', 'rollback_failed'))

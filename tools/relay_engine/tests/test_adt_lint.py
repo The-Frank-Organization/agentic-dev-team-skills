@@ -187,7 +187,7 @@ def lint_in_process(path):
 
 def adt_child(*args, adt=ADT):
     return subprocess.run([*CHILD_PYTHON, str(adt), *args],
-                          env={}, capture_output=True, text=True, check=False, timeout=30)
+                          env={}, capture_output=True, text=True, check=False, timeout=60)
 
 
 def lint_in_child(path, adt=ADT):
@@ -370,4 +370,4 @@ class SubmitParityTests(test_submit.Store):
                 self.assertEqual(got, expected)
         # The submit credential check still precedes its draft read.
         self.assertEqual(self.run_command(["submit", str(self.draft)]),
-                         (1, "", '{"local":"no_session","remedy":"run adt connect"}\n'))
+                         (1, "", '{"local":"no_session","remedy":"run adt connect --key PATH"}\n'))

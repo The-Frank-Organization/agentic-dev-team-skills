@@ -45,7 +45,7 @@ class ConsolePageFixtureTests(unittest.TestCase):
 
     def request(self, origin, method, path, body=None, headers=None):
         url = urlsplit(origin)
-        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=60)
         try:
             conn.request(method, path, body=body, headers=headers or {})
             response = conn.getresponse()

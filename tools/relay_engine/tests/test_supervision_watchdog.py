@@ -71,7 +71,7 @@ class WatchdogTests(unittest.TestCase):
         def wait_on_queue(args):
             if args["condition_key"] == "first":
                 entered.set()
-                if not release.wait(5):
+                if not release.wait(600):
                     raise TimeoutError()
             return self.queue_result(args)
 
@@ -88,17 +88,17 @@ class WatchdogTests(unittest.TestCase):
         self.addCleanup(release.set)
         self.assertTrue(callable(getattr(self.supervisor, "post", None)), "no queue entry point")
         if getattr(self.supervisor, "_watchdog_thread", None) is not None:
-            self.assertTrue(recovered.wait(2), "startup recovery still owns an inbox slot")
+            self.assertTrue(recovered.wait(60), "startup recovery still owns an inbox slot")
 
         def post_first():
             producer.append(self.supervisor.post(self.entry("first", broken_callback)))
 
         caller = Thread(target=post_first, daemon=True)
         caller.start()
-        caller.join(2)
+        caller.join(60)
         self.assertFalse(caller.is_alive(), "post waited for the caller's queue result")
         self.assertEqual(producer, [True])
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
 
         accepted = []
 
@@ -111,10 +111,10 @@ class WatchdogTests(unittest.TestCase):
 
         filler = Thread(target=fill_and_probe, daemon=True)
         filler.start()
-        self.assertTrue(filled.wait(2), "post waited for space behind a blocked call")
+        self.assertTrue(filled.wait(60), "post waited for space behind a blocked call")
         self.assertEqual(accepted, [False] + [True] * 63 + [False])
         release.set()
-        self.assertTrue(received.wait(2), "an exception in on_result ended queue dispatch")
+        self.assertTrue(received.wait(60), "an exception in on_result ended queue dispatch")
         self.assertEqual(len(result), 1)
         self.assertIsNot(result[0][0], caller)
         self.assertIsNot(result[0][0], current_thread())
@@ -163,11 +163,11 @@ class WatchdogTests(unittest.TestCase):
 
         def tick(_stop, _seconds):
             entered.set()
-            return release.wait(3)
+            return release.wait(60)
 
         self.start(queued=False, tick=tick)
         self.addCleanup(release.set)
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
         result = self.supervisor.stop(SimpleNamespace(work=self.ms / 1000))
         self.assertEqual(result.stragglers, ("supervision-watchdog",))
 
@@ -211,13 +211,13 @@ class WatchdogTests(unittest.TestCase):
 
     def grant_tick(self, name):
         try:
-            self.controls[name].get(timeout=2).set()
+            self.controls[name].get(timeout=60).set()
         except Empty:
             self.fail(f"{name} did not reach its next tick")
 
     def remember_tick(self, name):
         try:
-            waiting = self.controls[name].get(timeout=2)
+            waiting = self.controls[name].get(timeout=60)
         except Empty:
             self.fail(f"{name} did not complete the pass")
         self.controls[name].put(waiting)
@@ -434,20 +434,23 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual([call[1] for call in self.queue_calls("clear")], ["notify_worker"])
 
     def test_hung_worker_is_stalled(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, release = Event(), Event()
         raises = True
         alarms = []
 
         def run(_now):
             entered.set()
-            release.wait(5)
+            if not release.wait(180):
+                wait_failures.append('run: release wait returned False')
             if raises:
                 raise ValueError()
 
         self.releases.append(release)
         self.start_controlled(self.worker("queue_notify", run, first=True),
                               alarm=lambda argv, _: alarms.append(argv) or "delivered")
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
         self.check(10_000)
         self.assertFalse(self.beat("queue_notify").stalled)
         self.check(49_999)
@@ -465,16 +468,19 @@ class WatchdogTests(unittest.TestCase):
         self.assertFalse(self.beat("queue_notify").stalled)
 
     def test_reconciler_hang_uses_its_tick_bound(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, release = Event(), Event()
         self.releases.append(release)
 
         def run(_now):
             entered.set()
-            release.wait(5)
+            if not release.wait(180):
+                wait_failures.append('run: release wait returned False')
 
         name = "queue_reconcile"
         self.start_controlled(self.worker(name, run, interval=60, first=True))
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
         self.check(299_999)
         self.assertFalse(self.beat(name).stalled)
         self.check(1)
@@ -551,18 +557,18 @@ class WatchdogTests(unittest.TestCase):
 
         def alarm(_argv, _deadline):
             alarm_started.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise TimeoutError()
             raise ValueError()
 
         self.start_controlled(self.worker("queue_notify", run), alarm=alarm)
         self.advance_worker("queue_notify", 5)
         self.grant_tick("supervision-watchdog")
-        self.assertTrue(alarm_started.wait(2))
+        self.assertTrue(alarm_started.wait(60))
         initial = self.supervisor.status().watchdog_last_check_ms
         received = Event()
         self.assertTrue(self.supervisor.post(self.entry("independent", lambda _: received.set())))
-        self.assertTrue(received.wait(2))
+        self.assertTrue(received.wait(60))
         self.advance_worker("queue_notify")
         self.ms += 60_000
         status = self.supervisor.status()
@@ -610,7 +616,7 @@ class WatchdogTests(unittest.TestCase):
 
         def block(args):
             called.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise TimeoutError()
             return self.queue_result(args)
 

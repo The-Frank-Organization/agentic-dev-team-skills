@@ -18,6 +18,8 @@ import time
 from typing import Iterator
 import uuid
 
+from relay_engine import account_layout
+
 TRANSACTION_WAIT_S: float = 15.0
 RECORD_MAX_BYTES: int = 64 * 1024
 
@@ -43,7 +45,7 @@ class SeatRecordUnreadable(Exception):
 
 
 def sessions_dir(*, home: Path | None = None) -> Path:
-    return (Path.home() if home is None else Path(home)) / ".adt" / "sessions"
+    return account_layout.sessions(Path.home() if home is None else home)
 
 
 def record_path(host: str, host_session_id: str, *, home: Path | None = None) -> Path:
@@ -56,13 +58,9 @@ def record_path(host: str, host_session_id: str, *, home: Path | None = None) ->
 
 
 def _ensure_directory(*, home: Path | None) -> Path:
+    home = Path.home() if home is None else home
+    account_layout.ensure_account_folder(home)
     folder = sessions_dir(home=home)
-    try:
-        folder.parent.mkdir(mode=0o700)
-    except FileExistsError:
-        pass
-    else:
-        os.chmod(folder.parent, 0o700)
     try:
         folder.mkdir(mode=0o700)
     except FileExistsError:

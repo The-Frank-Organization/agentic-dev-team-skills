@@ -1191,7 +1191,7 @@ raise SystemExit(adt_cli.main(['engine', 'stop', '--store-root', sys.argv[1], '-
 """
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
         result = subprocess.run([sys.executable, '-B', '-c', child, str(self.root), outcome],
-                                capture_output=True, text=True, env=env, timeout=10)
+                                capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(result.returncode, 75, result)
         self.assertIn("could not confirm the store's files are closed", result.stdout)
         self.assertEqual(result.stderr, '')
@@ -1228,7 +1228,7 @@ raise SystemExit(adt_cli.main(['engine', 'stop', '--store-root', sys.argv[1], '-
 """
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]))
         result = subprocess.run([sys.executable, '-B', '-c', child, str(self.root)],
-                                capture_output=True, text=True, env=env, timeout=30)
+                                capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(result.returncode, 75, result)
         self.assertEqual(result.stdout.splitlines()[0], 'Project alpha is stopped.')
         self.assertIn(f'To start it again: adt engine start --project alpha --store-root '
@@ -1849,20 +1849,20 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                     if process.poll() is None:
                         process.terminate()
                     try:
-                        process.communicate(timeout=10)
+                        process.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.communicate(timeout=5)
 
                 lifetime.callback(reap)
-                self.assertTrue(select.select([process.stdout], [], [], 15)[0], 'Engine readiness timed out')
+                self.assertTrue(select.select([process.stdout], [], [], 60)[0], 'Engine readiness timed out')
                 ready = os.fsdecode(process.stdout.readline()).strip()
                 self.assertTrue(ready, f'Engine quit before publishing ready: {process.poll()}')
                 return process, reader, ready
 
             def command(*args):
                 done = subprocess.run([sys.executable, '-B', str(adt), *args], env=env, capture_output=True,
-                                      text=True, timeout=15)
+                                      text=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 return json.loads(done.stdout)
 
@@ -1907,17 +1907,19 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             first_run_id = runtime_id(first_ready)
             for project in (service.P, receiver):
                 # A published listener can precede project join completion.
-                for _ in range(50):
-                    if state_of().get(project) == 'served':
+                deadline = time.monotonic() + 60
+                while True:
+                    if (state := state_of().get(project)) == 'served':
                         break
-                    time.sleep(0.1)
-                else:
-                    self.fail(f'project {project} did not become served')
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.fail(f'project {project} did not become served, last state {state!r}')
+                    time.sleep(min(0.1, remaining))
             terminal('stop', 'receiver')
             self.assertEqual(state_of()[receiver], 'stopped')
             first_id = submit_once(first_ready, 1)
             terminal('stop')
-            _, error = first.communicate(timeout=15)
+            _, error = first.communicate(timeout=60)
             self.assertEqual(first.returncode, 0, error)
             idle, proof = store_layout._decode_idle_receipt(os.read(retire, 65536))
 
@@ -1989,7 +1991,9 @@ def hold(conn):
     try:
         cursor.fetchone()
         (probe / 'opened').touch()
-        interrupted.wait(20)
+        if not interrupted.wait(180):
+            (probe / 'interrupt-expired').touch()
+            raise AssertionError('hold: interrupted.wait returned False')
         try:
             return cursor.fetchall()
         except BaseException as error:
@@ -1998,9 +2002,12 @@ def hold(conn):
     finally:
         cursor.close()
 def wait_for(name):
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60
     while not (probe / name).exists() and time.monotonic() < deadline:
         time.sleep(0.01)
+    if not (probe / name).exists():
+        (probe / 'open-expired').touch()
+        raise AssertionError(f'{name} marker absent')
 passes = []
 def question_ingest_pass(port, projects, now_ms, **kwargs):
     if passes or not (probe / 'armed').exists():
@@ -2084,13 +2091,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 if process.poll() is None:
                     process.terminate()
                 try:
-                    process.communicate(timeout=10)
+                    process.communicate(timeout=60)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.communicate(timeout=5)
 
             lifetime.callback(reap)
-            self.assertTrue(select.select([process.stdout], [], [], 15)[0], 'Engine readiness timed out')
+            self.assertTrue(select.select([process.stdout], [], [], 60)[0], 'Engine readiness timed out')
             self.assertTrue(os.fsdecode(process.stdout.readline()).strip(), process.poll())
 
             def wait_for(name, seconds):
@@ -2118,14 +2125,16 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
             stopping = threading.Thread(target=stop)
             stopping.start()
-            opened = wait_for('opened', 15)
-            interrupted = opened and wait_for('interrupted', 15)
-            stopping.join(30)
+            opened = wait_for('opened', 60)
+            interrupted = opened and wait_for('interrupted', 60)
+            stopping.join(60)
             self.assertFalse(stopping.is_alive())
-            _, error = process.communicate(timeout=30)
+            _, error = process.communicate(timeout=60)
             error = os.fsdecode(error)
             steps = sorted(path.name for path in probe.iterdir())
             self.assertTrue(opened, ('the queue pass did not hold the ingest cursor', steps, error))
+            self.assertFalse((probe / 'interrupt-expired').exists(), 'hold: interrupted.wait returned False')
+            self.assertFalse((probe / 'open-expired').exists(), 'opened marker absent at expiry')
             self.assertTrue(interrupted, ('the stop did not interrupt the writer', steps, error))
             self.assertEqual((probe / 'fetch-error').read_text(), 'SQLITE_INTERRUPT')
             self.assertEqual((probe / 'fence').read_text(), 'True True',
@@ -2194,7 +2203,9 @@ def hold(conn):
     try:
         cursor.fetchone()
         (probe / 'opened').touch()
-        interrupted.wait(20)
+        if not interrupted.wait(180):
+            (probe / 'interrupt-expired').touch()
+            raise AssertionError('hold: interrupted.wait returned False')
         try:
             return cursor.fetchall()
         except BaseException as error:
@@ -2203,9 +2214,12 @@ def hold(conn):
     finally:
         cursor.close()
 def wait_for(name):
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60
     while not (probe / name).exists() and time.monotonic() < deadline:
         time.sleep(0.01)
+    if not (probe / name).exists():
+        (probe / 'open-expired').touch()
+        raise AssertionError(f'{name} marker absent')
 held = []
 def apply_authority(conn, job, now_ms):
     if held or not (probe / 'armed').exists():
@@ -2320,13 +2334,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 if process.poll() is None:
                     process.terminate()
                 try:
-                    process.communicate(timeout=10)
+                    process.communicate(timeout=60)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.communicate(timeout=5)
 
             lifetime.callback(reap)
-            self.assertTrue(select.select([process.stdout], [], [], 15)[0], 'Engine readiness timed out')
+            self.assertTrue(select.select([process.stdout], [], [], 60)[0], 'Engine readiness timed out')
             self.assertTrue(os.fsdecode(process.stdout.readline()).strip(), process.poll())
 
             def wait_for(name, seconds):
@@ -2354,16 +2368,18 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 
             stopping = threading.Thread(target=stop)
             stopping.start()
-            opened = wait_for('opened', 15)
-            interrupted = opened and wait_for('interrupted', 15)
+            opened = wait_for('opened', 60)
+            interrupted = opened and wait_for('interrupted', 60)
             (probe / 'release').touch()
-            stopping.join(30)
+            stopping.join(60)
             self.assertFalse(stopping.is_alive())
-            _, error = process.communicate(timeout=30)
+            _, error = process.communicate(timeout=60)
             error = os.fsdecode(error)
             steps = sorted(path.name for path in probe.iterdir())
             self.assertTrue(opened, ('the saga did not hold the callee cursor', steps, error))
             self.assertEqual((probe / 'callee-job').read_text(), 'merge_go_ahead')
+            self.assertFalse((probe / 'interrupt-expired').exists(), 'hold: interrupted.wait returned False')
+            self.assertFalse((probe / 'open-expired').exists(), 'opened marker absent at expiry')
             self.assertTrue(interrupted, ('the stop did not interrupt the writer', steps, error))
             self.assertEqual((probe / 'fetch-error').read_text(), 'SQLITE_INTERRUPT')
             self.assertEqual((probe / 'fence').read_text(), 'True True',

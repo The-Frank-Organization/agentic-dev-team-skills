@@ -23,7 +23,7 @@ R = '40000000-0000-4000-8000-000000000004'
 
 
 def await_event(event):
-    if not event.wait(30):
+    if not event.wait(60):
         raise AssertionError('worker ordering hang ceiling')
 
 
@@ -244,7 +244,7 @@ class TestSealWorker(unittest.TestCase):
             if len(waits) == 1:
                 await_event(closed)
                 return False
-            return done.wait(30)
+            return done.wait(60)
         worker.wait = wait
         try:
             worker.catalogue_closing()
@@ -303,7 +303,7 @@ class TestSealWorker(unittest.TestCase):
         waits, errors = [], []
         def wait(done, seconds):
             waits.append(seconds)
-            return False if len(waits) == 1 else done.wait(30)
+            return False if len(waits) == 1 else done.wait(60)
         worker.wait = wait
         def coordinate():
             try:
@@ -325,7 +325,7 @@ class TestSealWorker(unittest.TestCase):
                 errors.append(exc)
         finally:
             release_read.set(); release_interrupt.set()
-            coordinator.join(30)
+            coordinator.join(60)
         self.assertEqual(coordinator_errors, [])
         self.assertFalse(coordinator.is_alive())
         self.assertEqual(records, ['owner-blocked'], 'owner was not excluded during interrupt')
@@ -584,7 +584,7 @@ class TestSealWorker(unittest.TestCase):
         w=self.worker(opened=False,project_routes=routes);w.catalogue_opened();await_event(entered)
         wait=self.workers[-1][2]; done=threading.Event()
         t=threading.Thread(target=lambda:(w.catalogue_closing(),done.set()),daemon=True);t.start()
-        wait.expire();wait.expire();await_event(done);w.catalogue_opened();release.set();t.join(30)
+        wait.expire();wait.expire();await_event(done);w.catalogue_opened();release.set();t.join(60)
         self.sync(w);self.assertGreaterEqual(len(calls),2)
 
     def test_folder_unusable_several_projects(self):
@@ -744,7 +744,7 @@ class TestSealWorker(unittest.TestCase):
         w=self.worker();tick=st.ManualTick()
         r=SealRenderer(self.service,store_root=self.store.root,open_reader=self.store.open_reader,
                        events_after=st.events_after,clock_ms=self.clock,tick=tick,
-                       wait=lambda e,s:e.wait(30),bound_s=10)
+                       wait=lambda e,s:e.wait(60),bound_s=10)
         self.service.attach_renderer(r);r.ledger_opened(P);r.ledger_serving(P)
         old=os.open
         def denied(path,flags,*a,**kw):
@@ -877,8 +877,8 @@ class TestSealWorker(unittest.TestCase):
                 tick.advance(); tick.until_calls(prior + 1); await_event(entered)
                 closing = threading.Thread(target=worker.catalogue_closing); closing.start()
                 with worker._condition:
-                    self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=30))
-                release.set(); closing.join(30); self.assertFalse(closing.is_alive())
+                    self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=60))
+                release.set(); closing.join(60); self.assertFalse(closing.is_alive())
                 self.queue.before_clear = None; self.sync(worker)
                 self.assertIsNone(worker._faults[P].item_id, 'made clear still names its old item')
                 self.assertFalse(self.queue.items[first]['open'])
@@ -910,8 +910,8 @@ class TestSealWorker(unittest.TestCase):
         await_event(entered)
         closing = threading.Thread(target=worker.catalogue_closing); closing.start()
         with worker._condition:
-            self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=30))
-        release.set(); closing.join(30); self.assertFalse(closing.is_alive())
+            self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=60))
+        release.set(); closing.join(60); self.assertFalse(closing.is_alive())
         self.queue.before_clear = None; self.sync(worker)
         self.assertIn(P, worker._faults, 'fault forgotten before end callback')
         self.assertEqual(self.ended, [])
@@ -968,8 +968,8 @@ class TestSealWorker(unittest.TestCase):
                     new = new_items[0]
                     closing = threading.Thread(target=worker.catalogue_closing); closing.start()
                     with worker._condition:
-                        self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=30))
-                    release.set(); closing.join(30); self.assertFalse(closing.is_alive())
+                        self.assertTrue(worker._condition.wait_for(lambda: not worker._leave, timeout=60))
+                    release.set(); closing.join(60); self.assertFalse(closing.is_alive())
                     self.queue.before_clear = None; self.sync(worker)
                     self.assertTrue(self.queue.items[new]['open'])
                     if skipped:
@@ -1124,7 +1124,7 @@ class TestSealWorker(unittest.TestCase):
         wait=self.workers[-1][2];done=threading.Event()
         t=threading.Thread(target=lambda:(w.catalogue_closing(),done.set()),daemon=True);t.start()
         wait.expire();wait.expire();await_event(done)
-        self.assertFalse(self.readers[-1].closed);release.set();t.join(30);self.sync(w)
+        self.assertFalse(self.readers[-1].closed);release.set();t.join(60);self.sync(w)
         self.assertTrue(self.readers[-1].closed)
         self.assertFalse(any(op=='sql' for op,_ in self.readers[-1].trace))
 
@@ -1145,7 +1145,7 @@ class TestSealWorker(unittest.TestCase):
         wait=self.workers[-1][2];done=threading.Event()
         t=threading.Thread(target=lambda:(w.catalogue_closing(),done.set()),daemon=True);t.start()
         wait.expire();wait.expire();await_event(done);release.set();await_event(returned)
-        before=list(self.queue.calls);w.catalogue_opened();held[0]=False;decide.set();t.join(30)
+        before=list(self.queue.calls);w.catalogue_opened();held[0]=False;decide.set();t.join(60)
         try:
             await_event(fresh_entered)
             self.assertTrue(stale_reader[0].closed)
@@ -1291,7 +1291,7 @@ class TestSealWorker(unittest.TestCase):
                         reader.close = raise_after_close
                     return reader
                 worker.open_catalogue_reader = open_reader
-                worker.wait = lambda event, seconds: event.wait(2)
+                worker.wait = lambda event, seconds: event.wait(60)
                 worker.catalogue_opened()
                 if mode.startswith('stale') or mode == 'never_held':
                     await_event(began)
@@ -1356,7 +1356,7 @@ class TestSealWorker(unittest.TestCase):
         worker = self.worker(route_state=route)
         _, ticker, _ = self.workers[-1]
         ticker.finish()
-        worker._ticker.join(5)
+        worker._ticker.join(60)
         self.assertFalse(worker._ticker.is_alive())
         armed.set()
         self.damage()
@@ -1368,7 +1368,7 @@ class TestSealWorker(unittest.TestCase):
             self.assertFalse(self.readers[-1].closed)
         finally:
             release.set()
-            producer.join(5)
+            producer.join(60)
         self.assertTrue(producer.is_alive() is False)
 
     def test_worker_stop_needs_owner_close_ack(self):
@@ -1420,7 +1420,7 @@ class TestSealWorker(unittest.TestCase):
         self.workers[-1][1].finish()
         owner = worker._thread
         worker.stop(monotonic() + 5)
-        owner.join(timeout=5)
+        owner.join(timeout=60)
         self.assertFalse(owner.is_alive())
         self.assertIs(worker.stop(monotonic() + 5), False)
 
@@ -1441,7 +1441,7 @@ class TestSealWorker(unittest.TestCase):
         worker.catalogue_opened()
         try:
             await_event(entered)
-            worker.wait = lambda event, seconds: release.set() or event.wait(2)
+            worker.wait = lambda event, seconds: release.set() or event.wait(60)
             self.assertIs(worker.catalogue_closing(), False)
         finally:
             release.set()

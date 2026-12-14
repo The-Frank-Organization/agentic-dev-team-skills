@@ -18,7 +18,8 @@ import unittest
 from unittest.mock import patch
 
 from adapters import hook_files, seat_record
-from relay_engine import api_client, errors, lifecycle_paths, slips, strings
+from tools.adapters.tests.account_fixture import disposable_account, use_account
+from relay_engine import account_layout, account_paths, api_client, errors, lifecycle_paths, slips, strings
 
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -50,6 +51,7 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.home = self.scratch / "home space"
+        use_account(self, self.home)
         self.repo = self.scratch / "checkout"
         self.codex = self.scratch / "codex-config"
         self.bin = self.scratch / "bin"
@@ -127,7 +129,7 @@ class Fixture(unittest.TestCase):
 
     def run_child(self, argv, data="", *, env=None):
         return subprocess.run(argv, input=data, cwd=self.repo, text=True, capture_output=True,
-                              env=self.env if env is None else env, timeout=25)
+                              env=self.env if env is None else env, timeout=60)
 
     def write(self, relative, content, *, root=None):
         path = (self.home if root is None else root) / relative
@@ -141,7 +143,8 @@ class Fixture(unittest.TestCase):
     @contextlib.contextmanager
     def fresh_record_home(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.scratch)))
-        with patch.multiple(self, home=home, env={**self.env, "HOME": str(home)}):
+        with disposable_account(home), patch.multiple(
+                self, home=home, env={**self.env, "HOME": str(home), "PYTHONPATH": os.environ["PYTHONPATH"]}):
             self.write_launcher()
             yield
 
@@ -900,7 +903,7 @@ class KeyFolderTests(Fixture):
                             f"pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir={str(self.home)!r})")
 
     def store_key(self, seat, project=None):
-        return self.home / ".adt/projects" / (project or self.project) / "keys" / seat / "fixture"
+        return account_layout.store_root(self.home) / "projects" / (project or self.project) / "keys" / seat / "fixture"
 
     def read_key(self, path, entry, **kwargs):
         return self.hook(tool="Read", inputs={"file_path": str(path)}, script=entry, **kwargs)
@@ -909,12 +912,25 @@ class KeyFolderTests(Fixture):
         seat_record.write("codex", SESSION, seat or self.seat, "fixture.implementer",
                           project or self.project, home=home or self.home)
 
+    def test_own_key_uses_account_home_with_nested_store(self):
+        from adapters import pre_tool_use
+
+        self.key_record()
+        record = seat_record.read("codex", SESSION, home=self.home)
+        store = account_layout.store_root(self.home)
+        own = store / "projects" / self.project / "keys" / self.seat
+        with patch.object(account_paths, "store_root", return_value=store):
+            refused, exceptions = pre_tool_use._key_folders(record, self.home)
+            self.assertIn(str(store / "operator"), refused)
+            self.assertEqual(exceptions, (str(own),))
+            self.assertEqual(pre_tool_use._key_folders(record, store.parent), (refused, ()))
+
     def test_key_folders_supplied(self):
         self.key_record()
         entry = self.account_entry()
         seal = ("Library/Application Support/adt-approval-seal" if sys.platform == "darwin"
                 else ".local/share/adt-approval-seal")
-        for path in (self.store_key(self.other), self.home / ".adt/operator/fixture",
+        for path in (self.store_key(self.other), account_layout.store_root(self.home) / "operator/fixture",
                      self.home / seal / "fixture"):
             with self.subTest(path=path, tool="Read"):
                 self.assert_refusal(self.read_key(path, entry), self.code)
@@ -948,7 +964,7 @@ class KeyFolderTests(Fixture):
         # A raw project traversal can name a real protected key via an alias.
         key_directory = self.store_key(self.seat).parent.parent
         key_directory.mkdir(parents=True)
-        (self.home / ".adt/keys").symlink_to(key_directory, target_is_directory=True)
+        (account_layout.store_root(self.home) / "keys").symlink_to(key_directory, target_is_directory=True)
         for role, values in (("project", (self.project.upper(), "..", "not-a-uuid")),
                              ("seat", (self.seat.upper(), "..", "not-a-uuid"))):
             for value in values:

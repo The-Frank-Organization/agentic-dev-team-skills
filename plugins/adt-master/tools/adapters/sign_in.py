@@ -7,7 +7,7 @@ import time
 from typing import Literal
 import uuid
 
-from relay_engine import api_client, strings
+from relay_engine import api_client, lifecycle_paths, strings
 from relay_engine.adt_cli import CommandGroup
 from relay_engine.api_client import (
     ApiClient, ApiErrorValue, EndpointUnavailable, LocalRefusal, ReadyFile,
@@ -123,6 +123,8 @@ def run_sign_in(args, environ, *, open_client: Callable[[ReadyFile], ApiClient],
         ready_path = args.ready if args.ready is not None else environ.get("ADT_READY_FILE")
         if ready_path is None and (record := window()) is not None:
             ready_path = record.ready_path
+        if ready_path is None:
+            ready_path = lifecycle_paths.running_ready_path()
         ready = api_client.read_ready_file(ready_path)
         with seat_record.transaction(args.host, args.host_session_id, home=home) as tx:
             client = None

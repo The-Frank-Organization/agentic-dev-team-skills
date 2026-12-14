@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
 from relay_engine import adt_cli, api_client
 from tools.adapters import window, window_record
 from tools.adapters.tests.test_relay_monitor import load_script
@@ -30,6 +31,7 @@ class ResolverTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        use_account(self, self.home)
         self.draft = self.home / "draft.md"
         self.draft.write_bytes(b"scratch")
         self.env = {"HOME": str(self.home), **ENV}
@@ -144,7 +146,7 @@ class ResolverTests(unittest.TestCase):
         rc, out, err, trace = self.submit(resolver=lambda: None)
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("no_session", err)
-        self.assertEqual(json.loads(err)["remedy"], "run adt connect")
+        self.assertEqual(json.loads(err)["remedy"], "run adt connect --key PATH")
         self.assertEqual(trace, [])
 
     def test_explicit_pair_without_ready_unchanged_with_no_record(self):
@@ -174,7 +176,8 @@ class ResolverTests(unittest.TestCase):
         rm = load_script()
         with (mock.patch.object(rm, "note_dir", return_value=self.home),
               # leader_record starts `python3 tools/relay version` with this environment; keep it from writing bytecode
-              mock.patch.dict(os.environ, self.env | {"PYTHONDONTWRITEBYTECODE": "1"}, clear=True)):
+              mock.patch.dict(os.environ, self.env | {"PYTHONDONTWRITEBYTECODE": "1",
+                                                      "PYTHONPATH": os.environ["PYTHONPATH"]}, clear=True)):
             store = rm.NoteStore(THREAD)
             store.update(lambda note: note.update(seat="fixture.implementer", root=str(self.home)))
             lock = rm.WindowLock(rm.session_window_key(store.session), home=self.home)

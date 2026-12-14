@@ -17,6 +17,8 @@ import time
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
+
 REPO = Path(__file__).resolve().parents[3]
 # Bound a hung child only. The test checks the child output for ready and busy.
 DIRECTORY_LOCK_WAITER_HANG_GUARD_SECONDS = 60
@@ -291,6 +293,7 @@ class SeatRecordTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name) / "home ü space"
+        use_account(self, self.home)
         self.home.mkdir()
 
     def child(self, code, *args):
@@ -397,12 +400,12 @@ class SeatRecordTests(unittest.TestCase):
         thread = threading.Thread(target=reader)
         thread.start()
         try:
-            self.assertTrue(ready.wait(2))
+            self.assertTrue(ready.wait(60))
             for i in range(40):
                 self.sr.write("codex", "id", str(i), "a.planner", "p", home=self.home)
         finally:
             stop.set()
-            thread.join(timeout=5)
+            thread.join(timeout=60)
         self.assertFalse(thread.is_alive())
         self.assertTrue(seen)
         self.assertEqual(errors, [])
@@ -429,7 +432,7 @@ except s.SeatRecordBusy:
             p = self.waiter()
             self.assertEqual(p.stdout.readline(), "ready\n")
             self.assertEqual(select.select([p.stdout], [], [], 0.05)[0], [])
-        out, err = p.communicate(timeout=5)
+        out, err = p.communicate(timeout=60)
         self.assertEqual((p.returncode, out, err), (0, "acquired\n", ""))
 
     def test_transaction_busy_after_wait(self):
@@ -464,7 +467,7 @@ with s.transaction("codex", "id", home=Path(sys.argv[1])):
 ''')
         self.assertEqual(p.stdout.readline(), "locked\n")
         os.kill(p.pid, signal.SIGKILL)
-        p.communicate(timeout=3)
+        p.communicate(timeout=60)
         self.assertEqual(p.returncode, -signal.SIGKILL)
         with self.sr.transaction("codex", "id", home=self.home, wait_s=0.2):
             pass

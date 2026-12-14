@@ -50,7 +50,7 @@ class TestStoreLayout(unittest.TestCase):
         try:
             os.environ['HOME'] = '/ambient-home-must-not-win'
             with mock.patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir='/password-home')):
-                self.assertEqual(store_layout.production_root(), Path('/password-home/.adt'))
+                self.assertEqual(store_layout.production_root(), Path('/password-home/.adt/store'))
         finally:
             if previous is None:
                 os.environ.pop('HOME', None)
@@ -960,13 +960,13 @@ class TestDeclaredLocks(unittest.TestCase):
         def hold():
             acquired.set()
             for event in project_begins:
-                self.assertTrue(event.wait(15), 'waiter did not reach BEGIN IMMEDIATE')
+                self.assertTrue(event.wait(60), 'waiter did not reach BEGIN IMMEDIATE')
             # Each waiter is at its BEGIN while P is still owned by the holder.
             time.sleep(3)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             holder = pool.submit(self._declared_lock_job, (P, 'catalogue'), on_acquired=hold)
-            self.assertTrue(acquired.wait(15), 'holder did not acquire the project lock')
+            self.assertTrue(acquired.wait(60), 'holder did not acquire the project lock')
             waiters = [pool.submit(self._declared_lock_job, (P,), on_project_begin=event.set)
                        for event in project_begins]
             results = [job.result(timeout=120) for job in (holder, *waiters)]
@@ -995,14 +995,14 @@ class TestDeclaredLocks(unittest.TestCase):
         started, finished = threading.Event(), threading.Event()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(end, started, finished)
-            self.assertTrue(started.wait(1))
+            self.assertTrue(started.wait(60))
             try:
                 self.assertFalse(finished.wait(0.1), 'end escaped the held ledger lock')
                 conns['catalogue'].execute('UPDATE project_routes SET created_at=2 WHERE project_id=?', (P,)).close()
                 conns['catalogue'].execute('COMMIT').close()
             finally:
                 store_layout.rollback_declared(conns)
-            future.result(timeout=3)
+            future.result(timeout=60)
         self.assertTrue(finished.is_set())
 
         # Control: catalogue-only exclusion permits an end before its commit.
@@ -1014,7 +1014,7 @@ class TestDeclaredLocks(unittest.TestCase):
         started, finished = threading.Event(), threading.Event()
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(end, started, finished)
-            future.result(timeout=3)
+            future.result(timeout=60)
             self.assertTrue(finished.is_set())
             self.assertEqual(self.scalar(conns[P],
                              "SELECT ended_at FROM seat_sessions WHERE id='session-planner'"), 2)
@@ -1087,7 +1087,7 @@ class TestDeclaredLocks(unittest.TestCase):
 
     def test_mixed_order_control_deadlocks_only_when_mixed(self):
         # This handshake belongs only to the mixed-order negative case.
-        first_locks = threading.Barrier(2, timeout=2)
+        first_locks = threading.Barrier(2, timeout=60)
 
         class FirstLock:
             def __init__(self, conn):
@@ -1126,9 +1126,9 @@ class TestDeclaredLocks(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(mixed, canonical) for canonical in [True, False]]
-            answers = [future.result(timeout=4) for future in futures]
+            answers = [future.result(timeout=60) for future in futures]
         self.assertIn('locked', answers)
-        start = threading.Barrier(2, timeout=2)
+        start = threading.Barrier(2, timeout=60)
 
         def canonical_job():
             conns = {name: self.connect(name) for name in ['catalogue', P]}
@@ -1147,7 +1147,7 @@ class TestDeclaredLocks(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(canonical_job) for _ in range(2)]
-            self.assertEqual([f.result(timeout=4) for f in futures], ['committed', 'committed'])
+            self.assertEqual([f.result(timeout=60) for f in futures], ['committed', 'committed'])
 
     def test_failed_begin_rolls_back_all(self):
         conns = self.connections()

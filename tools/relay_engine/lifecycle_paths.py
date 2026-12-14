@@ -17,6 +17,8 @@ import time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
+from relay_engine import account_layout
+
 if TYPE_CHECKING:
     from relay_engine.api_client import ApiClient
 
@@ -136,7 +138,7 @@ def _xdg_runtime_path(platform: str, environ: Mapping[str, str]) -> str | None:
 def runtime_bases(*, platform: str, environ: Mapping[str, str], home: str) -> tuple[str, ...]:
     """Return lexical runtime base candidates without inspecting the filesystem."""
     _validate_runtime_home(platform, home)
-    fallback = (str(Path(home) / '.adt' / 'run'),)
+    fallback = (str(Path(home).joinpath(*account_layout.RUNTIME_COMPONENTS)),)
     xdg = _xdg_runtime_path(platform, environ)
     return (*fallback, str(Path(xdg) / 'adt')) if xdg is not None else fallback
 
@@ -150,7 +152,7 @@ def _runtime_base(*, platform: str, environ: Mapping[str, str], home: str):
                 return Path(xdg), ('adt',)
         except (OSError, UnicodeError):
             pass
-    return Path(home), ('.adt', 'run')
+    return Path(home), account_layout.RUNTIME_COMPONENTS
 
 
 def _base_path(anchor, components):
@@ -692,6 +694,14 @@ def console_target(root: str, *, keep_client: bool = False) -> ConsoleTarget | C
     except (HeldMetadataUnavailable, store_layout.LayoutFault, api_client.LocalRefusal, api_client.EndpointUnavailable,
             OSError, ValueError, TypeError, IndexError) as fault:
         return ConsoleTargetUnavailable('identity_unavailable', fault)
+
+
+def running_ready_path(root=None) -> str | None:
+    """Return the checked ready path for the running engine, if available."""
+    from relay_engine import store_layout
+
+    target = console_target(root or str(store_layout.production_root()))
+    return None if isinstance(target, ConsoleTargetUnavailable) else target.ready_path
 
 
 def ready_target(ready_path: str, *, keep_client: bool = False) -> ConsoleTarget | ConsoleTargetUnavailable | ReadyFileInvalid:

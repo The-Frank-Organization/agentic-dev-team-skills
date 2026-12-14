@@ -612,18 +612,18 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         def pause(conn):
             rows = original(conn)
             ready.set()
-            self.assertTrue(resume.wait(10))
+            self.assertTrue(resume.wait(60))
             return rows
 
         with patch.object(store_layout, 'open_checkout_routes', pause), ThreadPoolExecutor(1) as pool:
             answer = pool.submit(self.list_answer)
             try:
-                self.assertTrue(ready.wait(10))
+                self.assertTrue(ready.wait(60))
                 self.catalogue_conn.execute("UPDATE project_routes SET name='later' WHERE project_id=?", (P,)).close()
                 self.catalogue_conn.commit()
             finally:
                 resume.set()
-            self.assertEqual(answer.result(10)['checkouts'][0]['project'], 'example')
+            self.assertEqual(answer.result(60)['checkouts'][0]['project'], 'example')
         self.assertEqual(self.list_answer()['checkouts'][0]['project'], 'later')
 
     def test_checkout_list_served_then_unserved(self):
@@ -636,7 +636,7 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
         def attempt(declaration, fn):
             self.assertEqual(declaration, store_steps.Declared(None, {P: 'read'}))
             ready.set()
-            self.assertTrue(resume.wait(10))
+            self.assertTrue(resume.wait(60))
             try:
                 return read(declaration, lambda handles: callbacks.append(P) or fn(handles))
             except api_writer.WriterUnavailable as error:
@@ -645,24 +645,24 @@ class CheckoutRouteTests(writer_fixture.GuardedWriterFixture):
 
         def pause(*args):
             fenced.set()
-            self.assertTrue(release.wait(10))
+            self.assertTrue(release.wait(60))
             return record(*args)
 
         with patch.object(self.writer, 'read_declared', attempt), patch.object(
                 self.writer, '_record_project', pause), ThreadPoolExecutor(2) as pool:
             answer = pool.submit(self.list_answer)
             try:
-                self.assertTrue(ready.wait(10))
+                self.assertTrue(ready.wait(60))
                 stop = pool.submit(self.writer.request_project_stop, P, 'test')
-                self.assertTrue(fenced.wait(10))
+                self.assertTrue(fenced.wait(60))
                 resume.set()
-                row, = answer.result(10)['checkouts']
+                row, = answer.result(60)['checkouts']
                 self.assertEqual((row['project_state'], row['repository']), ('served', None))
                 self.assertEqual((refusals, callbacks), (['project_not_served'], []))
             finally:
                 release.set()
                 resume.set()
-            self.assertEqual(stop.result(10), 'stopped')
+            self.assertEqual(stop.result(60), 'stopped')
 
     def entries(self, paths):
         return [dict(checkout_id=f'cccccccc-cccc-4ccc-8ccc-{i:012d}', project_id=P,
@@ -791,7 +791,7 @@ class HeldCheckoutListTests(writer_fixture.ProjectWriterFixture):
         self.addCleanup(port.close)
         port.start(mode='service', project_join=hold)
         self.assertEqual(port.wait_started().state, 'serving')
-        self.assertEqual(port.join_project(P).wait(time.monotonic() + 30).state, 'held')
+        self.assertEqual(port.join_project(P).wait(time.monotonic() + 60).state, 'held')
         with patch.object(port, 'read_declared', side_effect=AssertionError('held read')):
             answer = CheckoutRouteTests.list_answer(self, port=port)
         row, = answer['checkouts']

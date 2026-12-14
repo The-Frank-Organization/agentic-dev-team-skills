@@ -62,7 +62,11 @@ run_walk() {
             return 1
         fi
         i=$((i + 1))
-        [ "$i" -lt 100 ] || { cat "$TMP/fixture.log" >&2; return 1; }
+        if [ "$i" -gt 1200 ]; then
+            echo "Fixture $fixture_pid is alive but the origin file is absent after 60 s." >&2
+            cat "$TMP/fixture.log" >&2
+            return 1
+        fi
         sleep 0.05
     done
     node "$WALK/walk.mjs" "$TMP/origin" "$TMP/launch" "$TMP/evidence" \

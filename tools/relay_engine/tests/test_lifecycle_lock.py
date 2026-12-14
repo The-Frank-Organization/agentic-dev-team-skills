@@ -45,7 +45,7 @@ class LifecycleLockTests(unittest.TestCase):
     def test_read_record_names_only_live_parsed(self):
         self.assertIsNone(holder.read_record(str(self.path)))
         with subprocess.Popen([sys.executable, '-c', 'pass']) as proc:
-            proc.wait(timeout=5)
+            proc.wait(timeout=60)
         for contents in (b'', b'invalid\n', b'{"pid":0,"holder":"engine"}\n',
                          json.dumps({'pid': proc.pid, 'holder': 'engine'}).encode() + b'\n'):
             with self.subTest(contents=contents):

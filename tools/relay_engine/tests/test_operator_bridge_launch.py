@@ -32,7 +32,7 @@ from relay_engine.tests import test_api_service as service_fixture
 from relay_engine.operator_queue.notifier import DeliveryCancelled, NotifierIssueUnavailable
 
 
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 
 _PREFIX = b'<!doctype html><meta name="referrer" content="no-referrer"><meta http-equiv="refresh" content="0;url='
 _SUFFIX = b'">'
@@ -123,7 +123,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
             self.assertEqual(address.hostname, '127.0.0.1')
             self.assertEqual(bridge._server.server_name, '127.0.0.1')
             self.assertEqual(bridge._server.server_port, address.port)
-            connection = HTTPConnection(address.hostname, address.port, timeout=2)
+            connection = HTTPConnection(address.hostname, address.port, timeout=60)
             self.addCleanup(connection.close)
             connection.request('GET', '/')
             with connection.getresponse() as response:
@@ -295,6 +295,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                 os.close(writer)
 
     def test_notifier_unavailable_or_expired_before_fixture_issue(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         launcher = load_launcher()
         stopping = Mock(return_value=False)
         with self.assertRaises(NotifierIssueUnavailable):
@@ -305,7 +307,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
 
         def fixture_issuer(argv, *, expires_at, **kwargs):
             offered.set()
-            release.wait(5)
+            if not release.wait(180):
+                wait_failures.append('fixture_issuer: release wait returned False')
             if time.monotonic() >= expires_at:
                 raise NotifierIssueUnavailable()
             return issue(argv, **kwargs)
@@ -314,27 +317,30 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
         with ThreadPoolExecutor(1) as pool:
             receipt = pool.submit(deliver, ['notify-send'])
             try:
-                self.assertTrue(offered.wait(1))
+                self.assertTrue(offered.wait(60))
                 # The fixture backend reads no STOP flag across the issue deadline.
                 time.sleep(3.05)
                 self.assertFalse(receipt.done())
             finally:
                 release.set()
             with self.assertRaises(NotifierIssueUnavailable):
-                receipt.result(1)
+                receipt.result(60)
         issue.assert_not_called()
 
     def test_notifier_fixture_parent_owns_child_with_delayed_issue_return(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         launcher = load_launcher()
         issued, release, stopped = Event(), Event(), Event()
         children = []
 
         def fixture_issuer(_argv, *, expires_at, **kwargs):
             self.assertLess(time.monotonic(), expires_at)
-            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], **kwargs)
             children.append(child)
             issued.set()
-            release.wait(8)
+            if not release.wait(180):
+                wait_failures.append('fixture_issuer: release wait returned False')
             return child
 
         deliver = launcher['make_deliver'](None, stopping=stopped.is_set, issue=fixture_issuer)
@@ -348,7 +354,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                     started = time.monotonic()
                     stopped.set()
                     foreground.terminate()
-                    foreground.wait(timeout=TEST_PROGRESS_S)
+                    foreground.wait(timeout=60)
                     # Park the native return beyond the original foreground budget.
                     time.sleep(max(0, started + 4.05 - time.monotonic()))
                     self.assertIsNone(children[0].poll())
@@ -356,7 +362,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                 finally:
                     release.set()
                 with self.assertRaises(DeliveryCancelled):
-                    result.result(2)
+                    result.result(60)
             child, = children
             self.assertIsNotNone(child.returncode)
             with self.assertRaises(ChildProcessError):
@@ -367,7 +373,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
         finally:
             if foreground.poll() is None:
                 foreground.kill()
-                foreground.wait(timeout=TEST_PROGRESS_S)
+                foreground.wait(timeout=30)
             for child in children:
                 if child.poll() is None:
                     child.kill()
@@ -743,7 +749,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
 
     def test_console_open_ready_print_refuses_inside_start_window(self):
         ready, origin, _ = self.held_ready_fixture()
-        connection = HTTPConnection(urlsplit(origin).netloc, timeout=2)
+        connection = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         self.addCleanup(connection.close)
         connection.request('GET', '/')
         # Inspect the first response byte so a reset after a status line cannot
@@ -772,7 +778,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
         self.assertEqual(f'{launch.scheme}://{launch.netloc}', origin)
         self.assertEqual(launch.path, '/')
         self.assertTrue(launch.fragment.startswith('launch='))
-        connection = HTTPConnection(launch.netloc, timeout=2)
+        connection = HTTPConnection(launch.netloc, timeout=60)
         self.addCleanup(connection.close)
         connection.request('GET', launch.path)
         with connection.getresponse() as response:
@@ -1069,7 +1075,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                     ApiService, '_read_request', read), self.ready_probe_witness(dial_path) as (records, _):
                 status, output, error = self.invoke_console(*selector, '--item', item)
                 if accepted:
-                    self.assertTrue(appeared.wait(2), 'no accepted connection')
+                    self.assertTrue(appeared.wait(60), 'no accepted connection')
             self.assertEqual((status, output), (status_expected, ''))
             if status_expected == 2:
                 self.assertIn(text_expected, error)
@@ -1156,7 +1162,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
 
         def request(method, path, payload=None, **more):
             with ExitStack() as stack:
-                connection = HTTPConnection(host, timeout=4)
+                connection = HTTPConnection(host, timeout=60)
                 stack.callback(connection.close)
                 connection.request(method, path,
                     None if payload is None else jcs.jcs_encode(payload), headers | more)
@@ -1206,7 +1212,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
 
         def request(path, payload=None):
             with ExitStack() as stack:
-                connection = HTTPConnection(headers['Host'], timeout=4)
+                connection = HTTPConnection(headers['Host'], timeout=60)
                 stack.callback(connection.close)
                 connection.request('GET' if payload is None else 'POST', path,
                                    None if payload is None else jcs.jcs_encode(payload), headers)

@@ -18,9 +18,11 @@ It never registers, issues, replaces or unseats a seat, and it never files a rel
 
 The operator or the top Planner keeps the seat file.
 Its first line is `project PROJECT`, which names the v3 project.
-Each other line is `ADDRESS KEY_PATH SKILL`: the two words that `adt seat claim`, `issue`, `replace` or `replace-top` printed, then the role skill to load.
+Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.
+`adt seat claim` and `adt seat replace-top` print the address and the key path.
+`adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.
 ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.
-Copy the key path exactly as that command printed it. It must be absolute.
+The key path must be absolute and contain no whitespace.
 Blank lines and lines that start with `#` are skipped everywhere, also before the first line.
 
 ```text
@@ -34,6 +36,7 @@ These lines give no pane, and the table shows each one as left out with its reas
 - a line whose project is not the file's project: "other project";
 - a line with a retired role word, `pair-planner` or `pair-implementer`: "retired role word";
 - a line whose key path is not absolute: "relative key path", because each pane starts in the repository folder;
+- a line whose key path ends in `.boot`: "boot file, not a key";
 - every line of an address that the file names more than once: "repeated address", so that an old key never opens a pane;
 - any other line that does not parse: "malformed line N".
 
@@ -95,6 +98,7 @@ It tells the seat to read its boot relay if it has filed nothing, or else its ow
 ## One team or one seat
 
 To open a crashed seat or team again, add `--team TEAM` or `--seat ADDRESS` to `open`. ADDRESS may omit `@PROJECT`.
+A seat that a change line left out does not open with `--seat`; put it back with `N in` first.
 One team opens as one tab in a new window.
 One seat opens as a one-pane window.
 

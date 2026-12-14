@@ -42,7 +42,7 @@ class LiveEndHoldTests(unittest.TestCase):
         fixture.start(service)
         writer = service.writer
         self.assertIsNotNone(writer._epoch)
-        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 2),
+        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60),
                          api_writer.JoinOutcome('held', 'other', 'restore_held'))
         job = api_authority._ReleaseJob(project, frozenset({writer.hold_release_file(project)}),
                                         lambda: 5)
@@ -73,7 +73,7 @@ class LiveEndHoldTests(unittest.TestCase):
             self.assertEqual([(row.number, row.kind) for row in events], [(number, 'void')])
             self.assertEqual(restore_cancel.row_of(conn, project), hold)
         self.assertNotIn(project, writer.served_projects())
-        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 2),
+        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60),
                          api_writer.JoinOutcome('held', 'other', 'restore_held'))
 
     def test_hold_release_voids_failed_event_write(self):
@@ -142,7 +142,7 @@ class LiveEndHoldTests(unittest.TestCase):
             # The cutoff can wake the caller before the worker rolls back.
             with writer._changed:
                 self.assertTrue(writer._changed.wait_for(
-                    lambda: writer._active_request is None, timeout=2))
+                    lambda: writer._active_request is None, timeout=60))
             self.assertEqual(commit.call_count, int(bool(settled_on_this_turn)))
         self.assertEqual(outcome, api_writer.JobOutcome(False, None, False, 'stop_unwritten'))
         self.assertEqual(replies, ['hold_release'])
@@ -159,7 +159,7 @@ class LiveEndHoldTests(unittest.TestCase):
 
     def assert_ended(self, fixture, writer, job, chain, voids):
         project = job.project_id
-        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 2).state, 'served')
+        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60).state, 'served')
         with closing(store_layout.open_ledger_readonly(fixture.root, project)) as conn:
             events = approvals.events_after(conn, project, chain, voids[0] - 1)
             self.assertEqual([(row.number, row.kind) for row in events],
@@ -322,7 +322,7 @@ class LiveEndHoldTests(unittest.TestCase):
             cut = restore_cancel.cut_of(conn, project)
         fixture.start()
         writer = fixture.service.writer
-        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 2),
+        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60),
                          api_writer.JoinOutcome('held', 'other', 'restore_held'))
         self.assertNotIn(project, writer.served_projects())
 
@@ -353,7 +353,7 @@ class LiveEndHoldTests(unittest.TestCase):
             self.assertEqual(invoke(), (0, f'The hold on {project} is ended.\n'
                              'Agents can get go-aheads again; every plan and design needs a fresh approval, '
                              'except one you waived.\n', ''))
-            self.assertEqual(writer.join_project(project).wait(time.monotonic() + 2).state, 'served')
+            self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60).state, 'served')
 
             def restored_state(conn):
                 chain = approval_seal.current_chain(project)

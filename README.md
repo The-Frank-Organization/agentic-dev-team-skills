@@ -62,7 +62,8 @@ generator.
 Plus **`tools/`** — the relay engine and `relay lint`, which checks relay structure rather than claim truth, the generator and host adapters.
 See [tools/TESTING.md](tools/TESTING.md) for the checks and their fixture matrices.
 
-Current version: v2.9.7 — four-tier vocabulary, three nested plugins, canonical-source generator.
+Current stable release: v2.9.7.
+This tree is Kit 3.0.0-alpha.1, an alpha; each plugin's `.claude-plugin/plugin.json` and `tools/relay_engine/version.py` report `3.0.0-alpha.1`.
 
 ## Install
 
@@ -75,6 +76,15 @@ Code marketplace, then install the tier you need:
 /plugin install adt-orchestrator
 /plugin install adt-master
 ```
+
+After you install or update the kit, run `python3 KIT/tools/adt engine install` once in your own terminal, where `KIT` is the installed copy of the kit: for a Claude Code plugin, `~/.claude/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a Codex plugin, `~/.codex/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a manual install, the skills root that holds the `tools/` you copied, such as `~/.claude/skills`.
+The command writes the kit's launcher at `~/.adt/bin/adt`, which the kit's hooks and Git stubs run.
+Use Python 3.11 or newer for the install command.
+Check the Kit version in the installation message against `KIT_VERSION` in `KIT/tools/relay_engine/version.py`.
+Check that the reported target is the new copy of `KIT/tools/adt`.
+Put `~/.adt/bin` first on `PATH`.
+Each `adt` command in this guide then runs that launcher.
+Run `command -v adt` and check that it shows your home folder's `.adt/bin/adt`.
 
 Manual/drop-in: copy `plugins/adt-<tier>/skills/*` into the host skills root and
 `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/`, and
@@ -92,11 +102,10 @@ documented in `tools/adapters/README.md`.
 
   Codex discovers `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` natively, so
   the Claude Code marketplace layout serves both hosts unchanged, with skill adjacency intact.
-  Fallback (air-gapped installs, or any other `.agents/skills` host): copy
-  `plugins/adt-<tier>/skills/*` into `.agents/skills/` (project) or `~/.agents/skills/` (user), and
-  `plugins/adt-<tier>/tools/` to `~/.agents/skills/tools/`; `~/.codex/skills` remains a working
-  deprecated destination. Manual copy needs no manifest (filesystem discovery:
-  https://learn.chatgpt.com/docs/build-skills).
+  Fallback (air-gapped installs, or any other `.agents/skills` host): choose one skills root, `.agents/skills/` in the project or `~/.agents/skills/` for the user.
+  Copy `plugins/adt-<tier>/skills/*` into that root, and copy `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/` and `plugins/adt-<tier>/LICENSES/` into the same root as `tools/`, `vendor/` and `LICENSES/`.
+  `~/.codex/skills` remains a working deprecated destination.
+  Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).
 
 Do not install the canonical `skills/` dirs directly. They are sources, not install artifacts;
 installing them directly ships broken skills (no adjacent `protocol.md`).
@@ -145,6 +154,7 @@ Before you upgrade, stop the engine with `adt engine stop` and approve the stop 
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.
 
 Install the upgrade.
+Then run `python3 KIT/tools/adt engine install` from the new copy, as in Install, and make the same checks.
 
 - A running session keeps the plugin version it started with, so restart a root's seat sessions before restarting that root's daemon; a daemon on the newer kit refuses older seats with `E-VERSION-MISMATCH`.
 - `codex plugin add` deletes the previous version's cache while running Codex seats still use it, whereas Claude Code keeps each version folder that a running session still uses, marking it with per-session files in that folder's `.in_use` directory; restart Codex seats as soon as Codex is updated.
@@ -196,6 +206,7 @@ A typical run:
    Add `--switch` to change seats in a connected window.
    Use `adt connect --key PATH --without-monitor-tool` for Codex without the monitor tool.
    For explicit host sign-in, use `adt sign-in --host HOST --host-session-id ID --key PATH`.
+   After an explicit sign-in, a shell that runs other `adt` commands for that seat sets `ADT_KEY_FILE` to the seat's key path and `ADT_SESSION_ID` to the `session_id` in the sign-in's output; set both or neither.
    Lint the draft, then submit it separately.
 
    ```sh
@@ -223,6 +234,9 @@ implementation into governance seats.
    Give it the project and team names.
    For a child team, also give it the parent's team name.
 2. The top Planner runs `adt seat claim ROLE --project NAME --team TEAM [--parent TEAM]` before running `adt connect --key PATH` with the printed key path.
+   Use `planner` for `ROLE` in a pair team, and `orchestrator-planner` in an orchestrator team.
+   By default, with the engine running on this account, adt seat claim, adt connect --key PATH and adt sign-in find it.
+   If a command reports `no_session`, run `adt connect --key PATH` with the seat's key path.
    One claim can create a project and its first team.
 3. The top Planner files one boot relay to each seat it issues in its own team.
    It runs `adt seat issue SEAT_ADDRESS --skill PLUGIN:SKILL --boot RELAY_ID` after filing the relay.
@@ -256,11 +270,16 @@ If sudo permits the check without a password, the kit refuses the action.
 To remove the check and its keys, run `adt operator uninstall-check`.
 
 In the operator terminal, run `adt engine run --store-root ROOT --project-id ID`.
-Use your home folder's `.adt` directory for `ROOT`.
+Use `~/.adt/store` for `ROOT`.
 Keep that terminal open while the engine serves.
 On the first run for a new store, add `--initialize --project-name NAME`.
+`NAME` must be 1 to 32 characters: lowercase letters, digits and hyphens, starting with a letter or a digit.
+Planners claim the project by this name.
+Choose the project ID once, as a lowercase UUID, for example with `python3 -c 'import uuid; print(uuid.uuid4())'`, and keep it.
+Every later `adt engine run` for this store uses the same ID.
 
 Run `adt engine status` to read the engine state.
+Run `adt engine status --json` to read the same state as JSON.
 Add `--store-root PATH` to select a store other than the default.
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.
 
@@ -311,7 +330,7 @@ The status command distinguishes five states.
   Repeat the status command after the delay or after the process finishes, as the status tells you.
 
 This alpha has no start at login.
-This alpha has no command that starts an engine for a store outside your home's .adt folder.
+For `adt engine run`, use only `~/.adt/store` as the store root.
 
 ## Stores and restores
 

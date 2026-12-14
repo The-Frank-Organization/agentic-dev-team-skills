@@ -22,7 +22,10 @@ import time
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
-from relay_engine import approval_seal, approvals, errors, jcs, lifecycle_paths, operator_terminal, store_layout, strings
+from relay_engine import (
+    account_layout, account_paths, addresses, approval_seal, approvals, errors, jcs, lifecycle_paths,
+    operator_terminal, store_layout, strings,
+)
 
 
 _WINDOW_NS = 120_000_000_000
@@ -57,6 +60,9 @@ _RECOVERY_MESSAGES = {
 
 
 def recovery_line(error, root):
+    if getattr(error, 'reason', None) == 'project_name_invalid':
+        return ('The project name must be 1 to 32 characters: lowercase letters, digits and hyphens, '
+                'starting with a letter or a digit. Planners claim the project by this name. Nothing was created.')
     cause = getattr(error, 'cause', None)
     if cause not in _RECOVERY_MESSAGES:
         return None
@@ -113,7 +119,7 @@ class StartSelection:
             if initialize and (root.exists() or root.is_symlink()):
                 raise _InitializeStoreExists('startup_selection')
             return selection
-        except _InitializeStoreExists:
+        except StartupRefused:
             raise
         except (OSError, ValueError, RuntimeError) as error:
             raise StartupRefused('startup_selection') from error
@@ -171,6 +177,25 @@ def _isolated_seal_root(value, root, workspace_fd):
     return seal_root
 
 
+def _same_production_parent(workspace, production):
+    try:
+        parent = production.parent.stat()
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(workspace, parent)
+
+
+def _check_project_name(name):
+    if name is None:
+        raise StartupRefused('startup_selection')
+    if not isinstance(name, str):
+        raise StartupRefused('project_name_invalid')
+    try:
+        addresses.validate_name('project', name)
+    except addresses.AddressRefused:
+        raise StartupRefused('project_name_invalid') from None
+
+
 def isolated_selection(root, project, *, seal_root, initialize, project_name,
                        bridge_port=None) -> IsolatedSelection:
     try:
@@ -183,21 +208,27 @@ def isolated_selection(root, project, *, seal_root, initialize, project_name,
                 or len(os.fsencode(root)) > 1024 or not str(root).isprintable()
                 or root.resolve() != root or type(initialize) is not bool):
             raise StartupRefused('startup_selection')
+        # Isolated receipts live under the workspace. Never share the account's receipts.
+        home = Path(account_paths.account_home())
+        if root.parent in (home, home.resolve()):
+            raise StartupRefused('startup_selection')
         production_paths = (production, production.resolve())
         for prod in production_paths:
             if (root.parent == prod.parent or root == prod
                     or root in prod.parents or prod in root.parents):
                 raise StartupRefused('startup_selection')
         store_layout._canonical_id(project)
-        if (initialize and not store_layout._bounded_text(project_name)
-                or not initialize and project_name is not None):
+        if initialize:
+            _check_project_name(project_name)
+        elif project_name is not None:
             raise StartupRefused('startup_selection')
         fd = os.open(root.parent, store_layout._DIRECTORY)
         try:
             workspace = os.fstat(fd)
             if (workspace.st_uid != os.geteuid() or stat.S_IMODE(workspace.st_mode) != 0o700
                     or not os.path.samestat(workspace, root.parent.lstat())
-                    or any(os.path.samestat(workspace, prod.parent.stat())
+                    or os.path.samestat(workspace, home.stat())
+                    or any(_same_production_parent(workspace, prod)
                            for prod in production_paths)):
                 raise StartupRefused('startup_selection')
             try:
@@ -223,6 +254,8 @@ def isolated_selection(root, project, *, seal_root, initialize, project_name,
                 raise StartupRefused('startup_selection')
         finally:
             os.close(fd)
+    except StartupRefused:
+        raise
     except (OSError, ValueError, RuntimeError, TypeError, store_layout.LayoutFault) as error:
         raise StartupRefused('startup_selection') from error
     return IsolatedSelection(root, seal_root, project, initialize, project_name, bridge_port)
@@ -270,14 +303,17 @@ def _selection_args(selection: StartSelection):
         if port is not None and (type(port) is not int or not 0 <= port <= 65535):
             raise StartupRefused('startup_selection')
         name = selection.project_name
-        if (selection.initialize and not store_layout._bounded_text(name)
-                or not selection.initialize and name is not None):
+        if selection.initialize:
+            _check_project_name(name)
+        elif name is not None:
             raise StartupRefused('startup_selection')
         identity = selection.identity
         if (type(identity) is not tuple or len(identity) != 2
                 or any(type(part) is not int or not 0 <= part <= _MAX_NATIVE_ID for part in identity)
                 or not identity[1]):
             raise StartupRefused('startup_selection')
+    except StartupRefused:
+        raise
     except (OSError, ValueError, RuntimeError, TypeError) as error:
         raise StartupRefused('startup_selection') from error
     return {
@@ -764,7 +800,8 @@ def read_child_epoch(channel: socket.socket, child, *, deadline: float,
 
 @contextmanager
 def _receipt_directory(root, *, create=False):
-    home = root.parent
+    home = Path(account_paths.account_home()) if root == _production_root() else root.parent
+    receipts = account_layout.owner_receipts(home)
     try:
         with ExitStack() as stack:
             home_fd = os.open(home, store_layout._DIRECTORY)
@@ -780,7 +817,7 @@ def _receipt_directory(root, *, create=False):
                             or store_layout._inode(info) != expected or not os.path.samestat(opened, info)):
                         raise StartupRefused('receipt-directory-unproved')
 
-            for name in ('.adt-owner', 'receipts'):
+            for name in receipts.relative_to(home).parts:
                 parent = ids[-1][2]
                 created = False
                 try:
@@ -1462,6 +1499,8 @@ def _run_child(attempt, frame, idle, launch, stop, *, recovery=False):
 
 def run_owner(root, project, *, initialize, project_name, bridge_port, authorize,
               launch, birth_provider=production_birth, show):
+    if initialize:
+        _check_project_name(project_name)
     root = Path(root)
     if root != _production_root():
         raise StartupRefused('startup_selection')
@@ -1470,6 +1509,7 @@ def run_owner(root, project, *, initialize, project_name, bridge_port, authorize
     store_layout._canonical_id(project)
     with _owner_stop() as stop:
         if initialize:
+            account_layout.ensure_account_folder(account_paths.account_home())
             with _receipt_directory(root, create=True):
                 pass
             store = str(uuid4())

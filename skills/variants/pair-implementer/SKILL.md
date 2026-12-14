@@ -123,7 +123,7 @@ Return `approve`, `must-revise`, `reject-narrow`, or `human-decision-required`.
 
 ### IMPL
 
-Read `tools/TESTING.md` for test practice and its trap list before selecting checks.
+In the agentic-dev-team-skills repository, read `tools/TESTING.md` for test practice and its trap list before selecting checks; in another repository, read that repository's own test guide if it has one.
 
 Check the filed grant, seat and scope before making changes.
 On a managed root, require a filed IMPL for the work.

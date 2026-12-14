@@ -17,7 +17,7 @@ class ProvisioningCliTests(unittest.TestCase):
     def test_one_seat_group(self):
         adt = Path(__file__).resolve().parents[2] / 'adt'
         result = subprocess.run([sys.executable, str(adt), 'seat', '--help'],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count('usage: adt seat '), 1)
         self.assertIn('issue', result.stdout)

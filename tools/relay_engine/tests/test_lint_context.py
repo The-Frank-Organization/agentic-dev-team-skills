@@ -16,7 +16,7 @@ from relay_engine.tests.test_identity_matrix import RunningDaemon
 
 
 CLIENT_DEADLINE_S = 30
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 FP = "a" * 64

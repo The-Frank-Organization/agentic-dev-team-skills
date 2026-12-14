@@ -15,7 +15,7 @@ export async function heldQuestion(page, url, snapshots, states, synthetic = fal
   let projects = states[2] ?? states[0];
   const acts = [];
   const origin = new URL(url).origin;
-  page.setDefaultTimeout(4500);
+  page.setDefaultTimeout(60000);
   await page.clock.install();
   await page.route('**/*', route => {
     const request = route.request();

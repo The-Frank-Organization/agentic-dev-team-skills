@@ -33,7 +33,7 @@ BASE = "b" * 40
 DONOR = "c" * 40
 TREE = "d" * 40
 REPLAY = "e" * 40
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 HOST = {"os": "Linux", "python": "3.11.2", "git": "git version 2.39.5", "uid": 1000}
 
 
@@ -55,6 +55,43 @@ class BatchTests(unittest.TestCase):
             "native": {"host": "debianHome", "expected": HOST},
             "image": ID,
         }
+
+    def power_fixture(self, samples, ticks):
+        process = self.enterContext(patch.object(batch.subprocess, "Popen"))
+        child = process.return_value.__enter__.return_value
+        child.pid = 123
+        child.poll.return_value = None
+        self.enterContext(patch.object(batch, "terminate"))
+        clock = self.enterContext(patch.object(batch, "time"))
+        clock.monotonic.side_effect = ticks
+        answers = iter(samples)
+
+        def pmset(argv, **kwargs):
+            if argv[-1] == "log":
+                return ""
+            return "pid 123(caffeinate) PreventUserIdleSystemSleep" if next(answers) else ""
+
+        self.enterContext(patch.object(batch.subprocess, "check_output", side_effect=pmset))
+        return child, clock
+
+    def test_power_assertion_wait_reports_state(self):
+        _, clock = self.power_fixture([False] * 10, [0, 0, 59.96, 60])
+        with self.assertRaises(batch.OrdinaryStop) as caught:
+            with batch.ordinary_power(self.root):
+                self.fail("the assertion never appeared")
+        self.assertEqual(caught.exception.kind, "incomplete-run")
+        self.assertIn("60", str(caught.exception))
+        self.assertIn("assertion=False", str(caught.exception))
+        clock.sleep.assert_called_once()
+        self.assertAlmostEqual(clock.sleep.call_args.args[0], 0.04)
+
+    def test_power_assertion_late_start(self):
+        child, clock = self.power_fixture([False, False, True, True], [0, 0, 0, 0.1, 0.1, 0.2])
+        with batch.ordinary_power(self.root) as running:
+            self.assertIs(running, child)
+            self.assertEqual(child.poll.call_count, 3)
+        self.assertEqual(clock.sleep.call_count, 2)
+        self.assertEqual(child.poll.call_count, 4)
 
     def test_cli_admission_resolves_on_caller_path_and_pins_the_child_environment(self):
         repo = self.root / "fixture-repo"

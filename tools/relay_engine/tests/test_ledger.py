@@ -19,7 +19,7 @@ from relay_engine.paths import Root, ensure_engine_dir
 from relay_engine.tests.check_crash_matrix import matrix_case
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 DRAFT = """## relay

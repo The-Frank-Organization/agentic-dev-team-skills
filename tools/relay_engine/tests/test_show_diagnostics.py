@@ -18,7 +18,7 @@ from relay_engine.tests.test_identity_matrix import RunningDaemon, cid_did, DRAF
 from relay_engine.tests.test_root_lint_corrections import cwd
 
 
-CHILD_WAIT_S = 30
+CHILD_WAIT_S = 60
 
 
 RELAY = Path(__file__).resolve().parents[2] / 'relay'

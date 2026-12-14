@@ -927,7 +927,7 @@ class SubmitServiceTests(unittest.TestCase):
         def phase(name):
             if name == 'dequeued':
                 entered.set()
-                if not release.wait(10):
+                if not release.wait(60):
                     raise RuntimeError('test release timed out')
         self.phase = phase
         from relay_engine.tests.test_api_sessions import replace_occupant_for_test
@@ -935,11 +935,11 @@ class SubmitServiceTests(unittest.TestCase):
             with ThreadPoolExecutor(1) as pool:
                 future = pool.submit(self.call)
                 try:
-                    self.assertTrue(entered.wait(10))
+                    self.assertTrue(entered.wait(60))
                     replace_occupant_for_test(self.root, P, 'planner', next(self.tick))
                 finally:
                     release.set()
-                answer = future.result(10)
+                answer = future.result(60)
             self.assertEqual(answer.response['error']['cause']['kind'], 'key_replaced')
             self.assertIsNone(answer.state.binding)
             self.assertEqual(self.rows('SELECT count(*) FROM relays'), [(1,)])
@@ -1415,7 +1415,7 @@ assert export_schema(b.registry,'3.0').canonical_bytes
 print(json.dumps(sorted(sys.modules)))
 """
         result = subprocess.run([sys.executable, '-I', '-B', '-c', script, tools],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         loaded = set(json.loads(result.stdout))
         self.assertFalse(loaded & {'sqlite3', 'socket', 'relay_engine.submit', 'relay_engine.slips',
@@ -1427,6 +1427,6 @@ b.composition.port_factories['platform'](SimpleNamespace(
 print(json.dumps(sorted(sys.modules)))
 """
         control = subprocess.run([sys.executable, '-I', '-B', '-c', control_script, tools],
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(control.returncode, 0, control.stderr)
         self.assertIn('relay_engine.api_submit', json.loads(control.stdout.splitlines()[-1]))

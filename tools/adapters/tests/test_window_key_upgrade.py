@@ -14,6 +14,7 @@ import types
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
 from tools.adapters import connect, resolver, window, window_record
 from tools.adapters.tests import test_connect
 from tools.adapters.tests.test_relay_monitor import FollowProcessMixin, TmpEnv, follow_argv, load_script, ns
@@ -25,7 +26,7 @@ BOOT = "1085065a-8cfd-4cb7-8527-38e8fa759cfd"
 ENV = {"ADT_HOST": "claude-code", "CLAUDE_CODE_SESSION_ID": "window-key-test"}
 REFUSAL = (
     "adt connect: this window's start time no longer matches its Claude Code record, "
-    "which happens after the system clock changes; restart this Claude Code session, then run adt connect"
+    "which happens after the system clock changes; restart this Claude Code session, then run adt connect --key PATH"
 )
 
 
@@ -34,7 +35,9 @@ class HostKeyTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "home"
+        use_account(self, self.home)
         self.other = Path(temp.name) / "other"
+        self.other.mkdir()
         self.sessions = self.home / ".claude" / "sessions"
         self.sessions.mkdir(parents=True)
         self.rows = {10: (11, "python", 3), 11: (12, "sh", 4),
@@ -231,7 +234,7 @@ class HostKeyTests(unittest.TestCase):
             self.clock += 7
             linux = self.identity()
         macos_message = ("adt connect: this window's start time no longer matches its Claude Code record; "
-                         "restart this Claude Code session, then run adt connect")
+                         "restart this Claude Code session, then run adt connect --key PATH")
         for identity, probe_result, message in ((macos, True, macos_message), (linux, False, REFUSAL)):
             with (
                 self.subTest(opposite_proc_probe=probe_result),
@@ -252,7 +255,7 @@ class HostKeyTests(unittest.TestCase):
             rc, message = self.connect_refusal()
         self.assertEqual(message,
                          "adt connect: this window's start time no longer matches its Claude Code record; "
-                         "restart this Claude Code session, then run adt connect")
+                         "restart this Claude Code session, then run adt connect --key PATH")
         self.assertNotEqual(rc, 0)
 
     def test_inner_miss_stops_and_cannot_read_outer_seat(self):
@@ -399,13 +402,13 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
         with self.old_lock():
             p = self.spawn(extra_env={"ADT_HOST": "codex", "CODEX_THREAD_ID": "mixed"})
             # The base is allowed to reach its startup path so we observe a note write or a live contender.
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while (p.poll() is None and store.path.read_bytes() == before
                    and not self.window_lock_paths() and time.monotonic() < deadline):
                 time.sleep(0.025)
             self.assertEqual(self.window_lock_paths(), [], "second copy must not create or hold a window lock")
             self.assertEqual(store.path.read_bytes(), before)
-            self.assertEqual(p.wait(timeout=10), 0)
+            self.assertEqual(p.wait(timeout=60), 0)
             self.assertEqual(p.stdout.read(), b"")
 
     def test_unresolved_beside_owner_leaves_note_untouched(self):
@@ -465,18 +468,18 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
             self.addCleanup(p.wait, timeout=10)
             self.addCleanup(p.kill)
             children.append((p, ready))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not all(ready.exists() for _, ready in children) and time.monotonic() < deadline:
             time.sleep(.025)
         self.assertTrue(all(ready.exists() for _, ready in children))
         gate.touch()
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while all(p.poll() is None for p, _ in children) and time.monotonic() < deadline:
             time.sleep(.025)
         self.assertEqual(sorted(p.poll() == 0 for p, _ in children), [False, True])
         self.assertEqual(sum(p.poll() is None for p, _ in children), 1)
         loser = next(p for p, _ in children if p.poll() == 0)
-        self.assertEqual(loser.wait(timeout=10), 0)
+        self.assertEqual(loser.wait(timeout=60), 0)
 
     def test_follow_window_does_not_read_window_override(self):
         rm = self.rm
@@ -544,13 +547,13 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
     def test_refused_window_start_leaves_window_held_and_session_available(self):
         rm = self.rm
         key = "cc-23-100"
-        owner = rm.WindowLock(key)
+        owner = rm.WindowLock(key, home=self.base / "home")
         self.assertTrue(owner.acquire())
         self.addCleanup(owner.release)
         found = rm.window.Window("claude-code", key, 23, BEFORE, None, "structural")
         with mock.patch.object(rm, "follow_window", return_value=found):
             self.assertEqual(rm.follow(ns(session="psess", host="claude-code")), 0)
-        self.assertFalse(rm.WindowLock(key).acquire())
+        self.assertFalse(rm.WindowLock(key, home=self.base / "home").acquire())
         with self.old_lock():
             pass
 

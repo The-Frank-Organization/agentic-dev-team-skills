@@ -10,7 +10,7 @@ from unittest import mock
 from relay_engine import seal_files, seal_wiring
 from relay_engine.seal_types import RunResult
 
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 
 
 class ExclusionTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class CustodyTests(unittest.TestCase):
         return collect
 
     def expect_event(self, event):
-        if not event.wait(3):
+        if not event.wait(60):
             raise AssertionError('fixture event did not arrive')
 
     def wait_for_kill(self, *, hold_reap=False):

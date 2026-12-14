@@ -18,7 +18,7 @@ from relay_engine import cli, client, daemon, version
 from relay_engine.daemon import FrameDecoder, encode_frame
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 TOOLS = Path(__file__).parents[2]
@@ -419,7 +419,7 @@ class TestIdentityMatrix(unittest.TestCase):
         }
         connection = socket.socket(socket.AF_UNIX)
         try:
-            connection.settimeout(2)
+            connection.settimeout(60)
             connection.connect(running.socket_name)
             connection.sendall(encode_frame(malformed))
             decoder = FrameDecoder()

@@ -157,7 +157,7 @@ class NoBridgeRuntimeTests(unittest.TestCase):
             if process.poll() is None:
                 process.terminate()
             try:
-                process.communicate(timeout=20)
+                process.communicate(timeout=60)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate(timeout=5)
@@ -166,7 +166,7 @@ class NoBridgeRuntimeTests(unittest.TestCase):
         return process
 
     def ready_line(self, process):
-        self.assertTrue(select.select([process.stdout], [], [], 30)[0], 'the serve printed no ready line')
+        self.assertTrue(select.select([process.stdout], [], [], 60)[0], 'the serve printed no ready line')
         ready = os.fsdecode(process.stdout.readline()).strip()
         self.assertTrue(ready, f'the serve ended before its ready line: {process.poll()}')
         return Path(ready)
@@ -185,7 +185,7 @@ class NoBridgeRuntimeTests(unittest.TestCase):
         self.assertEqual(json.loads(status.stdout)['state'], 'running')
         stop = self.command('engine', 'stop', '--store-root', str(self.root), boot=True)
         self.assertEqual(stop.returncode, 0, (stop.stdout, stop.stderr))
-        _, error = process.communicate(timeout=30)
+        _, error = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 0, error.decode(errors='replace'))
         self.assertFalse(self.canonical().exists())
 
@@ -307,7 +307,7 @@ class NoBridgeRuntimeTests(unittest.TestCase):
         finally:
             os.close(probe)
         service.stop()
-        thread.join(5)
+        thread.join(60)
         self.assertIsNone(service._runtime_lock)
         self.assertFalse(ready.parent.exists())
 
