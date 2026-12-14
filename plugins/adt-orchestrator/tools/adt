@@ -987,6 +987,8 @@ def _operator_check_command(args, *, run: Callable = _operator_run) -> int:
         files = install.install_plan(sys.platform, helper.read_bytes(), interpreter)
         payload = install.invocation_payload(sys.platform, interpreter, pwd.getpwuid(os.getuid()).pw_name, files)
         print(f'Operator check interpreter: {interpreter}', file=sys.stderr)
+        if not uninstalling and not os.path.lexists('/opt'):
+            print('/opt', file=sys.stderr)
         for path, _, _, _ in files:
             print(path, file=sys.stderr)
         if not uninstalling:

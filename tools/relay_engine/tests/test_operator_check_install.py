@@ -67,6 +67,54 @@ key.with_suffix(".pub").write_text("test public")
 
         return root, files, invoke
 
+    def test_install_creates_missing_opt_and_uninstall_keeps_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _, invoke = self.fixture(directory)
+            opt = root / 'opt'
+            opt.rmdir()
+            for action in ('decode', 'uninstall'):
+                invoke(action)
+                self.assertFalse(opt.exists())
+            result = invoke('install')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads(result.stdout)['paths'][0], '/opt')
+            self.assertTrue(opt.is_dir())
+            self.assertEqual(opt.stat().st_uid, os.geteuid())
+            self.assertEqual(opt.stat().st_mode & 0o7777, 0o755)
+            self.assertEqual(invoke('uninstall').returncode, 0)
+            self.assertTrue(opt.is_dir())
+
+    def test_install_preserves_existing_opt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _, invoke = self.fixture(directory)
+            opt = root / 'opt'
+            opt.chmod(0o750)
+            result = invoke('install')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('/opt', json.loads(result.stdout)['paths'])
+            self.assertEqual(opt.stat().st_mode & 0o7777, 0o750)
+
+    def test_install_refuses_unsafe_opt_or_parent_before_creation(self):
+        for case in ('writable', 'file', 'unsafe-root'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root, _, invoke = self.fixture(directory)
+                opt = root / 'opt'
+                if case == 'writable':
+                    opt.chmod(0o775)
+                else:
+                    opt.rmdir()
+                    if case == 'file':
+                        opt.touch()
+                    else:
+                        root.chmod(0o707)
+                initial = set(root.rglob('*'))
+                result = invoke('install')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                target = root if case == 'unsafe-root' else opt
+                self.assertEqual(json.loads(result.stdout), {
+                    'outcome': 'operator_check_unsafe_path', 'paths': [str(target.resolve())], 'remaining': []})
+                self.assertEqual(set(root.rglob('*')), initial)
+
     def test_install_macos_includedir(self):
         with tempfile.TemporaryDirectory() as directory:
             root, _, invoke = self.fixture(directory)

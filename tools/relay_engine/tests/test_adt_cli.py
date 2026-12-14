@@ -69,6 +69,32 @@ class OwnerLauncherTests(unittest.TestCase):
         self.args = SimpleNamespace(store_root='/test-store', project_id='project', initialize=False,
                                     project_name=None, bridge_port=None)
 
+    def test_operator_opt_preview_before_invocation(self):
+        from relay_engine import operator_check_install as install
+
+        for action in ('install-check', 'uninstall-check'):
+            for exists in (True, False):
+                with self.subTest(action=action, exists=exists):
+                    output = io.StringIO()
+                    previews = []
+
+                    def run(command, *, input):
+                        previews.append(output.getvalue().splitlines())
+                        self.assertEqual(len(json.loads(input)['files']), 7)
+                        return subprocess.CompletedProcess(command, 1, b'', b'')
+
+                    args = SimpleNamespace(operator_command=action)
+                    with patch.object(install, 'choose_interpreter', return_value='/usr/bin/python3'), \
+                            patch('os.path.lexists', return_value=exists), redirect_stderr(output):
+                        self.assertEqual(self.launcher['_operator_check_command'](args, run=run), 1)
+                    self.assertEqual(len(previews), 1)
+                    lines = previews[0]
+                    if action == 'install-check' and not exists:
+                        self.assertEqual(lines[1:3], ['/opt', install.CHECK_DIR])
+                    else:
+                        self.assertNotIn('/opt', lines)
+                        self.assertEqual(lines[1], install.CHECK_DIR)
+
     def test_owner_launcher_uses_devnull_and_preserves_spawn_errors(self):
         from relay_engine import owner_start
 

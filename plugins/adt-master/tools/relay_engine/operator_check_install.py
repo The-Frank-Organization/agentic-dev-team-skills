@@ -361,6 +361,9 @@ def main():
         return {'outcome': 'decoded', 'paths': rows, 'remaining': []}
     if sys.argv[1:] not in (['install'], ['uninstall']):
         raise ValueError()
+    if sys.argv[1] == 'install' and not os.path.lexists(rooted(root, '/opt')):
+        checked(root.resolve(strict=True), uid, True)
+        ensure_directory(root, '/opt', 0o755)
     system_parent(root, '/opt', uid)
     parent = rooted(root, '/opt').resolve(strict=True)
     descriptor = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

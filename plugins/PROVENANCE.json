@@ -554,7 +554,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adt",
-    "sha256": "4c16006b44b0c3d8af03800114af3c75d244e76fc193a083e90ea01ef3642e11",
+    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
     "source": "tools/adt"
   },
   {
@@ -1076,7 +1076,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/operator_check_install.py",
-    "sha256": "4bc3f62b9e1faa4926ae66d01a0130128c2e48178d667ed6af058384a344c283",
+    "sha256": "2b458e04fbda8c1438c88a4855835b7cc177ecd7ea61dd58397f21a54b47c1ec",
     "source": "tools/relay_engine/operator_check_install.py"
   },
   {
@@ -1844,7 +1844,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adt",
-    "sha256": "4c16006b44b0c3d8af03800114af3c75d244e76fc193a083e90ea01ef3642e11",
+    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
     "source": "tools/adt"
   },
   {
@@ -2366,7 +2366,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/operator_check_install.py",
-    "sha256": "4bc3f62b9e1faa4926ae66d01a0130128c2e48178d667ed6af058384a344c283",
+    "sha256": "2b458e04fbda8c1438c88a4855835b7cc177ecd7ea61dd58397f21a54b47c1ec",
     "source": "tools/relay_engine/operator_check_install.py"
   },
   {
@@ -3038,7 +3038,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adt",
-    "sha256": "4c16006b44b0c3d8af03800114af3c75d244e76fc193a083e90ea01ef3642e11",
+    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
     "source": "tools/adt"
   },
   {
@@ -3560,7 +3560,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/operator_check_install.py",
-    "sha256": "4bc3f62b9e1faa4926ae66d01a0130128c2e48178d667ed6af058384a344c283",
+    "sha256": "2b458e04fbda8c1438c88a4855835b7cc177ecd7ea61dd58397f21a54b47c1ec",
     "source": "tools/relay_engine/operator_check_install.py"
   },
   {
