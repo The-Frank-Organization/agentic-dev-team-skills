@@ -276,6 +276,7 @@ Use the attended run command printed for an eligible project.
 If the engine is already running, it reports “The engine is running. Nothing changed.”
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.
 
+To use the operator page, add `--bridge-port PORT` to the `adt engine run` command, with an unused local port number for `PORT`.
 Run `adt console open` to open the operator page for a serving store.
 If the selected store is unavailable, check the operator launch terminal for the refusal.
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.

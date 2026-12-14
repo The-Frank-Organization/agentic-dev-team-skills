@@ -16,7 +16,8 @@ The README's "Migrating existing installs" section lists its migration steps.
   A catalogue read during shutdown can leave the record active even after a requested stop.
   After `adt engine stop`, the store stays stopped until `adt engine start`.
   `adt engine run` refuses recovery if the previous engine is still running or cannot be confirmed stopped.
-  It also refuses if the previous engine used the bridge notifier (`--bridge-port`) or the record does not identify the notifier type.
+  After a crash, `adt engine run` can recover the store if the start record identifies the built-in notifier used with `--bridge-port`.
+  It still refuses recovery if the record shows a supplied notifier or does not identify the notifier type.
   It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified.
   It also refuses if a store database is busy, fails its integrity check, or still has a leftover file.
   For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.

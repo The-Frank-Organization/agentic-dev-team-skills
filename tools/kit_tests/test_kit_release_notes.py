@@ -102,12 +102,15 @@ NOTES = {
          'A catalogue read during shutdown can leave the record active even after a requested stop. '
          'After `adt engine stop`, the store stays stopped until `adt engine start`. '
          '`adt engine run` refuses recovery if the previous engine is still running or cannot be confirmed stopped. '
-         'It also refuses if the previous engine used the bridge notifier (`--bridge-port`) or the record does not identify the notifier type. '
+         'After a crash, `adt engine run` can recover the store if the start record identifies the built-in notifier used with `--bridge-port`. '
+         'It still refuses recovery if the record shows a supplied notifier or does not identify the notifier type. '
          "It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified. "
          'It also refuses if a store database is busy, fails its integrity check, or still has a leftover file. '
          'For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.'),
 }
 LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30, 31)
+PAGE_START = 'To use the operator page, add `--bridge-port PORT` to the `adt engine run` command, with an unused local port number for `PORT`.'
+PAGE_OPEN = 'Run `adt console open` to open the operator page for a serving store.'
 FIRST = 'The README documents the alpha migration commands and their refusals, and defers whole-store restore.'
 
 
@@ -191,6 +194,15 @@ class ReleaseNotes(unittest.TestCase):
         for number in NOTES:
             with self.subTest(line=number):
                 self.check_line(parsed, number)
+
+    def check_page_start(self, text):
+        lines = text.splitlines()
+        self.assertEqual(lines.count(PAGE_START), 1)
+        start = lines.index(PAGE_START)
+        self.assertEqual(lines[start:start + 2], [PAGE_START, PAGE_OPEN])
+
+    def test_page_start(self):
+        self.check_page_start(read(ROOT / 'README.md'))
 
     def check_quotes(self, notes):
         adt = ast.parse(read(TOOLS / 'adt'))
@@ -312,6 +324,16 @@ class ReleaseNotes(unittest.TestCase):
                 "OperatorCheckRefused('prove_failed',", 'CONNECT_GROUP, LINT_GROUP')
         ordered(TOOLS / 'adt', 'owner_start.recovery_line(error, args.store_root)',
                 'The selected Store could not be served ({reason}).')
+        ordered(TOOLS / 'adt', 'def _queue_notifier(',
+                "service._custodian_notifier = 'builtin' if terminal_notifier is None else 'supplied'",
+                'service._notifier_custodian = custodian')
+        ordered(ENGINE / 'api_service.py', 'def _recorded_notifier(', 'if self._notifier_custodian is not None:',
+                'return self._custodian_notifier', 'owner = store_layout._IncumbentOwner(',
+                'str(self.runtime_dir), self._recorded_notifier(),')
+        ordered(ENGINE / 'api_service.py', 'if self.bridge_port is not None and not self.is_stopping():',
+                'page_files = api_operator_bridge.load_page_files(')
+        ordered(ENGINE / 'store_layout.py', "if owner.notifier not in ('off', 'builtin'):",
+                "raise LayoutFault('notifier-unresolved')")
         ordered(ENGINE / 'cli.py', 'rules.lint_relay_index(', 'commands.add_parser("lint")')
         ordered(ENGINE / 'schema.py', 'def _require_matching(', 'if row is None:', 'row[0] != SCHEMA_V3',
                 'row[1] != ddl_digest()', '_definition_difference(conn)', 'if difference is None:',
@@ -370,10 +392,24 @@ class ReleaseNotes(unittest.TestCase):
             for number in NOTES:
                 self.check_line(parsed, number)
 
+        page = PAGE_START + '\n' + PAGE_OPEN
+        for label, changed in (
+            ('missing page start', PAGE_OPEN),
+            ('late page start', PAGE_OPEN + '\n' + PAGE_START),
+        ):
+            with self.subTest(change=label):
+                self.check_page_start(page)
+                with self.assertRaises(AssertionError):
+                    self.check_page_start(changed)
+
         swapped = list(LIMITS)
         pos = swapped.index(16)
         swapped[pos:pos + 2] = [17, 16]
         for label, changed in (
+            ('old notifier guidance', fixture(LIMITS).replace(
+                'After a crash, `adt engine run` can recover the store if the start record identifies the built-in notifier used with `--bridge-port`. '
+                'It still refuses recovery if the record shows a supplied notifier or does not identify the notifier type.',
+                'It also refuses if the previous engine used the bridge notifier (`--bridge-port`) or the record does not identify the notifier type.')),
             ('missing', fixture([n for n in LIMITS if n != 2])),
             ('order', fixture(swapped)),
             ('section', fixture((*LIMITS, 20), (32,))),
