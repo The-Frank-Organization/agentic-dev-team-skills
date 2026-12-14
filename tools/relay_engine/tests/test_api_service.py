@@ -5025,6 +5025,38 @@ print('stopped', flush=True)
         self.assertEqual(self.m.MAX_CONNECTIONS, 128)
 
     def test_connection_bound(self):
+        import errno
+        import resource
+
+        limit = resource.RLIMIT_NOFILE
+        soft, hard = resource.getrlimit(limit)
+        opened = 0
+        for name in os.listdir('/dev/fd'):
+            if not name.isdecimal():
+                continue
+            try:
+                fcntl.fcntl(int(name), fcntl.F_GETFD)
+            except OSError as exc:
+                # The directory descriptor can close before we count it.
+                if exc.errno != errno.EBADF:
+                    raise
+            else:
+                opened += 1
+
+        # Reserve room for the listener, service files and extra client.
+        needed = opened + 2 * self.m.MAX_CONNECTIONS + 32
+        inherited = f'soft={soft} hard={hard} open={opened} needed={needed}'
+        try:
+            if hard != resource.RLIM_INFINITY and hard < needed:
+                self.fail(f'Insufficient descriptor limit: {inherited}')
+            if soft != resource.RLIM_INFINITY and soft < needed:
+                self.addCleanup(resource.setrlimit, limit, (soft, hard))
+                resource.setrlimit(limit, (needed, hard))
+        finally:
+            effective = resource.getrlimit(limit)[0]
+            print(f'test_connection_bound: {inherited} effective={effective}',
+                  file=sys.__stderr__, flush=True)
+
         self.start()
         clients = [self.connect() for _ in range(self.m.MAX_CONNECTIONS)]
         extra = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
