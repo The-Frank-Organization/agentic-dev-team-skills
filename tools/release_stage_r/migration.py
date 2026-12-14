@@ -440,11 +440,14 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
         self.scope.check_target('migration input', work)
         self._act(store, 'store', 'migrate', 'start', name, str(work))
         source = notice() if notice is not None else None
-        job, = store_cli.find_started(store, store_migrate.MigrationManifest('new-project', name, (work,)))
+        manifest = store_migrate.MigrationManifest('new-project', name, (work,))
+        with self.scope.product_reads():
+            job, = store_cli.find_started(store, manifest)
         act = self._checked_act(store, 'store', 'migrate', 'continue', job,
                                '--seal-root', str(seal_root))
         self.steps.append(act)
-        phase, data, _ = store_cli._job_state(store, job)
+        with self.scope.product_reads():
+            phase, data, _ = store_cli._job_state(store, job)
         if act.exit:
             if on_refusal is not None and phase in ('copy', 'import', 'check'):
                 on_refusal(job, data)
