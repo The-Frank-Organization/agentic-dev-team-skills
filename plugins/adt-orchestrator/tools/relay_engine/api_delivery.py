@@ -220,48 +220,61 @@ class DeliveryPort:
         from relay_engine.queries import (FOREIGN_FEED_CONFIRMS, ForeignSourceOutage, confirm_foreign_offers,
                                           foreign_inbox_scan)
 
-        room = min(max(room, 0), FOREIGN_FEED_CONFIRMS)
-        try:
-            scanned = self.store.read_catalogue(lambda conn: foreign_inbox_scan(
-                conn, self.project_id, seat, skip=skip, want=room + 1))
-        except _expected_faults():
-            # A catalogue fault ends only the foreign part; a local wait never fails on it.
-            return [], True, ()
-        except Exception as error:
-            _diagnose(error)
-            return [], True, ()
-        candidates = scanned[:room]
-        foreign_more = len(scanned) > room
-        groups = {}
-        for source, relay_id in candidates:
-            groups.setdefault(source, []).append((source, relay_id, seat))
-        offered, opened = {}, []
-        for source, keys in groups.items():
-            def confirm(conn, keys=keys, source=source):
-                with closing(conn.execute('SELECT name FROM projects WHERE id=?', (source,))) as cursor:
-                    named = cursor.fetchone()
-                return (None if named is None else named[0],
-                        confirm_foreign_offers(conn, self.project_id, keys, release=xproject.release))
-
+        remaining = FOREIGN_FEED_CONFIRMS
+        unavailable = set()
+        rows, opened = [], []
+        foreign_more = False
+        while True:
+            # Look ahead even on a full local page. Never charge an unavailable
+            # ledger against the confirmation budget, including its first group.
+            size = min(max(room - len(rows), 0), remaining)
             try:
-                read, answer = read_foreign_source(self.store, source, confirm)
-            except ForeignSourceOutage:
+                scanned = self.store.read_catalogue(lambda conn: foreign_inbox_scan(
+                    conn, self.project_id, seat, skip=skip, want=size + 1,
+                    dropped_sources=frozenset(unavailable)))
+            except _expected_faults():
                 return [], True, ()
-            if not read:
-                foreign_more = True
-                continue
-            name, result = answer
-            if name is None:
-                foreign_more = True
-                continue
-            if result.dropped:
-                foreign_more = True
-            opened.extend((source, relay_id) for source, relay_id, _ in sorted(result.opened))
-            for key, offer in result.offers.items():
-                offered[key[1]] = ForeignRow(offer.relay_id, offer.sender_address, offer.subject,
-                                             offer.relay_id in known, name)
-        rows = [offered[relay_id] for _, relay_id in candidates if relay_id in offered]
-        return rows, foreign_more, tuple(opened)
+            except Exception as error:
+                _diagnose(error)
+                return [], True, ()
+            if not size or not scanned:
+                return rows, foreign_more or bool(scanned), tuple(opened)
+
+            candidates = scanned[:size]
+            groups = {}
+            for source, relay_id in candidates:
+                groups.setdefault(source, []).append((source, relay_id, seat))
+            offered = {}
+            for source, keys in groups.items():
+                def confirm(conn, keys=keys, source=source):
+                    with closing(conn.execute('SELECT name FROM projects WHERE id=?', (source,))) as cursor:
+                        named = cursor.fetchone()
+                    return (None if named is None else named[0],
+                            confirm_foreign_offers(conn, self.project_id, keys, release=xproject.release))
+
+                try:
+                    read, answer = read_foreign_source(self.store, source, confirm)
+                except ForeignSourceOutage:
+                    return [], True, ()
+                if not read or answer[0] is None:
+                    unavailable.add(source)
+                    foreign_more = True
+                    continue
+                name, result = answer
+                remaining -= len(keys)
+                if result.dropped:
+                    foreign_more = True
+                opened.extend((source, relay_id) for source, relay_id, _ in sorted(result.opened))
+                for key, offer in result.offers.items():
+                    offered[key[1]] = ForeignRow(offer.relay_id, offer.sender_address, offer.subject,
+                                                 offer.relay_id in known, name)
+            rows.extend(offered[rid] for _, rid in candidates if rid in offered)
+            if len(scanned) <= size:
+                return rows, foreign_more, tuple(opened)
+            if len(rows) == room or not remaining:
+                return rows, True, tuple(opened)
+            # Retry only on the next page read, even for rejected or opened ids.
+            skip = skip.union(rid for _, rid in candidates)
 
     def settle_opened(self, binding, opened):
         """Record source-opened rows in Q; the caller's answer does not depend on the result."""
