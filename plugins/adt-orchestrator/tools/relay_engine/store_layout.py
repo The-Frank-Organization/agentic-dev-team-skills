@@ -1517,11 +1517,74 @@ class IncumbentGuard:
         })
         proof = self._retain('recovery', expected_arm.store, expected_arm.project,
                              owner.epoch, evidence)
+        self._recover_members(expected_arm)
+        self._remove_dead_locator(expected_arm)
+        self._current(expected_arm)
         idle = self._idle_frame(proof.summary())
         retain(idle, proof)
         published = self._publish_idle_frame(expected_arm, idle)
         self._owned_arm = None
         return published, proof
+
+    def _remove_dead_locator(self, arm):
+        from relay_engine.lifecycle_paths import _LIVE_LOCATOR as name
+
+        def named():
+            return os.stat(name, dir_fd=self._root_fd, follow_symlinks=False)
+
+        try:
+            try:
+                identity = _owned_inode(named())
+            except FileNotFoundError:
+                return
+            fd = os.open(name, os.O_RDONLY | _NOFOLLOW | os.O_NONBLOCK, dir_fd=self._root_fd)
+            with os.fdopen(fd, 'rb') as source:
+                if _owned_inode(os.fstat(fd)) != identity:
+                    raise ValueError('changed locator')
+                raw = source.read(8193)
+                if len(raw) > 8192:
+                    raise ValueError('oversize locator')
+                data = json.loads(raw)
+                # Compare the on-disk arm bytes. Decoding a legacy owner
+                # adds defaults that were absent from its publication.
+                current, record = self._read_frame()
+                if (current != arm or not isinstance(data, dict)
+                        or set(data) != {'arm', 'runtime', 'socket', 'ready', 'build', 'schema', 'instance'}
+                        or _canonical_frame(data) != raw or _canonical_frame(data['arm']) != record
+                        or data['instance'] != UUID(arm.owner.epoch).hex
+                        or any(not re.fullmatch(r'[0-9a-f]{64}', data[k]) for k in ('build', 'schema'))):
+                    raise ValueError('unverified locator')
+                for key in ('runtime', 'ready', 'socket'):
+                    pair = data[key]
+                    if (not isinstance(pair, list) or len(pair) != 2
+                            or any(type(n) is not int or n < 0 for n in pair)):
+                        raise ValueError('invalid publication identity')
+                if _owned_inode(os.fstat(fd)) != identity or _owned_inode(named()) != identity:
+                    raise ValueError('changed locator')
+                os.unlink(name, dir_fd=self._root_fd)
+                os.fsync(self._root_fd)
+        except (LayoutFault, OSError, ValueError, TypeError, RecursionError) as error:
+            raise RecoveryFault('locator-mismatch', self._path / name) from error
+
+    def _recover_members(self, arm):
+        """Read routes only after the catalogue reflects its committed WAL."""
+        path = catalogue_path(self._path)
+        self._check_lock()
+        identity = _owned_inode(path.lstat())
+        _recover_database(path)
+        if _owned_inode(path.lstat()) != identity:
+            raise LayoutFault('member-changed')
+        with closing(_immutable_incumbent_read(path)) as catalogue:
+            _require_admission_identity(catalogue, arm.store, arm.project)
+            routes = project_routes(catalogue)
+        for route_entry in routes:
+            ledger = route_entry.ledger_path
+            if not _recovery_sidecars(ledger):
+                continue
+            before = self._member_identities(route_entry.project_id, sidecar_free=False)
+            _recover_database(ledger)
+            if before != self._member_identities(route_entry.project_id):
+                raise LayoutFault('member-changed')
 
     def _runtime_is_store_parent(self, runtime: str) -> bool:
         if runtime == str(self._path.parent):
@@ -1942,6 +2005,52 @@ class _DirectoryHandle:
 
     def close(self):
         os.close(self.fd)
+
+
+class RecoveryFault(LayoutFault):
+    def __init__(self, cause, path):
+        super().__init__(cause)
+        self.path = path
+
+
+def _recovery_sidecars(path):
+    present = set()
+    for suffix in ('-wal', '-shm', '-journal'):
+        try:
+            info = path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        _owned_inode(info)
+        present.add(suffix)
+    return present
+
+
+def _recover_database(path):
+    sidecars = _recovery_sidecars(path)
+    if not sidecars:
+        return
+    if '-journal' in sidecars:
+        raise RecoveryFault('sidecar-unrecovered', path)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True, timeout=0,
+                                     isolation_level=None)) as db:
+            with closing(db.execute('PRAGMA integrity_check')) as cursor:
+                if cursor.fetchmany(2) != [('ok',)]:
+                    raise RecoveryFault('integrity-failed', path)
+            result = _row(db, 'PRAGMA wal_checkpoint(TRUNCATE)')
+            if result is None or result[0] != 0:
+                raise RecoveryFault('sidecar-busy', path)
+    except sqlite3.Error as error:
+        code = getattr(error, 'sqlite_errorcode', 0) & 255
+        if code == sqlite3.SQLITE_BUSY:
+            cause = 'sidecar-busy'
+        elif code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            cause = 'integrity-failed'
+        else:
+            cause = 'sidecar-unrecovered'
+        raise RecoveryFault(cause, path) from error
+    if _recovery_sidecars(path):
+        raise RecoveryFault('sidecar-unrecovered', path)
 
 
 def _require_no_sidecars(directory, name):

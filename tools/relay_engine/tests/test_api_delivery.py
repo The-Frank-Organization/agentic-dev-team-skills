@@ -17,19 +17,20 @@ from unittest.mock import patch
 from relay_engine import api_delivery, api_keys, api_wire, api_writer, delivery_state, store_layout, store_steps
 from relay_engine import api_protocol as protocol
 from relay_engine import errors
+from relay_engine import provisioning_files
+from relay_engine.api_provisioning_service import ProvisioningService
+from relay_engine.submit import new_uuid7
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.operator_queue import kinds
 from relay_engine.tests import test_api_submit as admission, test_api_writer as writer_tests
 
 
 ENDING_STEPS = frozenset({"end_session_step", "record_session_step", "end_session", "record_session"})
+OCCUPANT_END = ("tools/relay_engine/api_provisioning_service.py", "_end_occupant")
 ENDING_ACTS = {
     ("tools/relay_engine/api_sessions.py", "SessionService._run_job"): "SessionService.run",
     ("tools/relay_engine/api_seats.py", "UnseatJob._end"): "SeatService.unseat",
-}
-# Batch 104 occupant replacement must wake held waits and remove this exception (115356).
-PENDING_WAKES = {
-    ("tools/relay_engine/api_provisioning_service.py", "_end_occupant"): {"_claim", "ProvisionJob.run"},
+    OCCUPANT_END: "ProvisioningService._provision",
 }
 END_WRITE = re.compile(
     r"\bUPDATE\s+(?:OR\s+\w+\s+)?(?:\w+\.)?seat_sessions\s+(?:AS\s+\w+\s+)?SET\s+"
@@ -944,6 +945,146 @@ class TestDelivery(unittest.TestCase):
             finally:
                 self.delivery.relay_admitted(admission.P)
 
+    def _claim_args(self):
+        return dict(project="project", team="wake", role="planner", key_id=new_uuid7(next(self.tick)))
+
+    def _open_issued(self, role, args, result):
+        key = args["key_id"]
+        self.keys[role] = key, provisioning_files.read_key_secret(result["key_path"], key)
+        return admission.SubmitServiceTests.sign_in(self, role, role)
+
+    def _new_top(self):
+        # Provisioning needs canonical seat ids, unlike the short ids in setUp.
+        self.provision = ProvisioningService(self.context)
+        args = self._claim_args()
+        self.top = self._open_issued("wake-top", args, self.provision.claim(args))
+        return self.top
+
+    def _replace_top(self, address="wake.planner@project"):
+        args = dict(seat_address=address, key_id=new_uuid7(next(self.tick)))
+        return self.provision.replace_top(args, OperatorPrincipal("terminal"))
+
+    def _end_top(self):
+        key, secret = self.keys["wake-top"]
+        self.success(self.invoke("session.end", dict(key_id=key, key_secret=secret,
+            session_id=self.top.binding.session_id, operation_key="end-top"), state=self.top))
+
+    def test_replace_wakes_held_wait(self):
+        top = self._new_top()
+        boot = self.success(admission.SubmitServiceTests.call(
+            self, admission.draft(to="wake.implementer"), key="boot"))
+        args = dict(seat_address="wake.implementer@project", skill="adt-pair:pair-implementer",
+                    boot_relay_id=boot["relay_id"], key_id=new_uuid7(next(self.tick)))
+        member = self._open_issued("wake-member", args, self.provision.issue(args, top.binding))
+
+        def replace_member():
+            return self.provision.replace(dict(args, key_id=new_uuid7(next(self.tick))), top.binding)
+
+        for state, act, address in ((member, replace_member, args["seat_address"]),
+                                    (top, self._replace_top, "wake.planner@project")):
+            with self.subTest(address=address):
+                self._check_replace_wait(state, act, address, boot["handle"])
+
+    def _check_replace_wait(self, state, act, address, after):
+        condition = self.delivery.condition(admission.P)
+        real_wait = condition.wait
+        notify = delivery_state.notify_session_ended
+        parked = Event()
+        observed = []
+
+        def observed_wait(*args, **kwargs):
+            parked.set()
+            return real_wait(*args, **kwargs)
+
+        def observe(store, project, session):
+            observed.append(self.rows("SELECT ended_at FROM seat_sessions WHERE id=?", (session,)))
+            notify(store, project, session)
+
+        with (patch.object(delivery_state, "notify_session_ended", side_effect=observe) as wake,
+              patch.object(condition, "wait", side_effect=observed_wait),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            waiting = pool.submit(self.invoke, "delivery.wait", dict(
+                instance_id="doorbell", timeout_ms="5000", after_handle=after), state=state)
+            try:
+                self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                self.assertEqual(act()["seat_address"], address)
+                answer = waiting.result(timeout=1)
+                self.assertEqual(answer.response["error"]["cause"]["kind"], "key_replaced")
+                wake.assert_called_once_with(self.context.delivery_store_id, admission.P, state.binding.session_id)
+                self.assertEqual(observed, [self.rows(
+                    "SELECT ended_at FROM seat_sessions WHERE id=? AND ended_at IS NOT NULL",
+                    (state.binding.session_id,))])
+                self.assertTrue(observed[0])
+            finally:
+                self.delivery.relay_admitted(admission.P)
+
+    def test_replace_wakes_only_ended_sessions(self):
+        top = self._new_top()
+        condition = self.delivery.condition(admission.P)
+        real_wait = condition.wait
+        parked = Event()
+
+        def observed_wait(*args, **kwargs):
+            parked.set()
+            return real_wait(*args, **kwargs)
+
+        with (patch.object(condition, "wait", side_effect=observed_wait),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            waiting = pool.submit(self.wait, timeout_ms="5000")
+            try:
+                self.assertTrue(parked.wait(2), "second wait never parked")
+                with patch.object(delivery_state, "notify_session_ended",
+                                  wraps=delivery_state.notify_session_ended) as wake:
+                    self.assertEqual(self._replace_top()["seat_address"], "wake.planner@project")
+                    wake.assert_called_once_with(self.context.delivery_store_id, admission.P, top.binding.session_id)
+                self.assertEqual(self.success(self.is_open()), {"state": "open"})
+                self.assertFalse(waiting.done())
+            finally:
+                self.admit(0)
+            self.success(waiting.result(timeout=1))
+
+    def test_replace_answer_survives_wake_failure(self):
+        top = self._new_top()
+        key = new_uuid7(next(self.tick))
+        args = dict(seat_address="wake.planner@project", key_id=key)
+        with patch.object(delivery_state, "notify_session_ended", side_effect=RuntimeError("wake failed")) as wake:
+            result = self.provision.replace_top(args, OperatorPrincipal("terminal"))
+            wake.assert_called_once_with(self.context.delivery_store_id, admission.P, top.binding.session_id)
+        path = store_layout.key_path(store_layout.resolve_root(self.root), admission.P, top.binding.seat_id, key)
+        self.assertEqual(result, dict(seat_address=args["seat_address"], key_path=str(path)))
+        self.assertEqual(self.rows("SELECT key_id FROM seat_occupants WHERE seat_id=? AND ended_at IS NULL",
+                                   (top.binding.seat_id,)), [(key,)])
+
+    def test_idle_claim_commits_without_wake(self):
+        top = self._new_top()
+        self._end_top()
+        args = self._claim_args()
+        with patch.object(delivery_state, "notify_session_ended") as wake:
+            self.assertEqual(self.provision.claim(args)["seat_address"], "wake.planner@project")
+            wake.assert_not_called()
+        self.assertEqual(self.rows("SELECT ended_at IS NOT NULL FROM seat_occupants WHERE id=?",
+                                   (top.binding.occupant_id,)), [(1,)])
+        self.assertEqual(self.rows("SELECT key_id FROM seat_occupants WHERE seat_id=? AND ended_at IS NULL",
+                                   (top.binding.seat_id,)), [(args["key_id"],)])
+
+    def test_replace_without_open_session_wakes_nothing(self):
+        self._new_top()
+        self._end_top()
+        with patch.object(delivery_state, "notify_session_ended") as wake:
+            self.assertEqual(self._replace_top()["seat_address"], "wake.planner@project")
+            self.assertEqual(self._replace_top("wake.implementer@project").cause_kind, "not_top_seat")
+            wake.assert_not_called()
+
+    def test_claim_refuses_open_session_without_wake(self):
+        top = self._new_top()
+        with patch.object(delivery_state, "notify_session_ended") as wake:
+            self.assertEqual(self.provision.claim(self._claim_args()).cause_kind, "seat_in_use")
+            wake.assert_not_called()
+        self.assertEqual(self.rows("SELECT ended_at FROM seat_sessions WHERE id=?",
+                                   (top.binding.session_id,)), [(None,)])
+        self.assertEqual(self.rows("SELECT ended_at FROM seat_occupants WHERE id=?",
+                                   (top.binding.occupant_id,)), [(None,)])
+
     def test_ending_acts_census(self):
         root = Path(__file__).resolve().parents[3]
         ending = set()
@@ -970,18 +1111,17 @@ class TestDelivery(unittest.TestCase):
         self.assertEqual({name for path, name in writes if path == queries},
                          {"record_session_step", "end_session_step"})
         ending.update(key for key in writes if key[0] != queries)
-        self.assertEqual(ending, set(ENDING_ACTS) | set(PENDING_WAKES))
+        self.assertEqual(ending, set(ENDING_ACTS))
         for key, notifier in ENDING_ACTS.items():
             with self.subTest(writer=key, notifier=notifier):
                 self.assertTrue(wakes(calls.get((key[0], notifier), ())), "missing post-commit notifier")
-        self.assertEqual(len(PENDING_WAKES), 1)
-        for (module, helper), expected in PENDING_WAKES.items():
-            self.assertEqual(writes[module, helper], 1)
-            callers = {name for (path, name), nodes in calls.items() if path == module
-                       and any(isinstance(node, ast.Name) and node.id == helper for node in nodes)}
-            self.assertEqual(callers, expected)
-            self.assertFalse(any(wakes(nodes) for (path, _), nodes in calls.items() if path == module),
-                             "remove the provisioning exception when its wake lands")
+        module, helper = OCCUPANT_END
+        self.assertEqual(writes[OCCUPANT_END], 1)
+        callers = {name for (path, name), nodes in calls.items() if path == module
+                   and any(isinstance(node, ast.Name) and node.id == helper for node in nodes)}
+        # ProvisionJob.run sends replacement ends to _provision for the post-commit wake.
+        # _claim refuses seat_in_use before this call if a session is open.
+        self.assertEqual(callers, {"ProvisionJob.run", "_claim"})
 
     def test_unconfirmed_end_notifies_nothing(self):
         condition = self.delivery.condition(admission.P)

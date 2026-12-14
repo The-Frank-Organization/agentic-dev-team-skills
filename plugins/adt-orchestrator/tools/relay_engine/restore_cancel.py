@@ -114,7 +114,7 @@ def release_in_transaction(
 
 
 def settle_refused_release(conn, project_id: str, ordinal: int, fault: Exception, *,
-                          permit_commit=None) -> None:
+                          permit_commit=None) -> approvals.SealUnusable | None:
     """Settle a release's reservation after the caller rolls back its turn."""
     try:
         conn.execute('BEGIN IMMEDIATE').close()
@@ -122,13 +122,14 @@ def settle_refused_release(conn, project_id: str, ordinal: int, fault: Exception
         if permit_commit is not None and not permit_commit():
             conn.execute('ROLLBACK').close()
             return
-        approvals.commit(conn)
+        drain_fault = approvals.commit(conn)
     except Exception as unresolved:
         if conn.in_transaction:
             conn.execute('ROLLBACK').close()
         raise approvals.OutcomeUnknown('authority.outcome-unknown') from unresolved
     if settled == 'already-voided':
         fault.add_note('restore release failed with an undone notice raised')
+    return drain_fault
 
 
 def release(conn, project_id: str, by_principal: str, now_ms: int, *, surface: str) -> None:

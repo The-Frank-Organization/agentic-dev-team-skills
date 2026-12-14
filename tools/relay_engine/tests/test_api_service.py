@@ -46,7 +46,26 @@ class AdmissionFixture:
         return self.idle, self.proof
 
 
-def admitted_store_fixture(root, project_id, *, project_name, seed=None):
+def _bind_serve_ledgers(root, seal_root):
+    """Bind the seeded ledgers under the seal root used by the CLI child."""
+    from relay_engine import approval_seal, approvals
+
+    with approval_seal.install_for_root(seal_root, clock_ms=lambda: 1, report=lambda _: None):
+        for path in sorted(Path(root).glob('projects/*/ledger.sqlite3')):
+            project = path.parent.name
+            with closing(store_layout.open_ledger(root, project)) as conn:
+                # A seed can add a receiver without going through store creation.
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE').close()
+                    if store_layout._row(conn, 'SELECT 1 FROM approval_chains WHERE project_id=? LIMIT 1',
+                                         (project,)) is None:
+                        approvals.mint_chain(conn, project, predecessor=None, job_id=None)
+                    chain = approvals._current_chain(conn, project)
+                with path.open('rb') as ledger:
+                    store_steps.ensure_first_pointer(project, chain, ledger.fileno())
+
+
+def admitted_store_fixture(root, project_id, *, project_name, seed=None, seal_root=None):
     from relay_engine import approval_seal
 
     store_id = str(uuid4())
@@ -62,6 +81,8 @@ def admitted_store_fixture(root, project_id, *, project_name, seed=None):
                 guard._materialize_birth(armed, project_name=project_name, now_ms=1)
         if seed is not None:
             seed(root)
+        if seal_root is not None:
+            _bind_serve_ledgers(root, seal_root)
         proof = guard._retirement_proof(armed, b'disposable fixture Store handles closed')
         idle = guard.retire(armed, proof)
     return AdmissionFixture(idle, proof)
@@ -328,7 +349,7 @@ class ApiServiceTests(QuietStderrTestCase):
     def _assert_expected_stderr(self, diagnostics, expected):
         self.assertEqual(diagnostics.getvalue(), ''.join(expected))
 
-    def setUp(self):
+    def setUp(self, *, cli_serve=False):
         self.tmp = tempfile.TemporaryDirectory(prefix='as-', dir='/tmp')
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
@@ -351,6 +372,7 @@ class ApiServiceTests(QuietStderrTestCase):
         self.tick = itertools.count(10000)
         self.admitted = admitted_store_fixture(
             self.root, P, project_name='service',
+            seal_root=self.root.with_name('store-seal') if cli_serve else None,
             seed=lambda root: seed_service_store(root, self.keys, self.tick))
         self.service = self.m.ApiService(str(self.root), clock=lambda: next(self.tick),
                                          admission=self.admitted.receipt)
@@ -1046,16 +1068,17 @@ class ApiServiceTests(QuietStderrTestCase):
         self.assertEqual(offenders, [])
 
     def test_serve_has_no_project_argument(self):
-        from relay_engine import adt_cli
+        from relay_engine import adt_cli, approval_seal, approvals
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
 
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
         expected_diagnostics = []
         self.addCleanup(self._assert_expected_stderr, diagnostic, expected_diagnostics)
+        seal_root = self.root.with_name('seal')
 
         argv = ['engine', 'serve', '--store-root', str(self.root),
-                '--seal-root', str(self.root.with_name('seal'))]
+                '--seal-root', str(seal_root)]
         with redirect_stderr(StringIO()) as error:
             with self.assertRaises(SystemExit) as outcome:
                 adt_cli._parser(()).parse_args(argv + ['--project-id', P])
@@ -1064,6 +1087,16 @@ class ApiServiceTests(QuietStderrTestCase):
         args = adt_cli._parser(()).parse_args(argv)
         self.assertFalse(hasattr(args, 'project_id'))
         other, _key = self._second_routed_project()
+        # Birth used a temporary seal. The second route also needs its first chain.
+        with closing(store_layout.open_ledger(self.root, other)) as conn, conn:
+            conn.execute('BEGIN IMMEDIATE').close()
+            approvals.mint_chain(conn, other, predecessor=None, job_id=None)
+        with approval_seal.install_for_root(seal_root, clock_ms=lambda: 1, report=lambda _: None):
+            for project in (P, other):
+                with (closing(store_layout.open_ledger(self.root, project)) as conn,
+                      store_layout.ledger_path(self.root, project).open('rb') as ledger):
+                    chain = approvals._current_chain(conn, project)
+                    store_steps.ensure_first_pointer(project, chain, ledger.fileno())
         serving = []
 
         def observed(service):
@@ -2736,14 +2769,21 @@ else:
         ])
 
     def test_abandoning_stop_exits_at_once(self):
-        result, _ = self._stop_report_child('abandoning')
+        result, root = self._stop_report_child('abandoning')
         self.assertEqual(result.returncode, 0, result.stderr)
-        ready, _run, origin, *events = result.stdout.splitlines()
+        ready, run, origin, *events = result.stdout.splitlines()
         self.assertLess(time.monotonic() - float(origin), 3.5)
         self.assertEqual(events, ['report'])
-        self.assertTrue(Path(ready).exists(), 'abandoning stop cleaned up ready before exiting')
-        ready_path = Path(ready)
-        self.assertTrue(Path(json.loads(ready_path.read_bytes())['socket']).exists())
+        instance = run.removeprefix('run ')
+        record = root / 'writer' / f'stop-{instance}.json'
+        self.assertEqual(result.stderr.splitlines(), [
+            f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
+        ])
+        self.assertFalse(Path(ready).exists())
+        self.assertFalse(Path(ready).with_name('api.sock').exists())
+        self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+        with store_layout.IncumbentGuard.acquire(root) as guard:
+            self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_report_on_fence_incomplete(self):
         for scenario in ('fence-incomplete', 'fence-raises'):
@@ -2853,9 +2893,11 @@ else:
                 self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
                 self.assertEqual(events, [] if mode == 'owner' else ['returned 23'])
                 self.assertEqual(result.returncode, child_status, result.stderr)
-                self.assertEqual(Path(ready).exists(), mode == 'owner')
-                self.assertEqual(Path(ready).with_name('api.sock').exists(), mode == 'owner')
-                self.assertEqual((root / lifecycle_paths._LIVE_LOCATOR).exists(), mode == 'owner')
+                self.assertFalse(Path(ready).exists())
+                self.assertFalse(Path(ready).with_name('api.sock').exists())
+                self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+                with store_layout.IncumbentGuard.acquire(root) as guard:
+                    self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_order_listener_then_writer(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))

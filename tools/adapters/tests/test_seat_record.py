@@ -56,6 +56,8 @@ SIGN_IN_STANDINS: frozenset[str] = frozenset({
     # Daemon join tests sign in through a helper against test-owned scratch daemons.
     "tools/relay_engine/tests/test_operator_daemon_join.py",
     "tools/relay_engine/tests/test_xproject_reads.py",  # Cross-project read tests sign in to a test-owned service on a scratch store.
+    # Seat CLI tests sign in to a test-owned service on a scratch store.
+    "tools/relay_engine/tests/test_seat_cli.py",
 })
 # The API handler receives sign-in and forwards it to the session port: it is
 # the operation's callee. Only its own body is exempt, not nested functions.
@@ -499,6 +501,7 @@ with s.transaction("codex", "id", home=Path(sys.argv[1])):
             "tools/relay_engine/tests/test_foreign_delivery.py",
             "tools/relay_engine/tests/test_operator_daemon_join.py",
             "tools/relay_engine/tests/test_xproject_reads.py",
+            "tools/relay_engine/tests/test_seat_cli.py",
         }))
         self.assertEqual(SIGN_IN_RECEIVERS, frozenset({
             ("tools/relay_engine/api_protocol.py", "_session_sign_in"),

@@ -1,10 +1,11 @@
 """Store-owned project join checks."""
 from contextlib import closing
 from dataclasses import dataclass
+import json
 import time
 
-from relay_engine import approval_seal, approvals, lifecycle_outbox, restore_cancel, store_items
-from relay_engine.api_writer import JobOutcome, JoinPort, ProjectHeld, WriterUnavailable
+from relay_engine import approval_seal, approvals, lifecycle_outbox, restore_cancel, store_items, store_resolve, store_steps
+from relay_engine.api_writer import DeclaredJob, JobOutcome, JoinPort, ProjectHeld, WriterUnavailable
 from relay_engine.seal_types import SealUnusable
 
 
@@ -20,7 +21,8 @@ class _StartSettlement:
             raise ProjectHeld(self.project_id, 'seal', 'ledger_chain_mismatch')
         settlement = approvals.settle_open(conn, self.project_id, self.chain)
         if settlement.outcome == 'question':
-            raise ProjectHeld(self.project_id, 'other', 'reservation_unresolved')
+            fields = store_resolve.question_fields(conn, self.project_id, self.chain)
+            return JobOutcome(False, fields)
         if settlement.outcome == 'nothing-open':
             return JobOutcome(False, 'nothing-open')
 
@@ -68,11 +70,59 @@ def row_11(port: JoinPort, project_id: str) -> None:
                            'authority.chain-missing'):
             raise ProjectHeld(project_id, 'seal', 'ledger_chain_mismatch') from error
         raise WriterUnavailable('project_not_served') from error
-    if result.indeterminate or result.fault or (not result.commit and result.value != 'nothing-open'):
+    if result.indeterminate or result.fault:
+        raise WriterUnavailable(result.fault or 'project_not_served')
+    if not result.commit and isinstance(result.value, dict):
+        def raise_question(cat):
+            if store_items.open_question(cat, project_id, job.chain) is not None:
+                return False
+            store_items.write_raise(cat, kind='project_held_5d', project_id=project_id,
+                                    subject=job.chain, fields=result.value, at_ms=time.time_ns() // 1_000_000)
+            return True
+
+        _catalogue_turn(port, raise_question)
+        raise ProjectHeld(project_id, 'other', 'reservation_unresolved')
+    if not result.commit and result.value != 'nothing-open':
         raise WriterUnavailable(result.fault or 'project_not_served')
 
 
+def _catalogue_turn(port, write):
+    def run(connections):
+        changed = write(connections['catalogue'])
+        return JobOutcome(changed, changed)
+
+    try:
+        result = port.submit_catalogue(DeclaredJob(store_steps.Declared('written', {}), run))
+    except Exception as error:
+        raise WriterUnavailable('project_not_served') from error
+    if result.indeterminate or result.fault or result.commit is not result.value:
+        raise WriterUnavailable('project_not_served')
+
+
+def _recover_answers(port, project_id):
+    def answers(conn):
+        with closing(conn.execute('SELECT raise_id,chain_id,answer,voided,unread,answered_at_ms '
+                                  'FROM resolve_answers ORDER BY raise_id')) as rows:
+            return rows.fetchall()
+
+    records = port.read(answers)
+    if not records:
+        return
+
+    def end_pending(cat):
+        changed = False
+        for key, chain, answer, voided, unread, at_ms in records:
+            if store_items.open_question(cat, project_id, chain) == key:
+                store_items.write_end(cat, raise_id=key, at_ms=at_ms,
+                                      fields=dict(answer=answer, voided=voided, unread=json.loads(unread)))
+                changed = True
+        return changed
+
+    _catalogue_turn(port, end_pending)
+
+
 def project_join(port: JoinPort, project_id: str) -> None:
+    _recover_answers(port, project_id)
     if port.read(lambda conn: restore_cancel.held(conn, project_id)) is not None:
         raise ProjectHeld(project_id, 'other', 'restore_held')
     report = port.read_catalogue(lambda cat: store_items.lowest_unended_raise(

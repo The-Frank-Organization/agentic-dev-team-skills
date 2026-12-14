@@ -37,7 +37,7 @@ class TestAlphaEngine(unittest.TestCase):
         run = '`adt engine run --store-root ROOT --project-id ID`'
         self.assertTrue(install in engine and engine.index(install) < engine.index(run),
                         'one-time check must precede the first engine run')
-        self.assertIn("Use your own password if the installation asks for one.", engine)
+        self.assertIn("Type your password only into the kit's own command, in your own terminal, after it has printed what you are confirming.", engine)
         self.assertIn("Your account must be an administrator.", engine)
         self.assertIn("Use your home folder's `.adt` directory for `ROOT`.", engine)
         for kind, reason in (

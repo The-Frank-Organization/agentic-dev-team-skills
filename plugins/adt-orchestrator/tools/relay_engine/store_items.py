@@ -108,3 +108,11 @@ def lowest_unended_raise(conn, *, kind: str, project_id: str) -> int | None:
     finally:
         cursor.close()
     return None if row is None else row[0]
+
+
+def open_question(conn, project_id: str, chain_id: str) -> int | None:
+    """Return only the unended reservation raise on this project and chain."""
+    item = _read(conn, "WHERE item.kind = 'project_held_5d' AND item.project_id = ? "
+                 "AND item.subject = ? AND item.ends IS NULL AND ending.id IS NULL "
+                 "ORDER BY item.id LIMIT 1", (project_id, chain_id))
+    return item.id if item is not None else None

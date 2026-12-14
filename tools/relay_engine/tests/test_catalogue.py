@@ -213,7 +213,7 @@ class TestCatalogue(unittest.TestCase):
         conn = self.opened()
         definitions = conn.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name").fetchall()
         digest = hashlib.sha256('\n'.join(sql for (sql,) in definitions).encode()).hexdigest()
-        self.assertEqual(digest, '0e97c6b416f39205aa1049221004904fa5498f5cb3d47c8339ffb79d12713204')
+        self.assertEqual(digest, 'fbc50b751bfc8e8a6a3e1bf2ceddaf86afb0bbe46ef58dfa07d6afaf5878dc2f')
 
     def test_store_operator_items_append_only(self):
         conn = self.opened()

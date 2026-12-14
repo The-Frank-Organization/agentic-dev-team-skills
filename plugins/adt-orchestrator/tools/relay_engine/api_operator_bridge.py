@@ -19,17 +19,17 @@ from socketserver import TCPServer
 import stat
 import sys
 import time
+import uuid
 from threading import Condition, Event, Lock, Thread
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from relay_engine import api_bridge, jcs
-from relay_engine.api_principals import OperatorPrincipal
+from relay_engine.api_principals import OperatorPrincipal, ServicePrincipal
 from relay_engine.api_protocol import ConnectionState, ResponseAndConnectionState
 from relay_engine.api_registry import FrozenApiRegistry, ValidationFailure, validate_type
 from relay_engine.api_wire import ApiRequest, ProtocolRefusal, StrictJsonError, strict_json_loads
 
-if TYPE_CHECKING:
-    from relay_engine.supervision import QueueEntry
+from relay_engine.supervision import QueueEntry
 
 
 BRIDGE_DRAIN_S = 15
@@ -47,11 +47,12 @@ _PAGE_ASSETS = {
 }
 _DISCOVERY = frozenset({'/api/connect', '/api/schema'})
 _PAGE_OPERATION_PREFIX = '/api/op/'
-_PAGE_OPERATIONS = frozenset({'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
+_PAGE_OPERATIONS = frozenset({'checkout.forget', 'checkout.register', 'checkout.unregister',
+                             'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.open',
                              'queue.dismiss-all', 'project.settings.set', 'engine.stop',
                              'engine.project-stop', 'engine.project-start'})
 _PAGE_READ_PREFIX = '/api/read/'
-_PAGE_READS = frozenset({'queue.list', 'queue.get', 'project.settings.get', 'engine.status'})
+_PAGE_READS = frozenset({'queue.list', 'queue.get', 'project.settings.get', 'engine.status', 'checkout.list'})
 PAGE_STATUS = {
     'wire': 400,
     'auth': 401,
@@ -409,6 +410,8 @@ class OperatorBridge:
         self._drain_seconds = None
         self._counts_lock = Lock()
         self._counts: Counter[str] = Counter()
+        self._notice_key: str | None = None
+        self._notice_recorded = False
         self._server: _Server | None = None
         self._thread: Thread | None = None
         self._launch_runtime_dir: os.PathLike[str] | str | None = None
@@ -480,6 +483,24 @@ class OperatorBridge:
     def _record(self, kind: str) -> None:
         with self._counts_lock:
             self._counts[kind] += 1
+            if (kind not in ('host', 'origin') or self._supervisor_post is None
+                    or self._notice_recorded):
+                return
+            if self._notice_key is None:
+                self._notice_key = str(uuid.uuid4())
+            key = self._notice_key
+
+        # Only an item confirms delivery. Reuse the operation key after a lost answer.
+        args = dict(kind='notice', subkind='bridge_refused', project_id=None,
+                    condition_key=self._run_id, pins={}, actor_address=None,
+                    operation_key=key, texts={'sentence': 'bridge_refused'})
+        self._supervisor_post(QueueEntry(ServicePrincipal('operator_bridge'), 'raise', args,
+                                         dedupe_key='bridge_refused', on_result=self._notice_result))
+
+    def _notice_result(self, result: object) -> None:
+        if isinstance(result, Mapping) and isinstance(result.get('item_id'), str):
+            with self._counts_lock:
+                self._notice_recorded = True
 
 
 def _new_operator_bridge(*, port: int, run_id: str, store_id: str, clock_ms: Callable[[], int],

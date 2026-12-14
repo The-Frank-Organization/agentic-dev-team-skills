@@ -141,6 +141,7 @@ ROSTER = (
     "relay_engine/store_bind.py",
     "relay_engine/store_items.py",
     "relay_engine/store_join.py",
+    "relay_engine/store_resolve.py",
     "relay_engine/store_layout.py",
     "relay_engine/store_steps.py",
     "relay_engine/strings.py",

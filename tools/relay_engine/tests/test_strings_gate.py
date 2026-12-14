@@ -25,6 +25,7 @@ PRIVATE_DESCRIPTOR_SITES = frozenset({
     ('api_writer', '_write_stop_record', 'fdopen', 'fd'),
     ('cli', '_append_diagnostic', 'write', 'fd'),
     ('owner_start', '_read_receipt', 'fdopen', 'fd'),
+    ('owner_start', '_isolated_arm', 'fdopen', 'fd'),
     ('owner_start', '_stage_receipt', 'fdopen', 'fd'),
     ('owner_start', '_run_child', 'fdopen', 'idle_read'),
     ('owner_start', '_run_child', 'fdopen', 'idle_write'),
@@ -35,6 +36,7 @@ PRIVATE_DESCRIPTOR_SITES = frozenset({
     ('owner_start', '_run_isolated_child', 'fdopen', 'retire_read'),
     ('owner_start', '_run_isolated_child', 'fdopen', 'retire_write'),
     ('store_layout', '_read_frame', 'fdopen', 'fd'),
+    ('store_layout', '_remove_dead_locator', 'fdopen', 'fd'),
     ('store_layout', '_replace', 'fdopen', 'fd'),
     ('store_migrate', '_prepared_receipt', 'fdopen', 'file_fd'),
     ('serve_diagnostics', '_append', 'write', 'fd'),
@@ -262,6 +264,11 @@ def gate_violations(paths):
                                       node.func.attr == "render" and
                                       isinstance(node.func.value, ast.Name) and
                                       node.func.value.id == "addresses")
+                    # The page renders an AnswerView through the approved checkout word tables.
+                    checkout_render = (module == "api_checkout" and call_name == "render" and
+                                       isinstance(node.func, ast.Attribute) and
+                                       isinstance(node.func.value, ast.Name) and
+                                       node.func.value.id == "checkout_cli")
                     slips_family = (call_name == "render" and node.args and
                                     _slips_family_key(module, fn, node.args[0]))
                     report_render = (
@@ -270,7 +277,7 @@ def gate_violations(paths):
                         isinstance(node.func, ast.Attribute) and
                         isinstance(node.func.value, ast.Name) and node.func.value.id == "report")
                     if (not internal_dispatch and not address_render and not slips_family and
-                            not report_render and
+                            not report_render and not checkout_render and
                             (len(node.args) <= key_index or
                             not isinstance(node.args[key_index], ast.Constant) or
                             not isinstance(node.args[key_index].value, str) or
@@ -391,6 +398,24 @@ class TestGate(unittest.TestCase):
                     self.assertEqual(gate_violations([str(path)]),
                                      [("probe", line, "non-inventory emission key")])
 
+    def test_checkout_render_allowance_is_site_bound(self):
+        cases = (
+            ("api_checkout", "checkout_cli.render(view)", None),
+            ("api_checkout", "def _register():\n    def result():\n        return checkout_cli.render(view)", None),
+            ("probe", "checkout_cli.render(view)", 1),
+            ("api_checkout", "other.render(view)", 1),
+            ("api_checkout", "render(view)", 1),
+            ("api_checkout", "from relay_engine.checkout_cli import render\nrender(view)", 2),
+            ("api_checkout", "checkout_cli.emit(None, view)", 1),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for module, source, line in cases:
+                with self.subTest(module=module, source=source):
+                    path = Path(temporary) / (module + ".py")
+                    path.write_text(source, encoding="utf-8")
+                    expected = [] if line is None else [(module, line, "non-inventory emission key")]
+                    self.assertEqual(gate_violations([path]), expected)
+
     def test_slips_render_key_allowance_is_site_and_stem_bound(self):
         cases = (
             ("slips", "unavailable_words", "'authority-unavailable-' + code + '-' + part", False),
@@ -440,6 +465,7 @@ class TestGate(unittest.TestCase):
             ('api_writer', '_write_stop_record', 'fdopen', 'fd'),
             ('cli', '_append_diagnostic', 'write', 'fd'),
             ('owner_start', '_read_receipt', 'fdopen', 'fd'),
+            ('owner_start', '_isolated_arm', 'fdopen', 'fd'),
             ('owner_start', '_stage_receipt', 'fdopen', 'fd'),
             ('owner_start', '_run_child', 'fdopen', 'idle_read'),
             ('owner_start', '_run_child', 'fdopen', 'idle_write'),
@@ -450,6 +476,7 @@ class TestGate(unittest.TestCase):
             ('owner_start', '_run_isolated_child', 'fdopen', 'retire_read'),
             ('owner_start', '_run_isolated_child', 'fdopen', 'retire_write'),
             ('store_layout', '_read_frame', 'fdopen', 'fd'),
+            ('store_layout', '_remove_dead_locator', 'fdopen', 'fd'),
             ('store_layout', '_replace', 'fdopen', 'fd'),
             ('store_migrate', '_prepared_receipt', 'fdopen', 'file_fd'),
             ('serve_diagnostics', '_append', 'write', 'fd'),
@@ -466,6 +493,15 @@ class TestGate(unittest.TestCase):
             ("api_service", "another_function", "os.write(fd, b'x')", ["raw os sink"]),
             ("probe", "_write_private_frame", "os.write(fd, b'x')", ["raw os sink"]),
             ("api_service", "_write_private_frame", "sys.stdout.write('x')", ["raw sys sink"]),
+            ("owner_start", "_isolated_arm", "os.fdopen(fd, 'rb')", []),
+            ("owner_start", "_isolated_arm", "os.fdopen(other_fd, 'rb')", ["raw os sink"]),
+            ("owner_start", "_isolated_arm", "os.fdopen(1, 'rb')", ["raw os sink"]),
+            ("owner_start", "_isolated_arm", "os.write(fd, b'x')", ["raw os sink"]),
+            ("owner_start", "another_function", "os.fdopen(fd, 'rb')", ["raw os sink"]),
+            ("store_layout", "_remove_dead_locator", "os.fdopen(fd, 'rb')", []),
+            ("store_layout", "_remove_dead_locator", "os.fdopen(other_fd, 'rb')", ["raw os sink"]),
+            ("store_layout", "_remove_dead_locator", "os.fdopen(1, 'rb')", ["raw os sink"]),
+            ("store_layout", "another_function", "os.fdopen(fd, 'rb')", ["raw os sink"]),
             ("store_steps", "_marker_inventory", "os.fdopen(fd, 'rb')", []),
             ("store_steps", "_marker_inventory", "os.fdopen(1, 'rb')", ["raw os sink"]),
             ("store_steps", "another_function", "os.fdopen(fd, 'rb')", ["raw os sink"]),

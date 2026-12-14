@@ -37,38 +37,86 @@ ANSWERS_CODES: tuple[str, ...] = (
     "E-ANSWERS-UNOPENED",
     "E-ANSWERS-REPEATED",
 )
+XPROJECT_LINES: tuple[str, ...] = (
+    "A seat in another project of this computer's store is addressed `<team>.<role>@<project>`, in `TO` or `CC`.",
+    'The engine refuses an address whose project or seat this store does not have (`E-ADDRESS`); 3.0 delivers no relay between computers.',
+    'Seats of your own project receive the relay at once, and each other project receives it only after the operator allows it; until then it is held.',
+    'Only the operator answers a held relay, separately for each other project it is sent to: allow always for that direction, or allow once or deny for that relay to that project; no seat can answer or withdraw one, and it does not time out.',
+    "After the engine admits a relay, each other project's part goes its own way, and one project's outcome never changes another's: a part denied for a project is never delivered there; a part allowed to a stopped project waits until that project starts; a part to a project that is no longer active, or that names a seat there confirmed gone, is returned and delivered to no seat of that project, and you may send it again to the seats that remain; a read of that project that cannot complete proves no seat gone, and the part waits and is tried again.",
+    'An allow lets relays reach the other project and nothing else: an IMPL sent there gives no go-ahead, and no allow appoints a reviewer, opens a repository or grants a landing.',
+    'A reply from the other project travels its own direction, and is held on first use unless the operator has allowed that project to yours.',
+    "A relay from another project that names you in `TO` arrives on your arrival line like one of your own, with that project's name and the command to read it: `adt read <relay_id> --source-project <project>`.",
+    '`adt inbox-foreign` lists every relay other projects sent you, in `TO` or `CC`, with its project and state; it does not show which, so read one with `adt read <relay_id> --source-project <project>` to see its `TO` and `CC` lines; a relay that names you only in `CC` stays `unanswered` there and needs no reply from you.',
+    'The reply lines above are for relays of your own project; to reply to or answer a relay from another project, write it as `#<n>@<project>` or `<uuid>@<project>` in `PARENT` or `ANSWERS`, with the handle or id that relay has there, and, as above, do not name the parent or one relay twice, however it is spelled.',
+    'For such a relay, the engine refuses one that names no relay delivered to you from that project, including one that exists there but was not sent to you or not yet delivered to you (`E-PARENT-UNKNOWN` or `E-ANSWERS-UNKNOWN`), and an `ANSWERS` line for one you have not read yet (`E-ANSWERS-UNOPENED`); `PARENT` and `ANSWERS` send nothing to that project, so name a seat of that project in `TO` or `CC` for your reply to reach it, and that part is held as X7 says.',
+    'If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.',
+    'For each other project your relay is sent to, the engine tells you with a notice when the relay is held there, held again after an allow is withdrawn, waiting because that project is stopped, delivered, denied, returned because that project is no longer active, or returned because a seat it names there is gone: a relay from `system`, sent `TO` you with `PARENT` your relay.',
+    "A notice grants nothing and needs no reply; a denial's notice ends with the code `E-AUTHORITY-CROSS-PROJECT-DENIED`, its cause and its remedy.",
+    'No notice comes while a delivery is only being tried again.',
+)
+OTHER_LEAD = "**Other projects.** "
+OTHER_HEADING = "## Other projects"
+XPROJECT_PHRASES: dict[int, tuple[str, ...]] = {
+    1: ("(`E-ADDRESS`)", "3.0 delivers no relay between computers"),
+    3: ("separately for each other project it is sent to", "to that project",
+        "no seat can answer or withdraw one"),
+    4: ("one project's outcome never changes another's", "delivered to no seat of that project"),
+    7: ("names you in `TO`", "--source-project <project>"),
+    8: ("`adt inbox-foreign`", "in `TO` or `CC`", "needs no reply from you"),
+    9: ("`#<n>@<project>`", "`<uuid>@<project>`", "relays of your own project", "however it is spelled"),
+    10: ("`E-PARENT-UNKNOWN`", "`E-ANSWERS-UNKNOWN`", "`E-ANSWERS-UNOPENED`",
+         "send nothing to that project", "in `TO` or `CC`"),
+    11: ("`receiver_unavailable`", "Ask your top seat and do not resend", "`admission_not_stored`",
+        "Send the same submission again", "Neither answer is a sign that a seat is gone"),
+    12: ("from `system`", "with `PARENT` your relay", "held there", "held again after an allow is withdrawn",
+         "waiting because that project is stopped", "delivered", "denied",
+         "returned because that project is no longer active", "returned because a seat it names there is gone"),
+    13: ("grants nothing", "needs no reply", "`E-AUTHORITY-CROSS-PROJECT-DENIED`"),
+    14: ("No notice comes while a delivery is only being tried again",),
+}
+XPROJECT_AFTER: dict[str, str | None] = {
+    'pair-planner': '## Silent counterpart',
+    'pair-implementer': '## Silent counterpart',
+    'orchestrator-planner': '## Ready work and real dependencies',
+    'orchestrator-reviewer': '## Orchestrator-review visibility gate',
+    'master-planner': '## Ready work and real dependencies',
+    'master-reviewer': '## Ready work and real dependencies',
+    'domain-planner': None,
+    'domain-reviewer': None,
+}
+
 REPLY_ANCHORS: dict[str, tuple[str, str | None]] = {
     'pair-planner': (
         '12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.',
-        '## Silent counterpart',
+        OTHER_HEADING,
     ),
     'pair-implementer': (
         "The engine's act check never allows a merge for an Implementer seat because only the serving Orchestrator Planner holds a merge slip.",
-        '## Silent counterpart',
+        OTHER_HEADING,
     ),
     'orchestrator-planner': (
         'For v3 delivery, connect with `adt connect --key <key-path> [--switch]` (DD-v3-adapter § 4.1–4.2).',
-        '## Ready work and real dependencies',
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'orchestrator-reviewer': (
         'Do not replace a missing relay with a review panel; require the relay to be written, then review it.',
-        '## Orchestrator-review visibility gate',
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'master-planner': (
         '**Authority (DD-v29-master-authority-20260809).** This seat never holds an implement slip.\nThe engine issues implement slips only to Implementers.\nThis seat files no IMPL relay.\nThe commissioned pair\'s Planner files the IMPL relay under the commissioning PLAN\'s delegation.\nThis seat never holds a merge slip.\nCommissioned work is executed by the commissioned pair under the settled pair gate.\nIt may issue reviewer-gated design locks only for governance artifacts—cross-domain decomposition records and sub-team charters—as record kind `design-doc` or `audit-record`; a lock becomes citable only after a master-reviewer `DESIGN-REVIEW` approval parented to the exact originating `DESIGN` or planner `AUDIT` relay.\nIt may grant delegation but never receive it; only a commissioning `PLAN` dispatch, under the equality-bound commissioning machine, may carry a grant, addressed to the chartered pair planner and citing the operator-authorized scope and charter, never to itself, any master/domain seat, or outside a commission.\n`direct-override` is never allowed.',
-        '## Ready work and real dependencies',
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'master-reviewer': (
         '**Authority (DD-v29-master-authority-20260809).** This seat never holds an implement slip.\nThe engine issues implement slips only to Implementers.\nThis seat files no IMPL relay.\nThis seat never holds a merge slip.\nIt may cite locks; never issues them.\nIt never grants or receives delegation, and `direct-override` is never allowed.',
-        '## Ready work and real dependencies',
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'domain-planner': (
         "**Authority (DD-v29-master-authority-20260809).** This seat never holds an implement slip.\nThe engine issues implement slips only to Implementers.\nThis seat files no IMPL relay.\nThe commissioned pair's Planner files the IMPL relay under the commissioning PLAN's delegation.\nThis seat never holds a merge slip.\nCommissioned pair work implements the spec-of-record change and cites the domain lock.\nIt may issue reviewer-gated locks only for the domain spec of record and its scoped addenda as record kind `design-doc` or `audit-record`; a lock becomes citable only after a domain-reviewer `DESIGN-REVIEW` approval parented to the exact originating `DESIGN` or planner `AUDIT` relay.\nIt never grants or receives delegation; its `amend` / `accept` / `decline-with-reason` rulings govern content, while execution rides the requesting sub-team's existing commission.\n`direct-override` is never allowed.",
-        None,
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'domain-reviewer': (
         '**Authority (DD-v29-master-authority-20260809).** This seat never holds an implement slip.\nThe engine issues implement slips only to Implementers.\nThis seat files no IMPL relay.\nThis seat never holds a merge slip.\nIt may cite locks; never issues them.\nIt never grants or receives delegation, and `direct-override` is never allowed.\nConsumer review of adjacent specs at locked seams is citation-only by construction.',
-        None,
+        OTHER_LEAD + XPROJECT_LINES[0],
     ),
 }
 
@@ -208,3 +256,177 @@ class TestSeatReplies(KitTreeCase):
         protocol = self.canonical_text("shared/protocol.md")
         for line in GO_AHEAD_LINES:
             self.assertNotIn(line, protocol)
+
+    def _assert_phrases(self, index, line):
+        for phrase in XPROJECT_PHRASES.get(index, ()):
+            self.assertIn(phrase, line, f"line {index + 1} requires {phrase!r}")
+        if index == 7:
+            self.assertNotIn("`CC`", line)
+        elif index == 8:
+            self.assertNotIn("exit", line)
+        elif index == 11:
+            receiver, marker, retry = line.partition("If it answers `admission_not_stored`")
+            self.assertTrue(marker)
+            self.assertIn("`receiver_unavailable`", receiver)
+            self.assertIn("Ask your top seat and do not resend", receiver)
+            self.assertNotIn("Send the same submission again", receiver)
+            self.assertIn("Send the same submission again", retry)
+            self.assertEqual(receiver.count("nothing is stored"), 1)
+            self.assertEqual(retry.count("nothing is stored"), 1)
+            self.assertNotIn("admission_unknown", line)
+
+    def _assert_xproject(self, role, text):
+        lines = text.splitlines()
+        bare, *rest = XPROJECT_LINES
+        lead = OTHER_LEAD + bare
+        for expected in rest:
+            self.assertEqual(lines.count(expected), 1, expected)
+        self.assertEqual(lines.count(bare) + lines.count(lead), 1)
+        if role in PAIR_ROLES:
+            self.assertEqual(lines.count(OTHER_HEADING), 1)
+            self.assertEqual(lines.count(bare), 1)
+            block = [OTHER_HEADING, "", bare, *rest]
+        else:
+            self.assertEqual(lines.count(lead), 1)
+            block = [lead, *rest]
+        start = lines.index(block[0])
+        end = start + len(block)
+        self.assertEqual(lines[start - 2:start], [REPLY_BODY[-1], ""])
+        self.assertEqual(lines[start:end], block)
+        after = XPROJECT_AFTER[role]
+        if after is None:
+            self.assertEqual(lines[end:], [])
+            self.assertTrue(text.endswith("\n"))
+        else:
+            self.assertEqual(lines[end:end + 2], ["", after])
+        for index, line in enumerate(lines[end - len(XPROJECT_LINES):end]):
+            self._assert_phrases(index, line)
+        with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+            from relay_engine.errors import ERRORS, api_error_catalog
+            from relay_engine.submit import NOTICE_KINDS
+
+            self.assertIn("E-AUTHORITY-CROSS-PROJECT-DENIED", ERRORS)
+            self.assertEqual(NOTICE_KINDS, {
+                "xproject-notice-held", "xproject-notice-held-again", "xproject-notice-waiting-stopped",
+                "xproject-notice-delivered", "xproject-notice-denied", "xproject-notice-returned-gone",
+                "xproject-notice-returned-seat",
+            })
+
+            self.assertIn("E-ADDRESS", ERRORS)
+            for code in ("E-PARENT-UNKNOWN", "E-ANSWERS-UNKNOWN", "E-ANSWERS-UNOPENED"):
+                self.assertIn(code, ERRORS)
+            branches = {(b.cause_kind, b.remedy) for v in api_error_catalog().variants
+                        if v.code == "E_API_UNAVAILABLE" for b in v.branches}
+            self.assertIn(("receiver_unavailable", "ask_top_seat"), branches)
+            self.assertIn(("admission_not_stored", "retry_same_submission"), branches)
+
+    def _xproject_fixture(self, role):
+        lines = [REPLY_ANCHORS[role][0], ""]
+        if role in PAIR_ROLES:
+            lines.extend(["## Replies", "", *REPLY_BODY, "", OTHER_HEADING, "", *XPROJECT_LINES])
+        else:
+            lines.extend([REPLY_LEAD + REPLY_BODY[0], *REPLY_BODY[1:], "",
+                          OTHER_LEAD + XPROJECT_LINES[0], *XPROJECT_LINES[1:]])
+        if XPROJECT_AFTER[role] is not None:
+            lines.extend(["", XPROJECT_AFTER[role]])
+        return "\n".join(lines) + "\n"
+
+    def test_cross_project_lines(self):
+        for role in REPLY_ANCHORS:
+            for copy, text in self._role_copies(role):
+                with self.subTest(role=role, copy=copy):
+                    self._assert_xproject(role, text)
+        for path in [ROOT / "shared/protocol.md", *sorted(PLUGINS.glob("*/skills/*/protocol.md"))]:
+            with self.subTest(protocol=path.relative_to(ROOT)):
+                self.assertNotIn("@<project>", path.read_text(encoding="utf-8"))
+
+        with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+            from relay_engine import adt_cli
+            parser = adt_cli._parser(())
+            self.assertEqual(parser.parse_args(["inbox-foreign"]).command, "inbox-foreign")
+            args = parser.parse_args(["read", "id", "--source-project", "project"])
+            self.assertEqual(args.source_project, "project")
+            self._assert_foreign_cc()
+
+    def _assert_foreign_cc(self):
+        from contextlib import closing
+        from relay_engine import held_relays, store_layout
+        from relay_engine.tests.test_adt_reads_cli import ForeignCliTests
+        from relay_engine.tests.test_xproject_admission import P, Q, REMOTE
+
+        fixture = ForeignCliTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.seed()
+        fixture.write(lambda conn: conn.execute(
+            "INSERT INTO cross_project_allows(receiver_project_id,revision,granted_at,granted_by)"
+            " VALUES (?,1,1,'operator')", (Q,)).close())
+        relay = fixture.admitted(fixture.send(to="platform.implementer", cc=REMOTE))
+
+        # Project the actual recipient role. The fixture's catalogue_rows assumes TO.
+        with closing(store_layout.open_ledger(fixture.root, P)) as ledger:
+            delivered = held_relays.delivered_recipients(ledger)
+        self.assertEqual([(r.relay_id, r.seat_id, r.role) for r in delivered], [(relay, Q, "cc")])
+        with closing(store_layout.open_catalogue(fixture.root)) as catalogue, catalogue:
+            held_relays.apply_inbox(catalogue, P, held_relays.plan_inbox(P, delivered, ()))
+        fixture.binding()
+        status, out, err = fixture.listing()
+        self.assertEqual((status, err), (3, ""), out)
+        rows = fixture.page()["rows"]
+        self.assertEqual([(row["relay_id"], row["state"]) for row in rows], [(relay, "unanswered")])
+        self.assertIn(fixture.row_line(rows[0]), out.decode().splitlines())
+
+    def test_cross_project_controls(self):
+        roles = ("pair-planner", "orchestrator-planner", "domain-planner")
+        for role in roles:
+            self._assert_xproject(role, self._xproject_fixture(role))
+        for role in roles:
+            text = self._xproject_fixture(role)
+            pair = role in PAIR_ROLES
+            start = text.index(OTHER_HEADING if pair else OTHER_LEAD)
+            first = text.index(XPROJECT_LINES[0])
+            end = text.index(XPROJECT_LINES[-1]) + len(XPROJECT_LINES[-1]) + 1
+            reply = text.index("## Replies" if pair else REPLY_LEAD)
+            mutants = {
+                "before replies": text[:reply] + text[start:end] + "\n" + text[reply:start] + text[end:],
+                "duplicate bare": XPROJECT_LINES[0] + "\n" + text,
+                "duplicate lead": OTHER_LEAD + XPROJECT_LINES[0] + "\n" + text,
+            }
+            if role == "domain-planner":
+                mutants["trailing"] = text + "Trailing material.\n"
+            for i in range(len(XPROJECT_LINES)):
+                lines = list(XPROJECT_LINES)
+                del lines[i]
+                mutants[f"remove {i}"] = text[:first] + "\n".join(lines) + "\n" + text[end:]
+                if i:
+                    lines = list(XPROJECT_LINES)
+                    lines[i-1], lines[i] = lines[i], lines[i-1]
+                    mutants[f"swap {i}"] = text[:first] + "\n".join(lines) + "\n" + text[end:]
+            for label, mutant in mutants.items():
+                with self.subTest(role=role, control=label), self.assertRaises(AssertionError):
+                    self._assert_xproject(role, mutant)
+
+        for i, phrases in XPROJECT_PHRASES.items():
+            for phrase in phrases:
+                with self.subTest(index=i, removed=phrase), self.assertRaises(AssertionError):
+                    self._assert_phrases(i, XPROJECT_LINES[i].replace(phrase, ""))
+        arrival, listing = XPROJECT_LINES[7:9]
+        refusal = XPROJECT_LINES[11]
+        ask = "Ask your top seat and do not resend."
+        retry = "Send the same submission again, which the submission key makes safe."
+        controls = [
+            (14, XPROJECT_LINES[14].replace("tried again", "")),
+            (9, XPROJECT_LINES[9].replace("@<project>", "")),
+            (7, arrival.replace("--source-project", "")),
+            (7, arrival + " A `CC` also arrives."),
+            (8, listing.replace("adt inbox-foreign", "adt inbox")),
+            (8, listing + " An exit of 3 requires a reply."),
+            (11, refusal.replace(ask, "#").replace(retry, ask).replace("#", retry)),
+            (11, refusal.replace(ask, ask + " " + retry)),
+            (11, refusal.replace("nothing is stored", "", 1)),
+            (11, refusal.replace("admission_not_stored", "admission_unknown")),
+            (11, refusal.replace("Neither answer is a sign that a seat is gone", "The seat is gone")),
+        ]
+        for index, mutant in controls:
+            with self.subTest(index=index, mutant=mutant), self.assertRaises(AssertionError):
+                self._assert_phrases(index, mutant)

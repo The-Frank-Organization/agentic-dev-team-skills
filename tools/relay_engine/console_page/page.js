@@ -28,6 +28,8 @@ let viewKey = '';
 let noticeKey = '';
 let activeRead = null;
 let projectNamesCsrf = null;
+let projectOptions = [];
+let folders = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -85,6 +87,8 @@ const api = {
 };
 
 function clearProjectNames() {
+  projectOptions = [];
+  if (folders) updateFolderProjects();
   projectNamesCsrf = null;
   if (state.snapshot?.projectNames) state.snapshot = { ...state.snapshot, projectNames: null };
 }
@@ -102,6 +106,8 @@ async function session(launch) {
 }
 
 function signOut() {
+  folders = null;
+  projectOptions = [];
   allowWatches.clear();
   clearRevoke();
   allows.listing = null;
@@ -191,7 +197,7 @@ const timeToken = ['<time>', 'at'];
 const fromToken = ['<from>', 'from'];
 const toToken = ['<to>', 'to'];
 const tokensBySubkind = new Map([
-  ...['settlement_finished', 'settlement_undone', 'seat_registered', 'seat_replaced', 'seat_stood_down']
+  ...['project_held_5d', 'settlement_finished', 'settlement_undone', 'seat_registered', 'seat_replaced', 'seat_stood_down']
     .map(kind => [kind, [projectToken]]),
   ...['seat_unseated', 'engine_stopped', 'engine_started', 'engine_restart_requested']
     .map(kind => [kind, [timeToken]]),
@@ -292,7 +298,10 @@ const kinds = new Map([
   ['notice', 'Notice'],
 ]);
 
+const terminalQuestion = item => item.subkind === 'project_held_5d';
+
 function kindName(item) {
+  if (terminalQuestion(item)) return 'Question from v3';
   return kinds.get(item.kind) ?? 'Queue item';
 }
 
@@ -305,7 +314,7 @@ function metadata(item, names) {
     element('span', projectLabel(item.project_id, names) ?? 'all projects')];
   const asker = item.actor_address ?? item.answer_to;
   if (asker) parts.push(element('span', 'from ' + asker));
-  parts.push(element('time', formatTime(item.raised_at_ms, 'ms')));
+  parts.push(element('time', (terminalQuestion(item) ? 'asked ' : '') + formatTime(item.raised_at_ms, 'ms')));
   const line = element('p', undefined, 'meta');
   line.append(...parts);
   return line;
@@ -330,8 +339,8 @@ function listView(snapshot) {
   select.addEventListener('change', () => {
     if (canAct()) views.show('list', { scope: select.value });
   });
-  toolbar.append(heading, label, select);
-  if (snapshot.items.some(item => item.kind === 'notice') && isQueueInteger(snapshot.noticeBound)) {
+  toolbar.append(heading, label, select, button('Projects', showFolders));
+  if (snapshot.items.some(item => item.kind === 'notice' && !terminalQuestion(item)) && isQueueInteger(snapshot.noticeBound)) {
     toolbar.append(button('Dismiss all notices', () => dismissNotices(snapshot.scope, snapshot.noticeBound)));
   }
   section.append(toolbar);
@@ -340,6 +349,19 @@ function listView(snapshot) {
     const lines = messageLines(item, projectLabel(item.project_id, names));
     const row = element('article', undefined, 'queue-item');
     const title = lines[0] || kindName(item);
+    if (terminalQuestion(item)) {
+      const link = element('a', title);
+      link.href = '#item=' + item.item_id;
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        if (canAct()) views.show('item', { itemId: item.item_id });
+      });
+      const heading = element('h2');
+      heading.append(link);
+      row.append(metadata(item, names), heading);
+      section.append(row);
+      continue;
+    }
     row.append(metadata(item, names), element('h2', title), element('p', lines.slice(1).join('\n'), 'message'));
     if (item.kind === 'notice') {
       const actions = element('div', undefined, 'actions');
@@ -542,7 +564,7 @@ function permissionDetail(item, sender, receiver) {
     };
     offer('allow_always', 'Allow always', 'You give permission for this direction until you revoke it. ' +
       'It covers every later relay from ' + sender + ' to ' + receiver +
-      ', and you can revoke it in Standing allows.', 'primary');
+      ', and you can revoke it in Allowed always.', 'primary');
     offer('allow_once', 'Allow once', 'You give permission for this relay only. The next one asks you again.');
     offer('deny', 'Deny', 'this relay is not delivered. The next one asks you again.', 'waiver-button');
   }
@@ -608,7 +630,75 @@ function hostNoticeDetail(item, sentence) {
   return parts;
 }
 
-function detailView({ item, events, projectNames }) {
+const approvalChanges = new Map([
+  ['slip-issued', 'permission given'], ['slip-revoked', 'permission withdrawn'],
+  ['branch-bound', 'branch tied to a bundle'], ['claim-recorded', 'approval claim recorded'],
+  ['verification-approved', 'review approved'], ['verification-objected', 'review objection'],
+  ['waiver', 'waiver'], ['reviewer-assigned', 'reviewer assigned'],
+  ['verification-interrupted', 'review interrupted'], ['reviewer-withheld', 'reviewer held'],
+]);
+
+function heldDetail(section, item, events, project, status) {
+  if (item.state === 'cleared') {
+    const result = parsed(events.find(event => event.event_kind === 'cleared')?.detail);
+    if (result?.answer !== 'no' || !Array.isArray(result.unread)) return;
+    const sentences = ['Your answer was applied: the unfinished change was discarded.'];
+    const numbers = result.unread;
+    if (numbers.length === 1) {
+      sentences.push('Number ' + numbers[0] + ' was discarded without a notice, because v3 could not read it.');
+    } else if (numbers.length) {
+      sentences.push('Numbers ' + numbers.join(', ') + ' were discarded without a notice, because v3 could not read them.');
+    }
+    if (status) {
+      sentences.push(status.state === 'served' ? project + ' is served again.' :
+        project + ' is not served yet; run adt engine status to see why.');
+    }
+    section.append(element('p', sentences.join(' '), 'status'),
+      element('h2', 'Recorded answer'), element('p', 'No, the store was not put back from a backup', 'message'));
+    return;
+  }
+  if (item.state !== 'pending') return;
+  const fields = parsed(item.fields);
+  if (!Array.isArray(fields?.entries)) return;
+  const table = element('table');
+  const header = table.createTHead().insertRow();
+  for (const title of ['Number', 'What it was', 'Subject', 'Run and change']) header.append(element('th', title));
+  const body = table.createTBody();
+  const limits = ['None of these numbers was finished.'];
+  for (const entry of fields.entries) {
+    const row = body.insertRow();
+    row.append(element('td', entry.number));
+    if (entry.cause) {
+      row.append(element('td', 'could not be read (' + entry.cause + ')'), element('td', '—'), element('td', 'not known'));
+      limits.push('v3 cannot read number ' + entry.number + ', so it cannot tell which run or change started it.');
+    } else {
+      row.append(element('td', approvalChanges.get(entry.kind) ?? entry.kind), element('td', entry.subject),
+        element('td', 'run ' + entry.runtime_instance_id.slice(0, 8) + '…, change ' + entry.transaction));
+    }
+  }
+  const start = new Date(fields.minted_at);
+  const zone = new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' })
+    .formatToParts(start).find(part => part.type === 'timeZoneName').value;
+  const message = text => element('p', text, 'message');
+  section.append(
+    message("Until you answer, " + project + "'s agents cannot send relays, get approvals, or commit or push where v3's permission is needed. Other projects are not affected."),
+    element('h2', 'What v3 can read of the unfinished change'), table, element('p', limits.join(' '), 'hint'),
+    element('h2', "Have you put " + project + "'s store back from a backup since its current approval record started?"),
+    message('v3 recorded that start as ' + localTime(start) + ' ' + zone + '. If you cannot be sure for the whole time since then, you are not sure: leave ' + project + ' held.'),
+    message('v3 cannot tell by itself whether a store was put back by hand. Only your answer tells it.'),
+    message("No: No discards " + project + "'s unfinished approval changes listed above. It affects only " + project +
+      '. You get a notice for each part v3 could read, and v3 then tries to start ' + project +
+      " again; the page says when it is served. If v3 then finds that " + project + "'s store does not match its approval record, it changes nothing."));
+  if (typeof status?.name === 'string' && status.name) {
+    const name = /^[a-zA-Z0-9_.-]+$/.test(status.name) ? status.name : "'" + status.name.replaceAll("'", "'\\''") + "'";
+    section.append(commandLine('Run this in your terminal: ', 'adt store resolve-reservation --project ' + name),
+      element('p', 'The terminal asks you to confirm it is you before it acts.', 'hint'));
+  }
+  section.append(message('Yes, or not sure: do not run the command, and leave ' + project +
+    ' held. In this release, nothing else can release it; the steps for a store put back from a backup come with the full release. Never put a store file back by hand.'));
+}
+
+function detailView({ item, events, projectNames, projectStatus }) {
   const section = element('section', undefined, 'detail');
   const back = button('Back to the list', () => {
     if (canAct()) views.show('list');
@@ -628,6 +718,7 @@ function detailView({ item, events, projectNames }) {
     element('h1', lines[0] || kindName(item)),
     isPermission ? permissionDetail(item, sender, receiver) : element('p', lines.slice(1).join('\n'), 'message'),
   ]));
+  if (terminalQuestion(item)) heldDetail(section, item, events, sender, projectStatus);
   const isQuestion = item.kind === 'question';
   const isAuthority = item.kind === 'merge_go_ahead' || item.kind === 'verification_held';
   const status = isQuestion ? answerStatus(item) : (isAuthority || isPermission) ? authorityAnswerStatus(item) : '';
@@ -646,7 +737,7 @@ function detailView({ item, events, projectNames }) {
   }
   if (isPermission && item.state === 'resolved' && parsed(item.answer?.answer)?.choice === 'allow_always') {
     section.append(element('p', sender + ' → ' + receiver +
-      ' now appears in Standing allows, where Revoke ends it.', 'hint'));
+      ' now appears in Allowed always, where Revoke ends it.', 'hint'));
   }
   if (item.state !== 'pending' && state.draft) {
     const draft = state.draft;
@@ -760,7 +851,7 @@ async function sendRevoke() {
 }
 
 function renderAllows() {
-  const visible = Boolean(state.snapshot && !state.signedOut && !state.itemId);
+  const visible = Boolean(state.snapshot && !state.signedOut && !state.itemId && !folders);
   allowsPanel.hidden = !visible;
   if (!visible) {
     if (allowsKey) allowsPanel.replaceChildren();
@@ -832,7 +923,196 @@ function renderAllows() {
   }
 }
 
+const unregisterRetry = new Set([
+  'checkout_busy', 'checkout_lock_failed', 'checkout_id_file_unreadable',
+  'runtime_not_ready', 'checkout_folder_missing', 'checkout_folder_unreadable',
+]);
+const forgetRetry = new Set([
+  'project_not_served', 'record_unavailable', 'record_unknown', 'record_ended_route_open',
+  'route_unknown', 'record_ended_marker_owed', 'marker_unknown',
+]);
+
+function unregister(entry) {
+  const { checkout_id, git_common_dir, worktree_path } = entry;
+  return folderAct('unregister', { checkout_id, git_common_dir, worktree_path }, entry);
+}
+
+function forget(entry) {
+  return folderAct('forget', { checkout_id: entry.checkout_id }, entry);
+}
+
+function folderAnswer(action, result, entry) {
+  const box = element('div', undefined, 'folder-result');
+  box.setAttribute('role', 'status');
+  const code = action === 'forget' ? result.answer : result.answer.code;
+  box.append(element('code', code), element('p', result.text, 'message'));
+  // Retry the selection the operator made, even if a new registration now owns that path.
+  if (action === 'unregister' && (result.answer.status === 'partial' ||
+      (result.answer.status === 'refused' && unregisterRetry.has(code)))) {
+    box.append(element('p', 'Unregister again sends the entry you picked: the same registration and the same folder, also after that entry has left the list.', 'hint'),
+      button('Unregister again', () => unregister(entry)));
+  } else if (action === 'forget' && forgetRetry.has(code)) {
+    box.append(button('Remove again', () => forget(entry)));
+  } else if (action === 'forget' && code === 'checkout_folder_present') {
+    box.append(button('Unregister', () => unregister(entry)));
+  }
+  return box;
+}
+
+function confirmRemoval(entry) {
+  const box = element('div', undefined, 'folder-confirm');
+  const { project, repository, worktree_path, git_common_dir } = entry;
+  box.append(element('p', 'Project: ' + project + ' · Repository: ' + (repository ?? 'Name unavailable') +
+    ' · Folder: ' + worktree_path),
+  element('p', 'Remove this registration? When you confirm, the kit checks ' + git_common_dir +
+    ": if a folder with this registration's recorded identity is there, nothing is removed and you are sent to Unregister instead. " +
+    'A different folder at that path, such as a new clone, is left as it is. No folder or file is changed. ' +
+    "If the checkout was moved rather than deleted, its agents' commits and merges there are refused until you register it again where it is now."));
+  const actions = element('div', undefined, 'actions');
+  actions.append(button('Remove registration', () => forget(entry)), button('Cancel', () => box.remove()));
+  box.append(actions);
+  folders.confirm.replaceChildren(box);
+  actions.lastChild.focus();
+}
+
+function folderList({ checkouts, truncated_line }) {
+  const list = element('section');
+  list.append(element('h2', 'Registered folders: ' + checkouts.length));
+  if (truncated_line !== null) list.append(element('p', truncated_line, 'message'));
+  const table = element('table');
+  const head = table.createTHead().insertRow();
+  for (const label of ['Project', 'Repository', 'Folder', 'Registered']) head.append(element('th', label));
+  for (const entry of checkouts) {
+    const group = table.createTBody();
+    const row = group.insertRow();
+    row.append(element('td', entry.project), element('td', entry.repository ?? 'Name unavailable'));
+    row.insertCell().append(element('code', entry.worktree_path));
+    row.append(element('td', formatTime(entry.created_at, 'ms')));
+    const cell = group.insertRow().insertCell();
+    cell.colSpan = 4;
+    const actions = element('div', undefined, 'actions');
+    actions.append(button('Unregister', () => unregister(entry)),
+      button('Remove registration', () => confirmRemoval(entry)));
+    cell.append(actions);
+  }
+  list.append(table);
+  return list;
+}
+
+function showFolders() {
+  if (!canAct()) return;
+  const section = element('section', undefined, 'folders');
+  const form = element('form');
+  const project = element('select');
+  const repository = element('input');
+  const path = element('input');
+  for (const [label, field] of [['Project', project], ['Repository', repository], ['Folder', path]]) {
+    const group = element('div');
+    const caption = element('label', label);
+    field.id = 'folder-' + label.toLowerCase();
+    caption.htmlFor = field.id;
+    field.required = true;
+    group.append(caption, field);
+    form.append(group);
+  }
+  const submit = element('button', 'Register this folder', 'primary');
+  submit.type = 'submit';
+  form.append(submit, element('span', "Type or paste the folder's full path.", 'hint'));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void folderAct('register', { project: project.value, repository: repository.value, worktree_path: path.value });
+  });
+  const back = button('← Back to the list', () => {
+    folders = null;
+    viewKey = '';
+    views.show('list');
+  }, 'back');
+  const heading = element('h1', 'Projects');
+  heading.tabIndex = -1;
+  folders = { form, project, list: element('div'), confirm: element('div'), answer: element('div') };
+  section.append(back, heading, folders.list, form, folders.confirm, folders.answer);
+  state.message = '';
+  view.replaceChildren(section);
+  heading.focus();
+  updateFolderProjects();
+  void refreshFolders();
+}
+
+function updateFolderProjects() {
+  const select = folders.project;
+  const selected = select.value;
+  select.replaceChildren(element('option', ''));
+  for (const name of projectOptions) {
+    const option = element('option', name);
+    option.value = name;
+    select.append(option);
+  }
+  select.value = selected;
+}
+
+async function refreshFolders() {
+  const current = folders;
+  state.loading = true;
+  render();
+  try {
+    const listing = await api.read('checkout.list');
+    if (current !== folders) return;
+    current.list.replaceChildren(folderList(listing));
+    state.lost = false;
+    state.sessionRechecked = false;
+  } catch (failure) {
+    state.lost = true;
+    if (failure.kind === 'refused') {
+      if (state.sessionRechecked) signOut();
+      else await recheckSession();
+    } else if (failure.kind === 'typed') state.message = errorText(failure.error);
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+
+async function folderAct(action, args, entry) {
+  if (!folders || !canAct()) return;
+  const current = folders;
+  current.confirm.replaceChildren();
+  current.answer.replaceChildren();
+  state.sending = true;
+  state.message = '';
+  render();
+  try {
+    const result = await api.act('checkout.' + action, args);
+    if (current !== folders) return;
+    current.answer.append(folderAnswer(action, result, entry));
+    if (action === 'register' && result.answer.status === 'ok') current.form.reset();
+  } catch (failure) {
+    if (failure.kind === 'typed') {
+      const box = element('div', undefined, 'folder-result');
+      box.setAttribute('role', 'status');
+      box.append(element('code', failure.error.code),
+        element('p', failure.error.message ?? failure.error.text, 'message'));
+      current.answer.append(box);
+    } else if (failure.kind === 'refused') {
+      state.message = 'The engine refused the request.';
+      await recheckSession();
+    } else {
+      const line = element('p', 'The page could not tell whether the folder action was recorded.', 'status warning');
+      line.setAttribute('role', 'status');
+      current.answer.append(line);
+    }
+  } finally {
+    state.sending = false;
+    if (current === folders) await refreshFolders();
+  }
+}
+
 function render() {
+  allowsPanel.hidden = Boolean(folders);
+  if (folders) {
+    renderNotice();
+    for (const control of view.querySelectorAll('button, select, input')) control.disabled = !canAct();
+    return;
+  }
   renderNotice();
   renderAllows();
   const snapshot = state.snapshot;
@@ -902,13 +1182,17 @@ async function checkAllowWatch(id, watch, requestId, openId, openItem) {
 
 async function refresh() {
   if (state.signedOut || state.sending) return;
+  if (folders) {
+    if (state.lost) await refreshFolders();
+    return;
+  }
   const requestId = ++state.request;
   activeRead = requestId;
   const { itemId, scope } = state;
   try {
     if (!state.csrf) await session();
     const csrf = state.csrf;
-    // Status supplies labels only. It must not delay or fail the queue read.
+    // Status supplies labels and the current terminal question context. It must not delay or fail the queue read.
     const namesRead = api.read('engine.status').catch(() => null);
     const list = await pages('queue.list', { scope, state: 'pending', page_size: '100' },
       'continuation', 'items');
@@ -943,10 +1227,14 @@ async function refresh() {
         .filter(project => typeof project?.project_id === 'string'
           && typeof project.name === 'string' && project.name.length > 0)
         .map(project => [project.project_id, project.name]) : [];
+      projectOptions = entries.map(([, name]) => name);
+      if (folders) updateFolderProjects();
       // Stable key order keeps an unchanged mapping from rebuilding the view.
       entries.sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1);
       projectNamesCsrf = entries.length ? csrf : null;
-      state.snapshot = { ...next, projectNames: entries.length ? Object.fromEntries(entries) : null };
+      const projectStatus = next.item && terminalQuestion(next.item) && Array.isArray(result?.projects)
+        ? result.projects.find(entry => entry?.project_id === next.item.project_id) : undefined;
+      state.snapshot = { ...next, projectStatus, projectNames: entries.length ? Object.fromEntries(entries) : null };
       render();
     });
     if (allowWatches.size) {

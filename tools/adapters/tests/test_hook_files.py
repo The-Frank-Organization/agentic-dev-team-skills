@@ -173,6 +173,22 @@ class HookFileTests(unittest.TestCase):
         with self.fake_git('printf "git version 2.25.9\\n"'):
             self.assertEqual(hooks.install_hooks(self.held), hooks.GitTooOld("2.25.9"))
 
+    def git_reporting(self, version):
+        return self.fake_git(
+            f'if [ "$1" = --version ]; then echo "git version {version}"; exit 0; fi\n'
+            f'exec {shlex.quote(GIT)} "$@"'
+        )
+
+    def test_git_floor_refuses_2_46(self):
+        before = self.snapshot(self.folder)
+        with self.git_reporting("2.46.9"):
+            self.assertEqual(hooks.install_hooks(self.held), hooks.GitTooOld("2.46.9"))
+        self.assertEqual(self.snapshot(self.folder), before)
+
+    def test_git_floor_accepts_2_47(self):
+        with self.git_reporting("2.47.0"):
+            self.install()
+
     def test_hooks_link_refused(self):
         self.install()
         external = self.scratch / "external"
@@ -937,4 +953,4 @@ exec {shlex.quote(GIT)} "$@"
     def test_bounds_constants(self):
         self.assertEqual(hooks.DECISION_CHILD_S, 10.0)
         self.assertEqual(hooks.RESOLVE_CHILD_S, 10.0)
-        self.assertEqual(hooks.GIT_FLOOR, (2, 26))
+        self.assertEqual(hooks.GIT_FLOOR, (2, 47))

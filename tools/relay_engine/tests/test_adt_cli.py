@@ -412,7 +412,7 @@ class AdtTests(unittest.TestCase):
         self.check_receiver_submit(restore_held=True)
 
     def check_receiver_submit(self, *, restore_held):
-        from relay_engine import restore_cancel, store_layout
+        from relay_engine import approval_seal, approvals, restore_cancel, store_layout, store_steps
 
         receiver = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
         with closing(store_layout.open_ledger(self.root, receiver, create=True)) as conn, conn:
@@ -459,11 +459,18 @@ class AdtTests(unittest.TestCase):
                 store_layout.record_stop(conn, 'project', receiver, 'fixture')
             with closing(store_layout.open_ledger(self.root, receiver)) as conn:
                 restore_cancel.cancel_all(conn, receiver, 'fixture-restore', 1)
+        # Birth used a temporary seal. Bind the sender's existing chain for restart.
+        seal_root = self.base / 'seal'
+        with (approval_seal.install_for_root(seal_root, clock_ms=lambda: 1, report=lambda _: None),
+              closing(store_layout.open_ledger(self.root, fixture.P)) as conn,
+              store_layout.ledger_path(self.root, fixture.P).open('rb') as ledger):
+            chain = approvals._current_chain(conn, fixture.P)
+            store_steps.ensure_first_pointer(fixture.P, chain, ledger.fileno())
         before = receiver_file.read_bytes()
 
         with fixture.private_idle(admission) as (fd, env), subprocess.Popen(
             [*cli, 'engine', 'serve', '--store-root', str(self.root),
-             '--seal-root', str(self.base / 'seal')], stdin=subprocess.DEVNULL,
+             '--seal-root', str(seal_root)], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, pass_fds=(fd,),
         ) as engine:
             try:
@@ -1577,6 +1584,147 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
                          '--seal-root', str(self.base / 'seal')])
                 self.assertEqual((status, out), (1, ''))
                 self.assertEqual(err, expected)
+
+
+class EngineServeJoinTests(unittest.TestCase):
+    def scratch_store(self, *, second=False):
+        from relay_engine import store_layout
+        from relay_engine.tests import records_seal
+
+        case = fixture.ApiServiceTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        projects = [fixture.P]
+        if second:
+            projects.append(case._second_routed_project()[0])
+        for project in projects:
+            with closing(store_layout.open_ledger(case.root, project)) as conn:
+                records_seal.bind_existing_ledger(case, conn)
+        case.seal_root = case._records_seal_binding.directory / 'seal'
+        records_seal.retire(case)
+        return case, projects[-1]
+
+    def serve(self, case, omit_join, observe):
+        from relay_engine import adt_cli, api_service
+
+        observations = []
+        errors = []
+
+        class Serve(api_service.ApiService):
+            def __init__(self, *args, **kwargs):
+                if omit_join:
+                    kwargs.pop('project_join', None)
+                super().__init__(*args, **kwargs)
+
+            def serve_forever(self):
+                try:
+                    observations.append((self, observe(self)))
+                except Exception as error:
+                    errors.append(error)
+
+        with (fixture.private_idle(case.admitted) as (fd, environment),
+              guard_scratch_seal_install(case.seal_root),
+              patch.object(api_service.ApiService, 'arm_foreground'),
+              patch.object(api_service, 'ApiService', Serve),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err):
+            environment['ADT_PRIVATE_IDLE_FD'] = str(os.dup(fd))
+            with patch.dict(os.environ, environment):
+                status = adt_cli.main(['engine', 'serve', '--store-root', str(case.root),
+                                       '--seal-root', str(case.seal_root)])
+        self.assertEqual(status, 0, err.getvalue())
+        if errors:
+            raise errors[0]
+        (service, result), = observations
+        case.admitted = fixture.AdmissionFixture(*service._retired_admission)
+        return result
+
+    def test_engine_serve_settles_an_interrupted_approval(self):
+        from relay_engine import approval_seal, approvals, store_layout
+
+        project = fixture.P
+        for omit_join in (True, False):
+            with self.subTest(omit_join=omit_join):
+                case, _ = self.scratch_store()
+
+                class Issue:
+                    files = frozenset({str(store_layout.ledger_path(case.root, project))})
+
+                    def __init__(self, interrupt):
+                        self.interrupt = interrupt
+
+                    def run(self, conn):
+                        conn.execute('BEGIN IMMEDIATE').close()
+                        try:
+                            number = approvals.record(conn, project, 'slip-issued',
+                                                      {'slip_id': 'first' if self.interrupt else 'next'})
+                            if not self.interrupt:
+                                approvals.commit(conn)
+                            return number
+                        except approvals.RecordsFault as error:
+                            return error.cause
+                        finally:
+                            if conn.in_transaction:
+                                conn.rollback()
+
+                def interrupt(service):
+                    fixture.wait_for_served(service, project)
+                    return (approval_seal.runtime_instance_id(), approval_seal.current_chain(project),
+                            service.writer.submit_callee(project, Issue(True)))
+
+                instance, chain, number = self.serve(case, omit_join, interrupt)
+                self.assertIsInstance(number, int)
+                # The first serve stopped with a durable reservation but no ledger event.
+                with (approval_seal.install_for_root(case.seal_root, clock_ms=lambda: 1,
+                                                    report=lambda _: None),
+                      closing(store_layout.open_ledger(case.root, project)) as conn):
+                    highest = approvals.highest_number(conn, project, chain)
+                    self.assertEqual(highest, number - 1)
+                    entry, = approval_seal.reservations_above(project, chain, highest)
+                    self.assertEqual((entry.number, entry.runtime_instance_id), (number, instance))
+
+                def restart(service):
+                    fixture.wait_for_served(service, project)
+                    current = approval_seal.runtime_instance_id()
+
+                    def events(conn):
+                        return [(e.number, e.kind) for e in
+                                approvals.events_after(conn, project, chain, highest)]
+
+                    before = service.writer.read(project, events)
+                    result = service.writer.submit_callee(project, Issue(False))
+                    return current, before, result, service.writer.read(project, events)
+
+                current, before, result, after = self.serve(case, omit_join, restart)
+                self.assertNotEqual(current, instance)
+                if omit_join:
+                    self.assertEqual(before, [])
+                    self.assertEqual(result, 'authority.reservation-unresolved')
+                else:
+                    self.assertEqual(result, number + 1)
+                    self.assertEqual(before, [(number, 'void')])
+                    self.assertEqual(after, before + [(result, 'slip-issued')])
+
+    def test_engine_serve_holds_unconfirmed_report_project(self):
+        from relay_engine import api_writer, store_items, store_layout
+
+        for omit_join in (True, False):
+            with self.subTest(omit_join=omit_join):
+                case, other = self.scratch_store(second=True)
+                with closing(store_layout.open_catalogue(case.root)) as cat, cat:
+                    report = store_items.write_raise(
+                        cat, kind='report_awaiting_confirmation', subject='project report',
+                        project_id=fixture.P, fields={}, at_ms=1)
+
+                def observe(service):
+                    fixture.wait_for_served(service, other)
+                    outcome = service._join_tickets[fixture.P].wait(time.monotonic() + CHILD_START_S)
+                    return outcome, set(service.writer.served_projects())
+
+                outcome, served = self.serve(case, omit_join, observe)
+                expected = (api_writer.JoinOutcome('served') if omit_join else
+                            api_writer.JoinOutcome('held', 'other', f'report_unconfirmed:{report}'))
+                self.assertEqual(outcome, expected)
+                self.assertEqual(served, {fixture.P, other} if omit_join else {other})
 
 
 class EngineServeSealRootTests(unittest.TestCase):

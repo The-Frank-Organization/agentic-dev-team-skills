@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from relay_engine import api_platform, api_protocol, api_terminal, api_wire, operator_terminal, store_layout
 from relay_engine.api_principals import OperatorPrincipal
+from relay_engine import api_writer, lifecycle_state
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 STOP = ('stopped', 'already_stopped', 'not_recorded', 'not_known')
@@ -80,8 +81,9 @@ class LifecycleOperationsTests(unittest.TestCase):
                                  stopped_at='2001-02-03T04:05:06+00:00')]
         store = Mock()
         store.read_declared.side_effect = lambda _, read: read({'catalogue': 'snapshot'})
-        store.served_projects.return_value = frozenset({'z-id', 'a-id'})
-        projection = api_platform.service_projects(routes, stops, store.served_projects())
+        view = frozenset({'z-id', 'a-id'}), {}
+        store.project_view.return_value = view
+        projection = api_platform.service_projects(routes, stops, *view)
         self.assertEqual(projection, [
             {'project_id': 'z-id', 'name': 'Zulu', 'state': 'served', 'stopped_since': None},
             {'project_id': 'a-id', 'name': 'Alpha', 'state': 'stopped', 'stopped_since': '2001-02-03T04:05:06Z'},
@@ -92,8 +94,72 @@ class LifecycleOperationsTests(unittest.TestCase):
               patch.object(api_platform, 'service_projects', wraps=api_platform.service_projects) as builder):
             status = self.registry.handlers['engine.status'](
                 {}, None, SimpleNamespace(lifecycle=LifecycleService(store, None)))
-        builder.assert_called_once_with(routes, stops, store.served_projects())
+        store.project_view.assert_called_once_with()
+        builder.assert_called_once_with(routes, stops, *view)
         self.assertEqual(status['projects'], projection)
+
+    def test_status_hold_pairs(self):
+        routes = [SimpleNamespace(project_id=p, name=p, state='active') for p in ('s', 'q', 'p', 'n')]
+        stops = [SimpleNamespace(scope='project', project_id='s', stopped_at='2001-02-03T04:05:06Z')]
+        hold = api_writer.Hold('seal', 'pointer_unset')
+        holds = dict.fromkeys(('s', 'q', 'p'), hold)
+        with self.assertRaises(TypeError):
+            api_platform.service_projects(routes, stops, {'q'})
+        rows = api_platform.service_projects(routes, stops, {'q'}, holds)
+        self.assertEqual([row['state'] for row in rows], ['stopped', 'served', 'held', 'not_served_yet'])
+        self.assertEqual([row['project_id'] for row in rows if 'hold' in row], ['p'])
+        self.assertEqual(rows[2]['hold'], {'kind': 'seal', 'cause': 'pointer_unset'})
+        del holds['p']
+        for served, expected in ((set(), 'not_served_yet'), ({'p'}, 'served')):
+            row = api_platform.service_projects(routes, stops, served, holds)[2]
+            self.assertEqual(row['state'], expected)
+            self.assertNotIn('hold', row)
+
+    def test_status_project_hold_not_store_hold(self):
+        store = Mock()
+        store.project_view.return_value = (frozenset(), {P: api_writer.Hold('other', 'restore_held')})
+        route = SimpleNamespace(project_id=P, name='alpha', state='active')
+        with patch.object(api_platform, 'project_snapshot', return_value=([route], [])):
+            result = api_platform._engine_status({}, None, SimpleNamespace(lifecycle=SimpleNamespace(store=store)))
+        self.assertEqual(result['held_causes'], [])
+        self.assertEqual(result['projects'][0]['state'], 'held')
+        held = lifecycle_state._ordinary('running', 'Running', store='held', pid=1, causes=('store_job_open',))
+        self.assertEqual(lifecycle_state.state_json(held)['held_causes'], ['store_job_open'])
+        self.assertEqual(lifecycle_state.state_json(held)['projects'], [])
+
+    def test_status_hold_wire(self):
+        status = lifecycle_state.state_json(lifecycle_state._ordinary('running', 'Running', pid=1, store='serving'))
+        row = {'project_id': P, 'name': 'alpha', 'state': 'held', 'stopped_since': None}
+        status['projects'].append(row)
+
+        def encode(kind, cause):
+            row['hold'] = {'kind': kind, 'cause': cause}
+            frame = api_wire.encode_api_response({'request_id': '1', 'result': status},
+                                                 self.registry, 'engine.status', None)
+            self.assertEqual(json.loads(frame[4:])['result'], status)
+
+        limit = 'a' * 64 + ':' + 'A_' * 64
+        encode('seal', 'folder_unusable')
+        encode('other', 'report_unconfirmed:ID-123')
+        encode('other', limit)
+        for kind, cause in (('unknown', 'held'), ('other', 'A'), ('seal', 'aé'), ('other', limit + 'x'),
+                            ('other', 'a:'), ('seal', 'a' * 65), ('other', 'a:b:c')):
+            with self.subTest(kind=kind, cause=cause), self.assertRaises(ValueError):
+                encode(kind, cause)
+
+    def test_status_hold_round_trip(self):
+        status = lifecycle_state.state_json(lifecycle_state._ordinary('running', 'Running', pid=1, store='serving'))
+        hold = {'kind': 'other', 'cause': 'reservation_unresolved'}
+        row = {'project_id': P, 'name': 'alpha', 'state': 'held', 'stopped_since': None, 'hold': hold}
+        status['projects'].append(row)
+        causes, projects = lifecycle_state._running_fields(status, 1)
+        read = lifecycle_state._ordinary('running', 'Running', pid=1, store='serving', causes=causes, projects=projects)
+        self.assertEqual(lifecycle_state.state_json(read), status)
+        with self.assertRaises(ValueError):
+            lifecycle_state.ProjectLine(P, 'alpha', 'held', None)
+        for other in ('served', 'stopped', 'not_served_yet'):
+            with self.subTest(state=other), self.assertRaises(ValueError):
+                lifecycle_state.ProjectLine(P, 'alpha', other, None, hold)
 
     def test_engine_acts_wire_spelling(self):
         for name, literal in (

@@ -22,7 +22,7 @@ FLOWS = (
 )
 BEFORE_GUARD = "Until Authority's guard is built, an agent already working as another seat is not stopped from running `adt seat claim`."
 LIMITATIONS = (
-    "After a top planner's window dies without signing out, a new session cannot take its seat until you unseat the dead one, on the page or at the terminal, or replace its key with `adt seat replace-top`.",
+    "After a top planner's window dies without signing out, a new session cannot take its seat until you end the dead one's session with `adt seat unseat --project NAME --seat ADDRESS` at the terminal, or replace its key with `adt seat replace-top`.",
     "A project whose creation was finished by a restore, with no claim, has no team and no top planner until a session claims one.",
     "A new project's first team at pair, domain or master level has no reviewer by default: each of its design and plan claims waits in your queue as a verification item 15 minutes after its review is requested, which you can waive there, and each of its pull requests waits for your go-ahead, which you can give without review."
     "\n   In an existing project the service can also use the project's sole eligible orchestrator reviewer, even in another team.",
@@ -115,6 +115,14 @@ class TestFirstProject(KitTreeCase):
         self.assertEqual(lines.count(NO_REVIEWER_LINE), NO_REVIEWER_ROLES[role])
         self.assertEqual(lines.count(STANDALONE_NO_REVIEWER), int(role == "pair-planner"))
         self.assertNotRegex(text, OLD_NO_WAY)
+
+    def test_unseat_operator(self):
+        expected = "If its old occupancy still blocks the claim, ask the operator to unseat it or to run `adt seat replace-top SEAT_ADDRESS`."
+        for role in ("pair-planner", "orchestrator-planner", "domain-planner", "master-planner"):
+            with self.subTest(role=role):
+                text = self.canonical_text(f"skills/{role}/SKILL.md")
+                self.assertEqual(text.splitlines().count(expected), 1)
+                self.assertNotIn("or run `adt seat replace-top", text)
 
     def test_no_reviewer_role_lines(self):
         for role in NO_REVIEWER_ROLES:

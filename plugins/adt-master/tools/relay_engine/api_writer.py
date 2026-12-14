@@ -27,7 +27,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, Protocol, TypeVar
 
-from relay_engine import approvals, restore_cancel, store_create, store_layout, store_steps, strings
+from relay_engine import approvals, restore_cancel, store_create, store_items, store_layout, store_steps, strings
 
 
 def _commit_sender(conn, transaction=None) -> None:
@@ -486,8 +486,9 @@ class WriterHooks(Protocol):
 class StorePort(Protocol):
     def submit(self, project_id: str, job: WriterJob) -> JobOutcome: ...
     def submit_callee(self, project_id: str, job: CalleeJob) -> JobOutcome: ...
-    def submit_hold_release(self, project_id: str, job: WriterJob) -> JobOutcome: ...
-    def hold_release_file(self, project_id: str) -> str: ...
+    def submit_hold_release(self, project_id: str, job: WriterJob, *,
+                            hold: 'Hold' = ...) -> JobOutcome: ...
+    def hold_release_file(self, project_id: str, *, hold: 'Hold' = ...) -> str: ...
     def submit_declared(self, job: DeclaredJob) -> JobOutcome: ...
     def submit_transfer(self, job: TransferJob) -> JobOutcome: ...
     def read_declared(self, declared: store_steps.Declared,
@@ -497,6 +498,7 @@ class StorePort(Protocol):
     def ledger_file(self, project_id: str) -> str: ...
     def store_id(self) -> str: ...
     def served_projects(self) -> frozenset[str]: ...
+    def project_view(self) -> tuple[frozenset[str], Mapping[str, 'Hold']]: ...
     def request_project_stop(self, project_id: str, principal: str) -> ProjectStopResult: ...
     def request_project_start(self, project_id: str, principal: str) -> ProjectStartResult: ...
     def request_project_create(self, name: str, now_ms: int) -> CreateAnswer: ...
@@ -532,7 +534,7 @@ class _HeldPort:
     def _refuse(self, *_args, **_kwargs):
         raise WriterUnavailable('store_held')
 
-    submit = submit_callee = submit_transfer = read = ledger_file = served_projects = _refuse
+    submit = submit_callee = submit_transfer = read = ledger_file = served_projects = project_view = _refuse
     submit_hold_release = hold_release_file = _refuse
     request_project_stop = request_project_start = request_project_create = _refuse
 
@@ -546,7 +548,7 @@ class _FaultedPort:
         raise WriterUnavailable(self._cause) from self.error
 
     submit = submit_callee = submit_declared = submit_transfer = _refuse
-    read_declared = read = read_catalogue = ledger_file = store_id = served_projects = _refuse
+    read_declared = read = read_catalogue = ledger_file = store_id = served_projects = project_view = _refuse
     submit_hold_release = hold_release_file = _refuse
     request_project_stop = request_project_start = request_project_create = _refuse
 
@@ -626,6 +628,10 @@ class Hold:
     cause: str
 
 
+_RESTORE = Hold('other', 'restore_held')
+_RESERVATION = Hold('other', 'reservation_unresolved')
+
+
 class ProjectHeld(Exception):
     def __init__(self, project_id: str, kind: Literal['seal', 'other'], cause: str):
         self.project_id, self.kind, self.cause = project_id, kind, cause
@@ -699,6 +705,9 @@ class JoinPort:
     def submit(self, job: WriterJob) -> JobOutcome:
         return self._writer._join_port_call('join_submit', self._token, job=job)
 
+    def submit_catalogue(self, job: DeclaredJob) -> JobOutcome:
+        return self._writer._join_port_call('declared', self._token, job=job)
+
 
 @dataclass(frozen=True)
 class _JoinEpochs:
@@ -744,6 +753,7 @@ class _Request:
     transient: sqlite3.Connection | None = None
     receiver: sqlite3.Connection | None = None
     join_token: JoinToken | None = None
+    release_hold: Hold = _RESTORE
     join_slot: _JoinSlot | None = None
     join_error: BaseException | None = None
     join_serve: bool = False
@@ -756,6 +766,14 @@ def _unavailable(reason, cause):
     error = WriterUnavailable(reason)
     error.__cause__ = cause
     return error
+
+
+class _InterruptBatch(list):
+    """Keep the stop thread's one-argument interface and its owning writer."""
+
+    def __init__(self, writer, connections):
+        super().__init__(conn for conn in connections if id(conn) not in writer._final_handles)
+        self.writer = writer
 
 
 class StoreWriter:
@@ -788,6 +806,12 @@ class StoreWriter:
         self._stop_report_lock = threading.Lock()
         self._stop_report: StopReport | None = None
         self._failed_closes = []
+        self._failed_close_causes = {}
+        self._interrupts_pending = {}
+        self._final_handles = {}
+        self._closing_files = False
+        # Only the writer thread owns these handles. A rollback fence prevents reuse.
+        self._late_closes: dict[str, sqlite3.Connection] = {}
         self._requests = {}
         self._active_request = None
         self._close_complete = False
@@ -979,6 +1003,11 @@ class StoreWriter:
     def served_projects(self) -> frozenset[str]:
         with self._lock:
             return frozenset(self._served)
+
+    def project_view(self) -> tuple[frozenset[str], Mapping[str, Hold]]:
+        """Read served projects and holds at the same instant."""
+        with self._lock:
+            return frozenset(self._served), self._held.copy()
 
     def store_id(self) -> str:
         def identity(conn):
@@ -1255,13 +1284,17 @@ class StoreWriter:
                 if request.join_token is not None:
                     if not self._join_authorized(request.join_token):
                         raise WriterUnavailable('project_not_served')
+                    if request.kind == 'declared':
+                        if request.job.declared.ledgers:
+                            raise UndeclaredFile()
+                        request.bindings = self._admit_declared(request.job)
                     if request.kind == 'join_submit':
                         self._check_files(request.project_id, request.job)
                 elif request.kind in {'job', 'callee'}:
                     self._require_served(request.project_id)
                     self._check_files(request.project_id, request.job)
                 elif request.kind == 'hold_release':
-                    self._require_hold_release(request.project_id)
+                    self._require_hold_release(request.project_id, request.release_hold)
                     self._check_job_file(self._file_path(request.project_id), request.job)
                 elif request.kind == 'open':
                     self._require_project_startup()
@@ -1659,7 +1692,8 @@ class StoreWriter:
         resolved = forced is None
         try:
             if binding is not None:
-                self._close_ledger(project, binding.conn, opened=close_private_hook)
+                if not self._close_ledger(project, binding.conn, opened=close_private_hook):
+                    resolved = False
         except BaseException as failure:
             with self._lock:
                 self._rollback_errors[project] = failure
@@ -1671,6 +1705,8 @@ class StoreWriter:
     def _run_join_port(self, request):
         token = request.join_token
         project = token.project_id
+        if request.kind == 'declared':
+            return self._run_declared(request), None
         binding = self._bindings[project]
         if request.kind == 'join_submit':
             self._active_project, self._conn = project, binding.conn
@@ -1713,19 +1749,37 @@ class StoreWriter:
                 raise WriterUnavailable('stopped') from error
             raise
 
+    def _reader_closed(self, project, deadline):
+        try:
+            answer = self._hooks.ledger_closing(project, deadline=deadline)
+        except BaseException:
+            self._report_hook('ledger_closing', project, 'raised')
+            raise
+        if answer is False:
+            self._report_hook('ledger_closing', project, 'unconfirmed')
+            return False
+        return True
+
+    def _defer_close(self, project, conn):
+        self._late_closes[project] = conn
+        with self._lock:
+            self._rollback_errors.setdefault(project, RuntimeError('ledger close unconfirmed'))
+
     def _close_ledger(self, project, conn, *, opened=False):
         with self._lock:
             if project in self._ledger_hook_handles:
                 self._ledger_hook_handles.remove(project)
                 opened = True
-        try:
-            if opened:
-                try:
-                    self._hooks.ledger_closing(project, deadline=self._stop_deadline)
-                except BaseException:
-                    self._report_hook('ledger_closing', project, 'raised')
-        finally:
-            self._close_handle(conn)
+        if opened:
+            try:
+                confirmed = self._reader_closed(project, self._stop_deadline)
+            except BaseException:
+                confirmed = False
+            if not confirmed:
+                self._defer_close(project, conn)
+                return False
+        self._final_close(conn, label=project)
+        return True
 
     def open_project(self, project_id: str) -> None:
         self._call(_Request('open', project_id))
@@ -1736,27 +1790,29 @@ class StoreWriter:
     def submit_callee(self, project_id: str, job: CalleeJob) -> JobOutcome:
         return self._call(_Request('callee', project_id, job))
 
-    def _require_hold_release(self, project_id):
+    def _require_hold_release(self, project_id, hold):
         self._require_running()
         self._require_project_startup()
         if self._join_stopped():
             raise WriterUnavailable('stopped')
         if (self._store_guard is None or project_id in self._connections
                 or not self._project_available(project_id)
-                or self._held.get(project_id) != Hold('other', 'restore_held')):
-            raise WriterUnavailable('project_not_restore_held')
+                or hold not in (_RESTORE, _RESERVATION) or self._held.get(project_id) != hold):
+            raise WriterUnavailable('project_not_reservation_held' if hold == _RESERVATION
+                                    else 'project_not_restore_held')
         if project_id in self._rollback_errors:
             raise _unavailable('rollback_failed', self._rollback_errors[project_id])
 
-    def hold_release_file(self, project_id: str) -> str:
+    def hold_release_file(self, project_id: str, *, hold: Hold = _RESTORE) -> str:
         """Declare the ledger for this one write path without making it served."""
         with self._lock:
-            self._require_hold_release(project_id)
+            self._require_hold_release(project_id, hold)
             return str(self._file_path(project_id))
 
-    def submit_hold_release(self, project_id: str, job: WriterJob) -> JobOutcome:
-        """Run one worker turn on an unserved restore-held ledger."""
-        return self._call(_Request('hold_release', project_id, job))
+    def submit_hold_release(self, project_id: str, job: WriterJob, *,
+                            hold: Hold = _RESTORE) -> JobOutcome:
+        """Run one worker turn on an unserved ledger with the declared hold."""
+        return self._call(_Request('hold_release', project_id, job, release_hold=hold))
 
     def submit_declared(self, job: DeclaredJob) -> JobOutcome:
         return self._call(_Request('declared', job=job))
@@ -2049,12 +2105,13 @@ class StoreWriter:
             with self._changed:
                 self._rollback_errors[project] = error
             raise
-        with self._changed:
-            self._served.discard(project)
-            self._connections.pop(project, None)
-            self._bindings.pop(project, None)
-            self._ledger_files.pop(project, None)
-            self._closing_projects.discard(project)
+        finally:
+            with self._changed:
+                self._served.discard(project)
+                self._connections.pop(project, None)
+                self._bindings.pop(project, None)
+                self._ledger_files.pop(project, None)
+                self._closing_projects.discard(project)
 
     def _request_close(self):
         if not self._closed:
@@ -2122,7 +2179,6 @@ class StoreWriter:
                     request.error = WriterUnavailable('stopped')
                     request.done.set()
                     request.ready.set()
-            self._request_close()
             connections = [conn for conn in self._readers.values() if conn is not None]
             if active is not None and active.kind in {'declared', 'read', 'transfer', 'join_read_catalogue', 'hold_release'}:
                 connections.extend(binding.conn for binding in active.bindings.values())
@@ -2135,8 +2191,15 @@ class StoreWriter:
                 if conn is not None:
                     connections.append(conn)
 
-        interrupt = threading.Thread(target=self._interrupt, args=(connections,),
-                                     name='store-stop-interrupt')
+            # Publish while holding the same lock used to enter final close.
+            batch = _InterruptBatch(self, connections)
+            interrupt = threading.Thread(target=self._interrupt, args=(batch,),
+                                         name='store-stop-interrupt')
+            for conn in batch:
+                key = id(conn)
+                self._interrupts_pending[key] = self._interrupts_pending.get(key, 0) + 1
+            self._request_close()
+
         interrupt.start()
         if active is not None:
             with self._changed:
@@ -2148,12 +2211,29 @@ class StoreWriter:
 
     @staticmethod
     def _interrupt(connections):
+        writer = connections.writer
         for conn in connections:
+            key = id(conn)
             try:
-                conn.interrupt()
+                with writer._changed:
+                    if key in writer._final_handles:
+                        continue
+                writer._deliver_interrupt(conn)
             except sqlite3.Error:
-                # The original worker may have retired the handle.
+                # The original worker may have retired a reader.
                 pass
+            finally:
+                with writer._changed:
+                    writer._interrupts_pending[key] -= 1
+                    if not writer._interrupts_pending[key]:
+                        del writer._interrupts_pending[key]
+                        if writer._active_request is None:
+                            writer._final_handles.pop(key, None)
+                    writer._changed.notify_all()
+
+    @staticmethod
+    def _deliver_interrupt(conn):
+        conn.interrupt()
 
     def _join_start_hook(self, deadline):
         with self._lock:
@@ -2275,6 +2355,62 @@ class StoreWriter:
             remaining = None if deadline is None else max(0, deadline - time.monotonic())
             return self._changed.wait_for(lambda: not self._readers, remaining) and not self._failed_closes
 
+    def _final_close(self, conn, *, label):
+        """Drain earlier selections before clearing SQLite's idle interrupt flag."""
+        key = id(conn)
+        failure = None
+        cause = 'interrupt-uncleared'
+        try:
+            with self._changed:
+                # Retain identity through request cleanup. Its bindings can still
+                # name this connection until the worker retires the request.
+                self._final_handles[key] = conn
+                attempt = self._stop_attempt()
+                work = getattr(attempt, 'work', None)
+                cutoff = work - 0.5 if work is not None else self._stop_deadline.at()
+                remaining = None if cutoff is None else max(0, cutoff - time.monotonic())
+                if not self._changed.wait_for(lambda: key not in self._interrupts_pending, remaining):
+                    cause = 'interrupt-timeout'
+                    failure = RuntimeError(cause)
+            # An idle interrupt can prevent the WAL checkpoint at close.
+            # Execute and exhaust a statement after the last possible delivery.
+            with closing(conn.execute('SELECT 1')) as cursor:
+                cursor.fetchall()
+        except BaseException as error:
+            if failure is None:
+                failure = error
+            else:
+                failure.add_note(f'clear interrupt: {error!r}')
+        try:
+            self._close_handle(conn)
+        except BaseException as error:
+            if failure is None:
+                failure, cause = error, 'close-failed'
+            else:
+                failure.add_note(f'close: {error!r}')
+        if self._closing_files and self._store_arm is not None and failure is None:
+            # Retirement and recovery checkpoints require sidecar-free files.
+            # A private writer can share the catalogue with an offline reader.
+            cause = 'wal-retained'
+            try:
+                for suffix in ('-wal', '-shm', '-journal'):
+                    try:
+                        os.stat(str(self._file_path(label)) + suffix, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    raise RuntimeError(f'{cause}: {label}{suffix}')
+            except BaseException as error:
+                failure = error
+        if failure is not None:
+            with self._changed:
+                if not any(handle is conn for handle in self._failed_closes):
+                    self._failed_closes.append(conn)
+                self._failed_close_causes[key] = (str(self._file_path(label)), cause)
+                if label != 'catalogue':
+                    self._rollback_errors.setdefault(label, failure)
+            if not self._closing_files or cause == 'close-failed':
+                raise failure
+
     def _close_handle(self, conn):
         try:
             conn.close()
@@ -2298,7 +2434,7 @@ class StoreWriter:
                 except BaseException:
                     self._report_hook('catalogue_closing', None, 'raised')
         finally:
-            self._close_handle(conn)
+            self._final_close(conn, label='catalogue')
 
     def _permit_commit(self):
         while True:
@@ -2331,7 +2467,7 @@ class StoreWriter:
             original.add_note('cleanup close failed: ' + type(failure).__name__)
 
     def _open_guarded(self, project_id, *, purpose, guard_catalogue=None, cleanup=None,
-                      restore_release=False):
+                      restore_release=False, reservation_release=False):
         guard, arm = self._store_guard, self._store_arm
         self._check_store_open()
         members = guard.runtime_members(arm, project_id, phase='initial')
@@ -2361,6 +2497,8 @@ class StoreWriter:
                                                 on_failed_close=on_failed_close)
         try:
             restore_held = restore_cancel.held(conn, project_id) is not None
+            if reservation_release and restore_held:
+                raise WriterUnavailable('project_not_reservation_held')
             if restore_release and not restore_held:
                 raise WriterUnavailable('project_not_restore_held')
             if restore_held and not restore_release:
@@ -2454,7 +2592,12 @@ class StoreWriter:
         if joining:
             self._finalize_join(slot, forced='rollback_failed')
         else:
-            self._close_ledger(project, conn)
+            try:
+                self._close_ledger(project, conn)
+            except Exception as close_error:
+                # A pinned cursor can interrupt SELECT 1 after ROLLBACK failed.
+                # Keep the original rollback error as the caller's cause.
+                failure.add_note(f'{project}: connection close failed: {close_error!r}')
         try:
             strings.emit('stderr', 'store-writer-rollback-failed')
         except Exception:
@@ -2573,9 +2716,11 @@ class StoreWriter:
         project = request.project_id
         path = self._file_path(project)
         with self._lock:
-            self._require_hold_release(project)
+            self._require_hold_release(project, request.release_hold)
             self._check_job_file(path, request.job)
-        conn, members = self._open_guarded(project, purpose='join', restore_release=True)
+        reservation_release = request.release_hold == _RESERVATION
+        conn, members = self._open_guarded(project, purpose='join', restore_release=not reservation_release,
+                                           reservation_release=reservation_release)
         with self._lock:
             request.transient = conn
         previous_project, previous_conn = self._active_project, self._conn
@@ -2585,13 +2730,15 @@ class StoreWriter:
 
         def check_turn(*, released):
             with self._lock:
-                self._require_hold_release(project)
+                self._require_hold_release(project, request.release_hold)
                 self._check_job_file(path, request.job)
             guard, arm = self._store_guard, self._store_arm
             if guard.runtime_members(arm, project, phase='connected') != members:
                 raise store_layout.LayoutFault('member-changed')
             _require_identity(path, members[-1])
             guard.runtime_admission(arm, project, self._catalogue, purpose='join')
+            if reservation_release:
+                return
             has_hold = restore_cancel.held(conn, project) is not None
             if released and has_hold:
                 raise WriterUnavailable('restore_hold_not_released')
@@ -2603,13 +2750,20 @@ class StoreWriter:
             attempt = approvals.reserved_attempt(conn)
             check_turn(released=True)
 
+        drain_fault = None
+
+        def release_commit(ledger):
+            nonlocal drain_fault
+            drain_fault = approvals.commit(ledger)
+
         def settle_commit(ledger):
-            approvals.commit(ledger)
+            release_commit(ledger)
             # The durable settlement did not cross the release's commit gate.
             with self._lock:
                 request.committing = False
 
         def rollback(original=None, *, prove=False):
+            nonlocal drain_fault
             reservation = attempt or approvals.reserved_attempt(conn)
             try:
                 conn.execute('ROLLBACK').close()
@@ -2623,7 +2777,7 @@ class StoreWriter:
             if reservation is not None and isinstance(original, Exception):
                 release_committing = request.committing
                 try:
-                    restore_cancel.settle_refused_release(
+                    drain_fault = restore_cancel.settle_refused_release(
                         conn, project, reservation.ordinal, original, permit_commit=self._permit_commit)
                 except approvals.OutcomeUnknown as unresolved:
                     return unresolved
@@ -2636,13 +2790,36 @@ class StoreWriter:
             return original
 
         result = error = None
+        opened = False
         try:
             _require_identity(path, members[-1])
-            settle = getattr(request.job, 'settle_prior', None)
+            if self._hooks is not None:
+                try:
+                    self._hooks.ledger_opened(project)
+                except BaseException:
+                    self._report_hook('ledger_opened', project, 'raised')
+                    raise
+                opened = True
+            run = None
+            if reservation_release:
+                with self._lock:
+                    self._check_binding('catalogue', self._require_catalogue())
+                try:
+                    chain = approvals._current_chain(conn, project)
+                except approvals.RecordsFault as fault:
+                    if fault.cause != 'authority.chain-missing':
+                        raise
+                    return JobOutcome(False, request.job.mismatch), None
+                raise_id = store_items.open_question(self._catalogue, project, chain)
+                run = partial(request.job.run, raise_id=raise_id)
+            settle = None if reservation_release else getattr(request.job, 'settle_prior', None)
             if settle is not None:
                 result, error = self._run_job(
                     request.job, run=settle, rollback=rollback,
                     before_commit=lambda: check_turn(released=False), commit=settle_commit)
+                if drain_fault is not None and error is None:
+                    # Settlement committed, but the restore release must not run.
+                    result, error = None, WriterUnavailable('held')
             if settle is None or (
                     error is None and result is not None and not result.indeterminate
                     and result.fault is None and (result.commit or result.value == 'nothing-open')):
@@ -2656,18 +2833,29 @@ class StoreWriter:
                         raise
                     result = JobOutcome(False, None, False, 'stop_unwritten')
                 else:
-                    result, error = self._run_job(request.job, rollback=rollback,
+                    result, error = self._run_job(request.job, run=run, rollback=rollback,
                                                   before_commit=before_release_commit,
-                                                  commit=approvals.commit)
+                                                  commit=release_commit)
         finally:
             self._active_project, self._conn = previous_project, previous_conn
+            # Settlement can drain even during rollback. Close the reader before
+            # the transient connection, without publishing this project as served.
             try:
-                self._close_handle(conn)
+                if opened:
+                    try:
+                        if not self._reader_closed(project, self._stop_deadline):
+                            raise RuntimeError('ledger close unconfirmed')
+                    except BaseException:
+                        self._defer_close(project, conn)
+                        raise
+                self._final_close(conn, label=project)
             except BaseException as failure:
                 with self._lock:
-                    self._rollback_errors[project] = failure
+                    self._rollback_errors.setdefault(project, failure)
                 if result is not None and (result.commit or result.indeterminate):
-                    result = JobOutcome(False, None, True, 'hold_release_close_failed')
+                    # A failed close fences P but cannot undo a confirmed answer.
+                    if not reservation_release:
+                        result = JobOutcome(False, None, True, 'hold_release_close_failed')
                 elif error is None:
                     raise
                 else:
@@ -2679,9 +2867,14 @@ class StoreWriter:
         if result is not None and result.indeterminate:
             with self._lock:
                 self._rollback_errors.setdefault(project, RuntimeError(result.fault))
-        if result is not None and result.commit and error is None:
+        if drain_fault is not None:
+            # The drain follows COMMIT. Keep the answer or original rollback error.
             with self._lock:
-                if self._held.get(project) == Hold('other', 'restore_held'):
+                self._held[project] = Hold('seal', drain_fault.cause)
+                self._release_intent.pop(project, None)
+        elif result is not None and result.commit and error is None:
+            with self._lock:
+                if project not in self._rollback_errors and self._held.get(project) == request.release_hold:
                     self.end_hold(project, rejoin=True)
         return result, error
 
@@ -2833,7 +3026,7 @@ class StoreWriter:
             raise
         finally:
             try:
-                self._close_handle(conn)
+                self._final_close(conn, label=project)
             except BaseException as failure:
                 with self._lock:
                     self._rollback_errors[project] = failure
@@ -2917,6 +3110,11 @@ class StoreWriter:
             try:
                 if created is not None:
                     check()
+                if request.join_token is not None:
+                    with self._lock:
+                        if not self._join_authorized(request.join_token):
+                            raise WriterUnavailable('project_not_served')
+                        check()
                 if self._permit_commit():
                     conns[written].execute('COMMIT').close()
                     committed = True
@@ -3236,7 +3434,7 @@ class StoreWriter:
         failures = self._cleanup_transfer_connections({project: conn}, failures, reset=not transient)
         if transient:
             try:
-                self._close_handle(conn)
+                self._final_close(conn, label=project)
             except BaseException as error:
                 failures.setdefault(project, error)
             if project in failures:
@@ -3273,7 +3471,7 @@ class StoreWriter:
                 original.add_note(f'{label}: declared read cleanup failed: {type(failure).__name__}')
         if request.transient is not None:
             try:
-                self._close_handle(request.transient)
+                self._final_close(request.transient, label=request.project_id)
             except BaseException as error:
                 with self._lock:
                     self._rollback_errors[request.project_id] = error
@@ -3412,6 +3610,9 @@ class StoreWriter:
                         if attempt is not None and time.monotonic() >= attempt.active:
                             self._publish_stop_outcome(request)
                         self._active_request = None
+                    for key in tuple(self._final_handles):
+                        if key not in self._interrupts_pending:
+                            del self._final_handles[key]
                     if not request.done.is_set():
                         if request.error is None:
                             request.result, request.error = result, error
@@ -3422,20 +3623,48 @@ class StoreWriter:
                     self._changed.notify_all()
                 self._queue.task_done()
 
+    def _retry_ledger_closes(self):
+        deadline = StopDeadline()
+        attempt = self._stop_attempt()
+        if getattr(attempt, 'work', None) is not None:
+            deadline._arm(attempt.work - 0.5)
+        for project, conn in tuple(self._late_closes.items()):
+            try:
+                confirmed = self._reader_closed(project, deadline)
+            except BaseException:
+                confirmed = False
+            if not confirmed:
+                with self._lock:
+                    self._failed_closes.append(conn)
+            del self._late_closes[project]
+            self._final_close(conn, label=project)
+
     def _close_files(self):
-        for slot in tuple(self._join_slot.values()):
-            self._finalize_join(slot)
-        for project_id, conn in tuple(self._connections.items()):
-            self._close_ledger(project_id, conn)
-            del self._connections[project_id]
-        if self._catalogue is not None:
-            self._close_catalogue(self._catalogue)
+        self._closing_files = True
+        try:
+            for slot in tuple(self._join_slot.values()):
+                self._finalize_join(slot)
+            for project_id, conn in tuple(self._connections.items()):
+                self._close_ledger(project_id, conn)
+                del self._connections[project_id]
+            self._retry_ledger_closes()
+            if self._catalogue is not None:
+                self._close_catalogue(self._catalogue)
+        except BaseException as first:
+            # A prior failure must not strand retained handles on the worker.
+            while self._late_closes:
+                project, conn = self._late_closes.popitem()
+                try:
+                    self._final_close(conn, label=project)
+                except BaseException as later:
+                    first.add_note(f'{project}: retained handle close failed: {type(later).__name__}')
+            raise
         self._catalogue = None
         self._conn = None
         with self._lock:
             self._served.clear()
             self._bindings.clear()
-            self._close_complete = True
+            self._close_complete = not self._failed_closes
 
 
 def _command_exit_unsettled(answer, emit_answer: Callable[[str], None]):

@@ -1,0 +1,208 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [],
+          "continuation": null,
+          "queue_event_position": "0"
+        }
+      }
+    }
+  ],
+  "engine.status": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "projects": [
+            {
+              "project_id": "z",
+              "name": "pdc"
+            },
+            {
+              "project_id": "a",
+              "name": "other"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "checkout.list": [
+    {
+      "args": {},
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "checkouts": [
+            {
+              "checkout_id": "10000000-0000-7000-8000-000000000003",
+              "project_id": "z",
+              "project": "pdc",
+              "project_state": "not_active",
+              "repository": null,
+              "worktree_path": "/Users/op/src/old",
+              "git_common_dir": "/Users/op/src/old.git",
+              "created_at": "1793787120000"
+            }
+          ],
+          "truncated": "false",
+          "truncated_line": null
+        }
+      }
+    }
+  ],
+  "checkout.unregister": [
+    {
+      "args": {
+        "checkout_id": "10000000-0000-7000-8000-000000000003",
+        "worktree_path": "/Users/op/src/old",
+        "git_common_dir": "/Users/op/src/old.git"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "answer": {
+            "status": "refused",
+            "code": "checkout_busy",
+            "values": {},
+            "steps": [],
+            "hooks": null,
+            "remedy": null
+          },
+          "text": "Try later."
+        }
+      },
+      "after": {
+        "checkout.list": [
+          {
+            "args": {},
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "checkouts": [],
+                "truncated": "false",
+                "truncated_line": null
+              }
+            }
+          }
+        ],
+        "checkout.unregister": [
+          {
+            "args": {
+              "checkout_id": "10000000-0000-7000-8000-000000000003",
+              "worktree_path": "/Users/op/src/old",
+              "git_common_dir": "/Users/op/src/old.git"
+            },
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "answer": {
+                  "status": "partial",
+                  "code": "hooks_remaining",
+                  "values": {},
+                  "steps": [],
+                  "hooks": null,
+                  "remedy": null
+                },
+                "text": "Some hooks remain."
+              }
+            },
+            "after": {
+              "checkout.list": [
+                {
+                  "args": {},
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "checkouts": [
+                        {
+                          "checkout_id": "10000000-0000-7000-8000-000000000005",
+                          "project_id": "z",
+                          "project": "pdc",
+                          "project_state": "not_active",
+                          "repository": "replacement",
+                          "worktree_path": "/Users/op/src/old",
+                          "git_common_dir": "/Users/op/src/old.git",
+                          "created_at": "1793787120000"
+                        }
+                      ],
+                      "truncated": "false",
+                      "truncated_line": null
+                    }
+                  }
+                }
+              ],
+              "checkout.unregister": [
+                {
+                  "args": {
+                    "checkout_id": "10000000-0000-7000-8000-000000000003",
+                    "worktree_path": "/Users/op/src/old",
+                    "git_common_dir": "/Users/op/src/old.git"
+                  },
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "answer": {
+                        "status": "refused",
+                        "code": "checkout_selection_stale",
+                        "values": {},
+                        "steps": [],
+                        "hooks": null,
+                        "remedy": null
+                      },
+                      "text": "Selection changed."
+                    }
+                  },
+                  "after": {
+                    "checkout.list": [
+                      {
+                        "args": {},
+                        "status": 200,
+                        "body": {
+                          "request_id": "1",
+                          "result": {
+                            "checkouts": [
+                              {
+                                "checkout_id": "10000000-0000-7000-8000-000000000005",
+                                "project_id": "z",
+                                "project": "pdc",
+                                "project_state": "not_active",
+                                "repository": "replacement",
+                                "worktree_path": "/Users/op/src/old",
+                                "git_common_dir": "/Users/op/src/old.git",
+                                "created_at": "1793787120000"
+                              }
+                            ],
+                            "truncated": "false",
+                            "truncated_line": null
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

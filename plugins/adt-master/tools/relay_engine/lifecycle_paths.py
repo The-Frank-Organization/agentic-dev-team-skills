@@ -483,37 +483,35 @@ def _darwin_boot_session(sysctlbyname):
     return buffer.raw[:used - 1].decode('ascii')
 
 
-def _native_identity(pid):
-    """Return full native process birth and boot in the caller's local view."""
-    if type(pid) is not int or not 0 < pid < 2**31:
-        raise ValueError('invalid process')
+def native_view() -> str | None:
+    """Identify the PID numbering used by the proc mount and this reader."""
+    if sys.platform == 'darwin':
+        return 'darwin'
     if sys.platform == 'linux':
-        boot = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
-        process = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8')
-        if process.partition(' (')[0] != str(pid):
-            raise ValueError('wrong process')
-        birth = process.rsplit(')', 1)[1].split()[19]
-        if not birth.isascii() or not birth.isdecimal():
-            raise ValueError('invalid Linux birth')
+        try:
+            with ExitStack() as stack:
+                fd = os.open('/proc', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                stack.callback(os.close, fd)
+                info = os.fstat(fd)
+                if os.readlink('self', dir_fd=fd) != str(os.getpid()):
+                    return None
+                namespace = os.readlink('self/ns/pid', dir_fd=fd)
+                if re.fullmatch(r'pid:\[[0-9]+\]', namespace):
+                    return f'{namespace}:{info.st_dev}:{info.st_ino}'
+        except OSError:
+            pass
+    return None
+
+
+def _native_boot():
+    if sys.platform == 'linux':
+        with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as source:
+            if os.fstat(source.fileno()).st_dev != os.stat('/proc').st_dev:
+                raise ValueError('unverified boot source')
+            boot = source.read().strip()
     elif sys.platform == 'darwin':
         import ctypes
 
-        class BsdInfo(ctypes.Structure):
-            _fields_ = [(field, ctypes.c_uint32) for field in (
-                'flags', 'status', 'xstatus', 'pid', 'ppid', 'uid', 'gid', 'ruid', 'rgid',
-                'svuid', 'svgid', 'rfu')] + [
-                ('comm', ctypes.c_char * 16), ('name', ctypes.c_char * 32)] + [
-                (field, ctypes.c_uint32) for field in ('nfiles', 'pgid', 'pjobc', 'tdev', 'tpgid')] + [
-                ('nice', ctypes.c_int32), ('seconds', ctypes.c_uint64), ('microseconds', ctypes.c_uint64)]
-
-        lib = ctypes.CDLL('/usr/lib/libproc.dylib')
-        info = BsdInfo()
-        size = ctypes.sizeof(info)
-        if lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), size) != size or info.pid != pid:
-            raise ValueError('unverified Darwin process')
-        if not info.seconds or info.microseconds >= 1_000_000:
-            raise ValueError('invalid Darwin birth')
-        birth = f'{info.seconds}.{info.microseconds:06d}'
         system = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
         sysctlbyname = system.sysctlbyname
         sysctlbyname.argtypes = (ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
@@ -525,7 +523,88 @@ def _native_identity(pid):
     canonical_boot = str(UUID(boot))
     if canonical_boot != boot.lower():
         raise ValueError('invalid boot identity')
-    return birth, canonical_boot
+    return canonical_boot
+
+
+def _darwin_birth(pid):
+    import ctypes
+
+    class BsdInfo(ctypes.Structure):
+        _fields_ = [(field, ctypes.c_uint32) for field in (
+            'flags', 'status', 'xstatus', 'pid', 'ppid', 'uid', 'gid', 'ruid', 'rgid',
+            'svuid', 'svgid', 'rfu')] + [
+            ('comm', ctypes.c_char * 16), ('name', ctypes.c_char * 32)] + [
+            (field, ctypes.c_uint32) for field in ('nfiles', 'pgid', 'pjobc', 'tdev', 'tpgid')] + [
+            ('nice', ctypes.c_int32), ('seconds', ctypes.c_uint64), ('microseconds', ctypes.c_uint64)]
+
+    lib = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    info = BsdInfo()
+    size = ctypes.sizeof(info)
+    ctypes.set_errno(0)
+    count = lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), size)
+    if count == 0 and ctypes.get_errno() == errno.ESRCH:
+        raise ProcessLookupError(pid)
+    if count != size or info.pid != pid:
+        raise ValueError('unverified Darwin process')
+    if not info.seconds or info.microseconds >= 1_000_000:
+        raise ValueError('invalid Darwin birth')
+    birth = f'{info.seconds}.{info.microseconds:06d}'
+    return birth
+
+
+def _linux_birth(pid):
+    process = Path(f'/proc/{pid}/stat').read_bytes()
+    prefix, sep, fields = process.rpartition(b') ')
+    if not sep or not prefix.startswith(f'{pid} ('.encode('ascii')):
+        raise ValueError('wrong process')
+    birth = fields.split()[19]
+    if not birth.isdigit():
+        raise ValueError('invalid Linux birth')
+    return birth.decode('ascii')
+
+
+def _native_identity(pid):
+    """Return full native process birth and boot in the caller's local view."""
+    if type(pid) is not int or not 0 < pid < 2**31:
+        raise ValueError('invalid process')
+    boot = _native_boot()
+    birth = _linux_birth(pid) if sys.platform == 'linux' else _darwin_birth(pid)
+    return birth, boot
+
+
+OwnerObservation = Literal['absent', 'birth_differs', 'boot_differs', 'live', 'unknown']
+
+
+def observe_owner(owner) -> OwnerObservation:
+    """Only a native absence or a changed identity can prove a prior owner gone."""
+    try:
+        if str(UUID(owner.boot)) != owner.boot.lower():
+            return 'unknown'
+        if _native_boot() != owner.boot.lower():
+            return 'boot_differs'
+        if sys.platform == 'linux':
+            if owner.view is None or native_view() != owner.view:
+                return 'unknown'
+            try:
+                os.kill(owner.pid, 0)
+            except ProcessLookupError:
+                return 'absent'
+            except PermissionError as error:
+                if error.errno != errno.EPERM:
+                    return 'unknown'
+            birth = _linux_birth(owner.pid)
+            if native_view() != owner.view:
+                return 'unknown'
+        elif sys.platform == 'darwin':
+            try:
+                birth = _darwin_birth(owner.pid)
+            except ProcessLookupError:
+                return 'absent'
+        else:
+            return 'unknown'
+        return 'live' if birth == owner.birth else 'birth_differs'
+    except (OSError, ValueError, IndexError, OverflowError):
+        return 'unknown'
 
 
 def _peer_pid(peer):

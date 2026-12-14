@@ -663,7 +663,7 @@ function permissionChoice(label, choice, recorded) {
     await permissionText(page, recorded);
     assert.equal(await button(page, label).count(), 0);
     if (choice === 'allow_always') {
-      await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+      await permissionText(page, 'billing-service → payments-gateway now appears in Allowed always, where Revoke ends it.');
     }
   };
 }
@@ -765,8 +765,15 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
       await poll();
       assert.equal(gets(), before + 1, 'read the watched item once on completion');
       if (onItem) {
-        await permissionText(page, 'billing-service → payments-gateway now appears in Standing allows, where Revoke ends it.');
+        const hint = page.locator('.detail .hint').filter({ hasText: 'now appears in' });
+        await hint.waitFor({ timeout: 5000 });
+        const text = await hint.innerText();
+        const sectionName = text.match(/now appears in (.+), where Revoke ends it\.$/);
+        assert.ok(sectionName, text);
         await back();
+        const title = await page.locator('#allowed-always-heading').innerText();
+        assert.equal(sectionName[1], title, 'allows_section_one_name');
+        assert.equal(text, 'billing-service → payments-gateway now appears in Allowed always, where Revoke ends it.');
       }
       if (!hold) {
         const row = page.locator('.allow-row').filter({ hasText: 'billing-service → payments-gateway' });
@@ -814,7 +821,7 @@ const permissionWalks = {
       'To', 'payments-gateway, seats payments.planner and payments.implementer',
       'Relay', '<strong>Refund</strong>', 'Body digest', 'ab'.repeat(32),
       'Why it is held', 'billing-service has no standing allow to send relays to payments-gateway.',
-      'Allow always (that direction only): You give permission for this direction until you revoke it. It covers every later relay from billing-service to payments-gateway, and you can revoke it in Standing allows.',
+      'Allow always (that direction only): You give permission for this direction until you revoke it. It covers every later relay from billing-service to payments-gateway, and you can revoke it in Allowed always.',
       'Allow once (this relay only): You give permission for this relay only. The next one asks you again.',
       'Deny (this relay only): this relay is not delivered. The next one asks you again.',
     ]) await permissionText(page, value);
@@ -854,7 +861,222 @@ const permissionWalks = {
   },
 };
 
+const folderRows = page => page.locator('tbody');
+const folderBack = page => button(page, '← Back to the list');
+const folderResult = page => page.locator('.folder-result');
+
+async function projectsView(page) {
+  await button(page, 'Projects').click();
+  await heading(page, 'Projects').waitFor();
+  await page.getByRole('heading', { name: /^Registered folders: / }).waitFor();
+}
+
+async function startFolders(page) {
+  page.setDefaultTimeout(5000);
+  await page.goto(launchUrl());
+  await page.getByText('No pending items.', { exact: true }).waitFor();
+  assert.equal(await button(page, 'Projects').count(), 1);
+  await projectsView(page);
+}
+
+async function folderAct(page, requests, control, action, code, http = 200) {
+  const operation = 'checkout.' + action;
+  const [response, list] = await Promise.all([
+    page.waitForResponse(r => r.url() === origin + '/api/op/' + operation),
+    page.waitForResponse(r => r.url() === origin + '/api/read/checkout.list'),
+    control.click(),
+  ]);
+  assert.equal(response.status(), http);
+  const req = response.request();
+  assert.equal(req.method(), 'POST');
+  assert.ok(req.headers()['x-adt-csrf']);
+  assert.ok(requests.indexOf(list.request()) > requests.indexOf(req));
+  assert.equal(list.status(), 200);
+  const body = await response.json();
+  const result = folderResult(page);
+  await result.getByText(code, { exact: true }).waitFor();
+  const text = body.result?.text ?? body.error.message;
+  assert.equal(await result.locator('code').textContent(), code);
+  assert.equal(await result.locator('.message').textContent(), text);
+  assert.doesNotMatch(await result.textContent(), /Not (un)?registered:/);
+  assert.equal(await folderRows(page).count(), (await list.json()).result.checkouts.length);
+}
+
+async function registerFields(page) {
+  const inputs = ['Project', 'Repository', 'Folder'].map(label => page.getByLabel(label, { exact: true }));
+  const [project, repository, folder] = inputs;
+  await project.locator('option[value="pdc"]').waitFor({ state: 'attached' });
+  assert.deepEqual((await project.locator('option').allTextContents()).filter(Boolean), ['pdc', 'other']);
+  await project.selectOption('pdc');
+  await repository.fill('pdc-api');
+  await folder.fill('/Users/op/src/pdc-api');
+  return () => Promise.all(inputs.map(input => input.inputValue()));
+}
+
+const task9 = {
+  async projects_view_folders_only(page, requests) {
+    await startFolders(page);
+    assert.equal(await page.getByRole('button', { name: /stop|start|engine|unseat/i }).count(), 0);
+    assert.equal(await page.getByRole('table').count(), 1);
+    await folderBack(page).click();
+    await button(page, 'Projects').waitFor();
+    assert.equal(await heading(page, 'Projects').count(), 0);
+    const lifecycle = ['/api/op/engine.stop', '/api/op/engine.project-stop', '/api/op/engine.project-start'];
+    assert.deepEqual(requests.map(r => new URL(r.url()).pathname).filter(p => lifecycle.includes(p)), []);
+  },
+  async folders_listed(page) {
+    await startFolders(page);
+    await page.getByRole('heading', { name: 'Registered folders: 5' }).waitFor();
+    const time = isLA ? '2026-11-04 02:12' : '2026-11-04 10:12';
+    const rows = folderRows(page);
+    assert.deepEqual(await page.getByRole('columnheader').allTextContents(),
+      ['Project', 'Repository', 'Folder', 'Registered']);
+    assert.deepEqual(await rows.locator('tr:first-child td').allTextContents(), [
+      'pdc', 'pdc-api', '/Users/op/src/pdc-api', time,
+      'other', 'web', '/Users/op/src/web', time,
+      'pdc', 'Name unavailable', '/Users/op/src/old', time,
+      'pdc', 'more', '/Users/op/src/more', time,
+      'pdc', 'Name unavailable', '/Users/op/src/held', time,
+    ]);
+    for (const row of await rows.all()) {
+      assert.equal(await button(row, 'Unregister').count(), 1);
+      assert.equal(await button(row, 'Remove registration').count(), 1);
+    }
+  },
+  async folders_truncated_line(page, requests) {
+    await startFolders(page);
+    for (const [i, count] of [3, 3, 0].entries()) {
+      if (i) {
+        await folderBack(page).click();
+        await projectsView(page);
+      }
+      const reads = requests.filter(r => r.url() === origin + '/api/read/checkout.list');
+      assert.equal(reads.length, i + 1);
+      const { truncated_line: line } = (await (await reads[i].response()).json()).result;
+      assert.equal(await folderRows(page).count(), count);
+      if (i === 1) {
+        assert.equal(line, null);
+        assert.equal(await page.getByText(/registered checkouts are shown/).count(), 0);
+      } else {
+        assert.equal(line.split("--store-root '/Users/op/Other Store'").length, 3);
+        const shown = page.getByText(line, { exact: true });
+        assert.equal(await shown.count(), 1);
+        assert.equal(await shown.textContent(), line);
+      }
+    }
+  },
+  async folder_register(page, requests) {
+    await startFolders(page);
+    const fields = await registerFields(page);
+    await folderAct(page, requests, button(page, 'Register this folder'), 'register', 'registered');
+    assert.deepEqual(await fields(), ['', '', '']);
+    await folderRows(page).getByText('/Users/op/src/pdc-api', { exact: true }).waitFor();
+  },
+  async folder_register_refused(page, requests) {
+    await startFolders(page);
+    const fields = await registerFields(page);
+    for (const [code, status] of [['not_a_checkout', 200], ['auth', 401]]) {
+      await folderAct(page, requests, button(page, 'Register this folder'), 'register', code, status);
+      assert.deepEqual(await fields(), ['pdc', 'pdc-api', '/Users/op/src/pdc-api']);
+    }
+    const uncertain = 'The page could not tell whether the folder action was recorded.';
+    const calls = [];
+    const outcomes = [];
+    await page.route('**/api/op/checkout.register', async route => {
+      calls.push('register');
+      await route.fetch();
+      await route.abort();
+    });
+    for (const failed of [false, true]) {
+      await page.route('**/api/read/checkout.list', route => {
+        calls.push('list');
+        return route.fulfill(failed
+          ? { status: 503, json: { request_id: '1', error: { code: 'unavailable', message: 'List unavailable.' } } }
+          : { json: { request_id: '1', result: { checkouts: [], truncated: 'false', truncated_line: null } } });
+      }, { times: 1 });
+      await button(page, 'Register this folder').click();
+      if (failed) await page.getByText('unavailable · List unavailable.', { exact: true }).waitFor();
+      else await page.getByRole('heading', { name: 'Registered folders: 0', exact: true }).waitFor();
+      outcomes.push([await page.getByText(uncertain, { exact: true }).count(),
+        (await page.locator('body').innerText()).includes('Checking again')]);
+    }
+    assert.deepEqual(calls, ['register', 'list', 'register', 'list']);
+    assert.deepEqual(outcomes, [[1, false], [1, false]]);
+  },
+  async folder_unregister(page, requests) {
+    await startFolders(page);
+    await folderAct(page, requests, button(folderRows(page).nth(1), 'Unregister'), 'unregister', 'unregistered');
+    assert.deepEqual(await folderRows(page).locator('code').allTextContents(), ['/Users/op/src/web']);
+  },
+  async folder_unregister_stale(page, requests) {
+    await startFolders(page);
+    await folderAct(page, requests, button(page, 'Unregister'), 'unregister', 'checkout_selection_stale');
+    assert.equal(await button(page, 'Unregister again').count(), 0);
+    await folderRows(page).getByText('replacement').waitFor();
+  },
+  async folder_unregister_retry(page, requests) {
+    await startFolders(page);
+    await folderAct(page, requests, button(page, 'Unregister'), 'unregister', 'checkout_busy');
+    const retry = button(page, 'Unregister again');
+    await folderAct(page, requests, retry, 'unregister', 'hooks_remaining');
+    await folderRows(page).getByText('replacement').waitFor();
+    await folderAct(page, requests, retry, 'unregister', 'checkout_selection_stale');
+    assert.equal(await retry.count(), 0);
+  },
+  async folder_forget(page, requests) {
+    await startFolders(page);
+    const remove = button(folderRows(page), 'Remove registration');
+    const confirm = page.locator('.folder-confirm');
+    await remove.click();
+    for (const field of ['Project: pdc', 'Repository: Name unavailable', 'Folder: /Users/op/src/old',
+      'Remove this registration? When you confirm, the kit checks /Users/op/src/old.git:']) {
+      assert.ok((await confirm.textContent()).includes(field), field);
+    }
+    await button(confirm, 'Cancel').click();
+    assert.equal(await confirm.count(), 0);
+    await task4Acts(requests, []);
+    const retry = button(page, 'Remove again');
+    for (const code of ['removed', 'checkout_folder_unreadable', 'project_not_served']) {
+      await remove.click();
+      await folderAct(page, requests, button(confirm, 'Remove registration'), 'forget', code);
+      assert.equal(await retry.count(), Number(code === 'project_not_served'));
+    }
+    for (const code of ['record_unavailable', 'record_unknown', 'record_ended_route_open',
+      'route_unknown', 'record_ended_marker_owed', 'marker_unknown', 'checkout_folder_present']) {
+      await folderAct(page, requests, retry, 'forget', code);
+      assert.equal(await confirm.count(), 0);
+    }
+    assert.equal(await retry.count(), 0);
+    await folderRows(page).getByText('replacement').waitFor();
+    await folderAct(page, requests, button(folderResult(page), 'Unregister'), 'unregister', 'checkout_selection_stale');
+  },
+};
+
 const walks = new Map(Object.entries({
+  async held_question(page) {
+    const { heldQuestion } = await import('./held.mjs');
+    const project_id = 'billing';
+    const item = { item_id: id, kind: 'notice', subkind: 'project_held_5d', project_id,
+      raised_position: '1', revision: '1', raised_at_ms: '1793787120000', state: 'pending',
+      texts: JSON.stringify({ sentence: '<project> is held: an approval change from before v3 last stopped could not be settled.' }),
+      fields: JSON.stringify({ minted_at: 1793787100000, entries: [
+        { number: 1, kind: 'slip-issued', subject: '<img src=x>', runtime_instance_id: '01934f2a-abc', transaction: 3 },
+        { number: 2, cause: 'missing' },
+      ] }) };
+    const ordinary = { ...item, item_id: missingId, raised_position: '2', subkind: 'report_awaiting_confirmation',
+      texts: JSON.stringify({ sentence: 'Report ready' }) };
+    const listing = items => ({ items, continuation: null, queue_event_position: '2' });
+    const raised = { event_kind: 'raised', at_ms: item.raised_at_ms };
+    const cleared = { event_kind: 'cleared', at_ms: item.raised_at_ms,
+      detail: JSON.stringify({ answer: 'no', voided: 2, unread: [2] }) };
+    const detail = { item, events: [raised], continuation: null };
+    const snapshots = [{ listing: listing([item, ordinary]), detail }, { listing: listing([item]), detail },
+      { listing: listing([]), detail: { ...detail, item: { ...item, state: 'cleared' }, events: [raised, cleared] } }];
+    const states = ['not_served_yet', 'served', 'held', 'stopped'].map(state =>
+      [{ project_id, name: 'billing-service', state, ...(state === 'held' ? { hold: { cause: 'approval_seal_unusable' } } : {}) }]);
+    await heldQuestion(page, launchUrl(), snapshots, states, true);
+  },
+  ...task9,
   ...permissionWalks,
   ...task4,
   ...testAndFix,

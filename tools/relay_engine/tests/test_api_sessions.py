@@ -632,9 +632,9 @@ class SessionTests(unittest.TestCase):
         queue = ('queue.allows', 'queue.answer', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
                  'queue.list', 'queue.open', 'queue.raise', 'queue.revoke', 'queue.withdraw')
         terminal = ('operator.terminal-act', 'operator.terminal-challenge')
-        assembled = names + ('console.open-at', 'engine.status', 'engine.stop',
+        assembled = names + ('store.resolve-question', 'console.open-at', 'engine.status', 'engine.stop',
                              'engine.project-stop', 'engine.project-start')
-        self.assertEqual(self.registry.capabilities(), tuple(sorted(assembled + queue + terminal + ('authority.act', 'authority.end-hold', 'authority.pr-claim', 'authority.pr-slip-request', 'checkout.route', 'seat.find', 'seat.list', 'seat.unseat'))))
+        self.assertEqual(self.registry.capabilities(), tuple(sorted(assembled + queue + terminal + ('authority.act', 'authority.end-hold', 'authority.pr-claim', 'authority.pr-slip-request', 'checkout.forget', 'checkout.list', 'checkout.register', 'checkout.unregister', 'checkout.route', 'seat.find', 'seat.list', 'seat.unseat'))))
         self.assertEqual(set(platform.platform_handlers(include_open_at=True, include_lifecycle=True)), set(assembled))
         self.assertEqual(set(platform.platform_handlers()), set(names))
         with patch.object(p, 'session_handlers', return_value={'protocol.connect': lambda: None}):

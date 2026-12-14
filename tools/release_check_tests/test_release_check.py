@@ -159,6 +159,22 @@ class FixtureRepo:
         return next(s for s in self.results()["steps"] if s["id"] == step_id)
 
 
+def local_transport_for(head):
+    """Exercise the Linux container plan and runner locally on a committed fixture."""
+    def local_transport(steps, args, root, environ, exclusions, history, *, exact_exclusions=False):
+        leg_dir = Path(args.out) / "linux"
+        leg_dir.mkdir()
+        rc.write_container_plan(leg_dir, steps, "linux", exclusions, (),
+                                exact_exclusions=exact_exclusions)
+        args = type(args)(**vars(args))
+        args.out = str(leg_dir)
+        code = rc._run_in_container(args, root, dict(environ, ADT_EXPECTED_HEAD=head,
+                                                    ADT_SOURCE_MOUNTS=""))
+        return rc.LegResult("linux", code, leg_dir / "results.json")
+
+    return local_transport
+
+
 class SealGuard(unittest.TestCase):
 
     def setUp(self):
@@ -992,20 +1008,9 @@ class StartRefusals(unittest.TestCase):
                         "tools/relay_engine/tests/test_legacy_z.py")
         policy = ((exclusions[0], legacy_paths), (exclusions[1], (literal,)))
 
-        def local_transport(steps, args, root, environ, exclusions, history, *, exact_exclusions=False):
-            leg_dir = Path(args.out) / "linux"
-            leg_dir.mkdir()
-            rc.write_container_plan(leg_dir, steps, "linux", exclusions, (),
-                                    exact_exclusions=exact_exclusions)
-            args = type(args)(**vars(args))
-            args.out = str(leg_dir)
-            code = rc._run_in_container(args, root, dict(environ, ADT_EXPECTED_HEAD=head,
-                                                        ADT_SOURCE_MOUNTS=""))
-            return rc.LegResult("linux", code, leg_dir / "results.json")
-
         with mock.patch.object(rc, "RELEASE_POLICY", policy, create=True), \
              mock.patch.object(rc, "KNOWN_CHECKS", ((active, (), rc.BOTH),)), \
-             mock.patch.object(rc, "_run_linux_host", side_effect=local_transport) as linux, \
+             mock.patch.object(rc, "_run_linux_host", side_effect=local_transport_for(head)) as linux, \
              mock.patch.object(rc, "run_leg", wraps=rc.run_leg) as run_leg:
             code, err = repo.run("--release", "--leg", "both", "--workers", "1", exclusions=exclusions)
         self.assertEqual(code, 0, err)
@@ -1286,6 +1291,53 @@ def adapter_repo(test_case, named, extra=(), skip=False):
     ''')
     script.chmod(0o755)
     return repo
+
+
+class StartOrder(unittest.TestCase):
+    FIRST = ("test-adapter.sh", "relay_engine.tests.test_api_service",
+             "relay_engine.tests.test_operator_daemon_join")
+    REST = ("relay_engine.tests.test_a_ok", "relay_engine.tests.test_middle",
+            "relay_engine.tests.test_z_ok")
+    TABLE = (REST[0], FIRST[1], REST[1], FIRST[2], REST[2], FIRST[0])
+
+    def run_fixture(self, exclusions=()):
+        repo = FixtureRepo(self)
+        for name in ("test_a_ok", "test_api_service", "test_middle", "test_operator_daemon_join", "test_z_ok"):
+            repo.passing(name)
+        repo.tool(ADAPTER_SCRIPT, "python3 -m unittest relay_engine.tests.test_a_ok")
+        repo.tool("AGENTS.md", "fixture")
+        with mock.patch.object(rc, "_run_linux_host", side_effect=local_transport_for(repo.commit())):
+            code, err = repo.run("--leg", "both", "--workers", "2", exclusions=exclusions)
+        self.assertEqual(code, 0, err)
+        return repo.out
+
+    def assert_starts(self, out, expected):
+        for leg in ("mac", "linux"):
+            with self.subTest(leg=leg):
+                lines = (out / leg / rc.STARTED_LOG).read_text().splitlines()
+                self.assertEqual(tuple(json.loads(line)["id"] for line in lines), expected)
+
+    def test_start_first_steps_start_before_table_order(self):
+        self.assert_starts(self.run_fixture(), self.FIRST + self.REST)
+
+    def test_start_first_keeps_receipt_order(self):
+        out = self.run_fixture()
+        plan = json.loads((out / "linux" / rc.CONTAINER_PLAN).read_text())
+        self.assertEqual(plan["step_ids"], list(self.TABLE))
+        for leg in ("mac", "linux"):
+            with self.subTest(leg=leg):
+                rows = json.loads((out / leg / "results.json").read_text())["steps"]
+                self.assertEqual([row["id"] for row in rows], list(self.TABLE))
+                self.assertEqual([Path(row["log"]).name for row in rows],
+                                 [f"{i:03d}-{name}.log" for i, name in enumerate(self.TABLE)])
+
+    def test_start_first_names_real_steps(self):
+        self.assertEqual(rc.START_FIRST, self.FIRST)
+        self.assertTrue(set(self.FIRST) <= {step.id for step in rc.step_table(REPO)})
+
+    def test_start_first_skips_unselected_step(self):
+        excluded = rc.Exclusion("tools/relay_engine/tests/test_api_service.py", "fixture")
+        self.assert_starts(self.run_fixture((excluded,)), (self.FIRST[0], self.FIRST[2]) + self.REST)
 
 
 class Coverage(unittest.TestCase):

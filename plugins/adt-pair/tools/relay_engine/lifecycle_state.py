@@ -7,6 +7,7 @@ import re
 from shlex import quote
 import sqlite3
 import time
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from relay_engine import strings
@@ -48,13 +49,22 @@ def _texts(value):
 class ProjectLine:
     project_id: str
     name: str
-    state: Literal['served', 'stopped', 'not_served_yet']
+    state: Literal['served', 'stopped', 'not_served_yet', 'held']
     stopped_since: str | None
+    hold: Mapping[str, str] | None = None
 
     def __post_init__(self):
         _require(_text(self.project_id) and _text(self.name) and _text(self.state)
-                 and self.state in ('served', 'stopped', 'not_served_yet')
+                 and self.state in ('served', 'stopped', 'not_served_yet', 'held')
                  and _optional_text(self.stopped_since), 'invalid_project_line')
+        _require((self.state == 'held') == (self.hold is not None), 'invalid_project_hold')
+        if self.hold is not None:
+            from relay_engine.api_definitions import PROJECT_HOLD_CAUSE
+
+            _require(isinstance(self.hold, Mapping) and set(self.hold) == {'kind', 'cause'}
+                     and self.hold['kind'] in ('seal', 'other') and _text(self.hold['cause'])
+                     and re.fullmatch(PROJECT_HOLD_CAUSE, self.hold['cause']), 'invalid_project_hold')
+            object.__setattr__(self, 'hold', MappingProxyType(dict(self.hold)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,7 +273,8 @@ def state_json(state: EngineState) -> dict:
         'stopped_by': state.stopped_by if stopped else None,
         'holder': holder,
         'projects': [{'project_id': project.project_id, 'name': project.name,
-                      'state': project.state, 'stopped_since': project.stopped_since}
+                      'state': project.state, 'stopped_since': project.stopped_since,
+                      **({'hold': dict(project.hold)} if project.state == 'held' else {})}
                      for project in state.projects] if running else [],
     }
 

@@ -113,7 +113,7 @@ class TestNoticeText(unittest.TestCase):
         return records.raise_item(self.conn,records.InternalWriter(),req,100,enabled=kinds.ENABLED_TAGS)
 
     def test_notice_subkinds_match_catalogue(self):
-        self.assertEqual(len(kinds.NOTICE_SUBKINDS),31)
+        self.assertEqual(len(kinds.NOTICE_SUBKINDS),32)
         self.assertEqual(len(kinds.NO_PROJECT_SUBKINDS),15)
         sql=self.conn.execute("SELECT sql FROM sqlite_master WHERE name='queue_items'").fetchone()[0]
         import re
@@ -123,7 +123,7 @@ class TestNoticeText(unittest.TestCase):
         self.assertEqual(set(re.findall("subkind IS '([^']+)'",block)),kinds.NO_PROJECT_SUBKINDS | kinds.EITHER_PROJECT_SUBKINDS)
         self.assertEqual(kinds.EITHER_PROJECT_SUBKINDS,
                          {'restore_command_started','report_awaiting_confirmation'})
-        self.assertTrue({'project_held_5d','project_held_new_folder'}.isdisjoint(kinds.NOTICE_SUBKINDS))
+        self.assertTrue({'project_held_new_folder'}.isdisjoint(kinds.NOTICE_SUBKINDS))
 
     def test_host_sentences_cover_every_key(self):
         hosts = ('claude-code', 'codex', 'frank', 'other')

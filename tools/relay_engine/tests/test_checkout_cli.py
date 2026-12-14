@@ -4,6 +4,7 @@ Wire literals exercise the command independently of the acts.
 RealWireTests also exercises the acts’ answer mapping.
 """
 import argparse
+from dataclasses import replace
 import errno
 import itertools
 import json
@@ -21,6 +22,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from adapters import hook_files
+from relay_engine import api_checkout, api_writer
+from relay_engine.tests import test_checkout_settle as settle
 from relay_engine import api_client, checkout_acts as acts, checkout_cli, checkout_lock, operator_terminal
 from relay_engine import guardrail as g
 from relay_engine.tests import test_checkout_acts as act_tests
@@ -35,7 +38,7 @@ TOP = '/work/web'
 def route(**changes):
     answer = {'registered': 'false', 'open_on_inode': 'false', 'project': None, 'repository': None,
               'repository_id': None, 'pending': 'false', 'repository_name_unread': 'false',
-              'repository_state': 'new'}
+              'repository_state': 'new', 'routes': [], 'path_holder_unread': 'false', 'path_holder': None}
     answer.update(changes)
     return answer
 
@@ -137,6 +140,20 @@ def rendered(mapping, surface='terminal'):
 
 
 class WordsTests(unittest.TestCase):
+    def test_checkout_list_truncated_words(self):
+        from relay_engine import store_layout
+        from relay_engine.tests.test_checkout_route import list_line
+
+        for root in (str(store_layout.production_root()), '/nondefault store'):
+            for count in (500, 7, 0):
+                answer = {'checkouts': [{}] * count, 'truncated': 'true'}
+                self.assertEqual(checkout_cli.truncated_line(answer, store_root=root), list_line(count, root))
+                answer['truncated'] = 'false'
+                self.assertIsNone(checkout_cli.truncated_line(answer, store_root=root))
+                for invalid in ('yes', True, False, 1, None):
+                    with self.assertRaises(ValueError):
+                        checkout_cli.truncated_line(dict(answer, truncated=invalid), store_root=root)
+
     def test_words_whole(self):
         cases = [
             (answer('ok', 'already_registered', {'project': PROJECT, 'repository': REPOSITORY}),
@@ -183,7 +200,7 @@ class WordsTests(unittest.TestCase):
             (answer('refused', 'hooks_unreadable', {'git_message': 'fatal: bad config line 3'}),
              _HOOK_FAILURE.replace('disk', 'fatal: bad config line 3')),
             (answer('refused', 'git_too_old', {'found_version': '2.25.1'}),
-             'This needs Git 2.26 or later; found 2.25.1. Nothing changed.'),
+             'This needs Git 2.47 or later; found 2.25.1. Nothing changed.'),
             (answer('refused', 'checkout_busy'),
              'Another kit command is working on this checkout. Nothing changed. '
              'Run this again when it has finished.'),
@@ -225,12 +242,11 @@ class WordsTests(unittest.TestCase):
             (answer('refused', 'checkout_folder_missing', {'git_common_dir': COMMON}),
              'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration '
              'was changed. If this checkout is still registered and its folder was moved, put the folder back '
-             'at that path. Removing a registration whose folder is gone is not '
-             'available yet.'),
+             'at that path and unregister again. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.'),
             (answer('refused', 'checkout_folder_unreadable',
                     {'git_common_dir': COMMON, 'error_name': 'EACCES', 'error_message': 'Permission denied'}),
              'The checkout folder /work/web/.git could not be opened (EACCES: Permission denied). Nothing was '
-             'unregistered, and no registration was changed. Fix the folder\'s permissions or the disk.'),
+             'unregistered, and no registration was changed. Fix the folder\'s permissions or the disk, then unregister again.'),
             (answer('refused', 'checkout_selection_stale'),
              'This checkout changed after the list was shown, so nothing was unregistered. Nothing changed. '
              'Refresh the list and try again.'),
@@ -244,7 +260,32 @@ class WordsTests(unittest.TestCase):
                 self.assertNotIn('\n', rendered(mapping, 'page'))
         self.assertEqual(rendered(answer('refused', 'not_a_checkout', {'path': TOP}), 'terminal'),
                          '/work/web is not a Git checkout with a working tree. Nothing changed.')
-        self.assertEqual(checkout_cli.PAGE_WORDS.keys(), {'not_a_checkout'})
+        self.assertEqual(set(checkout_cli.PAGE_WORDS), {
+            ('unregister', 'checkout_folder_missing'),
+            ('unregister', 'checkout_folder_unreadable'),
+            ('unregister', 'checkout_busy'),
+            ('unregister', 'checkout_lock_failed'),
+            ('unregister', 'checkout_id_file_unreadable'),
+            ('unregister', 'runtime_not_ready'),
+            ('register', 'not_a_checkout'),
+            ('register', 'project_not_found'),
+            ('register', 'stopped, new repository'),
+            ('register', 'hooks_dir_elsewhere, global or system scope'),
+            ('register', 'hooks_dir_elsewhere, local, worktree or included'),
+            ('register', 'hooks_dir_elsewhere, relative in the tracked tree'),
+            ('register', 'hooks_not_a_folder'),
+            ('register', 'local_hook_conflict'),
+            ('register', 'hooks_unreadable'),
+            ('register', 'checkout_busy'),
+            ('register', 'checkout_folder_unreadable.register'),
+            ('register', 'checkout_id_file_unreadable'),
+            ('register', 'checkout_lock_failed'),
+            ('register', 'runtime_not_ready'),
+            ('register', 'runtime_not_ready.late'),
+            ('register', 'runtime_not_ready.incomplete'),
+            ('register', 'new_unservable.late'),
+            ('register', 'new_unservable.incomplete'),
+        })
 
     def test_step_lines_whole(self):
         registration = {
@@ -1028,6 +1069,12 @@ class RealWireTests(unittest.TestCase):
         self.assertIn('not updated for /work/web:', rendered(mapping))
 
 
+class CheckoutRuntimeTests(unittest.TestCase):
+    def test_private_runtime(self):
+        fixture = RealServiceTests()
+        act_tests.check_private_runtime(self, fixture, fixture.serve)
+
+
 class RealServiceTests(unittest.TestCase):
     """The real commands against a real started service and Adapter's real hook functions.
 
@@ -1137,6 +1184,8 @@ class CommandDeathTests(RealServiceTests):
     COMMAND = r'''
 import functools, runpy, sys, argparse
 sys.path.insert(0, sys.argv[1])
+from relay_engine import api_checkout, api_writer
+from relay_engine.tests import test_checkout_settle as settle
 from relay_engine import api_client, checkout_cli
 launcher = runpy.run_path(sys.argv[2])
 hold_lock = sys.argv[5] == 'command-holds-lock'
@@ -1440,7 +1489,7 @@ def _hook_refusals():
     yield 'R3', 'command', dict(decision=SimpleNamespace(kind='hooks_not_a_folder', target=None)), [line], 1
     yield _refusal('R16a', 'hooks_not_a_folder', dict(path=own), _CLEAR, line)
     yield _refusal('R16a', 'git_too_old', dict(found_version='2.25.1'), _CLEAR,
-                   'This needs Git 2.26 or later; found 2.25.1. Nothing changed.')
+                   'This needs Git 2.47 or later; found 2.25.1. Nothing changed.')
     yield _refusal('R16a', 'local_hook_conflict', dict(name='pre-push'), _CLEAR,
                    'pre-push and pre-push.adt-local both hold hooks of this project. Nothing changed. Keep the one you want at pre-push and delete the other, then run this again.')
 
@@ -1450,7 +1499,7 @@ def _registration_results():
              'hooks_dir_elsewhere': "this checkout's Git now runs hooks from another folder",
              'hooks_not_a_folder': "the checkout's hooks folder is no longer a folder",
              'hooks_unreadable': "Git could not read this checkout's hook settings",
-             'git_too_old': 'this Git is older than 2.26'}
+             'git_too_old': 'this Git is older than 2.47'}
     ledger = {None: None, 'written': "The project's records of this checkout are updated.", 'owed': _OWED,
               'superseded': "The project's records were not updated for /work/web: they hold a newer entry there, or this registration's entry there is already ended."}
     for h, i, j in itertools.product(('registered', 'already_registered'), ledger, found):
@@ -1522,7 +1571,7 @@ def _unregister_cases():
     for code, line in (
             ('checkout_busy', 'Another kit command is working on this checkout. Nothing changed. Wait until it has finished.'),
             ('checkout_lock_failed', 'The kit could not lock the checkout folder /work/web/.git (EIO: disk). Nothing changed. If it fails again, check the disk.'),
-            ('checkout_folder_missing', 'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration was changed. If this checkout is still registered and its folder was moved, put the folder back at that path. Removing a registration whose folder is gone is not available yet.'),
+            ('checkout_folder_missing', 'The checkout folder /work/web/.git is not there. Nothing was unregistered, and no registration was changed. If this checkout is still registered and its folder was moved, put the folder back at that path. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.'),
             ('checkout_folder_unreadable', "The checkout folder /work/web/.git could not be opened (EIO: disk). Nothing was unregistered, and no registration was changed. Fix the folder's permissions or the disk.")):
         yield _refusal('U10', code, _ERR, _ABC[:1], line, _RETRY)
     yield _refusal('U11', 'checkout_id_file_unreadable', _ERR, _ABC,
@@ -1770,6 +1819,385 @@ class CommandOutcomeTests(act_tests.CheckoutActFixture):
         self.assertEqual(self.targets[-1], self.targets[0])
         self.assertEqual((self.routes(), self.marker.read_bytes(), self.ledger_rows(act_tests.Q)), before)
         self.assertEqual(first, (['lost', _LOST + _SAFE], 1))
+
+
+
+# Complete terminal lines from S3, P3 and U2/U3, independent of the renderer.
+_STATUS = (
+{
+ 'no_connection': 'The kit could not connect to the engine for this store. Run `adt engine status`, '
+                  'then run the same command again.',
+ 'not_a_checkout': '{path} is not a Git checkout with a working tree.',
+ 'registered': 'This checkout is registered with {project} as {repository}.',
+ 'open_on_inode': 'This folder has an open registration for {project} as {repository}, but its id file is '
+                  'missing or names another registration. Run `adt checkout unregister` here, then '
+                  'register it again.',
+ 'unregistered': 'This checkout is not registered.',
+ '1': "The project's record could not be read, so the kit cannot say which registration it names at "
+      '{worktree_path}.',
+ '2': "The project's record has no entry at {worktree_path} yet.",
+ '3': "The project's record shows this checkout's entry at {worktree_path} as ended. Unregister and "
+      "register again here to record this clone's path.",
+ '4': "The project's record shows an ended entry at {worktree_path}, last held by registration "
+      "{checkout_id}. Unregister and register again here to record this clone's path.",
+ '5': "The project's record shows an ended entry at {worktree_path}, last held by a registration this "
+      "machine no longer knows, {checkout_id}. Unregister and register again here to record this clone's "
+      'path.',
+ '6': "The project's record names this checkout at {worktree_path}.",
+ '7': "The project's record names another registered checkout, {checkout_id}, at {worktree_path}. "
+      "Unregister and register again here to record this clone's path.",
+ '8': "The project's record names registration {checkout_id} at {worktree_path}, which has ended here but "
+      'is not yet ended in the record. The engine tries again each time {project} starts. Run `adt '
+      'checkout status` again with the same options to see whether it is done.',
+ '9': "The project's record names a registration this machine no longer knows, {checkout_id}, at "
+      "{worktree_path}. Unregister and register again here to record this clone's path.",
+ 'end': "The engine has not yet confirmed that ended registration {checkout_id} is ended in {project}'s "
+        'record. It tries again each time {project} starts; start it if it is stopped. Run `adt checkout '
+        'status` again with the same options to see whether it is done.',
+ 'write': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+          'record. Start {project} if it is stopped, then run the same `adt checkout register` command you '
+          'used for this checkout again; it tries the confirmation again. Run `adt checkout status` again '
+          'with the same options to see whether it is done.',
+ 'follow': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+           'record. Follow the lines above first. Run `adt checkout status` again with the same options to '
+           'see whether it is done.',
+ 'registered_unread': 'This checkout is registered with {project} with a repository whose name cannot be '
+                      'read right now.',
+ 'registered_missing': "This checkout is registered with {project} with a repository the project's records "
+                       'do not name.',
+ 'open_on_inode_unread': 'This folder has an open registration for {project} with a repository whose name '
+                         'cannot be read right now, but its id file is missing or names another '
+                         'registration. Run `adt checkout unregister` here, then register it again.',
+ 'open_on_inode_missing': 'This folder has an open registration for {project} with a repository the '
+                          "project's records do not name, but its id file is missing or names another "
+                          'registration. Run `adt checkout unregister` here, then register it again.',
+ 'git_no_answer': 'Git did not answer for {path}: {git_message}. Nothing changed; try again.'})
+_A = '0193a6f2-7c41-7b0e-9d55-2f6e8c1a4b07'
+_B = '0193a71e-4b90-7c2d-a6f1-58d3e2b9c046'
+_OLD = '0193a5d0-11e2-7f3a-8c20-9b4e0d7f6a13'
+_PATH = '/Users/sam/src/harbor-web'
+
+
+def _listing(checkout_id, owed, project='harbor'):
+    return dict(checkout_id=checkout_id, project=project, repository_id=_B, worktree_path=_PATH,
+                open='false' if owed == 'end' else 'true', owed=owed)
+
+
+def _status_answer(case, owed='none', **changes):
+    holder = None
+    if case > 2:
+        own = case in (3, 6)
+        holder = dict(checkout_id=_A if own else _B, this_route='true' if own else 'false',
+                      ledger_ended='true' if case <= 5 else 'false',
+                      holder_state={4: 'ended', 5: 'unknown', 8: 'ended', 9: 'unknown'}.get(case, 'open'))
+    result = route(registered='true', open_on_inode='true', project='harbor', repository='harbor-web',
+                   repository_id=_B, repository_state=None, routes=[_listing(_A, owed)],
+                   path_holder_unread='true' if case == 1 else 'false', path_holder=holder,
+                   pending='false' if owed == 'none' else 'true')
+    return result | changes
+
+
+def _status_lines(answer):
+    h = Harness(route_answer=answer)
+    args = GroupTests.parse('checkout', 'status', '--checkout', TOP, '--store-root', '/store')
+    code = checkout_cli.run_status(args, resolve=h.resolve, connect=h.connect, out=h.out.append)
+    if (code, h.resolve_calls, h.connect_calls, h.client.closed) != (0, [TOP], ['/store'], 1):
+        raise AssertionError((code, h.out, h.resolve_calls, h.connect_calls, h.client.closed))
+    return h.out
+
+
+def _expected(key, checkout_id=_B, project='harbor', repository='harbor-web', path=_PATH):
+    return _STATUS[str(key)].format(project=project, repository=repository,
+                                    worktree_path=path, checkout_id=checkout_id)
+
+
+class StatusFailureTests(unittest.TestCase):
+    def test_status_no_connection(self):
+        from relay_engine import lifecycle_paths, store_layout
+
+        act_tests.ServiceIntakeTests.setUp(self)
+        service = act_tests.ServiceIntakeTests.started(self, 'store space')
+        import threading
+        thread = threading.Thread(target=service.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(service.stop)
+        root = str(self.base / 'store space')
+        ready = api_client.read_ready_file(service.ready_path)
+        calls = []
+        call = api_client.ApiClient.call
+
+        def observe(client, operation, args, **kwargs):
+            calls.append(operation)
+            return call(client, operation, args, **kwargs)
+
+        def failed_discovery(path, *, keep_client):
+            self.assertEqual(path, root)
+            self.assertTrue(keep_client)
+            # The live engine answers discovery, but the result arrives too late.
+            api_client.ApiClient.open(ready).close()
+            raise TimeoutError()
+
+        with patch.object(store_layout, 'production_root', return_value=Path(root)), \
+                patch.object(lifecycle_paths, '_read_live_locator', side_effect=failed_discovery), \
+                patch.object(api_client.ApiClient, 'call', observe):
+            for store, option in [(None, ''), (root, f" --store-root '{root}'")]:
+                h = Harness()
+                code = checkout_cli.run_status(SimpleNamespace(checkout=TOP, store_root=store),
+                                               resolve=h.resolve, connect=checkout_cli._connect, out=h.out.append)
+                self.assertEqual(calls, ['protocol.connect'])
+                calls.clear()
+                self.assertEqual((code, h.out), (1, [
+                    f'The kit could not connect to the engine for this store. Run `adt engine status{option}`, '
+                    'then run the same command again.']))
+
+    def test_status_error_answer(self):
+        for store, option in [(None, ''), ('/my store', " --store-root '/my store'")]:
+            for code, kind in [('E_API_UNAVAILABLE', 'runtime_not_ready'), ('E_API_INTERNAL', 'handler_fault')]:
+                error = api_client.ApiErrorValue(code, 'internal', {'kind': kind, 'extra': 'omit'}, 'omit')
+                h = Harness(route_answer=error)
+                result = checkout_cli.run_status(SimpleNamespace(checkout=TOP, store_root=store),
+                                                 resolve=h.resolve, connect=h.connect, out=h.out.append)
+                self.assertEqual((result, h.client.closed, h.out), (1, 1, [
+                    f'The engine returned an error ({code} {kind}). Run `adt engine status{option}`, '
+                    'then run the same command again.']))
+
+    def test_status_unusable_answer(self):
+        incomplete = route()
+        del incomplete['routes']
+        for failure in ('not_performed', 'timeout', 'lost', 'missing'):
+            with self.subTest(failure=failure):
+                h = Harness(route_answer=incomplete)
+                peer = Mock()
+                client = api_client.ApiClient(peer, None, '')
+                if failure == 'not_performed':
+                    client._lock = Mock()
+                    client._lock.acquire.return_value = False
+                elif failure == 'timeout':
+                    peer.settimeout.side_effect = TimeoutError()
+                elif failure == 'lost':
+                    peer.recv.return_value = b''
+                else:
+                    client = h.client
+                result = checkout_cli.run_status(SimpleNamespace(checkout=TOP, store_root=None),
+                                                 resolve=h.resolve, connect=lambda root: client, out=h.out.append)
+                self.assertEqual(peer.sendall.call_count, int(failure == 'lost'))
+                self.assertEqual((result, h.out), (1, [
+                    "The kit did not receive a usable answer, so it cannot read this checkout's registration. "
+                    "Run the same command again."]))
+
+
+class StatusTests(unittest.TestCase):
+    def test_status_uses_resolver(self):
+        args = SimpleNamespace(checkout='relative', store_root=None)
+        path = os.path.abspath(args.checkout)
+        for kind, line in [('resolved', _STATUS['unregistered']),
+                           ('not_a_checkout', f'{path} is not a Git checkout with a working tree.'),
+                           ('git_no_answer', f'Git did not answer for {path}: first\nsecond. Nothing changed; try again.')]:
+            h = Harness(resolved=SimpleNamespace(kind=kind, git_message='first\nsecond', git_common_dir=COMMON))
+            with self.subTest(kind=kind), patch.object(subprocess, 'Popen', side_effect=AssertionError('direct Git')):
+                code = checkout_cli.run_status(args, resolve=h.resolve, connect=h.connect, out=h.out.append)
+                self.assertEqual(code, 0 if kind == 'resolved' else 1)
+                self.assertEqual(h.resolve_calls, [path])
+                self.assertEqual(h.connect_calls, [None] if kind == 'resolved' else [])
+                self.assertEqual(h.out, [line])
+
+    def test_status_needs_no_password(self):
+        parser = argparse.ArgumentParser()
+        h = Harness()
+        checkout_cli.checkout_group(h.resolve, h.decide_by_path, confirm=h.confirm,
+                                    connect=h.connect, out=h.out.append).build(parser.add_subparsers())
+        args = parser.parse_args(['checkout', 'status'])
+        self.assertEqual(args.handler(args), 0)
+        self.assertEqual((h.confirm_calls, h.decide_calls), ([], []))
+        self.assertEqual(h.client.calls, [('checkout.route', {'git_common_dir': COMMON})])
+        self.assertEqual(h.out, [_STATUS['unregistered']])
+
+    def test_status_path_holder(self):
+        for case in range(2, 10):
+            with self.subTest(case=case):
+                answer = _status_answer(case)
+                self.assertEqual(checkout_cli.record_case(answer), case)
+                self.assertEqual(_status_lines(answer), [_expected('registered'), _expected(case)])
+        other = _status_answer(4)
+        other['path_holder']['holder_state'] = 'open'
+        self.assertEqual(_status_lines(other)[1], _expected(4))
+
+    def test_status_case_8_words(self):
+        self.assertEqual(_status_lines(_status_answer(8))[1], _expected(8))
+
+    def test_status_unreadable_ledger(self):
+        self.assertEqual(_status_lines(_status_answer(1)), [_expected('registered'), _expected(1)])
+
+    def test_status_no_open_route(self):
+        self.assertIsNone(checkout_cli.record_case(route()))
+        self.assertEqual(_status_lines(route()), [_expected('unregistered')])
+        self.assertEqual(_status_lines(route(routes=[_listing(_OLD, 'end')], pending='true')),
+                         [_expected('unregistered'), _expected('end', _OLD)])
+
+    def test_status_lists_owed_routes(self):
+        answer = _status_answer(7, 'write')
+        answer['routes'].insert(0, _listing(_OLD, 'end', 'other'))
+        self.assertEqual(_status_lines(answer), [_expected('registered'), _expected(7),
+                                                 _expected('end', _OLD, 'other'), _expected('follow', _A)])
+        self.assertEqual(_status_lines(_status_answer(6)), [_expected('registered'), _expected(6)])
+
+    def test_status_owed_end_words(self):
+        for answer in (_status_answer(1), _status_answer(6, project='other'), route()):
+            answer['routes'].insert(0, _listing(_OLD, 'end'))
+            answer['pending'] = 'true'
+            self.assertEqual(_status_lines(answer)[-1], _expected('end', _OLD))
+
+    def test_status_owed_lines_hold_no_unsafe_command(self):
+        for line in [_status_lines(_status_answer(i, 'write'))[-1] for i in range(1, 10)] + [
+                _status_lines(_status_answer(8))[1],
+                _status_lines(route(routes=[_listing(_OLD, 'end')]))[-1]]:
+            self.assertNotIn('adt checkout unregister', line)
+            self.assertIn('`adt checkout status`', line)
+            for command in re.findall(r'`([^`]+)`', line):
+                self.assertIn(command, ('adt checkout register', 'adt checkout status'))
+
+    def test_status_words_whole(self):
+        h = Harness(service=False)
+        args = SimpleNamespace(checkout=TOP, store_root=None)
+        self.assertEqual(checkout_cli.run_status(args, resolve=h.resolve, connect=h.connect, out=h.out.append), 1)
+        self.assertEqual(h.out, [_expected('no_connection')])
+        for case in range(1, 10):
+            for matched in (True, False):
+                for name, unread, suffix in [('harbor-web', 'false', ''), (None, 'true', '_unread'),
+                                             (None, 'false', '_missing')]:
+                    with self.subTest(case=case, matched=matched, suffix=suffix):
+                        answer = _status_answer(case, 'write', registered='true' if matched else 'false',
+                                                repository=name, repository_name_unread=unread)
+                        key = 'registered' if matched else 'open_on_inode'
+                        retry = matched and name and case in (1, 2, 6, 8)
+                        self.assertEqual(_status_lines(answer), [
+                            _expected(key + suffix), _expected(case), _expected('write' if retry else 'follow', _A)])
+
+
+def _observe(writer, common):
+    component = api_checkout.checkout_component()
+    bound = component.port_factory(SimpleNamespace(port=writer))
+    return component.handlers['checkout.route']({'git_common_dir': str(common)}, None, bound)
+
+
+class StatusActTests(act_tests.CheckoutActFixture):
+    def setUp(self):
+        super().setUp()
+        self.normal = self.ctx(act_tests.stand_in_hooks())
+        self.common, self.top = self.clone()
+
+    def interrupted(self, *, registering=True, ack=False):
+        # Allow the repository creation and the route change. Refuse only the selected job.
+        calls = itertools.count()
+
+        def job(*args):
+            if next(calls) == 0 and (ack or registering):
+                return (self.normal.catalogue_job if ack else self.normal.ledger_job)(*args)
+            return acts.JobResult('refused', reason='stopped')
+
+        return replace(self.normal, catalogue_job=job) if ack else replace(self.normal, ledger_job=job)
+
+    def status(self):
+        return _observe(self.writer, self.common)
+
+    def line(self, key, checkout_id=None):
+        return _expected(key, checkout_id, 'example', 'repo-a', self.top)
+
+    def test_status_owed_write_words(self):
+        self.register(self.common, self.top, ctx=self.interrupted())
+        a = self.routes()[0][0]
+        answer = self.status()
+        self.assertEqual(_status_lines(answer), [self.line('registered'), self.line(2), self.line('write', a)])
+        for unread, suffix in [('false', 'missing'), ('true', 'unread')]:
+            other = answer | dict(repository=None, repository_name_unread=unread)
+            self.assertEqual(_status_lines(other), [
+                self.line('registered_' + suffix), self.line(2), self.line('follow', a)])
+            self.assertIsNotNone(checkout_cli._precheck(other, 'example', 'repo-a'))
+        with checkout_lock.hold(self.common) as fd:
+            checkout_lock.write_checkout_id(fd, _B)
+        self.assertEqual(_status_lines(self.status()), [
+            self.line('open_on_inode'), self.line(2), self.line('follow', a)])
+        with checkout_lock.hold(self.common) as fd:
+            checkout_lock.write_checkout_id(fd, a)
+        self.assertEqual(self.register(self.common, self.top, ctx=self.normal).code, 'already_registered')
+        self.assertIsNotNone(self.routes()[0][9])
+        self.assertEqual(_status_lines(self.status()), [self.line('registered'), self.line(6)])
+
+    def test_status_owed_write_then_replacement(self):
+        self.register(self.common, self.top, ctx=self.interrupted())
+        other, _ = self.clone('other')
+        self.register(other, self.top, ctx=self.normal)
+        a, holder = [row[0] for row in self.routes()]
+        self.assertEqual(_status_lines(self.status()), [
+            self.line('registered'), self.line(7, holder), self.line('follow', a)])
+        with patch.object(acts.checkout_store, 'acknowledge_step',
+                          wraps=acts.checkout_store.acknowledge_step) as acknowledge:
+            self.unregister(self.common, self.top, ctx=self.interrupted(registering=False))
+            self.register(self.common, self.top, ctx=self.interrupted())
+            b = self.routes()[-1][0]
+            self.assertEqual([(r['checkout_id'], r['owed']) for r in self.status()['routes']],
+                             [(a, 'end'), (b, 'write')])
+            self.register(self.common, self.top, ctx=self.normal)
+            self.assertEqual([call.args[1:3] for call in acknowledge.call_args_list], [(a, 'end'), (b, 'write')])
+
+    def test_status_owed_after_committed_update(self):
+        self.register(self.common, self.top, ctx=self.interrupted(ack=True))
+        a = self.routes()[0][0]
+        self.assertEqual(_status_lines(self.status()), [
+            self.line('registered'), self.line(6), self.line('write', a)])
+        self.assertIsNone(self.routes()[0][9])
+        self.assertEqual(self.ledger_rows()[0][2::2], (a, None))
+        self.unregister(self.common, self.top, ctx=self.interrupted(registering=False, ack=True))
+        self.assertEqual(_status_lines(self.status()), [self.line('unregistered'), self.line('end', a)])
+        self.assertIsNone(self.routes()[0][9])
+        self.assertEqual(self.ledger_rows()[0][2], a)
+        self.assertIsNotNone(self.ledger_rows()[0][4])
+
+    def test_status_then_new_registration(self):
+        self.register(self.common, self.top, ctx=self.normal)
+        self.unregister(self.common, self.top, ctx=self.interrupted(registering=False))
+        a = self.routes()[0][0]
+        self.assertEqual(_status_lines(self.status()), [self.line('unregistered'), self.line('end', a)])
+        self.register(self.common, self.top, ctx=self.interrupted())
+
+        def state():
+            return self.routes()[-1], self.id_file(self.common), self.listing(Path(self.common) / 'hooks')
+
+        before = state()
+        self.assertIsNone(before[0][7])
+        self.assertIn(before[0][0], before[1])
+        self.stop()
+        self.restart()
+        api_checkout.settle_owed_ends(self.writer, act_tests.P, now_ms=self.clock,
+                                      stopping=lambda: False, log=lambda *args: None)
+        self.assertEqual(_status_lines(self.status())[0], self.line('registered'))
+        self.assertEqual(state(), before)
+        self.unregister(self.common, self.top, ctx=self.normal)
+        self.assertIsNotNone(self.routes()[-1][7])
+
+
+class StatusSettleTests(settle.SettleServiceFixture):
+    def test_status_owed_end_refused_settle(self):
+        path = self.seed_owed_end(settle.A, 'clone', end=False)
+        writer = self.start(self.service())
+        self.stop_project(writer)
+        self.end_while_stopped(writer, settle.A)
+        expected = [_expected('unregistered'), _expected('end', settle.A, 'settle')]
+        self.assertEqual(_status_lines(_observe(writer, path)), expected)
+
+        def refuse(real, job):
+            raise api_writer.WriterUnavailable('busy')
+
+        with patch.object(writer, 'submit', settle._LedgerJobs(writer, refuse)):
+            self.start_project(writer)
+            self.wait(lambda: self.settled_lines(settle.A), 'no settle result')
+        self.assertIsNone(self.marker(settle.A))
+        self.assertEqual(_status_lines(_observe(writer, path)), expected)
+        self.stop_project(writer)
+        self.start_project(writer)
+        self.wait(lambda: self.marker(settle.A) is not None, 'end still owed')
+        self.assertEqual(_status_lines(_observe(writer, path)), [_expected('unregistered')])
 
 
 if __name__ == '__main__':

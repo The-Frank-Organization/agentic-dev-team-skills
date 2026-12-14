@@ -5,11 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Kit 3.0 is a large change, not a patch; its migration steps will be listed here before the release.
+Kit 3.0 is a large change, not a patch.
+The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
 - The `iterm-seats` skill opens a v3-engine project's seats in a new iTerm window, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
+- You can revoke an allow in the Allowed always section of the console page or in the terminal.
+- If an engine stops but its start record remains active, `adt engine run` can now clear that record and serve the store.
+  A catalogue read during shutdown can leave the record active even after a requested stop.
+  After `adt engine stop`, the store stays stopped until `adt engine start`.
+  `adt engine run` refuses recovery if the previous engine is still running or cannot be confirmed stopped.
+  After a crash, `adt engine run` can recover the store if the start record identifies the built-in notifier used with `--bridge-port`.
+  It still refuses recovery if the record shows a supplied notifier or does not identify the notifier type.
+  It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified.
+  It also refuses if a store database is busy, fails its integrity check, or still has a leftover file.
+  For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.
 
 ### Changed
 
@@ -38,6 +49,9 @@ Kit 3.0 is a large change, not a patch; its migration steps will be listed here 
 - A repeated arrival for a relay already answered in `PARENT` or `ANSWERS` needs no new act.
   A second reply is noise, not an unsafe act.
 - The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request until it is revoked or its bundle closes, and a newer go-ahead replaces the earlier one.
+- Every role skill says how to address a seat in another project, what the engine refuses, how the operator answers a held relay for each project, what an allow does not give, how a relay from another project reaches you and how to list and read it, and what to do when another project cannot take a relay at send.
+- Every role skill says how to reply to or answer a relay from another project, what the engine refuses there, and that such a reply reaches that project only through a seat named in `TO` or `CC`.
+- Every role skill says which notices the engine sends about a relay to another project, that a notice grants nothing and needs no reply, and that no notice comes while a delivery is only being tried again.
 
 - Superpowers is no longer required: each role skill states the practices it relies on, and Planner skills read a trimmed brainstorming reference vendored at `vendor/obra/superpowers/brainstorming.md` (MIT, modified from Superpowers 7.0.0).
 - Every plugin ships a paper-airplane icon, drawn by the generator.
@@ -50,10 +64,70 @@ Kit 3.0 is a large change, not a patch; its migration steps will be listed here 
 - An operator stop could exit 75 instead of 0 if notifier shutdown observed the writer close before the gate published its outcome.
 - Three shipped statements were wrong: moving an engine-managed sprint root does break its engine record; a relay filename's role comes from the `ROLE` header; Codex re-approval of kit hooks recurs after every kit update.
 - A relative link in the derived pair-planner skill no longer dies one directory deeper.
+- The README and the adapter guide say that checkout registration installs the kit's Git hooks.
 
 ### Known limitations
 
 - The README documents the alpha migration commands and their refusals, and defers whole-store restore.
+- v3 ships without the 2.9 relay linter script.
+  Use `tools/relay lint` to check a relay.
+  Use `adt lint` for draft checks only.
+- The relay index marker keeps its 2.9 name, `<!-- relay-lint: monotonic-from ... -->`, in 3.0, and the relay engine's index check still reads it.
+- `adt lint` checks the spelling of each REF, but it does not check that the file a REF names exists.
+  So exit 0 from `adt lint` does not mean the engine accepts the relay.
+  For example, if one REF names a missing file and a later REF is misspelt, `adt lint` reports only the spelling, and submit refuses the missing file first.
+- Push protection covers only the literal ref `refs/heads/main`, not a repository's default branch by another name or other release branches, until the full release.
+- The engine refuses a v3 ledger whose schema version or table definitions differ from this release's, and reports `E-SCHEMA-MISMATCH`.
+  It leaves that ledger unchanged.
+  This alpha cannot upgrade it in place.
+  Keep the old ledger and start with a new, empty ledger.
+- A 2.9.7 root that the migration moved carries a marker that names kit 3.0.0, which means the v3 line, this alpha included.
+- If `adt engine run` reports an interrupted first start and no active project, remove only the new Store folder it names.
+  Run `adt engine run --initialize` again with a new project ID.
+  Recovery of an isolated Store, and of an interrupted first start in place, comes with the full release.
+- No production path records a landing report in the alpha, so a landing slip stays live after its landing.
+  It can allow only its holder's landing of the same PR at the same head and target, which the host refuses once the PR has landed, and the alarm for a target that changed between the check and the landing is not raised.
+- When the list of allows is too large for the terminal, `adt console allows` and `adt console revoke ID` print «There are too many allows to list in the terminal.
+  Use the Allowed always section of the page.» and exit 1.
+- If a damaged ledger in a project the engine serves prevents the read, the page cannot list the allows.
+- The operator page's three files are read once when the service starts, so a changed page file is served only after the service restarts.
+  A page file changed between the start snapshot and the build fingerprint's own read in the same start is not detected.
+- `adt hooks remove` also prints «the engine is not running, so I cannot tell whether this checkout is registered; start it, then run this again» when a running engine refused the read.
+- `adt hooks status` reports one checkout, the current one or the one `--checkout PATH` names.
+  No command lists every checkout in the alpha.
+  When it cannot read the registration, it prints `registration unknown` and exits 0.
+- `adt connect`'s count is exact for local relays; while a local relay waits, relays from other projects are not counted, and the doorbell and `adt connect --list` still show them.
+- When the engine refuses the acknowledgement of a relay that `adt connect --list` printed, it offers that relay again ahead of newer ones, so the list can print it again: at most once for each other relay that the same list settles.
+- If every relay on one page of `adt connect --list` has its acknowledgement refused, the list stops on that page, before the newer relays behind it; the doorbell still offers those relays, and a later `adt connect --list` shows them once the refusals clear.
+- When the approval seal cannot record after a change is saved, v3 holds that project until the operator stops and starts the engine.
+- When the encoded result of a terminal register or unregister exceeds 65,536 bytes, the engine returns `handler_fault`.
+  The terminal says it cannot confirm whether every step finished.
+  Follow the instructions for that command.
+- If the full encoded reply to a checkout action on the page exceeds 16 MiB, the engine returns `handler_fault`.
+- 3.0 has no way to install the advice key: configure stays fail-closed and the advice switches stay off.
+- 3.0 delivers no relay between computers: a cross-project relay reaches only projects in this computer's store, and one to a project the store lacks is refused as an unknown project.
+- On a Codex fork without the `monitor` tool, a connected window can receive a reminder when the doorbell is absent.
+  The Stop hook gives this reminder once per absence.
+  The agent makes no monitor call.
+  Setting `ADT_CODEX_FORK=0` suppresses all output from this Stop hook.
+- If a doorbell's acknowledgement reply is lost and another holder takes the relay, the doorbell does not ring that relay again.
+  The doorbell prints the overflow line with `adt connect --list`.
+  While another holder has the relay, the list cannot show it.
+- If v3 cannot confirm the result of your answer to a store reservation, stop and start the engine.
+  Then run `adt store resolve-reservation` for that project again.
+- If the engine stops between publishing a new seat's key folder and recording the seat, that folder stays under a seat id that was never recorded.
+  Running the command again is safe, because it makes new ids.
+- After an upgrade that adds a terminal act, run `adt operator install-check` again.
+  If the installed check rejects the new act as unknown, the terminal reports «The installed check does not know this act.
+  Run adt operator install-check again.»
+- If a relay to another project is held, the sender may have to wait for the next check to get the notice.
+  The engine schedules this check every 60 seconds.
+- If a sign-in replaces a seat's session and the old session's connection then claims a relay that the new session holds, the seat can be offered that relay a second time.
+- If the engine marks the store idle but its owner does not receive the new restart receipt, the next `adt engine run` refuses to start.
+  With a valid previous receipt, the production command reports `incumbent-changed`.
+  This release cannot recover the store from that state.
+  Run `adt engine status` to check the engine state.
+  Do not delete files under the store.
 
 ## [3.0.0-alpha.1]
 

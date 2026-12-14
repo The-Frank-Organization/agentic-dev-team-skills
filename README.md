@@ -110,7 +110,12 @@ Use `adt hooks status --checkout PATH` to check a different checkout.
 
 See [Authority hooks and their limits](tools/adapters/README.md#authority-hooks-and-their-limits).
 A project whose `core.hooksPath` points to another folder is refused at hook setup, and its commits are not checked until it returns to Git's default hooks folder.
-A checkout where `adt hooks install` has not run has no kit Git hooks, so its commits are not checked; registering a checkout does not install them.
+Checkout registration installs the kit's Git hooks before it records the checkout.
+Without these hooks, Git does not run the kit's commit checks.
+To register a checkout, run `adt checkout register --project NAME --repository NAME --checkout PATH`.
+Registration requires Git to use its default hooks folder.
+If `core.hooksPath` is set, Git must report an absolute path to that folder.
+To unregister the checkout, run `adt checkout unregister --checkout PATH`.
 
 After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`.
 
@@ -229,7 +234,7 @@ implementation into governance seats.
 
 ### Limits
 
-1. After a top planner's window dies without signing out, a new session cannot take its seat until you unseat the dead one, on the page or at the terminal, or replace its key with `adt seat replace-top`.
+1. After a top planner's window dies without signing out, a new session cannot take its seat until you end the dead one's session with `adt seat unseat --project NAME --seat ADDRESS` at the terminal, or replace its key with `adt seat replace-top`.
 2. A project whose creation was finished by a restore, with no claim, has no team and no top planner until a session claims one.
 3. A new project's first team at pair, domain or master level has no reviewer by default: each of its design and plan claims waits in your queue as a verification item 15 minutes after its review is requested, which you can waive there, and each of its pull requests waits for your go-ahead, which you can give without review.
    In an existing project the service can also use the project's sole eligible orchestrator reviewer, even in another team.
@@ -238,13 +243,20 @@ implementation into governance seats.
 
 ## Running the engine
 
-Before the first start, run `adt operator install-check` once to install the kit's password check.
-Use your own password if the installation asks for one.
 Your account must be an administrator.
+Before the first start, run `adt operator install-check` in your own terminal to install the kit's password check.
+The command lists the interpreter and the paths it plans to install.
+Type your password only into the kit's own command, in your own terminal, after it has printed what you are confirming.
+
+After installation, the kit tests whether sudo can run the check without a password.
+If sudo permits this, the kit runs the uninstaller.
+After successful removal, the installation command reports `operator_check_passwordless` and exits with code 1.
+The kit repeats the test before each confirmation.
+If sudo permits the check without a password, the kit refuses the action.
+To remove the check and its keys, run `adt operator uninstall-check`.
 
 In the operator terminal, run `adt engine run --store-root ROOT --project-id ID`.
 Use your home folder's `.adt` directory for `ROOT`.
-Use your own account password when the kit's check asks for it.
 Keep that terminal open while the engine serves.
 On the first run for a new store, add `--initialize --project-name NAME`.
 
@@ -264,6 +276,7 @@ Use the attended run command printed for an eligible project.
 If the engine is already running, it reports “The engine is running. Nothing changed.”
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.
 
+To use the operator page, add `--bridge-port PORT` to the `adt engine run` command, with an unused local port number for `PORT`.
 Run `adt console open` to open the operator page for a serving store.
 If the selected store is unavailable, check the operator launch terminal for the refusal.
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.

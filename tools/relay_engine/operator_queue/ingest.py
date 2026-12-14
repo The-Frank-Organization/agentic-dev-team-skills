@@ -350,8 +350,19 @@ def ingest_store_items(catalogue_conn, now_ms: int, *, limit: int = 100, below: 
             binding = records._one(conn, 'SELECT item_id FROM queue_store_item_sources WHERE raise_row_id=?',
                                    (ends,))
             if binding is not None:
-                records.clear_condition(conn, records.InternalWriter(), binding[0], 'notice',
-                                        kind, project, subject, now_ms)
+                cleared = records.clear_condition(conn, records.InternalWriter(), binding[0], 'notice',
+                                                  kind, project, subject, now_ms)
+                if kind == 'project_held_5d' and cleared == records.ClearResult('cleared'):
+                    fields = json.loads(fields_json)
+                    error = notice_text.held_result_error(fields)
+                    if error:
+                        record_skip(conn, 'store_items', str(row_id), error, now_ms)
+                    else:
+                        # Complete the event in this same transaction. Earlier snapshots
+                        # must still see the original fields, even after the end.
+                        detail = records._json(notice_text.fit_integers(fields))
+                        records._write(conn, "UPDATE queue_events SET detail=? WHERE item_id=? "
+                                       "AND event_kind='cleared' AND detail IS NULL", (detail, binding[0]))
             continue
         if project is not None and not records.route_active(conn, project):
             continue
@@ -362,6 +373,10 @@ def ingest_store_items(catalogue_conn, now_ms: int, *, limit: int = 100, below: 
             record_skip(conn, 'store_items', str(row_id), outcome, now_ms)
             continue
         texts, pins = outcome
+        if kind == 'project_held_5d':
+            from relay_engine import store_layout
+            name = store_layout.route(conn, project_id=project).name
+            texts['ring_text'] = texts['sentence'].replace('<project>', name)
         request = records.RaiseRequest('notice', kind, project, texts, pins, subject,
                                        records._json(['store-item', str(row_id)]))
         before = records._one(conn, 'SELECT COUNT(*) FROM queue_items')[0]

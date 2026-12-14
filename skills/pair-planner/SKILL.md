@@ -126,6 +126,24 @@ A relay already answered by a reply naming it as `PARENT` or listing it in `ANSW
 A second reply to a relay already answered is noise, not an unsafe act.
 The service can hold an ordinary relay for up to one project delivery interval, but it does not hold the operator's relays.
 
+## Other projects
+
+A seat in another project of this computer's store is addressed `<team>.<role>@<project>`, in `TO` or `CC`.
+The engine refuses an address whose project or seat this store does not have (`E-ADDRESS`); 3.0 delivers no relay between computers.
+Seats of your own project receive the relay at once, and each other project receives it only after the operator allows it; until then it is held.
+Only the operator answers a held relay, separately for each other project it is sent to: allow always for that direction, or allow once or deny for that relay to that project; no seat can answer or withdraw one, and it does not time out.
+After the engine admits a relay, each other project's part goes its own way, and one project's outcome never changes another's: a part denied for a project is never delivered there; a part allowed to a stopped project waits until that project starts; a part to a project that is no longer active, or that names a seat there confirmed gone, is returned and delivered to no seat of that project, and you may send it again to the seats that remain; a read of that project that cannot complete proves no seat gone, and the part waits and is tried again.
+An allow lets relays reach the other project and nothing else: an IMPL sent there gives no go-ahead, and no allow appoints a reviewer, opens a repository or grants a landing.
+A reply from the other project travels its own direction, and is held on first use unless the operator has allowed that project to yours.
+A relay from another project that names you in `TO` arrives on your arrival line like one of your own, with that project's name and the command to read it: `adt read <relay_id> --source-project <project>`.
+`adt inbox-foreign` lists every relay other projects sent you, in `TO` or `CC`, with its project and state; it does not show which, so read one with `adt read <relay_id> --source-project <project>` to see its `TO` and `CC` lines; a relay that names you only in `CC` stays `unanswered` there and needs no reply from you.
+The reply lines above are for relays of your own project; to reply to or answer a relay from another project, write it as `#<n>@<project>` or `<uuid>@<project>` in `PARENT` or `ANSWERS`, with the handle or id that relay has there, and, as above, do not name the parent or one relay twice, however it is spelled.
+For such a relay, the engine refuses one that names no relay delivered to you from that project, including one that exists there but was not sent to you or not yet delivered to you (`E-PARENT-UNKNOWN` or `E-ANSWERS-UNKNOWN`), and an `ANSWERS` line for one you have not read yet (`E-ANSWERS-UNOPENED`); `PARENT` and `ANSWERS` send nothing to that project, so name a seat of that project in `TO` or `CC` for your reply to reach it, and that part is held as X7 says.
+If the submit answers `receiver_unavailable`, nothing is stored. Ask your top seat and do not resend. If it answers `admission_not_stored`, nothing is stored. Send the same submission again, which the submission key makes safe. Neither answer is a sign that a seat is gone.
+For each other project your relay is sent to, the engine tells you with a notice when the relay is held there, held again after an allow is withdrawn, waiting because that project is stopped, delivered, denied, returned because that project is no longer active, or returned because a seat it names there is gone: a relay from `system`, sent `TO` you with `PARENT` your relay.
+A notice grants nothing and needs no reply; a denial's notice ends with the code `E-AUTHORITY-CROSS-PROJECT-DENIED`, its cause and its remedy.
+No notice comes while a delivery is only being tried again.
+
 ## Silent counterpart
 
 When a relay you are waiting on from another seat is well past when it was due by your pair's own pace, after you count the project's delivery interval, send that seat one short relay saying what you are waiting for and the last relay you saw from it, and asking it to report or to say it cannot go on.
@@ -187,7 +205,7 @@ If there is none, the team's design and plan claims wait in the operator's queue
 
 If a seat you issued loses its key, file a new boot relay to that seat, then run `adt seat replace SEAT_ADDRESS --skill PLUGIN:SKILL --boot RELAY_ID` with that relay's id.
 If your window closes, reclaim the top seat from a fresh session when the seat is free.
-If its old occupancy still blocks the claim, ask the operator to unseat it or run `adt seat replace-top SEAT_ADDRESS`.
+If its old occupancy still blocks the claim, ask the operator to unseat it or to run `adt seat replace-top SEAT_ADDRESS`.
 
 For an existing occupancy, connect with `adt connect --key <key-path> [--switch]` using the current key.
 

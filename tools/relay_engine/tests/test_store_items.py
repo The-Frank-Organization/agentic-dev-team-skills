@@ -93,3 +93,24 @@ class TestStoreItems(unittest.TestCase):
         self.assertEqual(read(conn, kind=kind, project_id=project), second)
         store_items.write_end(conn, raise_id=second, fields={}, at_ms=4)
         self.assertIsNone(read(conn, kind=kind, project_id=project))
+
+
+class ReservationItemTests(unittest.TestCase):
+    def test_open_question_is_by_chain_and_project(self):
+        from relay_engine import store_items
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        catalogue.init_catalogue(conn)
+
+        def add(project, chain):
+            return store_items.write_raise(conn, kind='project_held_5d', project_id=project,
+                                           subject=chain, fields={}, at_ms=1)
+
+        add('other', 'chain')
+        add('project', 'older')
+        first = add('project', 'chain')
+        self.assertEqual(store_items.open_question(conn, 'project', 'chain'), first)
+        store_items.write_end(conn, raise_id=first, fields={}, at_ms=2)
+        self.assertIsNone(store_items.open_question(conn, 'project', 'chain'))
+        second = add('project', 'chain')
+        self.assertEqual(store_items.open_question(conn, 'project', 'chain'), second)

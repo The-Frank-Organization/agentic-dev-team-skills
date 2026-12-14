@@ -1,8 +1,4 @@
-"""`adt checkout register` and `adt checkout unregister`: the commands and their words.
-
-The commands resolve the checkout, read `checkout.route` once without a password, and then send
-one confirmed act. They hold no lock and write nothing themselves; the act runs in the service.
-"""
+"""Inspect checkout status or send a confirmed registration or unregistration act."""
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
@@ -10,17 +6,28 @@ import os
 import re
 import shlex
 import time
-from typing import Literal
+from typing import Literal, TYPE_CHECKING
 
 from relay_engine import addresses, api_client, operator_terminal
 from relay_engine.adt_cli import CommandGroup
 from relay_engine.checkout_route import bool_from_wire
 
 
+if TYPE_CHECKING:
+    from relay_engine.checkout_acts import AdapterResult
+
+
 ROUTE_WAIT_S = 10.0
 
 # Keyed by render key (plan r3 erratum 5 r3 P1): a public code, or the name plan r3 Task 5's table gives the row.
 WORDS: Mapping[str, str] = {
+    'list_truncated': (
+        'Only the first {n} registered checkouts are shown; the rest are not listed here or by any command.'
+        " Each command below uses this page's store. For a checkout that is not shown, run `adt checkout "
+        'status --store-root {root_q}` in its folder. The next command ends whatever registration that '
+        'folder has when it runs: make sure you want to end it, and if you are unsure, stop. In that '
+        'folder, run `adt checkout unregister --store-root {root_q}`.'
+    ),
     'already_registered':
         "This checkout is already registered with {project} as {repository}. The kit's hooks are installed and "
         'checked.',
@@ -58,7 +65,7 @@ WORDS: Mapping[str, str] = {
         "The kit could not finish installing this checkout's hooks ({git_message}), so this registration "
         'attempt did not finish. The hooks may have changed. Fix what the message names, then run the same '
         'command again; it is safe and never ends a registration.',
-    'git_too_old': 'This needs Git 2.26 or later; found {found_version}. Nothing changed.',
+    'git_too_old': 'This needs Git 2.47 or later; found {found_version}. Nothing changed.',
     'checkout_busy': 'Another kit command is working on this checkout. Nothing changed. '
                      'Run this again when it has finished.',
     # An older route on the same keys can owe work in another project.
@@ -81,7 +88,7 @@ WORDS: Mapping[str, str] = {
     'checkout_folder_missing': 'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and '
                                'no registration was changed. If this checkout is still registered and its '
                                'folder was moved, put the folder back at that path. '
-                               'Removing a registration whose folder is gone is not available yet.',
+                               'To remove a registration whose folder is gone, remove it from the checkout list on the operator page.',
     'checkout_folder_unreadable': 'The checkout folder {git_common_dir} could not be opened ({error_name}: '
                                   '{error_message}). Nothing was unregistered, and no registration was changed. '
                                   "Fix the folder's permissions or the disk.",
@@ -137,9 +144,90 @@ WORDS: Mapping[str, str] = {
         'registration.',
 }
 
-PAGE_WORDS: Mapping[str, str] = {
-    'not_a_checkout': '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
-                      'Git checkout that has its files checked out.',
+PAGE_WORDS: Mapping[tuple[str, str], str] = {
+    ('unregister', 'checkout_folder_missing'):
+        'The checkout folder {git_common_dir} is not there. Nothing was unregistered, and no registration was '
+        'changed. If this checkout is still registered and its folder was moved, put the folder back at that '
+        'path and unregister again. To remove a registration whose folder is gone, remove it from the checkout list on the operator page.',
+    ('unregister', 'checkout_folder_unreadable'):
+        'The checkout folder {git_common_dir} could not be opened ({error_name}: {error_message}). Nothing was '
+        "unregistered, and no registration was changed. Fix the folder's permissions or the disk, then unregister again.",
+    ('unregister', 'checkout_busy'):
+        'Another kit command is working on this checkout. Nothing changed. Wait until it has finished.',
+    ('unregister', 'checkout_lock_failed'):
+        'The kit could not lock the checkout folder {git_common_dir} ({error_name}: {error_message}). '
+        'Nothing changed. If it fails again, check the disk.',
+    ('unregister', 'checkout_id_file_unreadable'):
+        "This checkout's id file in {git_common_dir} could not be read ({error_name}: {error_message}). "
+        "Nothing changed. Fix the file's permissions or the disk.",
+    ('unregister', 'runtime_not_ready'):
+        "The engine cannot read this project's records right now. Nothing changed.",
+    ('register', 'not_a_checkout'):
+        '{path} is not inside a Git working copy. Nothing changed. Give the path of a folder in a '
+        'Git checkout that has its files checked out.',
+    ('register', 'project_not_found'):
+        'There is no project named {project}. Nothing changed. Check the name, then try again on this'
+        ' page.',
+    ('register', 'stopped, new repository'):
+        'The project {project} is stopped, and {repository} is a new repository name for it. Nothing '
+        'changed. Start the project, then try again on this page.',
+    ('register', 'hooks_dir_elsewhere, global or system scope'):
+        "This checkout's Git runs hooks from {value}, set in your {scope} Git settings. The kit only "
+        "installs its hooks into the checkout's own hooks folder. Nothing changed. Set "
+        '`core.hooksPath` in this checkout to {own_hooks}; your other repositories keep theirs. Then '
+        'try again on this page.',
+    ('register', 'hooks_dir_elsewhere, local, worktree or included'):
+        "This checkout's Git runs hooks from {value}, set in {scope}. The kit only installs its hooks"
+        " into the checkout's own hooks folder. Nothing changed. Move these hooks into {own_hooks} "
+        'and remove the setting, then try again on this page.',
+    ('register', 'hooks_dir_elsewhere, relative in the tracked tree'):
+        "This checkout's Git runs hooks from {value}, a folder of the project's own tracked files. "
+        "The kit only installs its hooks into the checkout's own hooks folder and does not write into"
+        " the project's files. Nothing changed. Move these hooks into {own_hooks} and remove the "
+        'setting, then try again on this page.',
+    ('register', 'hooks_not_a_folder'):
+        "The checkout's hooks folder {path} is {link_or_file}, not a folder. Nothing changed. Replace"
+        ' it with a folder, then try again on this page.',
+    ('register', 'local_hook_conflict'):
+        '{name} and {name}.adt-local both hold hooks of this project. Nothing changed. Keep the one '
+        'you want at {name} and delete the other, then try again on this page.',
+    ('register', 'hooks_unreadable'):
+        "The kit could not finish installing this checkout's hooks ({git_message}), so this "
+        'registration attempt did not finish. The hooks may have changed. Fix what the message names,'
+        ' then try again on this page; it is safe and never ends a registration.',
+    ('register', 'checkout_busy'):
+        'Another kit command is working on this checkout. Nothing changed. Try again on this page '
+        'when it has finished.',
+    ('register', 'checkout_folder_unreadable.register'):
+        'The checkout folder {git_common_dir} could not be opened ({error_name}: {error_message}). '
+        "Nothing changed. Fix the folder's permissions or the disk, then try again on this page.",
+    ('register', 'checkout_id_file_unreadable'):
+        "This checkout's id file in {git_common_dir} could not be read ({error_name}: "
+        "{error_message}). Nothing changed. Fix the file's permissions or the disk, then try again on"
+        ' this page.',
+    ('register', 'checkout_lock_failed'):
+        'The kit could not lock the checkout folder {git_common_dir} ({error_name}: {error_message}).'
+        ' Nothing changed. Try again on this page; if it fails again, check the disk.',
+    ('register', 'runtime_not_ready'):
+        "The engine cannot read this project's records right now. Nothing changed. Try again on this "
+        'page later.',
+    ('register', 'runtime_not_ready.late'):
+        "The engine cannot read this project's records right now, so this registration attempt did "
+        'not finish.\n{effects}\nTry again on this page later; it is safe and never ends a '
+        'registration.',
+    ('register', 'runtime_not_ready.incomplete'):
+        "The engine cannot read this project's records right now, so this registration attempt did "
+        'not finish.\nWhat this attempt did to this checkout before stopping could not be read.\nTry '
+        'again on this page later; it is safe and never ends a registration.',
+    ('register', 'new_unservable.late'):
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\n{effects}\nStart the project, then try again on this '
+        'page; it is safe and never ends a registration.',
+    ('register', 'new_unservable.incomplete'):
+        'The project {project} is stopped, and {repository} is a new repository name for it, so this '
+        'registration attempt did not finish.\nWhat this attempt did to this checkout before stopping '
+        'could not be read.\nStart the project, then try again on this page; it is safe and never ends'
+        ' a registration.',
 }
 
 # Design erratum 6 r2 W2, keyed by (command code family, step, outcome); plan r4 erratum 3 S3.
@@ -175,7 +263,14 @@ _HANDLER_FAULT = 'The engine reported a fault while it ran the act, so whether e
 NOT_SENT_LINE = 'The act was not sent to the engine, so nothing changed.'
 _REGISTER_SAFE = ('Running the same command again is safe: it registers this checkout, says it is already '
                   'registered, or refuses; it never ends a registration.')
+_PAGE_WARNING = ('This command ends whatever registration this folder has when it runs. '
+                 'Use it only if this folder has not been registered again since this answer. '
+                 'If you are unsure, stop.')
+_PAGE_REGISTER_REPEAT = 'Then try again on this page; it is safe and never ends a registration.'
 _REGISTER_REPEAT = 'Then run the same command again; it is safe and never ends a registration.'
+_PAGE_UNREGISTER_REPEAT = 'To try again, unregister this checkout again from this answer.'
+_PAGE_UNREGISTER_LATE = ('To finish, unregister this checkout again from this answer; '
+                         'the kit then tries again to remove its hooks.')
 _UNREGISTER_REPEAT = ('Run the same command again only if this folder has not been registered again since: '
                       'it ends whatever registration this folder has when it runs.')
 _UNREGISTER_LATE = ('Then run the same command again, but only if this folder has not been registered again since: '
@@ -218,7 +313,7 @@ _GLOBAL_SCOPES = frozenset({'global', 'system'})
 _ANSWER_KEYS = frozenset({'status', 'code', 'values', 'steps', 'hooks', 'remedy'})
 _HOOKS_KEYS = frozenset({'result', 'done', 'remaining', 'error', 'missing', 'not_current'})
 _ROUTE_KEYS = frozenset({'registered', 'open_on_inode', 'project', 'repository', 'repository_id', 'pending',
-                         'repository_name_unread', 'repository_state'})
+                         'repository_name_unread', 'repository_state', 'routes', 'path_holder_unread', 'path_holder'})
 _ROUTE_FLAGS = ('registered', 'open_on_inode', 'pending', 'repository_name_unread')
 _REPOSITORY_STATES = frozenset({'known', 'new', 'new_unservable'})
 _UINT64_TEXT = re.compile(r'(?:0|[1-9][0-9]{0,19})')
@@ -406,7 +501,7 @@ def _after_check_found(hooks: HooksView | None) -> str:
         'hooks_dir_elsewhere': "this checkout's Git now runs hooks from another folder",
         'hooks_not_a_folder': "the checkout's hooks folder is no longer a folder",
         'hooks_unreadable': "Git could not read this checkout's hook settings",
-        'git_too_old': 'this Git is older than 2.26',
+        'git_too_old': 'this Git is older than 2.47',
     }.get(hooks.result) or _raise(AnswerFault('an after-check result with no words'))
 
 
@@ -459,7 +554,7 @@ def _changes_read_whole(view: AnswerView, act: str) -> bool | None:
 
 
 def _late_refusal(words: str, view: AnswerView, act: str, values: Mapping, whole: bool,
-                  step_names: Mapping) -> list[str]:
+                  step_names: Mapping, *, page: bool) -> list[str]:
     """X1: drop "Nothing changed.", say the act did not finish, and name each changing step that ran.
 
     The step lines name the requested project and repository, which the command passes as `step_names`:
@@ -479,7 +574,8 @@ def _late_refusal(words: str, view: AnswerView, act: str, values: Mapping, whole
                                         tuple(entry for entry in view.steps if entry[0] in changing),
                                         None, None), act, {**values, **step_names})
     else:
-        lines.append(_UNREADABLE_PROGRESS)
+        lines.append('What this attempt did to this checkout before stopping could not be read.'
+                     if page else _UNREADABLE_PROGRESS)
     if remedy:
         lines.append(_fill(remedy, values))
     return lines
@@ -491,8 +587,12 @@ def _targets(checkout: str, store_root: str | None) -> dict[str, str]:
 
 
 def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
-           step_names: Mapping | None = None, *, checkout: str = '.', store_root: str | None = None) -> list[str]:
-    values = {**_derived(view), **_targets(checkout, store_root)}
+           step_names: Mapping | None = None, *, checkout: str | None = '.', store_root: str | None = None) -> list[str]:
+    values = _derived(view)
+    if checkout is not None:
+        values.update(_targets(checkout, store_root))
+    page = surface == 'page'
+    unregister_late = _PAGE_UNREGISTER_LATE if page else _UNREGISTER_LATE
     family = _act_of(view, act)
     if view.status == 'partial':
         if view.code in _REGISTER_CODES:
@@ -502,36 +602,45 @@ def _lines(view: AnswerView, surface: str = 'terminal', act: str | None = None,
                 values['found'] = _after_check_found(view.hooks)
                 lines.append(_fill(WORDS['after-check not clean'], values))
             if dirty or _step(view, 'i') == 'owed':
-                lines.append(_REGISTER_REPEAT)
+                lines.append(_PAGE_REGISTER_REPEAT if page else _REGISTER_REPEAT)
             return lines
         if view.code in _UNREGISTER_CODES:
-            return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [_UNREGISTER_LATE]
+            return _step_lines(view, 'unregister', values) + _removal_lines(view, values) + [unregister_late]
         raise AnswerFault('a partial answer for a code with no step words')
 
     key = render_key(view, act=act)
+    # Step b has no step d to identify the act. The register refusal has its own suffixed key.
+    if page and key in ('checkout_folder_missing', 'checkout_folder_unreadable'):
+        return [_fill(PAGE_WORDS['unregister', key], values)]
+    if page and family == 'unregister' and (family, key) in PAGE_WORDS:
+        return [_fill(PAGE_WORDS[family, key], values), _PAGE_UNREGISTER_REPEAT]
     if family == 'unregister' and key in _UNREGISTER_REFUSALS:
         return [_fill(_UNREGISTER_REFUSALS[key], values), _UNREGISTER_REPEAT]
     if key == 'checkout_id_file_unreadable.delete':
         return [_fill(WORDS[key], values), _NOT_FINISHED[family],
-                *_step_lines(view, family, values), _UNREGISTER_LATE]
+                *_step_lines(view, family, values), unregister_late]
     if key == 'checkout_id_file_unreadable.write':
+        retry = 'try again on this page' if page else 'run the same command again'
         return [_fill(WORDS[key], values), _NOT_FINISHED[family], *_step_lines(view, family, values),
-                "Fix the folder's permissions or the disk, then run the same command again; "
-                "it is safe and never ends a registration."]
+                f"Fix the folder's permissions or the disk, then {retry}; it is safe and never ends a registration."]
     if key in ('runtime_not_ready.late', 'new_unservable.late'):
         values['effects'] = '\n'.join(_step_lines(view, 'register', {**values, **(step_names or {})}))
-    words = PAGE_WORDS.get(key, WORDS[key]) if surface == 'page' else WORDS[key]
+    words = WORDS[key]
+    if page:
+        words = PAGE_WORDS.get((family, key), words)
+        if view.code in ('checkout_registered_elsewhere', 'checkout_route_unmatched'):
+            words = words.replace(_NOTHING_CHANGED, _NOTHING_CHANGED + ' ' + _PAGE_WARNING)
     if view.status == 'refused' and view.code not in ('runtime_not_ready', 'new_unservable'):
         whole = _changes_read_whole(view, family)
         if whole is not None:
-            return _late_refusal(words, view, family, values, whole, step_names or {})
+            return _late_refusal(words, view, family, values, whole, step_names or {}, page=page)
     return _fill(words, values).split('\n')
 
 
 def render(view: AnswerView, *, surface: Literal['terminal', 'page'] = 'terminal',
-           act: Literal['register', 'unregister'] | None = None, checkout: str = '.',
-           store_root: str | None = None) -> str:
-    return '\n'.join(_lines(view, surface, act, checkout=checkout, store_root=store_root))
+           act: Literal['register', 'unregister'] | None = None, checkout: str | None = '.',
+           store_root: str | None = None, step_names: Mapping | None = None) -> str:
+    return '\n'.join(_lines(view, surface, act, step_names, checkout=checkout, store_root=store_root))
 
 
 def _exit_for(view: AnswerView) -> int:
@@ -732,6 +841,150 @@ def run_unregister(args, *, resolve, connect, confirm, out) -> int:
         client.close()
 
 
+STATUS_WORDS: Mapping[str, str] = {
+ 'no_connection': 'The kit could not connect to the engine for this store. Run `adt engine status{store_opt}`, '
+                  'then run the same command again.',
+ 'error_answer': 'The engine returned an error ({code} {kind}). Run `adt engine status{store_opt}`, '
+                 'then run the same command again.',
+ 'unusable_answer': "The kit did not receive a usable answer, so it cannot read this checkout's registration. "
+                    "Run the same command again.",
+ 'not_a_checkout': '{path} is not a Git checkout with a working tree.',
+ 'registered': 'This checkout is registered with {project} as {repository}.',
+ 'open_on_inode': 'This folder has an open registration for {project} as {repository}, but its id file is '
+                  'missing or names another registration. Run `adt checkout unregister` here, then '
+                  'register it again.',
+ 'unregistered': 'This checkout is not registered.',
+ '1': "The project's record could not be read, so the kit cannot say which registration it names at "
+      '{worktree_path}.',
+ '2': "The project's record has no entry at {worktree_path} yet.",
+ '3': "The project's record shows this checkout's entry at {worktree_path} as ended. Unregister and "
+      "register again here to record this clone's path.",
+ '4': "The project's record shows an ended entry at {worktree_path}, last held by registration "
+      "{checkout_id}. Unregister and register again here to record this clone's path.",
+ '5': "The project's record shows an ended entry at {worktree_path}, last held by a registration this "
+      "machine no longer knows, {checkout_id}. Unregister and register again here to record this clone's "
+      'path.',
+ '6': "The project's record names this checkout at {worktree_path}.",
+ '7': "The project's record names another registered checkout, {checkout_id}, at {worktree_path}. "
+      "Unregister and register again here to record this clone's path.",
+ '8': "The project's record names registration {checkout_id} at {worktree_path}, which has ended here but "
+      'is not yet ended in the record. The engine tries again each time {project} starts. Run `adt '
+      'checkout status` again with the same options to see whether it is done.',
+ '9': "The project's record names a registration this machine no longer knows, {checkout_id}, at "
+      "{worktree_path}. Unregister and register again here to record this clone's path.",
+ 'end': "The engine has not yet confirmed that ended registration {checkout_id} is ended in {project}'s "
+        'record. It tries again each time {project} starts; start it if it is stopped. Run `adt checkout '
+        'status` again with the same options to see whether it is done.',
+ 'write': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+          'record. Start {project} if it is stopped, then run the same `adt checkout register` command you '
+          'used for this checkout again; it tries the confirmation again. Run `adt checkout status` again '
+          'with the same options to see whether it is done.',
+ 'follow': "The engine has not yet confirmed that registration {checkout_id} is recorded in {project}'s "
+           'record. Follow the lines above first. Run `adt checkout status` again with the same options to '
+           'see whether it is done.',
+ 'registered_unread': 'This checkout is registered with {project} with a repository whose name cannot be '
+                      'read right now.',
+ 'registered_missing': "This checkout is registered with {project} with a repository the project's records "
+                       'do not name.',
+ 'open_on_inode_unread': 'This folder has an open registration for {project} with a repository whose name '
+                         'cannot be read right now, but its id file is missing or names another '
+                         'registration. Run `adt checkout unregister` here, then register it again.',
+ 'open_on_inode_missing': 'This folder has an open registration for {project} with a repository the '
+                          "project's records do not name, but its id file is missing or names another "
+                          'registration. Run `adt checkout unregister` here, then register it again.',
+ 'git_no_answer': 'Git did not answer for {path}: {git_message}. Nothing changed; try again.'}
+
+
+def _open_route(answer):
+    return next((item for item in answer['routes'] if bool_from_wire(item['open'])), None)
+
+
+def record_case(answer) -> int | None:
+    """Select the first matching record line in the order of checkout design S3."""
+    if _open_route(answer) is None:
+        return None
+    if bool_from_wire(answer['path_holder_unread']):
+        return 1
+    holder = answer['path_holder']
+    if holder is None:
+        return 2
+    same = bool_from_wire(holder['this_route'])
+    state = holder['holder_state']
+    if bool_from_wire(holder['ledger_ended']):
+        if same:
+            return 3
+        return 5 if state == 'unknown' else 4
+    if same:
+        return 6
+    return {'open': 7, 'ended': 8, 'unknown': 9}[state]
+
+
+def _status_lines(answer):
+    route = _decode_route(answer)
+    case = record_case(answer)
+    registration = 'registered' if route['registered'] else 'open_on_inode'
+    if case is None:
+        yield STATUS_WORDS['unregistered']
+    else:
+        if route['repository_name_unread']:
+            registration += '_unread'
+        elif route['repository'] is None:
+            registration += '_missing'
+        yield STATUS_WORDS[registration].format(**route)
+        holder = answer['path_holder']
+        yield STATUS_WORDS[str(case)].format(
+            worktree_path=_open_route(answer)['worktree_path'], project=route['project'],
+            checkout_id=holder['checkout_id'] if holder else None)
+
+    for item in answer['routes']:
+        key = item['owed']
+        if key == 'none':
+            continue
+        if key == 'write' and (registration != 'registered' or case not in (1, 2, 6, 8)):
+            key = 'follow'
+        yield STATUS_WORDS[key].format(**item)
+
+
+def run_status(args, *, resolve: Callable[[str], "AdapterResult"], connect, out) -> int:
+    path = os.path.abspath(args.checkout if args.checkout is not None else os.getcwd())
+    resolved = resolve(path)
+    if resolved.kind != 'resolved':
+        message = resolved.git_message if resolved.kind == 'git_no_answer' else None
+        out(STATUS_WORDS[resolved.kind].format(path=path, git_message=message if message is not None else _GIT_NO_ANSWER_PHRASE))
+        return 1
+    targets = _targets(path, args.store_root)
+    try:
+        client = connect(args.store_root)
+    except (api_client.EndpointUnavailable, api_client.LocalRefusal, OSError):
+        client = None
+    if client is None:
+        out(STATUS_WORDS['no_connection'].format(**targets))
+        return 1
+
+    # Discovery already selected this client. Even a failure before send is an unusable answer.
+    try:
+        try:
+            answer = client.call('checkout.route', {'git_common_dir': resolved.git_common_dir},
+                                 deadline=time.monotonic() + ROUTE_WAIT_S)
+        finally:
+            client.close()
+        if isinstance(answer, api_client.ApiErrorValue):
+            error = STATUS_WORDS['error_answer'].format(code=answer.code, kind=answer.cause['kind'], **targets)
+        else:
+            # Finish decoding before emitting any part of a successful status.
+            lines = tuple(_status_lines(answer))
+            error = None
+    except (api_client.EndpointUnavailable, api_client.LocalRefusal, OSError,
+            AnswerFault, KeyError, TypeError, ValueError):
+        error = STATUS_WORDS['unusable_answer']
+    if error is not None:
+        out(error)
+        return 1
+    for line in lines:
+        out(line)
+    return 0
+
+
 def _connect(store_root):
     from relay_engine import lifecycle_paths, store_layout
 
@@ -751,8 +1004,11 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
     def unregister(args):
         return run_unregister(args, resolve=resolve, connect=connect, confirm=confirm, out=out)
 
+    def status(args):
+        return run_status(args, resolve=resolve, connect=connect, out=out)
+
     def build(commands):
-        group = commands.add_parser('checkout', help="register or unregister this checkout with a project")
+        group = commands.add_parser('checkout', help="inspect, register or unregister this checkout")
         actions = group.add_subparsers(dest='checkout_action', required=True)
         command = actions.add_parser('register', help='register this checkout; asks for your password once')
         command.add_argument('--project', required=True, metavar='NAME')
@@ -764,5 +1020,67 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
         command.add_argument('--checkout', metavar='PATH')
         command.add_argument('--store-root', metavar='PATH')
         command.set_defaults(handler=unregister)
+        command = actions.add_parser('status', help='show the registration and any unconfirmed changes')
+        command.add_argument('--checkout', metavar='PATH')
+        command.add_argument('--store-root', metavar='PATH')
+        command.set_defaults(handler=status)
 
     return CommandGroup('checkout', build)
+
+
+def truncated_line(answer: Mapping, *, store_root: str) -> str | None:
+    if not bool_from_wire(answer['truncated']):
+        return None
+    return WORDS['list_truncated'].format(n=len(answer['checkouts']), root_q=shlex.quote(store_root))
+
+
+FORGET_CONFIRM = (
+    "Remove this registration? When you confirm, the kit checks {git_common_dir}: if a folder with this "
+    "registration's recorded identity is there, nothing is removed and you are sent to Unregister "
+    "instead. A different folder at that path, such as a new clone, is left as it is. No folder or file "
+    "is changed. If the checkout was moved rather than deleted, its agents' commits and merges there are "
+    "refused until you register it again where it is now.")
+_FORGET_WORDS = {
+    'checkout_selection_stale': WORDS['checkout_selection_stale'],
+    'removed': (
+        "Removed the registration of {worktree_path} for {project}. The folder it was registered with is not "
+        "at that path, so no folder or hook was changed."),
+    'record_finished': (
+        "This registration had already been removed. {project}'s record no longer lists it as open. No folder "
+        "or hook was changed."),
+    'already_removed': "This registration was already removed. Nothing changed.",
+    'project_not_served': (
+        "{project} is not running, so its record cannot be updated. Nothing was removed. Start {project}, "
+        "then remove the registration again."),
+    'record_unavailable': (
+        "{project}'s record could not be updated just now ({reason}). Nothing was removed. Try again."),
+    'record_ended_route_open': (
+        "{project}'s record now shows this registration as ended, but the registration itself could not be "
+        "removed just now ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'record_unknown': (
+        "It is not known whether {project}'s record was updated ({reason}). Remove the registration again; "
+        "trying again is safe. No folder or hook was changed."),
+    'route_unknown': (
+        "{project}'s record shows this registration as ended, but it is not known whether the registration "
+        "itself was removed ({reason}). Remove it again; trying again is safe. No folder or hook was changed."),
+    'marker_unknown': (
+        "This registration and its entry in {project}'s record are ended. It is not known whether the last "
+        "bookkeeping step finished ({reason}). Removing it again tries that step again, and so does each "
+        "later start of {project}. No folder or hook was changed."),
+    'record_ended_marker_owed': (
+        "This registration and its entry in {project}'s record are ended, but the last bookkeeping step "
+        "failed just now ({reason}). Removing it again tries that step again, and so does each later start of "
+        "{project}. No folder or hook was changed."),
+    'checkout_folder_present': (
+        "A folder with this registration's recorded identity is at {git_common_dir}, so nothing was removed. "
+        "Use Unregister for this entry; it ends the registration and removes any of the kit's hooks from that "
+        "folder."),
+    'checkout_folder_unreadable': (
+        "The checkout folder {git_common_dir} could not be checked ({error_name}: {error_message}), so "
+        "nothing was removed. Fix the folder's permissions or the disk, then try again."),
+}
+
+
+def forget_text(code: str, values: Mapping[str, str]) -> str:
+    """The operator page displays this answer as a single complete message."""
+    return _fill(_FORGET_WORDS[code], values)

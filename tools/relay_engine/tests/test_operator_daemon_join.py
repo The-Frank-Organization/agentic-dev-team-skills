@@ -55,6 +55,71 @@ def _planted_sitecustomize(directory, source):
         planted.unlink(missing_ok=True)
 
 
+class _CheckpointSettleEntry:
+    """Observe the fixture's entry in the installed child, including work before serve_forever."""
+
+    def __init__(self, project, force_order):
+        import threading
+        from relay_engine import api_checkout, api_service
+
+        self.done = threading.Event()
+        self.parked = threading.Event()
+        self.release = threading.Event()
+        self.expired = threading.Event()
+        wait_served = api_service._CheckoutSettle._wait_served
+        settle = api_checkout.settle_owed_ends
+
+        def observed_wait(worker, project_id):
+            served = wait_served(worker, project_id)
+            if project_id == project and not served:
+                self.done.set()
+            return served
+
+        def observed_settle(port, project_id, **kwargs):
+            if project_id != project:
+                return settle(port, project_id, **kwargs)
+            try:
+                if force_order:
+                    self.parked.set()
+                    if not self.release.wait(10):
+                        self.expired.set()
+                        return ()
+                return settle(port, project_id, **kwargs)
+            finally:
+                self.done.set()
+
+        api_service._CheckoutSettle._wait_served = observed_wait
+        api_checkout.settle_owed_ends = observed_settle
+
+    def force_checkpoint_order(self, port, deadline):
+        if not self.parked.wait(self.remaining(deadline)):
+            raise AssertionError('checkout settle read did not arrive')
+        settle_io = port.settle_private_io
+
+        def close_writer(until, *, checkpoint=False):
+            settled = settle_io(until, checkpoint=checkpoint)
+            if checkpoint and settled and not self.release.is_set():
+                # Without the fixture wait, finish the refused read before the reentry check.
+                self.release.set()
+                self.require_done(deadline)
+            return settled
+
+        port.settle_private_io = close_writer
+
+    @staticmethod
+    def remaining(deadline):
+        import time
+        return max(0, deadline - time.monotonic())
+
+    def wait_before_capture(self, deadline):
+        self.release.set()
+        self.require_done(deadline)
+
+    def require_done(self, deadline):
+        if not self.done.wait(self.remaining(deadline)) or self.expired.is_set():
+            raise AssertionError('checkout settle entry did not finish')
+
+
 def _submit_checkpoint_fixture_operation(owner, deadline, submit_operation):
     from relay_engine import supervision
 
@@ -97,7 +162,8 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
 
     def setUp(self):
         super().setUp()
-        service_fixture.ApiServiceTests.setUp(self)
+        service_fixture.ApiServiceTests.setUp(
+            self, cli_serve=self._testMethodName == 'test_cli_bridge_publishes_and_retires_on_term')
         self.service.bridge_port = 0
         self.service._notifier_mode = 'configured'
         env = patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''})
@@ -412,55 +478,115 @@ const { chromium } = require(process.argv[1]);
             text=True, timeout=30)
         return json.loads(output)
 
+    def test_direct_notifier_records_supplied(self):
+        self.service.queue_notifier = ('notify-send', self.fail)
+        self.start()
+        self.assertIsNone(self.service._notifier_custodian)
+        self.assertEqual(self.service._owned_arm.owner.notifier, 'supplied')
+
     def test_real_guarded_reply(self):
+        from threading import Event
+        from relay_engine.operator_queue import notifier
+
+        gate = Event()
+        select_due = notifier.due_notifications
+
+        def held_selection(conn, now_ms, limit):
+            if not gate.wait(TEST_PROGRESS_S):
+                raise TimeoutError('notification gate did not open')
+            return select_due(conn, now_ms, limit)
+
+        notes = []
         notifications = []
-        self.service.queue_notifier = ('notify-send', notifications.append)
-        ready, data = self.start()
-        origin = data['bridge_origin']
-        cli = Path(__file__).resolve().parents[2] / 'adt'
-        selected = subprocess.check_output(
-            [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'], timeout=TEST_PROGRESS_S)
-        explicit = subprocess.check_output(
-            [str(cli), 'console', 'open', '--ready', str(ready), '--print'], timeout=TEST_PROGRESS_S)
-        self.assertTrue(selected.startswith(origin.encode() + b'/#launch='))
-        self.assertEqual(selected, explicit)
-        self.assertEqual(str(ready), lifecycle_paths.console_target(str(self.root)).ready_path)
-        checked = api_client.ApiClient.open(api_client.read_ready_file(str(ready)))
-        checked.close()
+        convert = notifier.notification_argv
 
-        build_assets = Path(api_operator_bridge.__file__).with_name('console_page')
-        self.assertNotEqual((self.assets / 'index.html').read_bytes(),
-                            (build_assets / 'index.html').read_bytes())
-        with self.asset_patch:
+        def record(note, notifier):
+            argv = convert(note, notifier)
+            notes.append(((note.item_id, note.revision), argv.copy()))
+            return argv
+
+        def rows():
+            return catalogue.read_catalogue(lambda conn: conn.execute(
+                'SELECT item_id,revision,state FROM queue_notifications').fetchall())
+
+        def notice_items():
+            return catalogue.read_catalogue(lambda conn: conn.execute(
+                "SELECT item_id,revision FROM queue_items WHERE kind='notice' AND subkind='bridge_refused'"
+            ).fetchall())
+
+        def diagnostics():
+            return f'{notes=} callbacks={notifications} rows={rows()}'
+
+        def wait_for(observe, label):
+            try:
+                return self.wait_until(observe, message=label)
+            except AssertionError as error:
+                self.fail(f'{error}: {diagnostics()}')
+
+        def both_in(state):
+            current = rows()
+            return all((*key, state) in current for key in expected)
+
+        self.enterContext(patch.object(notifier, 'due_notifications', held_selection))
+        self.enterContext(patch.object(notifier, 'notification_argv', record))
+        try:
+            self.service.queue_notifier = ('notify-send', notifications.append)
+            ready, data = self.start()
+            origin = data['bridge_origin']
+            cli = Path(__file__).resolve().parents[2] / 'adt'
+            selected = subprocess.check_output(
+                [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'], timeout=TEST_PROGRESS_S)
+            explicit = subprocess.check_output(
+                [str(cli), 'console', 'open', '--ready', str(ready), '--print'], timeout=TEST_PROGRESS_S)
+            self.assertTrue(selected.startswith(origin.encode() + b'/#launch='))
+            self.assertEqual(selected, explicit)
+            self.assertEqual(str(ready), lifecycle_paths.console_target(str(self.root)).ready_path)
+            checked = api_client.ApiClient.open(api_client.read_ready_file(str(ready)))
+            checked.close()
+
+            build_assets = Path(api_operator_bridge.__file__).with_name('console_page')
+            self.assertNotEqual((self.assets / 'index.html').read_bytes(),
+                                (build_assets / 'index.html').read_bytes())
+            with self.asset_patch:
+                self.check_assets(origin, build_assets)
             self.check_assets(origin, build_assets)
-        self.check_assets(origin, build_assets)
-        for target in ('/open.html', '/index.html', '/%70age.js'):
-            self.assertNotEqual(self.request(origin, target)[0], 200)
-        self.assertNotEqual(self.request(origin, '/', headers={'Host': 'invalid.test'})[0], 200)
-        status, _, body = self.request(origin, '/api/connect?min_protocol=3.0&max_protocol=3.0')
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)['result']['schema_digest'], data['schema_digest'])
+            for target in ('/open.html', '/index.html', '/%70age.js'):
+                self.assertNotEqual(self.request(origin, target)[0], 200)
+            self.assertNotEqual(self.request(origin, '/', headers={'Host': 'invalid.test'})[0], 200)
+            status, _, body = self.request(origin, '/api/connect?min_protocol=3.0&max_protocol=3.0')
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)['result']['schema_digest'], data['schema_digest'])
 
-        socket = self.connect(data)
-        self.sign_in(socket)
-        raw = draft(kind='QUESTION', to='operator', needs='answer', subject='Local decision', body='Can we proceed?\n')
-        submitted = socket.call('relay.submit', {'draft_base64': base64.b64encode(raw).decode(),
-                                                 'submission_key': 'question'})
-        self.assertIn('result', submitted)
-        question = submitted['result']['relay_id']
+            socket = self.connect(data)
+            self.sign_in(socket)
+            raw = draft(kind='QUESTION', to='operator', needs='answer', subject='Local decision', body='Can we proceed?\n')
+            submitted = socket.call('relay.submit', {'draft_base64': base64.b64encode(raw).decode(),
+                                                     'submission_key': 'question'})
+            self.assertIn('result', submitted)
+            question = submitted['result']['relay_id']
 
-        headers = {'Origin': origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
-        launch = selected.decode().strip().split('#launch=', 1)[1]
-        status, session_headers, body = self.request(origin, '/api/session', payload={'launch': launch},
-                                                     headers=headers)
-        self.assertEqual(status, 200)
-        signed = {**headers, 'Cookie': session_headers['Set-Cookie'].split(';', 1)[0],
-                  'X-ADT-CSRF': json.loads(body)['csrf_token']}
-        catalogue = self.service.writer
-        item = self.wait_until(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
-            'SELECT item_id,revision FROM queue_items WHERE source_relay_id=?', (question,)).fetchone()))
-        self.wait_until(lambda: notifications)
-        self.assertEqual(len(notifications), 1)
+            headers = {'Origin': origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
+            launch = selected.decode().strip().split('#launch=', 1)[1]
+            status, session_headers, body = self.request(origin, '/api/session', payload={'launch': launch},
+                                                         headers=headers)
+            self.assertEqual(status, 200)
+            signed = {**headers, 'Cookie': session_headers['Set-Cookie'].split(';', 1)[0],
+                      'X-ADT-CSRF': json.loads(body)['csrf_token']}
+            catalogue = self.service.writer
+            item = wait_for(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
+                'SELECT item_id,revision FROM queue_items WHERE source_relay_id=?', (question,)).fetchone()),
+                'question item')
+            notices = wait_for(notice_items, 'bridge refusal')
+            self.assertEqual(len(notices), 1, diagnostics())
+            expected = [tuple(item), tuple(notices[0])]
+            wait_for(lambda: both_in('pending'), 'both notifications pending')
+        finally:
+            gate.set()
+        wait_for(lambda: both_in('delivered'), 'both notifications delivered')
+        self.assertEqual(len(notice_items()), 1, diagnostics())
+        self.assertCountEqual([key for key, _ in notes], expected, diagnostics())
+        self.assertEqual(notifications, [argv for _, argv in notes], diagnostics())
+        self.assertEqual(len(notifications), 2, diagnostics())
 
         status, _, body = self.request(origin,
             '/api/read/queue.list?scope=machine&state=pending&kind=question&page_size=100', headers=signed)
@@ -726,7 +852,8 @@ const { chromium } = require(process.argv[1]);
             with closing(store_layout.open_catalogue(path)) as catalogue, catalogue:
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         home = arm / 'home'
         home.mkdir(mode=0o700)
         program = arm / 'terminal-notifier'
@@ -916,7 +1043,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             with closing(store_layout.open_catalogue(path)) as catalogue, catalogue:
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         home = arm / 'home'
         home.mkdir(mode=0o700)
         program = arm / 'terminal-notifier'
@@ -929,6 +1057,7 @@ time.sleep(15)
         parked, release = arm / 'parked', arm / 'release'
         issued, reaped = arm / 'issued', arm / 'reaped'
         custodian_reaped = arm / 'custodian-reaped'
+        custodian_ready = arm / 'custodian_ready'
         retiring, claimed, eof = arm / 'retiring', arm / 'claimed', arm / 'eof'
         after_exit = arm / 'after-exit'
         early = phase in {'pre_ready', 'before_final'}
@@ -1088,6 +1217,8 @@ def park(value):
     outcome = wait_for(release)
     if early:
         release_text = release.read_text() if outcome == 'release' else None
+        if phase == 'pre_ready' and release_text == 'after-marker' and not marker.exists():
+            raise AssertionError('foreground released before stop marker')
         atomic_write(parked_exit, json.dumps(dict(exit=outcome, release_text=release_text)))
 def native(argv, **kwargs):
     if phase == 'late_invocation':
@@ -1111,6 +1242,15 @@ original_popen = subprocess.Popen
 if len(sys.argv) == 6 and sys.argv[1] == '--private-notifier-custodian':
     if early:
         record_identity(custodian_identity, os.getpid())
+    if phase == 'pre_ready':
+        channel = int(sys.argv[4])
+        sendall = socket.socket.sendall
+        def observe_ready(sock, data, *args, **kwargs):
+            result = sendall(sock, data, *args, **kwargs)
+            if sock.fileno() == channel and json.loads(data).get('kind') == 'ready':
+                atomic_write(pathlib.Path({str(custodian_ready)!r}), 'sent')
+            return result
+        socket.socket.sendall = observe_ready
     if phase in ('late_invocation', 'late_return'):
         subprocess.Popen = native
     elif phase in ('before_final', 'overlap', 'first_read'):
@@ -1163,6 +1303,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     atomic_write(marker, json.dumps(dict(admission_closed=epoch.admission_closed,
                                                          attempt=epoch.attempt is not None)))
                     marker_written = True
+                    # Release here so the test's marker poll cannot delay the stop.
+                    atomic_write(release, 'after-marker')
         enter_stop = _ForegroundEpoch.enter_stop
         def observe_stop(self):
             result = enter_stop(self)
@@ -1253,6 +1395,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                 else:
                     self.wait_until(observed_park)
                 if phase == 'pre_ready':
+                    # The foreground is still inside Popen while the custodian starts.
+                    self.wait_for_host_progress(custodian_ready.exists, 'custodian ready send')
                     custodian = int(parked.read_text())
                     parked_entry_pid = custodian
                     self.assertFalse(ready.exists())
@@ -1298,7 +1442,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     self.assertTrue(observed_stop['marker'], f'missing stop marker; {json.dumps(observed_stop)}')
                     if phase == 'pre_ready':
                         self.assertEqual(json.loads(marker.read_text()), {'admission_closed': True, 'attempt': True})
-                    atomic_write(release, 'after-marker')
+                    else:
+                        atomic_write(release, 'after-marker')
                 if phase == 'overlap':
                     self.wait_until(retiring.exists)
                     release.touch()
@@ -1482,6 +1627,29 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
         self.assertTrue(ready, child.stderr.read() if not ready else None)
         return Path(ready)
 
+    @staticmethod
+    def _communicate_installed(child, marker):
+        started = time.monotonic()
+        try:
+            return child.communicate(timeout=HOST_PROGRESS_CEILING_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            # Capture the state before start_installed_store kills or drains the child.
+            elapsed = time.monotonic() - started
+            status = child.poll()
+            error.add_note(json.dumps({
+                'elapsed_seconds': elapsed,
+                'pid': child.pid,
+                'state': 'live' if status is None else 'exited',
+                'returncode': status,
+                'stdout_open': not child.stdout.closed,
+                'stderr_open': not child.stderr.closed,
+                'stdout_bytes': len(error.stdout or b''),
+                'stderr_bytes': len(error.stderr or b''),
+                'marker': marker.name,
+                'marker_present': marker.exists(),
+            }))
+            raise
+
     def assert_preopen_refusal(self, launcher, root, directory, admission=None, *, raw=None):
         marker = directory / 'ordinary-open'
         locator = root / lifecycle_paths._LIVE_LOCATOR
@@ -1507,7 +1675,7 @@ store_layout.sqlite3.connect = refused
             with (_planted_sitecustomize(directory, plant_source),
                   self.start_installed_store(launcher, root, directory, admission,
                                              environment=env, pass_fds=fds) as child):
-                output, diagnostic = child.communicate(timeout=6)
+                output, diagnostic = self._communicate_installed(child, marker)
                 self.assertEqual((child.returncode, output), (1, b''), diagnostic)
             self.assertFalse(marker.exists())
             after = (locator.stat().st_ino, locator.read_bytes()) if locator.exists() else None
@@ -1538,7 +1706,7 @@ store_layout.sqlite3.connect = refused
                         '--store-root', str(root), '--print'], timeout=TEST_PROGRESS_S)
                     self.assertTrue(printed.startswith(observation['bridge_origin'].encode()))
                 child.terminate()
-                output, diagnostic = child.communicate(timeout=5)
+                output, diagnostic = self._communicate_installed(child, ready)
                 self.assertEqual((child.returncode, output), (0, b''), diagnostic)
                 self.assertFalse(ready.exists())
             received, reader = reader, None
@@ -1928,7 +2096,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
 
         refusals = 0
 
-        def refuse(argv, expected, *, selected_home=home, environment=env, pass_fds=(), late_round=None):
+        def refuse(argv, expected, *, selected_home=home, environment=env, pass_fds=()):
             nonlocal refusals
             refusals += 1
             tag = f'refuse-{refusals}'
@@ -1936,18 +2104,13 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             result = subprocess.run(argv, env=dict(environment, ADT_SYNTHETIC_HOME=str(selected_home),
                                                    ADT_SYNTHETIC_REFUSAL='1', ADT_SYNTHETIC_ROUND=tag),
                                     pass_fds=pass_fds, capture_output=True, timeout=8)
-            returned = time.monotonic()
             self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
             self.assertIn(expected, result.stderr)
             self.assertFalse(marker.exists())
             new = trace_rows()[before:]
             refused = [row for row in new if row.get('custodian') is False and row.get('round') == tag]
-            late = [row for row in new if late_round is not None and row.get('custodian') is True
-                    and row.get('round') == late_round]
             self.assertEqual(len(refused), 1, ('expected one refusal startup', new))
-            self.assertLessEqual(len(late), 1, ('expected at most one late custodian', new))
-            self.assertEqual(len(new), 1 + len(late), ('unexpected refusal-window row', new))
-            return returned
+            self.assertEqual(len(new), 1, ('unexpected refusal-window row', new))
 
         self.assertFalse(root.exists())
         terminal_pid, terminal = pty.fork()
@@ -2043,8 +2206,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         finally:
             wrong_receipt.unlink()
 
-        def stop_round(*, kill_child):
-            round_tag = 'abandoned' if kill_child else 'successor'
+        def stop_round(round_tag, *, kill_child=False):
             with subprocess.Popen(command(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   env=dict(env, ADT_SYNTHETIC_ROUND=round_tag)) as owner:
                 try:
@@ -2072,18 +2234,24 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                             owner.kill()
                             owner.communicate(timeout=3)
 
-        successor = stop_round(kill_child=False)
+        successor = stop_round('successor')
         second_return = retained(successor)
-        abandoned = stop_round(kill_child=True)
-        refused_at = refuse(command(root), b'incumbent-changed', late_round='abandoned')
+        abandoned = stop_round('abandoned', kill_child=True)
+        receipt, = receipts.iterdir()
+        self.assertEqual(receipt.read_bytes(), base64.b64decode(second_return['raw_receipt_base64']))
+        recovered = stop_round('recovered')
+        restarted_at = time.monotonic()
+        self.assertNotEqual(recovered.owner.epoch, abandoned.owner.epoch)
+        self.assertEqual(recovered.owner.notifier, 'builtin' if notifier_eligible_on_host() else 'off')
+        retained(recovered)
         rows = fixture_custodians(trace_rows())
         qualified = notifier_eligible_on_host()
         self.assertEqual(sorted(row['round'] for row in rows),
-                         ['abandoned', 'initial', 'successor'] if qualified else [],
+                         ['abandoned', 'initial', 'recovered', 'successor'] if qualified else [],
                          ('custodian startups per eligible round', rows))
         pid_rounds = {row['pid']: row['round'] for row in rows}
         self.assertEqual(len(pid_rounds), len(rows), rows)
-        deadline = refused_at + 5
+        deadline = restarted_at + 5
         while pid_rounds:
             exiting = [row for row in trace_rows(exits) if row['t'] <= deadline]
             exited = {(row['pid'], row['round']) for row in exiting}
@@ -2095,9 +2263,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                 print(json.dumps({'custodian_exit_witness': exiting, 'deadline': deadline}), flush=True)
                 break
             time.sleep(min(left, 0.05))
-        self.assertEqual(arm(), abandoned)
-        receipt, = receipts.iterdir()
-        self.assertEqual(receipt.read_bytes(), base64.b64decode(second_return['raw_receipt_base64']))
+        self.assertEqual(arm().phase, 'idle')
         events = [json.loads(line) for line in trace.read_text().splitlines()]
         origins = sorted({origin for entry in events for origin in entry.get('origins', ())})
         self.assertEqual(origins, [str(installed / 'relay_engine' / name) for name in
@@ -2112,15 +2278,16 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                           'first': {**first_return, 'epoch': live.owner.epoch},
                           'restart': {**second_return, 'epoch': successor.owner.epoch},
                           'store': live.store, 'project': live.project, 'same_lock': successor.lock,
-                          'refusals_before_sqlite': ['infrastructure', 'missing-proof', 'changed-selection',
-                                                     'abnormal-loss']}))
+                          'refusals_before_sqlite': ['infrastructure', 'missing-proof', 'changed-selection'],
+                          'recovered_epoch': recovered.owner.epoch}))
 
     def test_installed_disposable_guarded_restart(self):
         launcher = self.install_candidate()
         directory = self.base / 'clean'
         directory.mkdir(mode=0o700)
         root = directory / 'store'
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service')
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seal_root=root.with_name(root.name + '-seal'))
         retired = self.clean_admitted_round(launcher, root, directory, admission, bridge=True)
         self.assert_preopen_refusal(launcher, root, directory, admission)
         self.assert_preopen_refusal(launcher, root, directory, raw=b'{}')
@@ -2157,7 +2324,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         directory = self.base / 'verified-stop'
         directory.mkdir(mode=0o700)
         root = directory / 'store'
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='verified')
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='verified', seal_root=root.with_name(root.name + '-seal'))
         self.clean_admitted_round(launcher, root, directory, admission)
 
     def check_unproved_admission_stop(self, launcher, cut):
@@ -2290,7 +2458,10 @@ store_layout.sqlite3.connect = connect
             with self.subTest(mode=mode):
                 self.check_installed_recovery(launcher, mode)
 
-    def check_installed_recovery(self, launcher, mode):
+    def test_planted_capture_follows_settle_entry(self):
+        self.check_installed_recovery(self.install_candidate(), 'recover', force_order=True)
+
+    def check_installed_recovery(self, launcher, mode, *, force_order=False):
         from inspect import getsource
 
         directory = self.base / mode
@@ -2322,7 +2493,8 @@ time.sleep(15)
                                   "VALUES ('pending',1,'pending',0)").close()
                 catalogue.execute('INSERT INTO queue_notifier_health VALUES (1,2,7)').close()
 
-        admission = service_fixture.admitted_store_fixture(root, P, project_name='service', seed=seed)
+        admission = service_fixture.admitted_store_fixture(
+            root, P, project_name='service', seed=seed, seal_root=root.with_name(root.name + '-seal'))
         reader, writer = os.pipe()
         plant_source = f"""
 import json, os, pathlib, sys, threading, time
@@ -2338,6 +2510,8 @@ failed = pathlib.Path({str(failed)!r})
 out = int(os.environ.pop('ADT_FIXTURE_CHECKPOINT_FD'))
 os.set_inheritable(out, False)
 
+{getsource(_CheckpointSettleEntry)}
+entry = _CheckpointSettleEntry({P!r}, {force_order!r})
 {getsource(_submit_checkpoint_fixture_operation)}
 def witnessed(self):
     project = {P!r}
@@ -2362,6 +2536,9 @@ def witnessed(self):
             raise AssertionError('no runner checkpoint authorization')
         result = _submit_checkpoint_fixture_operation(
             self, join_deadline, lambda: port.submit_callee(project, Operation()))
+        if {force_order!r}:
+            entry.force_checkpoint_order(port, join_deadline)
+        entry.wait_before_capture(join_deadline)
         if mode == 'reader':
             parked = threading.Event()
             def blocked(*args):
@@ -2423,7 +2600,7 @@ api_service.ApiService.serve_forever = witnessed
 
                 birth, boot = lifecycle_paths._native_identity(proc.pid)
                 child = store_layout._IncumbentChild.observe(DirectChild(), arm, birth, boot)
-                self.assertEqual(arm.owner.notifier, 'configured' if mode == 'notifier' else 'off')
+                self.assertEqual(arm.owner.notifier, 'supplied' if mode == 'notifier' else 'off')
                 notifier_pid = None
                 if mode == 'notifier':
                     self.wait_until(issued.exists)
@@ -2435,6 +2612,13 @@ api_service.ApiService.serve_forever = witnessed
                 with os.fdopen(received, 'rb') as stream:
                     payload = stream.read(65537)
                 self.assertLessEqual(len(payload), 65536)
+                if force_order and not payload:
+                    self.assertTrue(failed.exists(), 'recover stopped without a checkpoint refusal')
+                    self.assertEqual(failed.read_text(), 'operation-unproved')
+                    diagnostics = (root / 'serve-diagnostics.log').read_text().splitlines()
+                    self.assertIn('relay_engine.api_service.CheckoutReadRefused',
+                                  [json.loads(line).get('exception') for line in diagnostics])
+                    self.fail('recover: zero bytes, operation-unproved, CheckoutReadRefused')
                 self.assertEqual(proc.poll(), None)
                 with self.assertRaisesRegex(store_layout.LayoutFault, 'store-locked'):
                     store_layout.IncumbentGuard.acquire(root, expected_lock=admission.idle.lock)
@@ -2547,7 +2731,7 @@ def foreground_fixture_main():
 
     def unexpected_open(*_args, **_kwargs):
         (root.parent / 'ordinary-open').touch()
-        raise AssertionError('refusal performed an ordinary Store open')
+        raise AssertionError('parent performed an ordinary Store open')
 
     if argv[:1] == ['child']:
         argv = argv[1:]
@@ -2582,6 +2766,19 @@ def foreground_fixture_main():
                     (root.parent / 'witness-acknowledged').touch()
 
                 owner_start.witness_child_epoch = record_ack
+            if mode in ('real-birth-serving', 'recovered-restart'):
+                serve = api_service.ApiService.serve_forever
+
+                def report_join(service):
+                    try:
+                        service_fixture.wait_for_served(service, P)
+                    except AssertionError as error:
+                        (root.parent / 'served').write_text(str(error))
+                        raise
+                    (root.parent / 'served').write_text(str(os.getpid()))
+                    return serve(service)
+
+                api_service.ApiService.serve_forever = report_join
             if mode == 'lost-return':
                 api_service._write_private_frame = lambda fd, *_: os.close(fd)
             raise SystemExit(adt_cli.main(argv))
@@ -2652,7 +2849,7 @@ def foreground_fixture_main():
                 os.kill(os.getpid(), signal.SIGKILL)
 
             store_layout.IncumbentGuard._materialize_birth = interrupt
-        if mode == 'blocked-restart':
+        if mode == 'recovered-restart':
             store_layout.open_catalogue = unexpected_open
             store_layout.open_ledger = unexpected_open
         if mode == 'witness-barrier':
@@ -2819,7 +3016,7 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
     def test_original_child_stop_and_reacquire(self):
         keys = {}
         fixture = service_fixture.admitted_store_fixture(
-            self.root, P, project_name='Selected',
+            self.root, P, project_name='Selected', seal_root=self.seal_root,
             seed=lambda root: service_fixture.seed_service_store(root, keys, itertools.count(1)))
         frame = store_layout._encode_idle_receipt(*fixture.receipt)
         with store_layout.IncumbentGuard.acquire(self.root, expected_lock=fixture.idle.lock) as guard:
@@ -2864,6 +3061,11 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
 
         with patch.object(self.parent, '_observe_isolated', side_effect=witnessed):
             self.assertEqual(self.run_parent(initialize=False, show=exercise), 0)
+            retained = self.parent._read_selected_receipt(self.root, P)
+            idle, proof = store_layout._decode_idle_receipt(retained)
+            self.assertEqual(proof.prior_epoch, sightings[0].owner.epoch)
+            with store_layout.IncumbentGuard.acquire(self.root, expected_lock=fixture.idle.lock) as guard:
+                guard.verify_idle(idle, proof)
             original = self.ready[0]
             child = next(child for child in self.children if child.pid == original.pid)
             self._g12_cleanup(original, child)
@@ -3562,8 +3764,8 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
-    def _assert_abnormal_loss_preserves_fence(self):
-        with self._owner('normal') as owner:
+    def _assert_abnormal_loss_preserves_fence(self, mode='normal'):
+        with self._owner(mode) as owner:
             ready = self._ready(owner)
             self.assertTrue(ready.exists())
             from relay_engine import lifecycle_paths
@@ -3572,6 +3774,11 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             self.assertEqual(str(ready.parent), lifecycle_paths.runtime_dir(
                 store_id, platform=sys.platform, environ=os.environ, home=os.environ['HOME']))
             arm = self._arm()
+            if mode == 'real-birth-serving':
+                served = self.base / 'served'
+                self._wait(lambda: served.exists() and served.read_text())
+                self.assertEqual(served.read_text(), str(arm.owner.pid))
+                served.unlink()
             prior = self._receipt()
             os.kill(self._child_pid(), signal.SIGKILL)
             _, error = owner.communicate(timeout=8)
@@ -3582,17 +3789,26 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
     def test_owner_incomplete_exit_preserves_fence(self):
         self._assert_abnormal_loss_preserves_fence()
 
-    def test_owner_abnormal_loss_refuses_without_checkpoint(self):
-        self._assert_abnormal_loss_preserves_fence()
+    def test_owner_abnormal_loss_recovers_without_checkpoint(self):
+        self._assert_abnormal_loss_preserves_fence('real-birth-serving')
         prior = self._receipt()
-        marker = self.base / 'child'
-        pid = marker.read_bytes()
-        attempt = subprocess.run(self._command('blocked-restart', False), capture_output=True, timeout=8)
-        self.assertNotEqual(attempt.returncode, 0, attempt.stderr)
-        self.assertEqual(attempt.stdout, b'')
-        self.assertFalse((self.base / 'ordinary-open').exists())
-        self.assertEqual(marker.read_bytes(), pid)
-        self.assertEqual(self._receipt(), prior)
+        abandoned = self._arm()
+        with self._owner('recovered-restart', False) as successor:
+            self.assertTrue(self._ready(successor).exists())
+            arm = self._arm()
+            self.assertEqual(arm.phase, 'armed')
+            self.assertNotEqual(arm.owner.epoch, abandoned.owner.epoch)
+            self.assertEqual(arm.lock, abandoned.lock)
+            self.assertEqual(arm.owner.pid, self._child_pid())
+            served = self.base / 'served'
+            self._wait(lambda: served.exists() and served.read_text())
+            self.assertEqual(served.read_text(), str(arm.owner.pid))
+            self.assertFalse((self.base / 'ordinary-open').exists())
+            self.assertNotEqual(self._receipt(), prior)
+            successor.terminate()
+            _, error = successor.communicate(timeout=8)
+            self.assertEqual(successor.returncode, 0, error)
+        self._assert_retired(arm)
 
     def test_owner_clean_restart_requires_retained_exact_receipt(self):
         with self._owner('normal') as first:

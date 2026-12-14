@@ -96,7 +96,9 @@ class CheckoutActFixture(writer_fixture.GuardedWriterFixture):
         home = self.base / 'home'
         home.mkdir()
         env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1')
+        env.update(HOME=str(home), GIT_CONFIG_NOSYSTEM='1',
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
         self.git_env = env
         patcher = patch.dict(os.environ, {'HOME': str(home), 'XDG_CONFIG_HOME': str(home / '.config')})
         patcher.start()
@@ -1682,8 +1684,23 @@ class UnregistrationTests(CheckoutActFixture):
                     'hooks': hooks, 'remedy': None})
         self.assertEqual(terminal('checkout_unregister', {'git_common_dir': common}),
                          ComponentRefusal('E_API_PROTOCOL', 'invalid_args'))
-        with self.assertRaises(checkout_acts.ActFault):
-            checkout_acts.unregister_act(TERMINAL, pair, ctx=self.ctx(stand_in_hooks()), selected='x')
+        # Step c1 rejects an unknown selection before any cleanup, even on an ended route.
+        before = self.routes(), self.ledger_rows(), self.id_file(common)
+        removals = []
+
+        def record_removal(fd):
+            removals.append(fd)
+            return plain('removed', done=())
+
+        ctx = self.ctx(stand_in_hooks(remove_hooks=record_removal))
+        stale = checkout_acts.unregister_act(TERMINAL, pair, ctx=ctx, selected='x')
+        self.assertEqual(checkout_acts.answer_mapping(stale), {
+            'status': 'refused', 'code': 'checkout_selection_stale', 'values': {},
+            'steps': [{'step': 'a', 'outcome': 'verified'}, {'step': 'b', 'outcome': 'locked'},
+                      {'step': 'c', 'outcome': 'keys_read'}],
+            'hooks': None, 'remedy': None})
+        self.assertEqual((self.routes(), self.ledger_rows(), self.id_file(common)), before)
+        self.assertEqual(removals, [])
         # Control: a handler registered without a bound context fails at dispatch.
         broken = checkout_acts.bind_act(checkout_acts.unregister_act, None)
         with self.assertRaises(AttributeError):
@@ -2490,22 +2507,74 @@ def dropping_keyword():
     return build
 
 
+def check_private_runtime(test, fixture, start):
+    """Start with a caller-owned runtime directory and check it before removing it."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir='/tmp') as scratch:
+        caller = Path(scratch).resolve()
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(caller)):
+            try:
+                fixture.setUp()
+                service = start()
+                runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+                parent = runtime / 'adt' if sys.platform == 'linux' else fixture.base / 'home' / '.adt' / 'run'
+                test.assertEqual(service.runtime_dir.parent, parent)
+                test.assertLessEqual(len(os.fsencode(service.socket_path)), 103)
+                service.stop()
+                test.assertEqual(list(caller.iterdir()), [], 'service wrote in caller runtime')
+                test.assertEqual(runtime.parent, fixture.base)
+                test.assertEqual(runtime.stat().st_mode & 0o777, 0o700)
+            finally:
+                fixture.doCleanups()
+            test.assertEqual(os.environ['XDG_RUNTIME_DIR'], str(caller))
+            test.assertFalse(runtime.exists())
+
+
+class CheckoutRuntimeTests(unittest.TestCase):
+    def test_private_runtime(self):
+        fixture = ServiceIntakeTests()
+        check_private_runtime(self, fixture, fixture.started)
+
+    def test_long_temporary_directory(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as scratch:
+            root = Path(scratch).resolve()
+            long_dir = root / ('x' * (55 - len(os.fsencode(root))))
+            long_dir.mkdir(mode=0o700)
+            self.assertEqual(len(str(long_dir).encode('ascii')), 56)
+            # The old estimate is 101 bytes here. The macOS socket needs 109 including NUL.
+            with (patch.dict(os.environ, TMPDIR=str(long_dir), XDG_RUNTIME_DIR=str(root)),
+                  patch.object(tempfile, 'tempdir', None)):
+                self.assertEqual(Path(tempfile.gettempdir()).resolve(), long_dir)
+                fixture = ServiceIntakeTests()
+                try:
+                    fixture.setUp()
+                    service = fixture.started()
+                    self.assertLessEqual(len(os.fsencode(service.socket_path)), 103)
+                finally:
+                    fixture.doCleanups()
+                self.assertEqual(os.environ['TMPDIR'], str(long_dir))
+                self.assertEqual(tempfile.tempdir, str(long_dir))
+
+
 class ServiceIntakeTests(unittest.TestCase):
     """Erratum 2 H1: Adapter's functions reach the checkout port only through the service."""
 
     def setUp(self):
         import tempfile
 
-        tmp = tempfile.TemporaryDirectory(prefix='ca-')
+        tmp = tempfile.TemporaryDirectory(prefix='ca-', dir='/tmp')
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name).resolve()
         home, temp = base / 'home', base / 't'
-        # The service's listener is <temp>/adt-XXXXXXXX-XXXXXXXX/api.sock; AF_UNIX allows 104 bytes on macOS.
-        self.assertLessEqual(len(str(temp)) + len('/adt-XXXXXXXX-XXXXXXXX/api.sock'), 103,
-                             'the temporary root is too long for the service socket; set a shorter TMPDIR')
         home.mkdir(mode=0o700)
+        runtime = base / 'x'
         temp.mkdir(mode=0o700)
+        runtime.mkdir(mode=0o700)
         env = patch.dict(os.environ, {'HOME': str(home), 'TMPDIR': str(temp),
+                                      'XDG_RUNTIME_DIR': str(runtime),
                                       'XDG_CONFIG_HOME': str(home / '.config')})
         env.start()
         self.addCleanup(env.stop)
@@ -2544,12 +2613,14 @@ class ServiceIntakeTests(unittest.TestCase):
         # Control: adt_cli with the keyword dropped at its ApiService call.
         source = inspect.getsource(adt_cli)
         call = "notifier_mode='configured' if use_notifier else 'off',\n" \
+               "                                             project_join=store_join.project_join,\n" \
                "                                             checkout_hooks=checkout_hooks)"
         self.assertEqual(source.count(call), 1)
         spec = importlib.util.spec_from_loader('relay_engine.adt_cli_dropped_hooks', loader=None)
         mutant = importlib.util.module_from_spec(spec)
         mutant.__dict__.update(__package__='relay_engine', __file__=adt_cli.__file__)
-        exec(compile(source.replace(call, "notifier_mode='configured' if use_notifier else 'off')"),
+        without_hooks = call.rsplit(',', 1)[0] + ')'
+        exec(compile(source.replace(call, without_hooks),
                      adt_cli.__file__, 'exec'), mutant.__dict__)
         self.assert_control_fails(lambda: self.assertEqual(serve(mutant), [hooks]))
 
@@ -2558,11 +2629,16 @@ class ServiceIntakeTests(unittest.TestCase):
             check()
 
     def started(self, name='store', **keywords):
+        from relay_engine import lifecycle_paths
         from relay_engine.tests.test_api_service import admitted_store_fixture, seed_service_store
 
         root = self.base / name
         admitted = admitted_store_fixture(root, P, project_name='service',
                                           seed=lambda root: seed_service_store(root, {}, self.tick))
+
+        socket = lifecycle_paths.socket_path(admitted.idle.store, platform=sys.platform,
+                                             environ=os.environ, home=str(self.base / 'home'))
+        self.assertLessEqual(len(os.fsencode(socket)) + 1, 104 if sys.platform == 'darwin' else 108)
         service = api_service_module().ApiService(str(root), clock=lambda: next(self.tick),
                                                   admission=admitted.receipt, **keywords)
         self.addCleanup(service.stop)

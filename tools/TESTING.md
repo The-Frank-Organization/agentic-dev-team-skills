@@ -34,6 +34,7 @@ Check out under umask 022 to preserve the tracked file modes Git records, becaus
 Use `-B` to prevent the test commands from writing bytecode caches.
 Every driver that runs counted tests, a seat's own proof driver included, sets `PYTHONDONTWRITEBYTECODE=1` in the environment of each step, because `-B` does not reach a child process that a test starts with `sys.executable`.
 `release-check.py guarded` passes the caller's environment to its command unchanged, so a caller sets the variable before it runs `guarded`.
+A driver that runs a test module under a chosen interpreter puts first on `PATH`, for the module's step, a directory in which `python3` resolves to that interpreter, such as a shim directory, records `python3 --version` on that `PATH` before the first module and stops on a mismatch, because `tools/adt` and a test that starts `python3` by name run the first `python3` on `PATH`.
 The flag does not prevent Python from reading a cache.
 The ordinary checkout guard refuses untracked or ignored bytecode to keep it out of the test inputs.
 

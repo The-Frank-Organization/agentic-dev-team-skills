@@ -1,6 +1,6 @@
-"""The confirmed checkout acts, each run whole in the service under the held checkout lock."""
+"""Confirmed checkout acts. Only registration and unregistration take a folder lock."""
 from collections.abc import Callable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 import errno
 import os
@@ -631,6 +631,23 @@ def _delete_id(held) -> bool:
         raise _IdFileError(error) from error
 
 
+def _selection_matches(conn, held, selected):
+    """Read the current and selected routes in one snapshot while holding the folder lock."""
+    try:
+        conn.execute('BEGIN').close()
+        current = _open_route(conn, held.dev, held.ino)
+        row = store_layout.checkout_route(conn, selected)
+        conn.execute('COMMIT').close()
+    except BaseException:
+        with suppress(BaseException):
+            conn.execute('ROLLBACK').close()
+        raise
+    if current is not None:
+        return current.checkout_id == selected
+    return (row is not None and row.ended_at is not None
+            and (row.dev, row.ino) == (held.dev, held.ino))
+
+
 def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: CheckoutContext,
                    selected: str | None = None) -> ActAnswer | ComponentRefusal:
     """Design r12 section 6, steps a to h, on the calling worker thread."""
@@ -639,8 +656,6 @@ def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: Checkout
         return refusal
     if not _text_args(args, UNREGISTER_ARGS):
         return _INVALID_ARGS
-    if selected is not None:
-        raise ActFault('selected_not_built')
     steps = [StepOutcome('a', 'verified')]
 
     def refused(code, values=None):
@@ -652,6 +667,16 @@ def unregister_act(principal: OperatorPrincipal, args: Mapping, *, ctx: Checkout
     with held:
         steps.append(StepOutcome('b', 'locked'))
         steps.append(StepOutcome('c', 'keys_read'))
+        # Page step c1 must precede every job, including cleanup for an ended registration.
+        if selected is not None:
+            try:
+                matches = ctx.catalogue_read(lambda conn: _selection_matches(conn, held, selected))
+            except refused_read_errors() as error:
+                if not is_refused_read(error):
+                    raise
+                return refused('runtime_not_ready')
+            if not matches:
+                return refused('checkout_selection_stale')
         try:
             file_id = _read_id(held)
         except _IdFileError as failure:
@@ -727,3 +752,170 @@ def bind_act(act: Callable[..., ActAnswer | ComponentRefusal],
             return answer
         return answer_mapping(answer)
     return handler
+
+
+@dataclass(frozen=True)
+class Resolved:
+    git_common_dir: str
+    worktree_path: str
+
+
+def resolve_in_service(worktree_path: str, *, resolve: Callable[[str], AdapterResult]) -> Resolved | ActAnswer:
+    """Use Adapter's bounded resolver once, after the page checks the name."""
+    verified = (StepOutcome('a', 'verified'),)
+    if not os.path.isabs(worktree_path):
+        return ActAnswer('refused', 'path_not_absolute', verified)
+    result = resolve(worktree_path)
+    kind = _kind('resolve_checkout_path', result)
+    if kind == 'resolved':
+        return Resolved(result.git_common_dir, result.worktree_path)
+    values = {'path': worktree_path}
+    if kind == 'git_no_answer' and result.git_message is not None:
+        values['git_message'] = result.git_message
+    return ActAnswer('refused', kind, verified, values=values)
+
+
+# -- forget an entry selected on the operator page ----------------------------------------
+
+
+def _forget_snapshot(conn, selected):
+    conn.execute('BEGIN').close()
+    try:
+        route = store_layout.checkout_route(conn, selected)
+        if route is None or (route.ended_at is not None and route.ledger_synced_at is not None):
+            result = route, (), ()
+        else:
+            result = route, store_layout.project_routes(conn), store_layout.open_stops(conn)
+        conn.execute('COMMIT').close()
+        return result
+    except BaseException:
+        if conn.in_transaction:
+            with suppress(Exception):
+                conn.execute('ROLLBACK').close()
+        raise
+
+
+def _forget_folder(route):
+    """Compare identities only. A replacement at the same path belongs to someone else."""
+    path = route.git_common_dir
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR):
+            return None
+        return ActAnswer('refused', 'checkout_folder_unreadable', (), values=_error_values(error, path))
+    try:
+        try:
+            identity = os.fstat(fd)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        return ActAnswer('refused', 'checkout_folder_unreadable', (), values=_error_values(error, path))
+    if (identity.st_dev, identity.st_ino) == (route.dev, route.ino):
+        return ActAnswer('refused', 'checkout_folder_present', (), values={'git_common_dir': path})
+    return None
+
+
+def _forget_step(conn, step):
+    from relay_engine.api_writer import JobOutcome
+
+    try:
+        return JobOutcome(True, step(conn))
+    except Exception as error:
+        # Ask the writer to roll back. Only its final outcome can confirm that rollback.
+        return JobOutcome(False, error)
+
+
+def _forget_result(send):
+    """Keep G2's three rollback_failed cases distinct at the writer boundary."""
+    from relay_engine import api_writer
+
+    try:
+        outcome = send()
+    except api_writer.TurnIndeterminate:
+        return 'unknown', 'indeterminate'
+    except api_writer.WriterUnavailable as error:
+        return ('unknown' if error.reason == 'rollback_failed' else 'refused'), error.reason
+    except (store_layout.LayoutFault, api_writer.UndeclaredFile) as error:
+        return 'refused', type(error).__name__
+    if outcome.indeterminate:
+        return 'unknown', 'rollback_failed' if outcome.fault == 'rollback_failed' else 'indeterminate'
+    if outcome.commit:
+        return 'committed', outcome.value
+    if outcome.fault == 'stop_unwritten':
+        return 'refused', 'stopped'
+    if isinstance(outcome.value, checkout_store.CheckoutRefused):
+        return 'refused', outcome.value.reason
+    return 'refused', 'rolled back'
+
+
+def forget_act(principal, args, *, ctx) -> ActAnswer | ComponentRefusal:
+    """Remove one registration by id. No folder lock, hook operation or path-based end."""
+    if type(principal) is not OperatorPrincipal or principal.surface != 'page':
+        return ComponentRefusal('E_API_AUTH', 'not_signed_in')
+
+    from relay_engine import api_platform, api_writer, store_steps
+
+    selected = args['checkout_id']
+    port = ctx.port
+    try:
+        route, projects, stops = port.read_catalogue(lambda conn: _forget_snapshot(conn, selected))
+        if route is None:
+            return ActAnswer('refused', 'checkout_selection_stale', ())
+        ended = route.ended_at is not None
+        if ended and route.ledger_synced_at is not None:
+            return ActAnswer('ok', 'already_removed', ())
+        states = api_platform.service_projects(projects, stops, *port.project_view())
+    except refused_read_errors() as error:
+        if not is_refused_read(error):
+            raise
+        return ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
+
+    project = route.project_id
+    name = next((p.name for p in projects if p.project_id == project), project)
+    values = {'project': name, 'worktree_path': route.worktree_path}
+    if not any(row['project_id'] == project and row['state'] == 'served' for row in states):
+        return ActAnswer('refused', 'project_not_served', (), values=values)
+    if not ended:
+        refusal = _forget_folder(route)
+        if refusal is not None:
+            return refusal
+
+    def ledger():
+        now = ctx.clock()
+        job = _LedgerJob(frozenset({port.ledger_file(project)}), lambda conn: _forget_step(
+            conn, lambda db: checkout_store.forget_ledger_row_step(db, route, now_ms=now)))
+        return port.submit(project, job)
+
+    def catalogue(step):
+        now = ctx.clock()
+        job = api_writer.DeclaredJob(store_steps.Declared('written', {}), lambda conns: _forget_step(
+            conns['catalogue'], lambda db: step(db, now)))
+        return _forget_result(lambda: port.submit_declared(job))
+
+    # Write an ended row even when registration never completed its own ledger write.
+    state, value = _forget_result(ledger)
+    if state != 'committed':
+        code = 'record_unknown' if state == 'unknown' else 'record_unavailable'
+        if state == 'refused' and value == 'project_not_served':
+            code = 'project_not_served'
+        return ActAnswer('refused', code, (), values=dict(values, reason=value))
+
+    if not ended:
+        state, value = catalogue(lambda conn, now: checkout_store.forget_route_step(
+            conn, checkout_id=selected, now_ms=now))
+        if state != 'committed':
+            code = 'route_unknown' if state == 'unknown' else 'record_ended_route_open'
+            return ActAnswer('partial', code, (), values=dict(values, reason=value))
+        if isinstance(value, checkout_store.Ended):
+            return ActAnswer('ok', 'removed', (), values=values)
+        if not isinstance(value, checkout_store.NotRegistered):
+            raise ActFault('unhandled_kind')
+
+    # Another act can end the route without settling the marker. Either acknowledgement is safe.
+    state, value = catalogue(lambda conn, now: checkout_store.acknowledge_step(
+        conn, selected, 'end', now_ms=now))
+    if state != 'committed':
+        code = 'marker_unknown' if state == 'unknown' else 'record_ended_marker_owed'
+        return ActAnswer('partial', code, (), values=dict(values, reason=value))
+    return ActAnswer('ok', 'record_finished', (), values=values)

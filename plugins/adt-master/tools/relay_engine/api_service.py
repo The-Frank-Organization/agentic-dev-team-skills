@@ -61,6 +61,10 @@ class CheckoutSettleDiagnostic(RuntimeError):
     """Serve diagnostics retain the qualified type but omit the message."""
 
 
+class CheckoutSettleUnmapped(CheckoutSettleDiagnostic):
+    pass
+
+
 class CheckoutSettled(CheckoutSettleDiagnostic):
     pass
 
@@ -143,7 +147,7 @@ _SETTLE_DIAGNOSTICS = {
 def _settle_log(project_id, checkout_id, outcome):
     try:
         # A fault may carry a source exception name after the fixed label.
-        diagnostic = _SETTLE_DIAGNOSTICS[outcome.partition(' ')[0]]
+        diagnostic = _SETTLE_DIAGNOSTICS.get(outcome.partition(' ')[0], CheckoutSettleUnmapped)
         strings.report_diagnostic(diagnostic(
             f'checkout settle: {project_id} {checkout_id or "-"} {outcome}'))
     except Exception:
@@ -248,8 +252,11 @@ class TerminalRegistrationContext(ServiceContext):
     """Supply the running service's dispatcher to its trusted port factories."""
     dispatch: Callable
     arm_lifecycle_stop: Callable[[], None] | None = None
-    post: Callable = lambda _entry: False  # Alpha stand-in until supervision installs its post.
+    supervisor_post: Callable[[supervision.QueueEntry], bool] | None = None
     checkout_hooks: Mapping[str, Callable] | None = None
+
+    def post(self, entry: supervision.QueueEntry) -> bool:
+        return self.supervisor_post is not None and self.supervisor_post(entry)
 
     def dispatch_terminal(self, operation: str, principal: OperatorPrincipal,
                           args: Mapping) -> Mapping | ComponentRefusal:
@@ -802,6 +809,7 @@ class ApiService:
         self._checkout_hooks = checkout_hooks
         self.bridge_port = bridge_port
         self.queue_notifier = queue_notifier
+        self._custodian_notifier = 'unknown'
         self._notifier_custodian = None
         self._admission = admission
         self._admission_unresolved = False
@@ -1137,6 +1145,14 @@ class ApiService:
         self._seal_install.close()
         self._seal_install = self._seal_renderer = self._writer_hooks = None
 
+    def _recorded_notifier(self):
+        # The thread mode requests delivery. Recovery needs the actual issuer.
+        if self._notifier_mode == 'off':
+            return 'off'
+        if self._notifier_custodian is not None:
+            return self._custodian_notifier
+        return 'supplied' if self.queue_notifier is not None else 'off'
+
     def start(self) -> str | None:
         if self._listener is not None:
             return self.ready_path
@@ -1198,7 +1214,8 @@ class ApiService:
             except (OSError, ValueError, IndexError) as error:
                 raise store_layout.LayoutFault('owner-identity-unavailable') from error
             owner = store_layout._IncumbentOwner(str(epoch), os.getpid(), birth, boot,
-                                                 str(self.runtime_dir), self._notifier_mode)
+                                                 str(self.runtime_dir), self._recorded_notifier(),
+                                                 'engine', lifecycle_paths.native_view())
             self._check_idle_members(idle, preflight_members)
             if startup_channel is not None:
                 try:
@@ -1288,6 +1305,7 @@ class ApiService:
             context = TerminalRegistrationContext(result.port, self.clock, self.store_root,
                                                   self._dispatch, self._arm_lifecycle_stop,
                                                   delivery_store_id=delivery_store_id,
+                                                  supervisor_post=self._post,
                                                   checkout_hooks=self._checkout_hooks)
             with self._condition:
                 if self.is_stopping():
@@ -1418,6 +1436,12 @@ class ApiService:
             if startup_channel is not None:
                 startup_channel.close()
 
+    def _post(self, entry: supervision.QueueEntry) -> bool:
+        supervisor = self._supervisor
+        # Startup retains the supervisor for cleanup before its view is installed.
+        return (supervisor is not None and self._supervision_store_id is not None
+                and supervisor.post(entry))
+
     def _start_supervisor(self, store_id, owner_ports, store):
         with self._stop_lock:
             if self.is_stopping():
@@ -1428,8 +1452,10 @@ class ApiService:
                 outputs = tuple(supervision.ROW_BUILDERS[name](context)
                                 for name, owner in _ALPHA_SUPERVISION_ROWS
                                 if owner in owner_ports and name in supervision.ROW_BUILDERS)
-                if any(row.queue is not None or row.alarm_argv is not None for row in outputs):
-                    raise ValueError('alpha_supervision_has_queue_or_alarm')
+                if any(row.alarm_argv is not None for row in outputs):
+                    raise ValueError('alpha_supervision_has_alarm')
+                if self._queue is not None:
+                    outputs += (supervision.RowOutput((), queue=self._queue),)
                 supervisor = supervision.Supervisor(
                     clock_ms=supervision.default_clock_ms, wall_ms=self.clock,
                     tick=threading.Event.wait, deliver=None, notifier=context.notifier,
@@ -1624,7 +1650,7 @@ class ApiService:
 
         self._bridge = api_operator_bridge._new_operator_bridge(
             port=self.bridge_port, run_id=instance_id, store_id=store_id, clock_ms=self.clock,
-            dispatch=self._page_dispatch, supervisor_post=None,
+            dispatch=self._page_dispatch, supervisor_post=self._post,
             open_backend=lambda: _DiscoveryConnection(self.socket_path), runtime_dir=self.runtime_dir,
             page_registry=self.registry, page_state=lambda: api_protocol.ConnectionState(
                 'connected', None, artifact.protocol, artifact.digest),
@@ -2005,9 +2031,7 @@ class ApiService:
                         # refused start. The observer retains its default 75.
                         epoch._settled_exit_status = epoch._requested_exit_status
                         if time.monotonic() < attempt.hard:
-                            report = self._write_lifecycle_stop_report(epoch, self.writer, attempt)
-                            if report.abandoned and epoch._process_owner:
-                                os._exit(epoch._requested_exit_status)
+                            self._write_lifecycle_stop_report(epoch, self.writer, attempt)
             elif self.writer is not None:
                 if not self.writer.settle_private_io(None):
                     raise OSError('store retirement incomplete')

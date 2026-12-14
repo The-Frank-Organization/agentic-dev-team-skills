@@ -1,4 +1,4 @@
-"""Offline Store commands for the installed adt entry point."""
+"""Store commands for the installed adt entry point."""
 
 from contextlib import closing, contextmanager
 import hashlib
@@ -170,11 +170,148 @@ def _run(args, confirm, stdout):
     return 1
 
 
-def store_group(confirm, *, prove=None, require=require_operator,
+def _resolve_client():
+    from relay_engine import api_client, lifecycle_paths
+
+    target = lifecycle_paths.console_target(str(store_layout.production_root()), keep_client=True)
+    if isinstance(target, lifecycle_paths.ConsoleTargetUnavailable):
+        raise api_client.EndpointUnavailable('not_performed')
+    return target.client
+
+
+def _show_question(name, question, out):
+    from datetime import datetime
+
+    when = datetime.fromtimestamp(int(question['minted_at']) // 1000).astimezone()
+    numbers = [entry['number'] for entry in question['entries']]
+    which = (f'number {numbers[0]}' if len(numbers) == 1
+             else f'numbers {numbers[0]} to {numbers[-1]}')
+    out(f"Have you put {name}'s store back from a backup since its current approval record started?")
+    out(f'v3 recorded that start as {when:%Y-%m-%d %H:%M %Z}. '
+        'If you cannot be sure for the whole time since then, stop here.')
+    out(f"No discards {name}'s unfinished approval changes ({which}).")
+    out(f'If you put the store back, or are not sure, stop here and leave {name} held.')
+
+
+def _resolve_reservation(name, confirm_live, prove, stdout):
+    from relay_engine import api_client
+
+    def out(line):
+        strings.emit('stdout', 'reference-line', line=field(line), output=stdout)
+
+    def finish(line, code=1):
+        out(line)
+        return code
+
+    try:
+        client = _resolve_client()
+        try:
+            status = client.call('engine.status', {})
+        except BaseException:
+            client.close()
+            raise
+    except (api_client.LocalRefusal, api_client.EndpointUnavailable):
+        out('I could not reach the engine. Nothing changed.')
+        return finish('Run adt engine status, then run this command again.')
+
+    with closing(client):
+        if isinstance(status, api_client.ApiErrorValue):
+            return finish(status.cause['kind'])
+        projects = {item['name']: item['project_id'] for item in status['projects']}
+        if name not in projects:
+            out(f'No project named {name} in this store. Nothing changed.')
+            return finish('Projects in this store: ' + ', '.join(projects) if projects else 'Add a project first.')
+        return _resolve_held(name, projects[name], client, confirm_live, prove, out, finish)
+
+
+class _AnswerClient:
+    """Track the send boundary separately for each confirmation."""
+
+    def __init__(self, client):
+        self.client = client
+        self.submitted = False
+
+    def call(self, operation, args):
+        if operation == 'operator.terminal-act':
+            self.submitted = True
+        return self.client.call(operation, args)
+
+
+def _resolve_held(name, project, client, confirm_live, prove, out, finish):
+    from relay_engine import api_client, operator_terminal
+
+    status = f" Run adt engine status to see {name}'s state."
+    unreadable = f"v3 could not read {name}'s unfinished approval changes." + status
+    mismatch = (f"Nothing was changed: v3 found that {name}'s store does not match its approval record, "
+                f"as after a store put back from a backup. {name} stays held. "
+                "The steps that repair this come with the full release.")
+    empty = f'{name} has no unfinished approval changes to answer.' + status
+    stale = f'v3 could not apply this No for {name}.' + status
+    lost = (f'v3 could not confirm whether your No for {name} was applied. Stop and start the engine, '
+            f'then run adt store resolve-reservation --project {name} again.')
+    previous = None
+    while True:
+        try:
+            question = client.call('store.resolve-question', {'project_id': project})
+        except (api_client.LocalRefusal, api_client.EndpointUnavailable):
+            return finish(unreadable)
+        if isinstance(question, api_client.ApiErrorValue):
+            return finish(unreadable)
+        if question['kind'] == 'none':
+            return finish(empty, 0)
+        if question['kind'] == 'mismatch':
+            return finish(mismatch)
+        if question['kind'] != 'question':
+            return finish(unreadable)
+        if question['raise_id'] == previous:
+            return finish(stale)
+        _show_question(name, question, out)
+        request = dict(project_id=project, raise_id=question['raise_id'], chain_id=question['chain_id'])
+        attempt = _AnswerClient(client)
+        try:
+            result = confirm_live(attempt, 'answer_5d', request, prove=prove, show=out,
+                                  act_line='Confirm it is you to answer No: …')
+        except operator_terminal.ActNotSent as error:
+            return 0 if error.line is None else finish(error.line)
+        except KeyboardInterrupt:
+            return finish(lost) if attempt.submitted else 0
+        except operator_terminal.ActAnswerLost:
+            return finish(lost)
+        if isinstance(result, api_client.ApiErrorValue):
+            return finish(result.cause['kind'])
+        kind = result.get('kind')
+        if kind == 'not_this_question' and previous is None:
+            previous = question['raise_id']
+            continue
+        if kind in ('not_this_question', 'not_held'):
+            return finish(stale)
+        if kind == 'refused_mismatch':
+            return finish(mismatch)
+        if kind == 'nothing_open':
+            return finish(empty, 0)
+        if kind == 'error':
+            return finish(result['cause'])
+        if kind != 'completed':
+            return finish(lost)
+        out(f"Your answer was applied: {name}'s unfinished approval changes were discarded." + status)
+        unread = result['unread']
+        if len(unread) == 1:
+            out(f'Number {unread[0]} was discarded without a notice, because v3 could not read it.')
+        elif unread:
+            out(f"Numbers {', '.join(map(str, unread))} were discarded without a notice, "
+                "because v3 could not read them.")
+        return 0
+
+
+def store_group(confirm, *, confirm_live=None, prove=None, require=require_operator,
                 stdin=None, stdout=None) -> CommandGroup:
     def build(commands):
         store = commands.add_parser('store')
         nested = store.add_subparsers(dest='store_command', required=True)
+        if confirm_live is not None:
+            resolve = nested.add_parser("resolve-reservation", help="Answer No for an unfinished approval change")
+            resolve.add_argument("--project", required=True, metavar="NAME")
+            resolve.set_defaults(handler=lambda args: _resolve_reservation(args.project, confirm_live, prove, stdout))
         command = nested.add_parser('confirm-report', help='Confirm that you read a restore report')
         command.add_argument('job', metavar='JOB')
         command.add_argument('--store-root', default=None, metavar='PATH')

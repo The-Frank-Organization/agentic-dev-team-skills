@@ -2477,6 +2477,7 @@ class TestAbandonedArm(unittest.TestCase):
         guard, proof = store_layout.IncumbentGuard._create_new(self.root, _INCUMBENT_STORE_ID, P)
         with guard:
             idle, _ = guard.enroll_new(proof)
+            _materialize_incumbent_store(self.root)
             owner = store_layout._IncumbentOwner(
                 str(uuid.uuid4()), os.getpid(), 'birth', 'boot',
                 runtime or str(self.root / 'runtime'), notifier,

@@ -1101,7 +1101,7 @@ class TestGeneratedConsumers(unittest.TestCase):
         self.assertEqual(manifest['schema_byte_count'], str(artifact.byte_count))
         self.assertEqual(manifest['protocol'], '3.0')
         self.assertEqual(manifest['operations'], [
-            'authority.act', 'authority.end-hold', 'authority.pr-claim', 'authority.pr-slip-request', 'checkout.route', 'console.open-at',
+            'authority.act', 'authority.end-hold', 'authority.pr-claim', 'authority.pr-slip-request', 'checkout.forget', 'checkout.list', 'checkout.register', 'checkout.route', 'checkout.unregister', 'console.open-at',
             'delivery.acknowledge', 'delivery.claim', 'delivery.list', 'delivery.wait',
             'engine.project-start', 'engine.project-stop', 'engine.status', 'engine.stop',
             'operator.terminal-act', 'operator.terminal-challenge',
@@ -1109,7 +1109,7 @@ class TestGeneratedConsumers(unittest.TestCase):
             'queue.dismiss-all', 'queue.get', 'queue.list', 'queue.open', 'queue.raise',
             'queue.revoke', 'queue.withdraw', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
             'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'seat.unseat', 'session.doorbell-state', 'session.end',
-            'session.is-open', 'session.resume', 'session.sign-in',
+            'session.is-open', 'session.resume', 'session.sign-in', 'store.resolve-question',
         ])
         self.assertEqual(set(manifest['bindings']), {'api_3_0.rs', 'api_3_0.ts'})
         for name, digest in manifest['bindings'].items():
@@ -1162,6 +1162,25 @@ class TestGeneratedConsumers(unittest.TestCase):
                 changed[index] = jcs.jcs_encode(wrong).decode()
                 with self.assertRaises(AssertionError):
                     self.assertEqual(lines, changed)
+
+    def test_rust_string_bindings(self):
+        from relay_engine import api_schema
+        generator = load_generator()
+        compiled = generator.build_registry()
+        draft = compiled.types['DraftBase64']
+        types = dict(compiled.types,
+                     PatternOnly=d.TypeDef('PatternOnly', d.String('[a-z]*', 0, None)),
+                     DraftBase64=replace(draft, shape=replace(draft.shape, min_length=0, max_length=None)),
+                     MinimumOnly=d.TypeDef('MinimumOnly', d.String('[a-z]*', 1, None)),
+                     MaximumOnly=d.TypeDef('MaximumOnly', d.String('[a-z]*', 0, 8)))
+        compiled = replace(compiled, types=types)
+        artifact = api_schema.export_schema(compiled, '3.0')
+        cases = []
+        for name, accepted, refused in [('PatternOnly', '', 'A'), ('DraftBase64', 'YQ==', 'YR=='),
+                                        ('MinimumOnly', 'a', ''), ('MaximumOnly', 'abcdefgh', 'abcdefghi')]:
+            for value, valid in ((accepted, True), (refused, False), (False, False)):
+                cases.append(({'action': 'validate', 'type': name, 'value': value}, {'valid': valid}))
+        self.run_consumer('rs', cases=cases, binding=generator.emit_rust(compiled, artifact))
 
     def test_self_literal_compiles_in_both_bindings(self):
         from relay_engine import api_schema
