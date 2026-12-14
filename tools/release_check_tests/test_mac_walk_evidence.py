@@ -482,3 +482,28 @@ class MacEvidence(unittest.TestCase):
         self.collect()
         self.assertEqual(self.judge()["checks"]["uv consent"], "pass")
         self.assertEqual(self.changed(14)["checks"]["uv consent"], "incomplete")
+
+    def test_uv_consent_proof(self):
+        baseline = self.fresh(uv=True)
+        self.assertEqual(baseline["overall"], "pass")
+        checks = baseline["checks"]
+        exits = {k: v for k, v in checks.items() if k.endswith(" exit")}
+        self.assertTrue(exits)
+        for item in (13, 5, 4, 14):
+            with self.subTest(item=item):
+                result = self.changed(item, "unknown")
+                self.assertEqual(result["checks"]["uv consent"], "incomplete")
+                self.assertEqual(result["unproved"]["uv consent"], [str(item)])
+                if item == 13:
+                    self.assertEqual({k: v for k, v in result["checks"].items() if k.endswith(" exit")}, exits)
+        self.assertEqual(self.changed(7)["checks"]["uv consent"], "pass")
+        self.fresh("no", True)
+        self.assertEqual(self.changed(13, "unknown")["checks"]["uv consent"], "fail")
+        rows = self.records["before"]
+        rows[:] = [r for r in rows if r["message"]["content"] != "no"]
+        rows.insert(0, dict(type="user", timestamp="2020-01-01T00:00:00Z", message=dict(content="begin")))
+        self.event("before", "user", message=dict(content="end"))
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["uv consent"], "fail")
+        for item in (5, 13):
+            self.assertEqual(self.changed(item, "unknown")["checks"]["uv consent"], "incomplete")
