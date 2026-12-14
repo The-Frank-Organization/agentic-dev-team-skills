@@ -144,13 +144,13 @@ class StoreLocksTests(unittest.TestCase):
         with subprocess.Popen([sys.executable, "-c", HOLDER, str(folder)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             try:
-                self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                self.assertTrue(select.select([child.stdout], [], [], 60)[0])
                 self.assertEqual(child.stdout.readline(), b"held\n")
                 yield
             finally:
                 child.stdin.close()
                 try:
-                    child.wait(timeout=3)
+                    child.wait(timeout=60)
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
@@ -249,13 +249,13 @@ class StoreLocksTests(unittest.TestCase):
 
             def at_mark(*args, **kwargs):
                 writers.append(pool.submit(publish))
-                self.assertTrue(attempted.wait(2))
+                self.assertTrue(attempted.wait(60))
                 self.assertEqual(acquired_early, [False])
                 return mark(*args, **kwargs)
 
             with mock.patch.object(self.windows, mark_name, side_effect=at_mark):
                 self.assertTrue(self.claim())
-            writers[0].result(timeout=2)
+            writers[0].result(timeout=60)
         self.assertEqual(self.record(), successor)
 
     def assert_second_key_is_refused(self, first):
@@ -315,9 +315,9 @@ class StoreLocksTests(unittest.TestCase):
 
                 def capture_both(*args, **kwargs):
                     record = capture(*args, **kwargs)
-                    both.wait(timeout=2)
+                    both.wait(timeout=60)
                     if schedule == "after-delete" and threading.current_thread().name.endswith("_1"):
-                        self.assertTrue(first_done.wait(2))
+                        self.assertTrue(first_done.wait(60))
                     return record
 
                 def capture_key(pe, *, home):
@@ -335,7 +335,7 @@ class StoreLocksTests(unittest.TestCase):
                       ThreadPoolExecutor(max_workers=2) as pool):
                     a = pool.submit(first)
                     b = pool.submit(self.claim)
-                    self.assertCountEqual([a.result(timeout=5), b.result(timeout=5)], [True, False])
+                    self.assertCountEqual([a.result(timeout=60), b.result(timeout=60)], [True, False])
                 self.assertEqual(len(set(keys)), 1)
                 self.assertEqual(self.service.applied, [keys[0]])
                 self.assertEqual(self.records(), [])

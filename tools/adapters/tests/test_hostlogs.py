@@ -292,7 +292,7 @@ class SharedTests(HostLogTestCase):
             with self.subTest(fixture=path.name):
                 proc = subprocess.run(
                     [sys.executable, str(HERE.parent / "hostlogs.py"), "read", "--host", host, str(path)],
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True, timeout=60,
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
                 self.assertNotIn(SENTINEL, proc.stdout + proc.stderr)

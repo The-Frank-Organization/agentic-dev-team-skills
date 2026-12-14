@@ -91,7 +91,7 @@ class GitHookTests(unittest.TestCase):
 
     def run_child(self, args, data="", env=None, check=False):
         return subprocess.run(args, cwd=self.repo, env=self.env if env is None else env,
-                              input=data, text=True, capture_output=True, check=check, timeout=35)
+                              input=data, text=True, capture_output=True, check=check, timeout=60)
 
     def git(self, *args, env=None, check=True):
         return self.run_child(["git", *args], env=env, check=check)

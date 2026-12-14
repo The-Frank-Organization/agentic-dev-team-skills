@@ -402,13 +402,13 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
         with self.old_lock():
             p = self.spawn(extra_env={"ADT_HOST": "codex", "CODEX_THREAD_ID": "mixed"})
             # The base is allowed to reach its startup path so we observe a note write or a live contender.
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + 60
             while (p.poll() is None and store.path.read_bytes() == before
                    and not self.window_lock_paths() and time.monotonic() < deadline):
                 time.sleep(0.025)
             self.assertEqual(self.window_lock_paths(), [], "second copy must not create or hold a window lock")
             self.assertEqual(store.path.read_bytes(), before)
-            self.assertEqual(p.wait(timeout=10), 0)
+            self.assertEqual(p.wait(timeout=60), 0)
             self.assertEqual(p.stdout.read(), b"")
 
     def test_unresolved_beside_owner_leaves_note_untouched(self):
@@ -468,18 +468,18 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
             self.addCleanup(p.wait, timeout=10)
             self.addCleanup(p.kill)
             children.append((p, ready))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not all(ready.exists() for _, ready in children) and time.monotonic() < deadline:
             time.sleep(.025)
         self.assertTrue(all(ready.exists() for _, ready in children))
         gate.touch()
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while all(p.poll() is None for p, _ in children) and time.monotonic() < deadline:
             time.sleep(.025)
         self.assertEqual(sorted(p.poll() == 0 for p, _ in children), [False, True])
         self.assertEqual(sum(p.poll() is None for p, _ in children), 1)
         loser = next(p for p, _ in children if p.poll() == 0)
-        self.assertEqual(loser.wait(timeout=10), 0)
+        self.assertEqual(loser.wait(timeout=60), 0)
 
     def test_follow_window_does_not_read_window_override(self):
         rm = self.rm

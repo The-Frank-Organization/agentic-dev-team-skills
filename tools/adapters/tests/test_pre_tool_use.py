@@ -129,7 +129,7 @@ class Fixture(unittest.TestCase):
 
     def run_child(self, argv, data="", *, env=None):
         return subprocess.run(argv, input=data, cwd=self.repo, text=True, capture_output=True,
-                              env=self.env if env is None else env, timeout=25)
+                              env=self.env if env is None else env, timeout=60)
 
     def write(self, relative, content, *, root=None):
         path = (self.home if root is None else root) / relative

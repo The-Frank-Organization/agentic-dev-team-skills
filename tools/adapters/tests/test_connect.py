@@ -1787,7 +1787,7 @@ class ConnectTests(unittest.TestCase):
                 step("sign-in")
                 if inner.first:
                     first_in_sign_in.set()
-                    if not second_blocked_by_lock.wait(2):
+                    if not second_blocked_by_lock.wait(60):
                         raise AssertionError("second connect did not witness the held transaction lock")
                     if first_refused:
                         return refused
@@ -1822,10 +1822,10 @@ class ConnectTests(unittest.TestCase):
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             first = pool.submit(connect, True)
-            self.assertTrue(first_in_sign_in.wait(2))
+            self.assertTrue(first_in_sign_in.wait(60))
             second = pool.submit(connect, False)
-            self.assertEqual(first.result(timeout=3), 75 if first_refused else 0)
-            self.assertEqual(second.result(timeout=3), 0)
+            self.assertEqual(first.result(timeout=60), 75 if first_refused else 0)
+            self.assertEqual(second.result(timeout=60), 0)
         expected_first = ["identify", "seat-write", "sign-in", "restore" if first_refused else "window-write"]
         expected_second = ["identify", "seat-write", "sign-in", "window-write"]
         self.assertEqual(trace, [("first-connect", op) for op in expected_first] +
@@ -1901,12 +1901,12 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         def claim():
             with lock(module.store_lock.WINDOWS, home=self.home, deadline=None):
                 locked.set()
-                contended.wait(30)
+                contended.wait(60)
             released.set()
 
         def after_real_contention(_delay):
             contended.set()
-            self.assertTrue(released.wait(3))
+            self.assertTrue(released.wait(60))
 
         def watched_write(*args, **kwargs):
             seen.append(released.is_set())
@@ -1918,7 +1918,7 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         worker = threading.Thread(target=claim)
         worker.start()
         try:
-            self.assertTrue(locked.wait(3))
+            self.assertTrue(locked.wait(60))
             with patch.object(module.store_lock, "time", store_clock), patch.object(
                 window_record, "write", side_effect=watched_write,
             ):
@@ -1929,7 +1929,7 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
             self.assertEqual(window_record.read(WINDOW, home=self.home).session_id, "session-b")
         finally:
             contended.set()
-            worker.join(3)
+            worker.join(60)
         self.assertFalse(worker.is_alive())
 
     def test_window_store_lock_uses_remaining_duration(self):

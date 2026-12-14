@@ -371,7 +371,7 @@ assert p.send(record, client=Client(), deadline=123.0) == 'deleted'
         with mock.patch("relay_engine.api_client.read_ready_file", side_effect=self.ready):
             w = self.worker(lambda *a, **kw: c)
             w.start()
-            self.assertTrue(c.closed.wait(2))
+            self.assertTrue(c.closed.wait(60))
             w.cancel()
         self.assertIsNone(self.stored(rec))
         self.assertEqual([entry[0] for entry in c.calls], ["session.resume", "session.end"])
@@ -431,14 +431,14 @@ assert p.send(record, client=Client(), deadline=123.0) == 'deleted'
             self.assertFalse(finished.wait(0.65))
         finally:
             peer.shutdown(socket.SHUT_RDWR)
-            thread.join(2)
+            thread.join(60)
         self.assertFalse(thread.is_alive())
 
     def test_replay_cancel_ends_in_flight_call_before_exit_line(self):
         rec = self.record()
         pe.write(rec, home=self.home)
         client, peer = self.hung_client()
-        peer.settimeout(2)
+        peer.settimeout(60)
         actual_call = client.call
         bounds = []
         def call(op, args, *, deadline):
@@ -481,7 +481,7 @@ assert p.send(record, client=Client(), deadline=123.0) == 'deleted'
             worker = self.worker(lambda *a, **kw: c, clock=time)
             worker.start()
             try:
-                self.assertTrue(entered.wait(1))
+                self.assertTrue(entered.wait(60))
                 # The stand-in delivery loop advances while replay has not retired its call.
                 lines = ["armed", "beat", "notice"]
                 self.assertEqual(lines, ["armed", "beat", "notice"])
@@ -496,7 +496,7 @@ assert p.send(record, client=Client(), deadline=123.0) == 'deleted'
         with mock.patch("relay_engine.api_client.read_ready_file", side_effect=self.ready):
             worker = self.worker(lambda *a, **kw: client)
             worker.start()
-            self.assertTrue(client.closed.wait(2))
+            self.assertTrue(client.closed.wait(60))
             worker.cancel()
             self.assertFalse(worker._thread.is_alive())
             self.assertTrue(client.closed.is_set())

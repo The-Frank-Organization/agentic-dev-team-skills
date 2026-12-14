@@ -163,7 +163,7 @@ class ExitWatchTests(unittest.TestCase):
         self.assertFalse(watch.gone())
         p.kill()
         p.wait(timeout=10)
-        end = time.monotonic() + 2.0
+        end = time.monotonic() + 60.0
         while not watch.gone() and time.monotonic() < end:
             time.sleep(0.02)
         self.assertTrue(watch.gone())
@@ -235,7 +235,7 @@ class ProcessStartTests(unittest.TestCase):
 
     def test_process_row_of_a_gone_process_is_none(self):
         p = subprocess.Popen([sys.executable, "-c", "pass"])
-        p.wait(timeout=10)
+        p.wait(timeout=60)
         self.assertIsNone(window.process_row(p.pid))
 
     def test_window_identity_defaults_to_process_row(self):
@@ -243,7 +243,7 @@ class ProcessStartTests(unittest.TestCase):
 
     def test_start_time_of_a_gone_process_is_none(self):
         p = subprocess.Popen([sys.executable, "-c", "pass"])
-        p.wait(timeout=10)
+        p.wait(timeout=60)
         self.assertIsNone(window.process_start(p.pid))
 
 

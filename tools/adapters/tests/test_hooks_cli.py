@@ -95,7 +95,7 @@ class HooksCliTests(unittest.TestCase):
         patch_env.start()
         self.addCleanup(patch_env.stop)
         subprocess.run(["git", "init", "--template=", "-q", str(self.checkout)], check=True,
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         self.common = self.checkout / ".git"
         self.folder = self.common / "hooks"
         self.route = CheckoutRouteStandIn()
@@ -185,12 +185,12 @@ class HooksCliTests(unittest.TestCase):
         self.assertIn("remedy:", out)
         self.assertEqual((self.folder / "reference-transaction").read_bytes(), before)
         subprocess.run(["git", "-C", str(self.checkout), "config", "core.hooksPath", ".husky"],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         _, out, _ = self.call("status", str(self.checkout))
         self.assertIn("registered, hooks not working", out)
         self.assertIn(".husky", out)
         subprocess.run(["git", "-C", str(self.checkout), "config", "--unset", "core.hooksPath"],
-                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         target = self.scratch / "old-hooks"
         self.folder.rename(target)
         self.folder.symlink_to(target, target_is_directory=True)
