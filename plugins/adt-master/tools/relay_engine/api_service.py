@@ -809,6 +809,7 @@ class ApiService:
         self._checkout_hooks = checkout_hooks
         self.bridge_port = bridge_port
         self.queue_notifier = queue_notifier
+        self._custodian_notifier = 'unknown'
         self._notifier_custodian = None
         self._admission = admission
         self._admission_unresolved = False
@@ -1144,6 +1145,14 @@ class ApiService:
         self._seal_install.close()
         self._seal_install = self._seal_renderer = self._writer_hooks = None
 
+    def _recorded_notifier(self):
+        # The thread mode requests delivery. Recovery needs the actual issuer.
+        if self._notifier_mode == 'off':
+            return 'off'
+        if self._notifier_custodian is not None:
+            return self._custodian_notifier
+        return 'supplied' if self.queue_notifier is not None else 'off'
+
     def start(self) -> str | None:
         if self._listener is not None:
             return self.ready_path
@@ -1205,7 +1214,7 @@ class ApiService:
             except (OSError, ValueError, IndexError) as error:
                 raise store_layout.LayoutFault('owner-identity-unavailable') from error
             owner = store_layout._IncumbentOwner(str(epoch), os.getpid(), birth, boot,
-                                                 str(self.runtime_dir), self._notifier_mode,
+                                                 str(self.runtime_dir), self._recorded_notifier(),
                                                  'engine', lifecycle_paths.native_view())
             self._check_idle_members(idle, preflight_members)
             if startup_channel is not None:

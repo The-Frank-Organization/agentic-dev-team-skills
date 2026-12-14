@@ -724,7 +724,16 @@ def _epoch_identity(data):
     return dev, ino
 
 
+def _notifier_matches_start(notifier, bridge_port, terminal_notifier=None):
+    if bridge_port is None:
+        return notifier == 'off'
+    if terminal_notifier is not None:
+        return notifier in ('off', 'supplied')
+    return notifier in ('off', 'builtin')
+
+
 def read_child_epoch(channel: socket.socket, child, *, deadline: float,
+                     bridge_port: int | None = None, terminal_notifier: str | None = None,
                      idle: store_layout.IncumbentRecord | None = None, check=None) -> ChildEpochWitness:
     try:
         native = _require_child(channel, child)
@@ -737,7 +746,7 @@ def read_child_epoch(channel: socket.socket, child, *, deadline: float,
                                     store_layout._canonical_id(frame['project']), owner)
         store_layout._canonical_id(owner.epoch)
         if (type(owner.pid) is not int or (owner.pid, owner.birth, owner.boot) != native
-                or owner.notifier not in ('off', 'configured')
+                or not _notifier_matches_start(owner.notifier, bridge_port, terminal_notifier)
                 or not store_layout._bounded_text(owner.runtime) or not Path(owner.runtime).is_absolute()):
             raise StartupRefused('startup_witness')
         if idle is not None and (witness.root, witness.lock, witness.store, witness.project) != (
@@ -1432,7 +1441,8 @@ def _run_child(attempt, frame, idle, launch, stop, *, recovery=False):
             finally:
                 idle_output.close()
             with offer_child_start(listener, child, attempt, deadline=deadline, check=check_starting) as peer:
-                witness = read_child_epoch(peer, child, deadline=deadline, idle=idle, check=check_starting)
+                witness = read_child_epoch(peer, child, deadline=deadline, idle=idle,
+                                           bridge_port=selection.bridge_port, check=check_starting)
             return _collect_retirement(child, retirement.fileno(), stop), witness
         except (OSError, ValueError, store_layout.LayoutFault) as error:
             status = child.poll()
@@ -1570,7 +1580,33 @@ def _isolated_ready_path(fd, child, stop, deadline):
     raise StartupRefused('startup_ready')
 
 
-def _observe_isolated(child, native, idle, path, deadline, notifier):
+def _isolated_arm(selection, idle):
+    # The child holds the store lock. Read its published record without
+    # opening the lock or inferring delivery from the requested bridge.
+    directory = os.open(selection.root, store_layout._DIRECTORY)
+    try:
+        root = os.fstat(directory)
+        name = store_layout._INCUMBENT
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | store_layout._NOFOLLOW, dir_fd=directory)
+        with os.fdopen(fd, 'rb') as stream:
+            identity = store_layout._owned_inode(os.fstat(fd))
+            raw = stream.read(store_layout._INCUMBENT_LIMIT + 1)
+            if (len(raw) > store_layout._INCUMBENT_LIMIT
+                    or _receipt_stat(directory, name) != identity
+                    or store_layout._owned_inode(root, directory=True) != idle.root
+                    or not os.path.samestat(root, selection.root.lstat())
+                    or _receipt_stat(directory, store_layout._INCUMBENT_LOCK) != idle.lock):
+                raise StartupRefused('startup_witness')
+        arm = store_layout.IncumbentGuard._parse_record(raw)
+        if (arm.phase != 'armed' or _idle_tuple(arm) != _idle_tuple(idle)
+                or not _notifier_matches_start(arm.owner.notifier, selection.bridge_port)):
+            raise StartupRefused('startup_witness')
+        return arm.owner
+    finally:
+        os.close(directory)
+
+
+def _observe_isolated(child, native, idle, path, deadline, selection):
     from relay_engine import api_client, version
 
     folder = path.parent
@@ -1620,8 +1656,11 @@ def _observe_isolated(child, native, idle, path, deadline, notifier):
         epoch = UUID(hex=instance)
         if epoch.hex != instance:
             raise StartupRefused('startup_discovery')
-        return IsolatedWitness(_idle_tuple(idle), store_layout._IncumbentOwner(
-            str(epoch), *native, str(folder), notifier, 'engine', lifecycle_paths.native_view()))
+        recorded = _isolated_arm(selection, idle)
+        if recorded != store_layout._IncumbentOwner(
+                str(epoch), *native, str(folder), recorded.notifier, 'engine', lifecycle_paths.native_view()):
+            raise StartupRefused('startup_witness')
+        return IsolatedWitness(_idle_tuple(idle), recorded)
     finally:
         os.close(fd)
 
@@ -1709,9 +1748,7 @@ def _run_isolated_child(selection, frame, idle, launch, show, stop):
                 idle_output.close()
             path = _isolated_ready_path(ready_read, child, stop, deadline)
             observations['ready_path'] = str(path)
-            # adt_cli serves with the notifier configured whenever it is given a bridge port.
-            notifier = 'off' if selection.bridge_port is None else 'configured'
-            witness = _observe_isolated(child, native, idle, path, deadline, notifier)
+            witness = _observe_isolated(child, native, idle, path, deadline, selection)
             observations['witness'] = witness
             with closing(store_layout.open_catalogue_readonly(selection.root)) as conn:
                 _require_selected_route(conn, idle.project)

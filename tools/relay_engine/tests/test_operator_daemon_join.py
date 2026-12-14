@@ -478,6 +478,12 @@ const { chromium } = require(process.argv[1]);
             text=True, timeout=30)
         return json.loads(output)
 
+    def test_direct_notifier_records_supplied(self):
+        self.service.queue_notifier = ('notify-send', self.fail)
+        self.start()
+        self.assertIsNone(self.service._notifier_custodian)
+        self.assertEqual(self.service._owned_arm.owner.notifier, 'supplied')
+
     def test_real_guarded_reply(self):
         from threading import Event
         from relay_engine.operator_queue import notifier
@@ -2067,7 +2073,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
 
         refusals = 0
 
-        def refuse(argv, expected, *, selected_home=home, environment=env, pass_fds=(), late_round=None):
+        def refuse(argv, expected, *, selected_home=home, environment=env, pass_fds=()):
             nonlocal refusals
             refusals += 1
             tag = f'refuse-{refusals}'
@@ -2075,18 +2081,13 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             result = subprocess.run(argv, env=dict(environment, ADT_SYNTHETIC_HOME=str(selected_home),
                                                    ADT_SYNTHETIC_REFUSAL='1', ADT_SYNTHETIC_ROUND=tag),
                                     pass_fds=pass_fds, capture_output=True, timeout=8)
-            returned = time.monotonic()
             self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
             self.assertIn(expected, result.stderr)
             self.assertFalse(marker.exists())
             new = trace_rows()[before:]
             refused = [row for row in new if row.get('custodian') is False and row.get('round') == tag]
-            late = [row for row in new if late_round is not None and row.get('custodian') is True
-                    and row.get('round') == late_round]
             self.assertEqual(len(refused), 1, ('expected one refusal startup', new))
-            self.assertLessEqual(len(late), 1, ('expected at most one late custodian', new))
-            self.assertEqual(len(new), 1 + len(late), ('unexpected refusal-window row', new))
-            return returned
+            self.assertEqual(len(new), 1, ('unexpected refusal-window row', new))
 
         self.assertFalse(root.exists())
         terminal_pid, terminal = pty.fork()
@@ -2182,8 +2183,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         finally:
             wrong_receipt.unlink()
 
-        def stop_round(*, kill_child):
-            round_tag = 'abandoned' if kill_child else 'successor'
+        def stop_round(round_tag, *, kill_child=False):
             with subprocess.Popen(command(root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   env=dict(env, ADT_SYNTHETIC_ROUND=round_tag)) as owner:
                 try:
@@ -2211,18 +2211,24 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                             owner.kill()
                             owner.communicate(timeout=3)
 
-        successor = stop_round(kill_child=False)
+        successor = stop_round('successor')
         second_return = retained(successor)
-        abandoned = stop_round(kill_child=True)
-        refused_at = refuse(command(root), b'notifier-unresolved', late_round='abandoned')
+        abandoned = stop_round('abandoned', kill_child=True)
+        receipt, = receipts.iterdir()
+        self.assertEqual(receipt.read_bytes(), base64.b64decode(second_return['raw_receipt_base64']))
+        recovered = stop_round('recovered')
+        restarted_at = time.monotonic()
+        self.assertNotEqual(recovered.owner.epoch, abandoned.owner.epoch)
+        self.assertEqual(recovered.owner.notifier, 'builtin' if notifier_eligible_on_host() else 'off')
+        retained(recovered)
         rows = fixture_custodians(trace_rows())
         qualified = notifier_eligible_on_host()
         self.assertEqual(sorted(row['round'] for row in rows),
-                         ['abandoned', 'initial', 'successor'] if qualified else [],
+                         ['abandoned', 'initial', 'recovered', 'successor'] if qualified else [],
                          ('custodian startups per eligible round', rows))
         pid_rounds = {row['pid']: row['round'] for row in rows}
         self.assertEqual(len(pid_rounds), len(rows), rows)
-        deadline = refused_at + 5
+        deadline = restarted_at + 5
         while pid_rounds:
             exiting = [row for row in trace_rows(exits) if row['t'] <= deadline]
             exited = {(row['pid'], row['round']) for row in exiting}
@@ -2234,9 +2240,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                 print(json.dumps({'custodian_exit_witness': exiting, 'deadline': deadline}), flush=True)
                 break
             time.sleep(min(left, 0.05))
-        self.assertEqual(arm(), abandoned)
-        receipt, = receipts.iterdir()
-        self.assertEqual(receipt.read_bytes(), base64.b64decode(second_return['raw_receipt_base64']))
+        self.assertEqual(arm().phase, 'idle')
         events = [json.loads(line) for line in trace.read_text().splitlines()]
         origins = sorted({origin for entry in events for origin in entry.get('origins', ())})
         self.assertEqual(origins, [str(installed / 'relay_engine' / name) for name in
@@ -2251,8 +2255,8 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                           'first': {**first_return, 'epoch': live.owner.epoch},
                           'restart': {**second_return, 'epoch': successor.owner.epoch},
                           'store': live.store, 'project': live.project, 'same_lock': successor.lock,
-                          'refusals_before_sqlite': ['infrastructure', 'missing-proof', 'changed-selection',
-                                                     'abnormal-loss']}))
+                          'refusals_before_sqlite': ['infrastructure', 'missing-proof', 'changed-selection'],
+                          'recovered_epoch': recovered.owner.epoch}))
 
     def test_installed_disposable_guarded_restart(self):
         launcher = self.install_candidate()
@@ -2573,7 +2577,7 @@ api_service.ApiService.serve_forever = witnessed
 
                 birth, boot = lifecycle_paths._native_identity(proc.pid)
                 child = store_layout._IncumbentChild.observe(DirectChild(), arm, birth, boot)
-                self.assertEqual(arm.owner.notifier, 'configured' if mode == 'notifier' else 'off')
+                self.assertEqual(arm.owner.notifier, 'supplied' if mode == 'notifier' else 'off')
                 notifier_pid = None
                 if mode == 'notifier':
                     self.wait_until(issued.exists)

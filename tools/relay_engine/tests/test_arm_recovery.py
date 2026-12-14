@@ -69,6 +69,13 @@ def child():
             stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt'))
             stack.enter_context(patch.object(approval_seal, 'production_root', return_value=base / 'seal'))
             stack.enter_context(patch.object(operator_terminal, '_installed_key', return_value=key))
+        if '--bridge-port' in command:
+            import runpy
+
+            setup = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'adt'))['_queue_notifier']
+            if (base / 'no-host').exists():
+                stack.enter_context(patch.dict(setup.__globals__, _notifier_eligible=lambda *_: False))
+            return adt_cli.main(command, queue_notifier=setup)
         return adt_cli.main(command)
 
 
@@ -136,7 +143,7 @@ class Restart(unittest.TestCase):
         return owner.authorize_owner_start(selection, owner.NativeIdentity.current(),
                                            prove=self.sign, show=lambda _: None)
 
-    def start(self, *, initialize=False, kill=False):
+    def start(self, *, initialize=False, kill=False, bridge_port=None):
         self.served.unlink(missing_ok=True)
         self.retired.unlink(missing_ok=True)
         observers = []
@@ -176,7 +183,7 @@ class Restart(unittest.TestCase):
                 finish(self.children[-1])
 
         options = dict(initialize=initialize, project_name='Example' if initialize else None,
-                       launch=launch, show=show, bridge_port=None)
+                       launch=launch, show=show, bridge_port=bridge_port)
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:
                 if self.production:
@@ -231,6 +238,25 @@ class Restart(unittest.TestCase):
             self.assertEqual(guard.read().owner.purpose, 'engine')
         (self.folder / 'cut-arm').unlink()
         self.start()
+
+    def test_builtin_arm_clears_after_owner_death(self):
+        with self.assertRaisesRegex(owner.StartupRefused, '^retirement-incomplete$'):
+            self.start(initialize=True, bridge_port=0, kill=True)
+        self.assertEqual(self.children[-1].returncode, -signal.SIGKILL)
+        with Guard.acquire(self.root) as guard:
+            armed = guard.read()
+        self.assertEqual(armed.phase, 'armed')
+        self.assertEqual(armed.owner.notifier, 'builtin')
+        self.start(bridge_port=0)
+        self.assertIsNotNone(self.recovery_retained)
+        self.check_files(False)
+
+    def test_bridge_without_custodian_records_off(self):
+        (self.folder / 'no-host').touch()
+        self.start(initialize=True, bridge_port=0)
+        _, proof = layout._decode_idle_receipt(self.receipt.read_bytes())
+        self.assertEqual(proof.kind, 'retirement')
+        self.assertEqual(json.loads(proof.evidence)['arm']['owner']['notifier'], 'off')
 
     def test_isolated_kill(self):
         self.fence()
@@ -637,7 +663,7 @@ db.close()
         with self.assertRaisesRegex(owner.StartupRefused, 'receipt-unproved'):
             attempt.spawn(self.fail, receipt=b'other')
 
-    def test_configured_notifier_stays_refused(self):
+    def test_supplied_notifier_arm_refused(self):
         self.fence()
         for mode in ('configured', 'supplied', 'unknown'):
             self.arm = replace(self.arm, owner=replace(self.arm.owner, notifier=mode))
@@ -645,6 +671,163 @@ db.close()
             with self.assertRaisesRegex(layout.LayoutFault, 'notifier-unresolved'):
                 self.start()
             self.unchanged()
+
+
+class CustodyAfterDeath(unittest.TestCase):
+    """Keep the control peer for observation while the sole gate writer dies."""
+
+    def test_dead_engine_gate_refuses_new_claim(self):
+        self.exercise('after')
+
+    def test_won_continuation_posts_once(self):
+        self.exercise('won')
+
+    def test_dead_engine_custodian_ends_child(self):
+        self.exercise('running')
+
+    def exercise(self, phase):
+        import runpy
+        import socket
+
+        tool = Path(__file__).resolve().parents[2] / 'adt'
+        adt = runpy.run_path(str(tool))
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = base / 'store'
+        store.mkdir()
+        (store / 'marker').write_bytes(b'unchanged')
+        reader, writer = os.pipe()
+        os.set_blocking(reader, False)
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+        left.settimeout(20)
+        control = adt['_Control'](left)
+        self.addCleanup(control.close)
+
+        def reap(proc):
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+        # Use real pipe EOF, SIGKILL and custodian code. Only the display
+        # operation is controlled. A stalled gate watcher cannot permit issue.
+        script = """
+from pathlib import Path
+import runpy, sys, time
+tool, phase, gate, peer = sys.argv[1:]
+sys.path.insert(0, str(Path(tool).parent))
+adt = runpy.run_path(tool)
+g = adt['_custody_loop'].__globals__
+claim = g['_claimed_call']
+def display(argv):
+    if phase == 'won':
+        Path('claimed').touch()
+        while not Path('resume').exists():
+            time.sleep(.01)
+    with open('posts', 'a') as log:
+        print(argv[1], file=log)
+    return 'delivered'
+def observed(fd, cancelled, argv, issue):
+    if phase == 'running':
+        code = "import os,time,pathlib; pathlib.Path('pid').write_text(str(os.getpid())); time.sleep(60)"
+        child = claim(fd, cancelled, [sys.executable, '-c', code], issue)
+        return child
+    return claim(fd, cancelled, argv, display)
+g['_claimed_call'] = observed
+raise SystemExit(adt['_custodian'](int(gate), int(peer), 'old', None))
+"""
+        try:
+            engine = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'],
+                                      pass_fds=(writer,))
+            self.addCleanup(reap, engine)
+            worker = subprocess.Popen([sys.executable, '-B', '-c', script, str(tool),
+                                       phase, str(reader), str(right.fileno())],
+                                      cwd=base, pass_fds=(reader, right.fileno()))
+            self.addCleanup(reap, worker)
+        finally:
+            os.close(writer)
+            os.close(reader)
+            right.close()
+        self.assertEqual(control.receive()['kind'], 'ready')
+
+        def offer(number):
+            ticket = [number, 'fixture', 1]
+            control.send({'kind': 'offer', 'epoch': 'old', 'ticket': ticket,
+                          'argv': [adt['_builtin_notifier'](), 'one']})
+            return ticket
+
+        def result(ticket, outcome):
+            message = control.receive()
+            self.assertEqual(message, {'ticket': ticket, 'epoch': 'old', 'outcome': outcome})
+            if outcome != 'unknown':
+                control.send({'kind': 'settled', 'epoch': 'old', 'ticket': ticket})
+            return message
+
+        if phase != 'after':
+            first = offer(1)
+            marker = base / ('pid' if phase == 'running' else 'claimed')
+            limit = time.monotonic() + 20
+            while not marker.exists() or (phase == 'running' and not marker.stat().st_size):
+                self.assertIsNone(worker.poll())
+                self.assertLess(time.monotonic(), limit, phase)
+                time.sleep(.01)
+        engine.kill()
+        self.assertEqual(engine.wait(), -signal.SIGKILL)
+        if phase == 'running':
+            result(first, 'unknown')
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(marker.read_text()), 0)
+        else:
+            if phase == 'won':
+                (base / 'resume').touch()
+                message = result(first, 'delivered')
+                # Even a misrouted old result with the same ticket cannot
+                # settle an offer in a new epoch.
+                from unittest.mock import Mock
+                successor = object.__new__(adt['_NotifierCustodian'])
+                successor._epoch = 'new'
+                successor._number = 0
+                successor._ticket = None
+                successor._disabled = False
+                successor._stopping = lambda: False
+                successor._channel = Mock()
+                successor._channel.receive.return_value = message
+                with self.assertRaises(adt['NotifierIssueUnavailable']):
+                    successor.offer(Mock(item_id='fixture', revision=1), ['one'])
+                self.assertTrue(successor._disabled)
+            result(offer(2), 'refused')
+        left.shutdown(socket.SHUT_WR)
+        self.assertEqual(worker.wait(timeout=20), 75 if phase == 'running' else 0)
+        posts = base / 'posts'
+        self.assertEqual(posts.read_text().splitlines() if posts.exists() else [],
+                         ['one'] if phase == 'won' else [])
+        self.assertEqual({p.name: p.read_bytes() for p in store.iterdir()}, {'marker': b'unchanged'})
+
+
+class StartupNotifier(unittest.TestCase):
+    def test_epoch_checked_before_ack(self):
+        native = owner.NativeIdentity.current()
+        for port, program, allowed in ((None, None, {'off'}), (0, None, {'off', 'builtin'}),
+                                       (1, '/test/terminal-notifier', {'off', 'supplied'})):
+            for kind in ('off', 'builtin', 'supplied', 'configured', 'unknown'):
+                identity = layout._IncumbentOwner(P, *native, '/runtime', kind, 'engine', paths.native_view())
+                witness = owner.ChildEpochWitness((1, 2), (1, 3), P, Q, identity)
+                frame = owner._epoch_frame(witness)
+                with (self.subTest(port=port, program=program, kind=kind),
+                      patch.object(owner, '_require_child', return_value=native),
+                      patch.object(owner, '_read_frame', return_value=frame),
+                      patch.object(owner, '_send_frame') as send):
+                    def read():
+                        return owner.read_child_epoch(None, None, deadline=time.monotonic() + 5,
+                                                      bridge_port=port, terminal_notifier=program)
+
+                    if kind in allowed:
+                        self.assertEqual(read(), witness)
+                        send.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(owner.StartupRefused, '^startup_witness$'):
+                            read()
+                        send.assert_not_called()
 
 
 class Observation(unittest.TestCase):

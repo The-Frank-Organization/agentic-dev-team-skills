@@ -443,6 +443,7 @@ def _queue_notifier(terminal_notifier, service):
             gate.retire()
             print('adt engine serve: notifier issue capability unavailable', file=sys.stderr, flush=True)
             return
+        service._custodian_notifier = 'builtin' if terminal_notifier is None else 'supplied'
         service._notifier_custodian = custodian
     finally:
         os.close(receiver)
