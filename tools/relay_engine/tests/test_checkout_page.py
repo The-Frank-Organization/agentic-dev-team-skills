@@ -660,7 +660,8 @@ class PageTests(fixture.CheckoutActFixture):
                          'Nothing changed. Refresh the list and try again.')
 
         for check in (self.unreadable, self.missing):
-            for ended in (False, True):
+            # Linux can reuse a freed inode. Delete the folder with an open device/inode route last.
+            for ended in (True, False):
                 with self.subTest(folder=check.__name__, ended=ended):
                     entry = self.listed(f'{check.__name__}-{ended}')
                     if ended:
