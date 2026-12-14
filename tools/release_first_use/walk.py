@@ -517,6 +517,11 @@ TABLE = {
     (8, 1): ('~/.adt/bin/adt engine stop\n', 'run'),
     (8, 2): ('ls "<RUN>"\n~/.adt/bin/adt engine status --json\n', 'run'),
 }
+CONDITIONS = {
+    (1, 2): "bin already exists",
+    (3, 6): "link already exists",
+    (4, 1): "project ID exists",
+}
 SKIPS = {"Darwin only", "release only", "signed-in Mac"}
 PLACEHOLDERS = "RUN PY BIN KIT SRC VERSION ID STORE NAME PYDIR FOLDER PLANNER IMPLEMENTER KEY BOOT R0 R1 R2 R3".split()
 EXITS = ("install.exit", "install-check.exit", "engine.exit")
@@ -627,6 +632,8 @@ class SheetRunner(Runner):
                 row["receipts"] = receipts(self.run_dir)
 
     def lines(self, section, index, skip=None):
+        if skip is not None:
+            require(skip == CONDITIONS.get((section, index)), "Unknown condition for sheet block")
         for item in self.row["blocks"]:
             if item["index"] == index:
                 if skip:
@@ -668,7 +675,7 @@ class SheetRunner(Runner):
         system, groups, claude = self.block(1, 1)
         require(system == "Linux" and "sudo" in groups.split() and claude, "Wrong walk host")
         if Path(self.values["BIN"]).exists():
-            self.lines(1, 2, "bin already exists")
+            self.lines(1, 2, CONDITIONS[1, 2])
         else:
             self.block(1, 2)
         self.block(1, 3)
@@ -687,7 +694,7 @@ class SheetRunner(Runner):
             self.row["commands"][-1]["decision"] = "expected negative probe"
             self.block(3, 6)
         else:
-            self.lines(3, 6, "link already exists")
+            self.lines(3, 6, CONDITIONS[3, 6])
         require(self.block(3, 7) == [str(Path.home() / ".adt/bin/adt")], "Wrong link")
 
     def plugin(self):
@@ -718,7 +725,7 @@ class SheetRunner(Runner):
         if not path.exists():
             self.block(4, 1)
         else:
-            self.lines(4, 1, "project ID exists")
+            self.lines(4, 1, CONDITIONS[4, 1])
         self.project_id = self.block(4, 2)[1]
         self.values["ID"] = self.project_id
         self.start_row = self.row

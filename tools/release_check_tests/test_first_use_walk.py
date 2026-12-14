@@ -398,6 +398,13 @@ class SheetRoute(unittest.TestCase):
                 w.Sheet(swapped.replace("TAG", tag or "TAG"), tag)
 
     def test_skip_reason(self):
+        runner = self.runner()
+        for section, block, reason in [(1, 2, "bin already exists"), (3, 6, "link already exists"),
+                                       (4, 1, "project ID exists")]:
+            runner.lines(section, block, reason)
+            for invalid in ("unknown", "", "link already exists" if section != 3 else "bin already exists"):
+                with self.assertRaises(w.Failure):
+                    runner.lines(section, block, invalid)
         for reason in ("", "convenience"):
             with mock.patch.dict(w.TABLE, {(1, 4): (w.TABLE[1, 4][0], reason)}):
                 with self.assertRaises(w.Failure):
