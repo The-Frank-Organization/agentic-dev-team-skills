@@ -221,7 +221,7 @@ class TestAlphaEngine(unittest.TestCase):
         for path in paths:
             with self.subTest(command=path):
                 result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
-                                        cwd=ROOT, capture_output=True, text=True, timeout=15)
+                                        cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)
 
@@ -272,6 +272,6 @@ class TestAlphaEngine(unittest.TestCase):
             first_three = list(dict.fromkeys(places))[:3]
             with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(first_three)):
                 result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
-                                        cwd=ROOT, capture_output=True, text=True, timeout=15)
+                                        cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)

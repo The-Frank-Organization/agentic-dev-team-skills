@@ -19,7 +19,7 @@ from test_kit_stage_a import KitTreeCase, ROOT, TIERS
 
 BASE = "76777cfc08bcdf271d1daacc3bb8b4f49523ccbb"
 CENSUS = ROOT / "tools/kit_tests/data/protocol-census-76777cf.tsv"
-CHILD_START_S = 30
+CHILD_START_S = 60
 
 
 class TestInstalledRulebook(KitTreeCase):

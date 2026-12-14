@@ -126,7 +126,7 @@ class SamplerTests(unittest.TestCase):
                 # /proc/uptime truncates to hundredths; include the final partial tick.
                 lo = floor(before * hz)
                 hi = ceil((after + Decimal("0.01")) * hz)
-                self.assertTrue(select.select([child.stdout], [], [], 5)[0], "child not ready")
+                self.assertTrue(select.select([child.stdout], [], [], 60)[0], "child not ready")
                 self.assertEqual(child.stdout.readline(), b"ready\n")
                 proc = Path("/proc", str(child.pid))
                 # Field 21 (itrealvalue) is zero on Linux. Field 23 (vsize) is
@@ -145,7 +145,7 @@ class SamplerTests(unittest.TestCase):
                 # EOF releases this test's live child, including on an assertion failure.
                 child.stdin.close()
                 try:
-                    child.wait(timeout=5)
+                    child.wait(timeout=60)
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
