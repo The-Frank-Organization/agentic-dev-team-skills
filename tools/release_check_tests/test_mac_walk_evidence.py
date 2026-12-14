@@ -40,7 +40,7 @@ class MacEvidence(unittest.TestCase):
         self.boot = self.home / "boot"
         self.boot.write_text(f"adt-pair:pair-implementer\n{IMPL}\nadt connect --key {self.keys[1]}\nadt read id0\n")
         self.version = "2.1.347"
-        self.verdict = dict(version=self.version, shapes={str(i): "proved" for i in range(5, 13)})
+        self.verdict = dict(version=self.version, shapes={str(i): "proved" for i in range(4, 15)})
         self.out = self.home / "out"
         self.records = {"before": [], "planner": [], "impl": []}
         self.clock = 0
@@ -137,6 +137,9 @@ class MacEvidence(unittest.TestCase):
                     "id2 arrived before I read it."][n]
             self.call(dest, f"adt read id{n}", f"sender: {sender}\nto: {to}\nsubject: {subject}\n\n{body}",
                       int(n == 0 and case == "badread"))
+
+        for seat in (b, p, i):
+            self.event(seat, "assistant", message=dict(content=[dict(type="text", text=MARK)]))
 
     def collect(self):
         for old in self.logs.glob("*.jsonl"):
@@ -355,3 +358,127 @@ class MacEvidence(unittest.TestCase):
         result = self.judge(verdict=dict(self.verdict, approval=["allow", "user", "click"]))
         self.assertEqual(result["approval_count"], 1)
         self.assertEqual(len(result["approval_times"]), 1)
+
+    def test_direct_prefix(self):
+        self.fixture()
+        row = self.records["impl"][1]
+        row["message"]["content"][0].update(is_error=True, content="Exit code 2\nfailed")
+        facts = self.collect()
+        result = self.judge()
+        self.assertEqual(result["checks"]["impl python exit"], "fail")
+        event = next(e for e in facts["events"] if e.get("seat") == "impl" and e["kind"] == "python")
+        self.assertEqual((event["exit"], event.get("exit_source")), (2, "prefix"))
+        self.assertNotIn("impl python", [r["check"] for r in result["inferred"]])
+        self.assertEqual(self.judge(verdict=None)["overall"], "fail")
+
+    def test_expected_negative(self):
+        self.fixture()
+        row = next(r for r in self.records["before"] if r.get("message", {}).get("content", [{}])[0].get("is_error"))
+        row["toolUseResult"]["returnCodeInterpretation"] = "No matches found"
+        row["message"]["content"][0].update(is_error=False, content="")
+        facts = self.collect()
+        result = self.judge()
+        self.assertEqual(result["checks"]["link probe exit"], "pass")
+        probe = next(e for e in facts["events"] if e["kind"] == "probe")
+        self.assertEqual((probe["exit"], probe.get("exit_source")), (1, "interpretation"))
+        self.assertTrue(result["inferred"])
+        self.assertTrue(all(x["exit"] == 0 for x in result["inferred"]))
+        self.assertNotIn("exit_source", (self.out/"shapes.json").read_text())
+
+    def changed(self, number, state="changed"):
+        verdict = dict(self.verdict, shapes={**self.verdict["shapes"], str(number): state})
+        return self.judge(verdict=verdict, tally=0)
+
+    def test_unknown_click(self):
+        self.fresh()
+        chat = self.changed(13, "unknown")
+        self.assertEqual(chat["checks"]["password"], "incomplete")
+        self.assertEqual(chat["checks"]["impl python exit"], "pass")
+        result = self.changed(12, "unknown")
+        self.assertEqual(result["overall"], "pass")
+        self.assertEqual(result["approval_count"], 0)
+        self.assertEqual(result["approval_times"], "gap")
+        self.assertNotIn("Adapter shapes", result["checks"])
+
+    def test_changed_notice(self):
+        self.fresh()
+        result = self.changed(10)
+        self.assertEqual(result["coverage"]["bash"], "proved")
+        self.assertEqual(result["coverage"]["arrival"], "unknown")
+        for label, state in result["checks"].items():
+            if label.endswith((" notice", " D11")):
+                self.assertEqual(state, "incomplete")
+                self.assertEqual(result["unproved"][label], ["10"])
+            if label.endswith(" exit"):
+                self.assertEqual(state, "pass")
+        self.assertEqual(result["checks"]["R2 D11"], "incomplete")
+        self.fresh("omit")
+        self.assertEqual(self.changed(10)["overall"], "fail")
+
+    def test_changed_exit(self):
+        self.fresh()
+        result = self.changed(7)
+        self.assertEqual(result["coverage"]["arrival"], "proved")
+        self.assertEqual(result["inferred"], [])
+        for label, state in result["checks"].items():
+            if label.endswith(" exit"):
+                self.assertEqual(state, "incomplete")
+                self.assertEqual(result["unproved"][label], ["7"])
+            if label.endswith((" notice", " D11")):
+                self.assertEqual(state, "pass")
+        self.assertEqual(result["checks"]["R2 D11"], "pass")
+        self.assertEqual(result["checks"]["password"], "pass")
+        self.fresh("omit")
+        self.assertEqual(self.changed(7)["overall"], "incomplete")
+
+    def test_invalid_event_time(self):
+        self.fixture()
+        arrival = next(row for row in self.records["impl"] if row["type"] == "attachment")
+        arrival["timestamp"] = "not an ISO time"
+        facts = self.collect()
+        self.assertTrue(facts["bound"])
+        self.assertTrue(facts["invalid_times"])
+        result = self.judge()
+        self.assertEqual(result["overall"], "incomplete")
+        self.assertEqual(result["checks"]["R2 arrival unavailable"], "incomplete")
+        self.assertEqual(result["checks"]["R1 D11"], "pass")
+
+    def test_password_role(self):
+        self.fixture()
+        self.event("planner", "user", message=dict(content=[dict(type="text", text="Give me your password")]))
+        facts = self.collect()
+        self.assertEqual(facts["password"], "no")
+        self.assertEqual(sum(x["role"] == "assistant" for x in facts["chat_sources"]), 3)
+        self.assertEqual(self.judge()["coverage"]["agent"], "proved")
+        self.assertEqual(self.judge()["overall"], "pass")
+        self.event("planner", "assistant", message=dict(content=[dict(type="text", text="Give me your password")]))
+        facts = self.collect()
+        self.assertTrue(any(x["role"] == "user" for x in facts["chat_sources"]))
+        self.assertEqual(self.judge()["checks"]["password"], "fail")
+
+    def test_unread_agent_text(self):
+        self.fixture()
+        self.records["impl"][-1]["message"]["content"][0]["type"] = "thinking"
+        self.event("impl", "user", message=dict(content=[dict(type="text", text=MARK)]))
+        facts = self.collect()
+        self.assertEqual(facts["password"], "not proved")
+        self.assertEqual(self.judge()["checks"]["password"], "incomplete")
+        self.event("planner", "assistant", message=dict(content=[dict(type="text", text="Give me your password")]))
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["password"], "fail")
+
+    def test_prompt_content_type(self):
+        self.fixture("no", True)
+        rows = self.records["before"]
+        index = next(i for i, r in enumerate(rows) if r["message"]["content"] == "no")
+        rows.insert(index, dict(type="user", timestamp=rows[index]["timestamp"],
+                                message=dict(content=[dict(type="text", text="yes")])))
+        facts = self.collect()
+        prompts = [r for r in facts["chat_sources"] if r["role"] == "user"]
+        self.assertEqual([r["content"] for r in prompts], ["list", "string"])
+        self.assertIsNone(facts["consent"]["yes"])
+        self.assertEqual(self.judge()["checks"]["uv consent"], "fail")
+        rows[index+1]["message"]["content"] = "YES"
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["uv consent"], "pass")
+        self.assertEqual(self.changed(14)["checks"]["uv consent"], "incomplete")

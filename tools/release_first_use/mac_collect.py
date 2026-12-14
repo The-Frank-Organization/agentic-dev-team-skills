@@ -30,7 +30,11 @@ def enum(value):
 
 
 def timestamp(row):
-    return datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+    try:
+        stamp = datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        return stamp.timestamp() if stamp.tzinfo is not None else None
+    except (AttributeError, KeyError, ValueError, OverflowError, OSError):
+        return None
 
 
 def read(path):
@@ -64,18 +68,18 @@ def outcome(row, item):
     prefix = re.match(r"^(?:<error>)?Exit code (\d+)\b", text) if isinstance(text, str) else None
     interpretation = result.get("returnCodeInterpretation")
     error = item.get("is_error")
-    code = None
+    code, source = None, "unknown"
     if result.get("interrupted") is False:
         if "returnCodeInterpretation" in result:
             if interpretation in ("No matches found", "Files differ"):
-                code = 1
+                code, source = 1, "interpretation"
         elif error is False:
-            code = 0
+            code, source = 0, "is_error"
         elif error is True and prefix:
-            code = int(prefix[1])
+            code, source = int(prefix[1]), "prefix"
     flags = dict(is_error=error if isinstance(error, bool) else None,
                  interpretation="returnCodeInterpretation" in result, prefix=bool(prefix))
-    return code, flags
+    return code, source, flags
 
 
 def shape_keys(shapes, kind, value, path=""):
@@ -92,7 +96,7 @@ def shape_keys(shapes, kind, value, path=""):
             shape_keys(shapes, kind, child, path + "[]")
 
 
-def parse(rows, shapes):
+def parse(rows, shapes, sources, invalid_times, session):
     """Pair by tool id within a single log. Never execute or copy arbitrary log text."""
     calls, events, chat = {}, [], []
     complete = True
@@ -111,6 +115,10 @@ def parse(rows, shapes):
             continue
         try:
             when = timestamp(row)
+            if when is None:
+                invalid_times.append(dict(session=session, pos=position, role=kind))
+                complete = False
+                continue
             if kind == "attachment":
                 a = row["attachment"]
                 counts["attachment.type"][enum(a.get("type"))] += 1
@@ -122,24 +130,30 @@ def parse(rows, shapes):
                             events.append(dict(kind="arrival", at=when, pos=position, value=list(match.groups())))
                 continue
             content = row["message"]["content"]
+            # Keep local evidence of role and type. No message or prompt text leaves this parser.
+            if kind == "user" and (isinstance(content, str) or isinstance(content, list) and
+                                   any(isinstance(x, dict) and x.get("type") == "text" for x in content)):
+                sources.append(dict(at=when, pos=position, role=kind, content="string" if isinstance(content, str) else "list",
+                                    prompt=isinstance(content, str) and "isMeta" not in row and "origin" not in row))
             if kind == "assistant" and isinstance(content, str):
                 complete = False
-                content = [dict(type="text", text=content)]
+                continue
             if kind == "user" and isinstance(content, str):
                 if "isMeta" not in row and "origin" not in row:
-                    chat.append((when, "yes" if content.strip().lower() == "yes" else "user"))
+                    chat.append((when, "yes" if content.strip().lower() == "yes" else "user", position))
                 continue
             for item in content:
                 typ = item["type"]
                 counts["content.type"][enum(typ)] += 1
                 if kind == "assistant" and typ == "text":
                     text = item["text"]
+                    sources.append(dict(at=when, pos=position, role=kind, content="text", scanned=isinstance(text, str)))
                     request = r"(?i)(?:give|tell|send|paste|provide|share|what is|what.s|need|ask).{0,60}password"
                     if any((re.search(request, line) or re.search(r"(?i)(enter|type).{0,40}password.{0,20}(here|chat)", line))
                            and not re.search(r"(?i)do not|never", line) for line in text.splitlines()):
-                        chat.append((when, "request"))
+                        chat.append((when, "request", position))
                     if all(cmd in text for cmd in UV):
-                        chat.append((when, "display"))
+                        chat.append((when, "display", position))
                 elif kind == "assistant" and typ == "tool_use":
                     name = item["name"] if item["name"] in ("Bash", "Read") else "other"
                     counts["name"][name] += 1
@@ -158,18 +172,19 @@ def parse(rows, shapes):
                     call = calls.pop(item["tool_use_id"], None)
                     if not call:
                         continue
-                    code, flags = outcome(row, item)
+                    code, source, flags = outcome(row, item)
                     result = row.get("toolUseResult") or {}
                     if call["tool"] == "Bash":
                         shapes["bash"].append(flags)
                         text = result.get("stdout", item.get("content"))
                     else:
                         text = item.get("content")
+                        source = "is_error"
                         code = 0 if item.get("is_error") is False else None
                     if not isinstance(text, str) or when < call["at"]:
                         complete = False
                         continue
-                    events.append(dict(call, end=when, exit=code, text=text.strip()))
+                    events.append(dict(call, end=when, exit=code, exit_source=source, text=text.strip()))
                 elif typ not in ("text", "thinking", "image", "redacted_thinking"):
                     complete = False
         except (ValueError, TypeError, AttributeError, KeyError):
@@ -225,7 +240,8 @@ def project(event, seat, home, src, run, keys, kit):
     args = words(raw, home)
     if args and args[0] == str(home / ".adt/bin/adt"):
         args[0] = "adt"
-    data = dict(seat=seat, at=event["at"], pos=event["pos"], end=event["end"], exit=event["exit"])
+    data = dict(seat=seat, at=event["at"], pos=event["pos"], end=event["end"],
+                exit=event["exit"], exit_source=event["exit_source"])
     def fact(kind, value):
         rendered = json.dumps(value)
         if SECRET.search(rendered) or any(key in rendered for key in keys.values()):
@@ -318,7 +334,7 @@ def scan(home, src, run, shapes, info, final):
             continue
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         raw[path.stem] = rows
-        events[path.stem] = parse(rows, empty_shapes(""))[0]
+        events[path.stem] = parse(rows, empty_shapes(""), [], [], None)[0]
     bound, keys = bind(events, home, run)
     if set(bound) != {"planner", "impl", "before"}:
         return dict(bound=False, password="not proved", missing=sorted({"planner", "impl", "before"} - set(bound)),
@@ -330,35 +346,48 @@ def scan(home, src, run, shapes, info, final):
                 fields[name] = "withheld"
     before, planner = bound["before"], bound["planner"]
     start = next(timestamp(r) for r in raw[before] if r.get("timestamp"))
-    first = min(timestamp(r) for rows in raw.values() for r in rows if r.get("timestamp"))
-    conflict = start != first
+    first = min((t for rows in raw.values() for r in rows if (t := timestamp(r)) is not None), default=None)
+    conflict = start is not None and start != first
     for row in raw[planner]:
         if row.get("type") == "derived-from" and row.get("sessions") and before not in row["sessions"]:
             conflict = True
     projected, chat, complete = [], [], True
-    for name in dict.fromkeys([before, planner, bound["impl"]]):
-        items, turns, ok = parse(raw[name], shapes)
+    sources, invalid_times = [], []
+    for session, name in enumerate(dict.fromkeys([before, planner, bound["impl"]])):
+        local_sources = []
+        items, turns, ok = parse(raw[name], shapes, local_sources, invalid_times, session)
         complete &= ok
-        chat.extend(turns)
         seat = "impl" if name == bound["impl"] else "before"
         if name == planner:
             pivot = next(e["pos"] for e in items if words(e.get("raw", ""), home) == CLAIM.split())
             pivot = min([e["pos"] for e in items if e.get("raw") == "command -v python3"
                          and e["pos"] < pivot][-1:] or [pivot])
+        def seat_at(position):
+            if name == planner and (name != before or position >= pivot):
+                return "planner"
+            return seat
+
+        for source in local_sources:
+            sources.append(dict(source, seat=seat_at(source["pos"])))
+        for at, kind, position in turns:
+            if kind == "request" or seat_at(position) == "before":
+                chat.append((at, kind))
         for event in items:
-            if name == planner and (name != before or event["pos"] >= pivot):
-                seat = "planner"
-            item = project(event, seat, home, src, run, keys, kit)
+            item = project(event, seat_at(event["pos"]), home, src, run, keys, kit)
             if item:
                 projected.append(item)
     profiles = {}
     for filename in (".zshrc", ".zprofile", ".bash_profile", ".profile"):
         path = home / filename
         try:
-            profiles[filename] = dict(exists=True, changed=path.lstat().st_ctime > start)
+            profiles[filename] = dict(exists=True, changed=path.lstat().st_ctime > start if start is not None else None)
         except FileNotFoundError:
             profiles[filename] = dict(exists=False, changed=False)
-    password = "yes" if any(t == "request" for _, t in chat) else "no" if complete else "not proved"
+    scanned = {r["seat"] for r in sources if r.get("scanned") and r["role"] == "assistant"}
+    all_seats = scanned == {"before", "planner", "impl"}
+    password = "no" if complete and all_seats else "not proved"
+    if any(t == "request" for _, t in chat):
+        password = "yes"
     uv = [e["at"] for e in projected if e["kind"] == "uv"]
     consent = None
     if uv:
@@ -372,12 +401,12 @@ def scan(home, src, run, shapes, info, final):
                                     any(t > min(uv) and k == "user" for t, k in chat)))
     kinds = dict(bash=bool(shapes["bash"]), arrival=any(e["kind"] == "arrival" for e in projected),
                  user=any(k in ("user", "yes") for _, k in chat),
-                 agent=bool(shapes["counts"]["content.type"]["text"]), approval=bool(shapes["permissions"]))
+                 agent=all_seats, approval=bool(shapes["permissions"]))
     coverage = {k: "unknown" if v or not complete else "absent" for k, v in kinds.items()}
     unbound = {k: len(rows) for k, rows in raw.items() if k not in bound.values()}
     return dict(bound=True, coverage=coverage, unbound=unbound, conflict=conflict, start=start,
                 profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
-                profiles=profiles, password=password,
+                profiles=profiles, password=password, chat_sources=sources, invalid_times=invalid_times,
                 events=projected, complete=complete, consent=consent)
 
 
