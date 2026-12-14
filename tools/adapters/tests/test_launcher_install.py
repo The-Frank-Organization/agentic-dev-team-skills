@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -120,7 +121,20 @@ class LauncherTests(unittest.TestCase):
 
     def test_forwarding_and_interpreter(self):
         self.copy("probe")
+        # The installer can report a different spelling of the parent's interpreter path.
+        record = self.base / "installer-python"
+        with (self.base / "sitecustomize.py").open("a", encoding="utf-8") as startup:
+            startup.write(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "if sys.argv[1:] == ['engine', 'install']:\n"
+                f"    Path({str(record)!r}).write_text(sys.executable, encoding='utf-8')\n")
         self.install()
+        interpreter = record.read_text(encoding="utf-8")
+        target = shlex.quote(str(self.target.resolve()))
+        self.assertEqual(self.launcher.read_text().splitlines()[-1],
+                         f'exec {shlex.quote(interpreter)} {target} "$@"')
+
         self.target.write_text("import json,sys\nprint(json.dumps([sys.executable, *sys.argv[1:]]))\n")
         fake = self.base / "python3"
         fake.write_text("#!/bin/sh\nexit 89\n")
@@ -129,7 +143,9 @@ class LauncherTests(unittest.TestCase):
         args = ["", "two words", "line\nbreak", "*"]
         result = self.child(self.launcher, *args)
         result.check_returncode()
-        self.assertEqual(json.loads(result.stdout), [sys.executable, *args])
+        probe, *forwarded = json.loads(result.stdout)
+        self.assertTrue(os.path.samefile(probe, interpreter))
+        self.assertEqual(forwarded, args)
 
     def test_no_store_made(self):
         self.install()
