@@ -880,6 +880,7 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
         self.assertFalse(self.owner_dir.exists())
 
     def test_claim_name_limits(self):
+        self.root.parent.mkdir(mode=0o700)
         area = self.home / 'workspace'
         area.mkdir(mode=0o700)
 
