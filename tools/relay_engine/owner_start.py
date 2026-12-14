@@ -10,7 +10,9 @@ from pathlib import Path
 import re
 import secrets
 import select
+from shlex import quote
 import signal
+import sys
 import socket
 import sqlite3
 import stat
@@ -39,6 +41,30 @@ class StartupRefused(ValueError):
         super().__init__(reason)
         self.reason = reason
         self.detail = detail
+
+
+_RECOVERY_MESSAGES = {
+    'owner-live': 'The previous engine for this store is still running.',
+    'owner-unknown': 'This engine cannot confirm that the previous engine for this store stopped.',
+    'not-engine-arm': "The store's previous start record was left by store creation, not by an engine.",
+    'notifier-unresolved': 'The previous owner used a supplied notifier, or the record does not identify '
+                           'the notifier type. This release cannot recover the store in either case.',
+    'locator-mismatch': "This engine cannot verify the stopped engine's live record at {path}.",
+    'sidecar-busy': 'The database at {path} is busy.',
+    'integrity-failed': 'The database at {path} failed its integrity check.',
+    'sidecar-unrecovered': 'The database at {path} still has a leftover file.',
+}
+
+
+def recovery_line(error, root):
+    cause = getattr(error, 'cause', None)
+    if cause not in _RECOVERY_MESSAGES:
+        return None
+    message = _RECOVERY_MESSAGES[cause].format(path=quote(str(getattr(error, 'path', root))))
+    line = f"({cause}) {message} This engine will not clear the store's previous start record by itself."
+    if cause == 'owner-unknown' and sys.platform == 'linux' and getattr(error, 'legacy', False):
+        line += " This engine can clear the store's previous start record after the host reboots."
+    return f'{line} Run adt engine status --store-root {quote(str(root))}'
 
 
 class _InitializeStoreExists(StartupRefused):
@@ -303,6 +329,9 @@ def _verify(message, signature):
 @dataclass
 class _StartupUses:
     birth: bool = False
+    recovery: tuple | None = None
+    receipt: bytes | None = None
+    stop: "_OwnerStop | None" = None
     launch: bool = False
     offered: bool = False
     child: object = None
@@ -358,13 +387,42 @@ class SignedStartup:
                 raise
             raise store_layout.LayoutFault('birth-unproved') from error
 
-    def spawn(self, spawn: Callable[[], object]):
+    def consume_recovery(self, arm, token, write):
+        """Spend the recovery use under the same lock as the signed launch."""
+        with self._uses.lock:
+            if self.selection.initialize or self._uses.recovery is not None or self._uses.launch:
+                raise StartupRefused('startup_used')
+            self._live_owner()
+            self._live_selection()
+            self._require_unexpired()
+            frame = token.frame
+            if (frame.root, frame.store, frame.project) != (
+                    self.selection.identity, self.selection.store, self.selection.project):
+                raise StartupRefused('startup_selection')
+            if frame.phase == 'armed' and frame == arm:
+                binding = (frame.owner.epoch, frame.owner.pid)
+            elif frame.phase == 'idle' and isinstance(arm, str) and _HEX_VALUE.fullmatch(arm):
+                binding = (arm,)
+            else:
+                raise StartupRefused('startup_selection')
+            if self._uses.stop is not None:
+                self._uses.stop.require_running()
+            self._uses.recovery = binding, token
+            receipt = write()
+            if not isinstance(receipt, bytes) or (frame.phase == 'idle' and sha256(receipt).hexdigest() != arm):
+                raise StartupRefused('receipt-unproved')
+            self._uses.receipt = receipt
+            return receipt
+
+    def spawn(self, spawn: Callable[[], object], *, receipt=None):
         with self._uses.lock:
             if self._uses.launch:
                 raise StartupRefused('startup_used')
             self._live_owner()
             self._live_selection()
             self._require_unexpired()
+            if self._uses.recovery is not None and (receipt is None or self._uses.receipt != receipt):
+                raise StartupRefused('receipt-unproved')
             self._uses.launch = True
         child = spawn()
         with self._uses.lock:
@@ -1041,7 +1099,8 @@ def production_birth(selection, consume):
                 guard_lifetime.enter_context(guard)
                 idle, _ = guard.enroll_new(enrollment)
                 native = NativeIdentity.current()
-                owner = store_layout._IncumbentOwner(str(uuid4()), *native, str(selection.root.parent), 'off')
+                owner = store_layout._IncumbentOwner(str(uuid4()), *native, str(selection.root.parent), 'off',
+                                                     'birth', lifecycle_paths.native_view())
                 _retain_first_birth(guard, idle, owner)
                 armed = guard.arm(idle, owner)
                 _materialize_selected_birth(guard, armed, selection, now_ms=clock_ms())
@@ -1073,7 +1132,8 @@ def _isolated_birth(selection, store):
                 idle, _ = guard.enroll_new(enrollment)
                 native = NativeIdentity.current()
                 owner = store_layout._IncumbentOwner(str(uuid4()), *native,
-                                                     str(selection.root.parent), 'off')
+                                                     str(selection.root.parent), 'off',
+                                                     'birth', lifecycle_paths.native_view())
                 armed = guard.arm(idle, owner)
                 _materialize_selected_birth(guard, armed, selection, now_ms=clock_ms())
         except approval_seal.SealUnusable as error:
@@ -1087,17 +1147,161 @@ def _isolated_birth(selection, store):
         return store_layout._encode_idle_receipt(idle, proof)
 
 
-def _isolated_restart(selection):
-    frame = _read_selected_receipt(selection.root, selection.project)
+@dataclass(frozen=True)
+class _Receipts:
+    visible: bytes
+    pending: bytes | None
+    identity: tuple[int, int]
+    marker: tuple[int, int] | None
+
+
+def _restart_receipts(root, project, *, remove=None):
+    name = _receipt_name(root, project)
+    pending = name + '.pending'
+    with _receipt_directory(root) as (directory, check):
+        marker = None
+        try:
+            marker = _named_receipt(directory, pending)
+            frame, identity = _read_receipt(directory, name)
+            backup = None
+            if marker is not None:
+                backup, opened = _read_receipt(directory, pending)
+                if opened != marker:
+                    raise StartupRefused('receipt-retention-unproved')
+            check()
+            if (_named_receipt(directory, name) != identity
+                    or _named_receipt(directory, pending) != marker):
+                raise StartupRefused('receipt-retention-unproved')
+            pair = _Receipts(frame, backup, identity, marker)
+            if remove is not None:
+                if pair != remove or marker is None:
+                    raise StartupRefused('receipt-retention-unproved')
+                os.unlink(pending, dir_fd=directory)
+                os.fsync(directory)
+            return pair
+        except StartupRefused as error:
+            if marker is not None:
+                raise StartupRefused('receipt-retention-unproved') from error
+            raise
+        except FileNotFoundError as error:
+            raise StartupRefused('receipt-missing' if marker is None else 'receipt-retention-unproved') from error
+        except (OSError, store_layout.LayoutFault) as error:
+            raise StartupRefused('receipt-retention-unproved') from error
+
+
+def _verify_pending(pair, current, idle, proof):
+    """Accept only the two backup states the receipt transaction can leave."""
     try:
-        idle, proof = store_layout._decode_idle_receipt(frame)
+        prior, _ = store_layout._decode_idle_receipt(pair.pending)
+        if _idle_tuple(prior) != _idle_tuple(current):
+            raise ValueError
+        if current.phase == 'armed' and pair.visible == pair.pending:
+            return
+        evidence = json.loads(proof.evidence)
+        if (proof.kind != 'recovery' or set(evidence) != {
+                'arm', 'observation', 'prior_receipt_sha256', 'nonce'}
+                or store_layout._canonical_frame(evidence) != proof.evidence
+                or evidence['observation'] not in ('absent', 'birth_differs', 'boot_differs')
+                or not re.fullmatch(r'[0-9a-f]{32}', evidence['nonce'])
+                or evidence['prior_receipt_sha256'] != sha256(pair.pending).hexdigest()):
+            raise ValueError
+        arm = store_layout.IncumbentGuard._parse_record(store_layout._canonical_frame(evidence['arm']))
+        if (arm.phase != 'armed' or proof.prior_epoch != arm.owner.epoch
+                or _idle_tuple(arm) != _idle_tuple(idle)
+                or current != (arm if current.phase == 'armed' else idle)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, RecursionError, store_layout.LayoutFault) as error:
+        raise StartupRefused('receipt-retention-unproved') from error
+
+
+def _classify_restart(selection, pair, idle, proof):
+    with store_layout.IncumbentGuard.acquire(selection.root, expected_lock=idle.lock) as guard:
+        current = guard.read()
+        if pair.pending is not None:
+            _verify_pending(pair, current, idle, proof)
+        if _idle_tuple(current) != _idle_tuple(idle):
+            raise store_layout.LayoutFault('incumbent-changed')
+        if current.phase == 'idle':
+            guard.verify_idle(idle, proof)
+            if pair.pending is None:
+                return None
+        return current
+
+
+def _recover_restart(selection, pair, current, stop, attempt=None):
+    root, project = selection.root, selection.project
+    with store_layout.IncumbentGuard.acquire(root, expected_lock=current.lock) as guard:
+        token = guard.acquisition_token(current)
+        if _restart_receipts(root, project) != pair:
+            raise StartupRefused('receipt-retention-unproved')
+        if attempt is None:
+            # Check the catalogue kind without opening SQLite for writing.
+            path = store_layout.catalogue_path(root)
+            store_layout._owned_inode(path.lstat())
+            with closing(store_layout._immutable_incumbent_read(path)) as catalogue:
+                if store_layout._row(catalogue, 'SELECT kind FROM catalogue_identity WHERE id=1') != ('isolated',):
+                    raise StartupRefused('wrong-kind')
+        if current.phase == 'armed':
+            seen = store_layout.AbandonedOwnerObservation(
+                token, lifecycle_paths.observe_owner(current.owner), sha256(pair.visible).hexdigest())
+
+        retained = None
+
+        def settle_marker():
+            if pair.pending is not None:
+                _restart_receipts(root, project, remove=pair)
+            elif _restart_receipts(root, project) != pair:
+                raise StartupRefused('receipt-retention-unproved')
+
+        def retain(idle, proof):
+            nonlocal retained
+            frame = store_layout._encode_idle_receipt(idle, proof)
+            settle_marker()
+            if attempt is None:
+                _retain_selected_receipt(root, project, frame, check_idle=None)
+            else:
+                retain_owner_receipt(selection, frame)
+            retained = frame
+
+        def write():
+            stop.require_running()
+            if current.phase == 'idle':
+                guard.consume_acquisition_token(current, token)
+                guard.verify_idle(*store_layout._decode_idle_receipt(pair.visible))
+                settle_marker()
+                return pair.visible
+            try:
+                guard.clear_abandoned(current, seen, retain=retain)
+            except store_layout.LayoutFault as error:
+                if error.cause == 'owner-unknown' and current.owner.purpose is None:
+                    error.legacy = True
+                raise
+            if retained is None:
+                raise StartupRefused('receipt-retention-unproved')
+            return retained
+
+        if attempt is None:
+            frame = write()
+        else:
+            binding = current if current.phase == 'armed' else sha256(pair.visible).hexdigest()
+            frame = attempt.consume_recovery(binding, token, write)
+        return frame, store_layout._decode_idle_receipt(frame)[0]
+
+
+def _isolated_restart(selection, stop=None):
+    pair = _restart_receipts(selection.root, selection.project)
+    try:
+        idle, proof = store_layout._decode_idle_receipt(pair.visible)
         if (idle.root, idle.project) != (_selection_identity(selection.root, False), selection.project):
             raise StartupRefused('receipt-unproved')
-        with store_layout.IncumbentGuard.acquire(selection.root, expected_lock=idle.lock) as guard:
-            guard.verify_idle(idle, proof)
+        current = _classify_restart(selection, pair, idle, proof)
+    except StartupRefused:
+        raise
     except (OSError, ValueError, store_layout.LayoutFault) as error:
         raise StartupRefused('receipt-unproved') from error
-    return frame, idle
+    if current is None:
+        return pair.visible, idle
+    return _recover_restart(selection, pair, current, stop or _OwnerStop())
 
 
 class _OwnerStop:
@@ -1190,7 +1394,7 @@ def _reap_failed_start(child, stop):
         time.sleep(min(0.05, remaining))
 
 
-def _run_child(attempt, frame, idle, launch, stop):
+def _run_child(attempt, frame, idle, launch, stop, *, recovery=False):
     from relay_engine.api_service import _write_private_frame
 
     selection = attempt.selection
@@ -1212,7 +1416,7 @@ def _run_child(attempt, frame, idle, launch, stop):
             return launch(command, env=environment, pass_fds=(idle_read, retire_write),
                           start_new_session=True)
 
-        child = attempt.spawn(spawn)
+        child = attempt.spawn(spawn, receipt=frame) if recovery else attempt.spawn(spawn)
 
         def check_starting():
             stop.forward(child)
@@ -1260,7 +1464,8 @@ def run_owner(root, project, *, initialize, project_name, bridge_port, authorize
                 pass
             store = str(uuid4())
         else:
-            frame = _read_selected_receipt(root, project)
+            pair = _restart_receipts(root, project)
+            frame = pair.visible
             store = store_layout._decode_idle_receipt(frame)[0].store
         try:
             selection = StartSelection.checked(root, store, project, initialize=initialize,
@@ -1269,7 +1474,8 @@ def run_owner(root, project, *, initialize, project_name, bridge_port, authorize
             _report_cut_first_birth(root, show)
             raise
         if not initialize:
-            idle = _checked_receipt(selection, frame)
+            idle, proof = _selected_frame(selection, frame)
+            candidate = _classify_restart(selection, pair, idle, proof)
         stop.require_running()
         attempt = authorize(selection)
         if attempt.selection != selection:
@@ -1288,7 +1494,12 @@ def run_owner(root, project, *, initialize, project_name, bridge_port, authorize
                 return 1
             idle = _checked_receipt(selection, frame, retain=True)
         stop.require_running()
-        frame, witness = _run_child(attempt, frame, idle, launch, stop)
+        recovery = not initialize and candidate is not None
+        if recovery:
+            attempt._uses.stop = stop
+            frame, idle = _recover_restart(selection, pair, candidate, stop, attempt)
+            stop.require_running()
+        frame, witness = _run_child(attempt, frame, idle, launch, stop, recovery=recovery)
         retain_child_retirement(selection, frame, witness)
         show('The Store stopped cleanly and its verified restart receipt was retained.')
         return 0
@@ -1410,7 +1621,7 @@ def _observe_isolated(child, native, idle, path, deadline, notifier):
         if epoch.hex != instance:
             raise StartupRefused('startup_discovery')
         return IsolatedWitness(_idle_tuple(idle), store_layout._IncumbentOwner(
-            str(epoch), *native, str(folder), notifier))
+            str(epoch), *native, str(folder), notifier, 'engine', lifecycle_paths.native_view()))
     finally:
         os.close(fd)
 
@@ -1515,6 +1726,8 @@ def _run_isolated_child(selection, frame, idle, launch, show, stop):
 
 
 def run_isolated(root, project, *, seal_root, initialize, project_name, launch, show, bridge_port=None):
+    if not initialize and store_layout.resolve_root(root) == store_layout.resolve_root(_production_root()):
+        raise StartupRefused('wrong-kind')
     selection = isolated_selection(root, project, seal_root=seal_root, initialize=initialize,
                                    project_name=project_name, bridge_port=bridge_port)
     with _owner_stop() as stop:
@@ -1529,7 +1742,7 @@ def run_isolated(root, project, *, seal_root, initialize, project_name, launch, 
                                     project=selection.project, path=str(selection.root)))
                 return 1
         else:
-            frame, _ = _isolated_restart(selection)
+            frame, _ = _isolated_restart(selection, stop)
         idle = _prepare_isolated_launch(selection, frame, retain=initialize)
         _run_isolated_child(selection, frame, idle, launch, show, stop)
         show('The Store stopped cleanly and its verified restart receipt was retained.')

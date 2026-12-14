@@ -150,6 +150,10 @@ def main(argv=None):
                                        project_name=args.project_name, launch=launch,
                                        show=lambda line: print(line, flush=True), bridge_port=bridge_port)
     except (ValueError, OSError, store_layout.LayoutFault, subprocess.SubprocessError) as error:
+        line = owner_start.recovery_line(error, root)
+        if line is not None:
+            print('isolated-start: ' + line, file=sys.stderr)
+            return 1
         detail = getattr(error, 'detail', None) or {}
         status = {'reason': getattr(error, 'reason', getattr(error, 'cause', str(error)))}
         for key in ('child_exit_status', 'inner_reason', 'branch', 'ready_path'):

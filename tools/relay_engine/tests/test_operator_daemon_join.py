@@ -2197,7 +2197,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
         successor = stop_round(kill_child=False)
         second_return = retained(successor)
         abandoned = stop_round(kill_child=True)
-        refused_at = refuse(command(root), b'incumbent-changed', late_round='abandoned')
+        refused_at = refuse(command(root), b'notifier-unresolved', late_round='abandoned')
         rows = fixture_custodians(trace_rows())
         qualified = notifier_eligible_on_host()
         self.assertEqual(sorted(row['round'] for row in rows),
@@ -2687,7 +2687,7 @@ def foreground_fixture_main():
 
     def unexpected_open(*_args, **_kwargs):
         (root.parent / 'ordinary-open').touch()
-        raise AssertionError('refusal performed an ordinary Store open')
+        raise AssertionError('parent performed an ordinary Store open')
 
     if argv[:1] == ['child']:
         argv = argv[1:]
@@ -2722,6 +2722,19 @@ def foreground_fixture_main():
                     (root.parent / 'witness-acknowledged').touch()
 
                 owner_start.witness_child_epoch = record_ack
+            if mode in ('real-birth-serving', 'recovered-restart'):
+                serve = api_service.ApiService.serve_forever
+
+                def report_join(service):
+                    try:
+                        service_fixture.wait_for_served(service, P)
+                    except AssertionError as error:
+                        (root.parent / 'served').write_text(str(error))
+                        raise
+                    (root.parent / 'served').write_text(str(os.getpid()))
+                    return serve(service)
+
+                api_service.ApiService.serve_forever = report_join
             if mode == 'lost-return':
                 api_service._write_private_frame = lambda fd, *_: os.close(fd)
             raise SystemExit(adt_cli.main(argv))
@@ -2792,7 +2805,7 @@ def foreground_fixture_main():
                 os.kill(os.getpid(), signal.SIGKILL)
 
             store_layout.IncumbentGuard._materialize_birth = interrupt
-        if mode == 'blocked-restart':
+        if mode == 'recovered-restart':
             store_layout.open_catalogue = unexpected_open
             store_layout.open_ledger = unexpected_open
         if mode == 'witness-barrier':
@@ -3004,6 +3017,11 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
 
         with patch.object(self.parent, '_observe_isolated', side_effect=witnessed):
             self.assertEqual(self.run_parent(initialize=False, show=exercise), 0)
+            retained = self.parent._read_selected_receipt(self.root, P)
+            idle, proof = store_layout._decode_idle_receipt(retained)
+            self.assertEqual(proof.prior_epoch, sightings[0].owner.epoch)
+            with store_layout.IncumbentGuard.acquire(self.root, expected_lock=fixture.idle.lock) as guard:
+                guard.verify_idle(idle, proof)
             original = self.ready[0]
             child = next(child for child in self.children if child.pid == original.pid)
             self._g12_cleanup(original, child)
@@ -3702,8 +3720,8 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
-    def _assert_abnormal_loss_preserves_fence(self):
-        with self._owner('normal') as owner:
+    def _assert_abnormal_loss_preserves_fence(self, mode='normal'):
+        with self._owner(mode) as owner:
             ready = self._ready(owner)
             self.assertTrue(ready.exists())
             from relay_engine import lifecycle_paths
@@ -3712,6 +3730,11 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             self.assertEqual(str(ready.parent), lifecycle_paths.runtime_dir(
                 store_id, platform=sys.platform, environ=os.environ, home=os.environ['HOME']))
             arm = self._arm()
+            if mode == 'real-birth-serving':
+                served = self.base / 'served'
+                self._wait(lambda: served.exists() and served.read_text())
+                self.assertEqual(served.read_text(), str(arm.owner.pid))
+                served.unlink()
             prior = self._receipt()
             os.kill(self._child_pid(), signal.SIGKILL)
             _, error = owner.communicate(timeout=8)
@@ -3722,17 +3745,26 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
     def test_owner_incomplete_exit_preserves_fence(self):
         self._assert_abnormal_loss_preserves_fence()
 
-    def test_owner_abnormal_loss_refuses_without_checkpoint(self):
-        self._assert_abnormal_loss_preserves_fence()
+    def test_owner_abnormal_loss_recovers_without_checkpoint(self):
+        self._assert_abnormal_loss_preserves_fence('real-birth-serving')
         prior = self._receipt()
-        marker = self.base / 'child'
-        pid = marker.read_bytes()
-        attempt = subprocess.run(self._command('blocked-restart', False), capture_output=True, timeout=8)
-        self.assertNotEqual(attempt.returncode, 0, attempt.stderr)
-        self.assertEqual(attempt.stdout, b'')
-        self.assertFalse((self.base / 'ordinary-open').exists())
-        self.assertEqual(marker.read_bytes(), pid)
-        self.assertEqual(self._receipt(), prior)
+        abandoned = self._arm()
+        with self._owner('recovered-restart', False) as successor:
+            self.assertTrue(self._ready(successor).exists())
+            arm = self._arm()
+            self.assertEqual(arm.phase, 'armed')
+            self.assertNotEqual(arm.owner.epoch, abandoned.owner.epoch)
+            self.assertEqual(arm.lock, abandoned.lock)
+            self.assertEqual(arm.owner.pid, self._child_pid())
+            served = self.base / 'served'
+            self._wait(lambda: served.exists() and served.read_text())
+            self.assertEqual(served.read_text(), str(arm.owner.pid))
+            self.assertFalse((self.base / 'ordinary-open').exists())
+            self.assertNotEqual(self._receipt(), prior)
+            successor.terminate()
+            _, error = successor.communicate(timeout=8)
+            self.assertEqual(successor.returncode, 0, error)
+        self._assert_retired(arm)
 
     def test_owner_clean_restart_requires_retained_exact_receipt(self):
         with self._owner('normal') as first:

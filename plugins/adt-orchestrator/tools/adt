@@ -938,6 +938,10 @@ def _run_selected_owner(args):
         print(f'adt engine run: {refusal_line(error)}', file=sys.stderr)
         return 1
     except (owner_start.StartupRefused, store_layout.LayoutFault, OSError, ValueError) as error:
+        line = owner_start.recovery_line(error, args.store_root)
+        if line is not None:
+            print('adt engine run: ' + line, file=sys.stderr)
+            return 1
         guidance = {
             'startup_expired': 'The signed startup expired. Run the same selection for fresh confirmation.',
             'receipt-missing': 'The selected Store’s verified restart receipt is missing.',

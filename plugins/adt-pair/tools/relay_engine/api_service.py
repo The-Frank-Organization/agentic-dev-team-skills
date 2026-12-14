@@ -1205,7 +1205,8 @@ class ApiService:
             except (OSError, ValueError, IndexError) as error:
                 raise store_layout.LayoutFault('owner-identity-unavailable') from error
             owner = store_layout._IncumbentOwner(str(epoch), os.getpid(), birth, boot,
-                                                 str(self.runtime_dir), self._notifier_mode)
+                                                 str(self.runtime_dir), self._notifier_mode,
+                                                 'engine', lifecycle_paths.native_view())
             self._check_idle_members(idle, preflight_members)
             if startup_channel is not None:
                 try:
