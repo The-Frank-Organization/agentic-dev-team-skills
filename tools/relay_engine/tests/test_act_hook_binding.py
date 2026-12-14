@@ -15,6 +15,13 @@ from relay_engine import lifecycle_paths, store_layout
 ADT = Path(__file__).resolve().parents[2] / "adt"
 NO_SERVICE = {"outcome": "unavailable", "code": "no-service"}
 
+GIT_WAIT = "waiting for the engine to answer (up to 10 s)…"
+GIT_REFUSAL = [
+    "refused: the engine is not running, so this act could not be checked (no-service)",
+    "next: start the engine, then try again; ask operator if you cannot",
+    "fatal: ref updates aborted by hook",
+]
+
 
 class ActHookBindingTests(unittest.TestCase):
     def host_binding(self, fixture, launcher):
@@ -118,7 +125,45 @@ class ActHookBindingTests(unittest.TestCase):
     def check_bindings(self, fixture_class, reply=(4, NO_SERVICE)):
         stand_in = self.binding_result(fixture_class, reply=reply)
         real = self.binding_result(fixture_class, real=True)
+        if fixture_class is test_authority_hooks.GitHookTests:
+            self.assert_git_bindings(real, stand_in)
+            return
         self.assertEqual(real, stand_in, "shipped act and stand-in hook results differ")
+
+    def assert_git_bindings(self, real, stand_in):
+        def refusal(result, side):
+            status, stdout, stderr = result
+            # Both Git calls are seated. Each can print one notice before the refusal.
+            if stderr[:1] == [GIT_WAIT]:
+                stderr = stderr[1:]
+            normalized = status, stdout, stderr
+            self.assertEqual(normalized, (128, [], GIT_REFUSAL), side)
+            return normalized
+
+        self.assertEqual(refusal(real, "real"), refusal(stand_in, "stand-in"))
+
+    def test_git_wait_notice(self):
+        plain = (128, [], GIT_REFUSAL)
+        waiting = (128, [], [GIT_WAIT, *GIT_REFUSAL])
+        for real in (plain, waiting):
+            for stand_in in (plain, waiting):
+                with self.subTest(real=real, stand_in=stand_in):
+                    self.assert_git_bindings(real, stand_in)
+
+    def test_git_invalid_refusals(self):
+        plain = (128, [], GIT_REFUSAL)
+        for bad in (
+            (128, [], [GIT_REFUSAL[0], GIT_WAIT, *GIT_REFUSAL[1:]]),
+            (128, [], [GIT_WAIT, GIT_WAIT, *GIT_REFUSAL]),
+            (128, [], [GIT_WAIT + "!", *GIT_REFUSAL]),
+            (128, [], [GIT_WAIT, *GIT_REFUSAL[:-1], "fatal: different"]),
+            (1, [], GIT_REFUSAL),
+            (128, ["unexpected"], GIT_REFUSAL),
+            (128, [], []),
+        ):
+            for real, stand_in in ((bad, plain), (plain, bad), (bad, bad)):
+                with self.subTest(real=real, stand_in=stand_in), self.assertRaises(AssertionError):
+                    self.assert_git_bindings(real, stand_in)
 
     def test_real_act_binding(self):
         for fixture in (test_authority_hooks.GitHookTests, test_pre_tool_use.HostTests):
