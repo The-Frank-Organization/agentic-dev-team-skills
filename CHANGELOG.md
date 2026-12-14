@@ -12,6 +12,14 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 - The `iterm-seats` skill opens a v3-engine project's seats in a new iTerm window, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
 - You can revoke an allow in the Allowed always section of the console page or in the terminal.
+- If an engine stops but its start record remains active, `adt engine run` can now clear that record and serve the store.
+  A catalogue read during shutdown can leave the record active even after a requested stop.
+  After `adt engine stop`, the store stays stopped until `adt engine start`.
+  `adt engine run` refuses recovery if the previous engine is still running or cannot be confirmed stopped.
+  It also refuses if the previous engine used the bridge notifier (`--bridge-port`) or the record does not identify the notifier type.
+  It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified.
+  It also refuses if a store database is busy, fails its integrity check, or still has a leftover file.
+  For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.
 
 ### Changed
 

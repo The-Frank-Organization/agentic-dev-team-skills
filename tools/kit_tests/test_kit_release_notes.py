@@ -98,6 +98,14 @@ NOTES = {
          'This release cannot recover the store from that state. '
          'Run `adt engine status` to check the engine state. '
          'Do not delete files under the store.'),
+    32: ('If an engine stops but its start record remains active, `adt engine run` can now clear that record and serve the store. '
+         'A catalogue read during shutdown can leave the record active even after a requested stop. '
+         'After `adt engine stop`, the store stays stopped until `adt engine start`. '
+         '`adt engine run` refuses recovery if the previous engine is still running or cannot be confirmed stopped. '
+         'It also refuses if the previous engine used the bridge notifier (`--bridge-port`) or the record does not identify the notifier type. '
+         "It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified. "
+         'It also refuses if a store database is busy, fails its integrity check, or still has a leftover file. '
+         'For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.'),
 }
 LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30, 31)
 FIRST = 'The README documents the alpha migration commands and their refusals, and defers whole-store restore.'
@@ -170,7 +178,9 @@ class ReleaseNotes(unittest.TestCase):
         if number == 21:
             self.assertEqual(lead, expected)
         elif number == 20:
-            self.assertEqual(bullets['Added'][-1], expected)
+            self.assertIn(expected, bullets['Added'])
+        elif number == 32:
+            self.assertEqual(bullets['Added'][-2:], [NOTES[20], expected])
         else:
             limits = bullets['Known limitations']
             self.assertEqual(limits[0], FIRST)
@@ -224,10 +234,30 @@ class ReleaseNotes(unittest.TestCase):
         self.assertIn('The selected Store could not be served ({reason}).', source)
         self.assertNotRegex(source, r"""['"]incumbent-changed['"]\s*:""")
 
+    def check_recovery_messages(self, owner):
+        tables = [node.value for node in owner.body if isinstance(node, ast.Assign)
+                  and any(getattr(t, 'id', None) == '_RECOVERY_MESSAGES' for t in node.targets)]
+        self.assertEqual(len(tables), 1, '_RECOVERY_MESSAGES')
+        table = tables[0]
+        self.assertIsInstance(table, ast.Dict)
+        keys = [getattr(key, 'value', None) for key in table.keys]
+        self.assertCountEqual(keys, (
+            'owner-live', 'owner-unknown', 'not-engine-arm', 'notifier-unresolved',
+            'locator-mismatch', 'sidecar-busy', 'integrity-failed', 'sidecar-unrecovered',
+        ))
+        notifier = table.values[keys.index('notifier-unresolved')]
+        self.assertIsInstance(notifier, ast.Constant)
+        self.assertIsInstance(notifier.value, str)
+        self.assertIn('does not identify', notifier.value)
+        self.assertIn('the notifier type', notifier.value)
+
     def test_source_evidence(self):
         adt = read(TOOLS / 'adt')
         self.assertIn("engine.add_parser('run')", adt)
-        self.assertIn("engine.add_parser('status')", read(ENGINE / 'adt_cli.py'))
+        cli = read(ENGINE / 'adt_cli.py')
+        self.assertIn("engine.add_parser('status')", cli)
+        self.assertIn("for act in ('start', 'stop'):", cli)
+        self.assertIn('use_notifier = args.bridge_port is not None', cli)
         self.check_owner_rendering(adt)
 
         owner = ast.parse(read(ENGINE / 'owner_start.py'))
@@ -255,6 +285,13 @@ class ReleaseNotes(unittest.TestCase):
             for node in function_nodes(guard, '_verify_idle')
         ), '_verify_idle must raise incumbent-changed')
 
+        self.check_recovery_messages(owner)
+        self.assertTrue(any(
+            isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and 'Run adt engine status --store-root' in node.value
+            for node in function_nodes(owner, 'recovery_line')
+        ), 'recovery_line must include the store status command')
+
         delivery = ast.parse(read(ENGINE / 'tests/test_api_delivery.py'))
         self.assertTrue(any(
             isinstance(method, ast.FunctionDef) and method.name == 'test_stale_claim_displaces_live_claim'
@@ -273,6 +310,8 @@ class ReleaseNotes(unittest.TestCase):
         self.assertFalse((TOOLS / 'relay-lint.py').exists())
         ordered(TOOLS / 'adt', "nested.add_parser('revoke')", "result.returncode == 2 and 'unknown purpose'",
                 "OperatorCheckRefused('prove_failed',", 'CONNECT_GROUP, LINT_GROUP')
+        ordered(TOOLS / 'adt', 'owner_start.recovery_line(error, args.store_root)',
+                'The selected Store could not be served ({reason}).')
         ordered(ENGINE / 'cli.py', 'rules.lint_relay_index(', 'commands.add_parser("lint")')
         ordered(ENGINE / 'schema.py', 'def _require_matching(', 'if row is None:', 'row[0] != SCHEMA_V3',
                 'row[1] != ddl_digest()', '_definition_difference(conn)', 'if difference is None:',
@@ -321,9 +360,9 @@ class ReleaseNotes(unittest.TestCase):
         ordered(ENGINE / 'api_writer.py', 'def _run_job(', 'if outcome.commit:', "self._conn.execute('COMMIT')")
 
     def test_controls(self):
-        def fixture(limits, added=NOTES[20]):
+        def fixture(limits, added=(20, 32)):
             return ('## [Unreleased]\n\n' + NOTES[21] + '\n\n### Added\n\n- Other addition.'
-                    + ('\n- ' + added if added else '') + '\n\n### Known limitations\n\n- ' + FIRST
+                    + ''.join('\n- ' + NOTES[i] for i in added) + '\n\n### Known limitations\n\n- ' + FIRST
                     + ''.join('\n- ' + NOTES[i] for i in limits) + '\n')
 
         def check(text):
@@ -337,12 +376,24 @@ class ReleaseNotes(unittest.TestCase):
         for label, changed in (
             ('missing', fixture([n for n in LIMITS if n != 2])),
             ('order', fixture(swapped)),
-            ('section', fixture((*LIMITS, 20), None)),
+            ('section', fixture((*LIMITS, 20), (32,))),
+            ('recovery section', fixture((*LIMITS, 32), (20,))),
         ):
             with self.subTest(change=label):
                 check(fixture(LIMITS))
                 with self.assertRaises(AssertionError):
                     check(changed)
+
+        messages = dict.fromkeys(('owner-live', 'owner-unknown', 'not-engine-arm', 'locator-mismatch',
+                                  'sidecar-busy', 'integrity-failed', 'sidecar-unrecovered'), 'cause')
+        messages['notifier-unresolved'] = 'The record does not identify the notifier type.'
+        missing = messages.copy()
+        del missing['locator-mismatch']
+        for label, changed in (('missing locator', missing), ('ninth cause', {**messages, 'extra': 'cause'})):
+            with self.subTest(change=label):
+                self.check_recovery_messages(ast.parse(f'_RECOVERY_MESSAGES = {messages!r}'))
+                with self.assertRaises(AssertionError):
+                    self.check_recovery_messages(ast.parse(f'_RECOVERY_MESSAGES = {changed!r}'))
 
         with self.subTest(change='owner guidance'):
             source = read(TOOLS / 'adt')
