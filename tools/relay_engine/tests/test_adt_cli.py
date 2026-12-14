@@ -745,7 +745,7 @@ class AdtTests(unittest.TestCase):
         os.environ.pop('ADT_SESSION_ID')
         status, out, err = self.run_command(['submit', str(self.draft)])
         self.assertEqual((status, out), (1, '')); self.assertEqual(json.loads(err)['local'], 'no_session')
-        self.assertEqual(json.loads(err)['remedy'], 'run adt connect')
+        self.assertEqual(json.loads(err)['remedy'], 'run adt connect --key PATH')
         record = self.cli.WindowSession(str(self.base / 'key'), self.signed['session_id'], str(self.ready))
         self.assertEqual(self.run_command(['submit', str(self.draft)], resolver=lambda: record)[0], 0)
         os.environ.update(ADT_KEY_FILE=record.key_path, ADT_SESSION_ID=record.session_id, ADT_READY_FILE=record.ready_path)
@@ -1610,6 +1610,176 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
                          '--seal-root', str(self.base / 'seal')])
                 self.assertEqual((status, out), (1, ''))
                 self.assertEqual(err, expected)
+
+
+class RunningEngineTests(unittest.TestCase):
+    """Exercise the launcher groups against a real scratch service and a fresh Codex window."""
+
+    def engine(self):
+        from relay_engine.tests.test_provisioning_claim import ClaimTests
+
+        from relay_engine import account_paths
+
+        store = ClaimTests()
+        self.addCleanup(store.doCleanups)
+        store.setUp()
+        self.enterContext(patch.object(account_paths, 'account_home', return_value=str(Path.home())))
+        store.start_claim()
+        return store
+
+    def setUp(self):
+        from adapters import connect, resolver, sign_in, window_record
+        from relay_engine import adt_cli, api_client, seat_cli, store_layout
+        from unittest.mock import Mock
+
+        self.cli = adt_cli
+        self.store = self.engine()
+        self.root = self.enterContext(patch.object(store_layout, 'production_root', return_value=self.store.root))
+        self.enterContext(patch.dict(os.environ, {
+            'ADT_HOST': 'codex', 'CODEX_THREAD_ID': 'first-use', 'CODEX_SESSION_ID': 'first-use',
+        }))
+        for name in ('ADT_READY_FILE', 'ADT_KEY_FILE', 'ADT_SESSION_ID'):
+            os.environ.pop(name, None)
+        self.assertIsNone(window_record.read('cx-first-use', home=Path.home()))
+        self.confirm = Mock(return_value={'seat_address': 'claim-team.planner@project', 'key_path': '/fixture/key'})
+        self.resolver = resolver.adapter_resolver
+        self.groups = (seat_cli.seat_group(resolver=self.resolver, confirm=self.confirm),
+                       connect.CONNECT_GROUP, sign_in.SIGN_IN_GROUP)
+        self.key = str(client_fixture.ClientTests.key_path(self.store))
+        self.client = api_client
+
+    run_command = AdtTests.run_command
+
+    def command(self, *args):
+        return self.run_command(list(args), groups=self.groups, resolver=self.resolver)
+
+    def successful(self, *args):
+        status, out, err = self.command(*args)
+        self.assertEqual(status, 0, err)
+        return out
+
+    claim = ('seat', 'claim', 'planner', '--project', 'project', '--team', 'claim-team')
+    inbox = ('inbox', 'platform.planner@project', '--json')
+    replace_top = ('seat', 'replace-top', 'claim-team.planner@project')
+
+    def connect(self):
+        return ('connect', '--key', self.key)
+
+    def sign_in(self):
+        return ('sign-in', '--host', 'codex', '--host-session-id', 'first-use', '--key', self.key)
+
+    def submit(self):
+        client = self.store.client()
+        signed = self.store.success(client.sign_in(self.client.read_key_file(self.key), 'codex', 'submit', 'sign'))
+        path = self.store.base / 'draft.md'
+        path.write_bytes(draft(to='platform.implementer'))
+        return ('submit', str(path), '--key', self.key, '--session-id', signed['session_id'])
+
+    def test_claim_default(self):
+        address, key = self.successful(*self.claim).strip().split(' ', 1)
+        self.assertEqual(address, 'claim-team.planner@project')
+        self.assertTrue(Path(key).is_file())
+
+    def test_connect_default(self):
+        from adapters import window_record
+
+        self.successful(*self.connect())
+        record = window_record.read('cx-first-use', home=Path.home())
+        self.assertTrue(record.connected)
+        self.assertEqual((record.ready_path, record.key_path), (self.store.ready.path, self.key))
+
+    def test_sign_in_default(self):
+        from adapters import seat_record
+
+        answer = json.loads(self.successful(*self.sign_in()))
+        record = seat_record.read('codex', 'first-use', home=Path.home())
+        self.assertEqual(record.seat_id, answer['seat_id'])
+        self.assertTrue(answer['session_id'])
+
+    def test_submit_default(self):
+        self.assertTrue(self.successful(*self.submit()).strip())
+
+    def test_inbox_default(self):
+        self.assertEqual(json.loads(self.successful(*self.inbox))['seat_address'], self.inbox[1])
+
+    def test_replace_top_default(self):
+        self.assertEqual(self.successful(*self.replace_top), 'claim-team.planner@project /fixture/key\n')
+        self.confirm.assert_called_once()
+        self.assertEqual(self.confirm.call_args.args[1], 'seat_replace_top')
+
+    def commands(self):
+        return self.claim, self.connect(), self.sign_in(), self.submit(), self.inbox, self.replace_top
+
+    def test_existing_ready_tiers(self):
+        from adapters import window_record
+        from relay_engine import lifecycle_paths
+
+        commands = self.commands()
+        other = self.engine()
+        record = window_record.WindowRecord(
+            'cx-first-use', 'codex', 'first-use', 'planner', 'platform.planner@project',
+            'project', self.key, 'previous', 1, other.ready.path, True, 1)
+        open_client = self.client.ApiClient.open
+
+        def probe(ready, **kwargs):
+            # Complete discovery but stop before a command can change either engine.
+            open_client(ready, **kwargs).close()
+            reached.append(ready.path)
+            raise self.client.EndpointUnavailable('not_performed')
+
+        with (patch.object(self.client.ApiClient, 'open', side_effect=probe),
+              patch.object(lifecycle_paths, 'console_target', wraps=lifecycle_paths.console_target) as lookup):
+            for args in commands:
+                for tier in ('flag', 'environment', 'window'):
+                    if tier == 'flag' and args[0] == 'connect':
+                        continue
+                    if tier == 'window' and args == self.replace_top:
+                        continue
+                    reached = []
+                    flags = ('--ready', other.ready.path) if tier == 'flag' else ()
+                    env = {'ADT_READY_FILE': other.ready.path} if tier == 'environment' else {}
+                    if tier == 'flag':
+                        env['ADT_READY_FILE'] = self.store.ready.path
+                    with (self.subTest(command=args[:2], tier=tier), patch.dict(os.environ, env),
+                          patch.object(window_record, 'read', return_value=record if tier == 'window' else None)):
+                        self.command(*args, *flags)
+                        self.assertEqual(reached, [other.ready.path])
+                        lookup.assert_not_called()
+
+    def test_empty_explicit_path(self):
+        from relay_engine import lifecycle_paths
+
+        with patch.object(lifecycle_paths, 'console_target', wraps=lifecycle_paths.console_target) as lookup:
+            for args in self.commands():
+                with self.subTest(command=args[:2]), patch.dict(os.environ, ADT_READY_FILE=''):
+                    self.assert_endpoint_missing(*args)
+                if args[0] != 'connect':
+                    with self.subTest(command=args[:2]), patch.dict(os.environ, ADT_READY_FILE=self.store.ready.path):
+                        self.assert_endpoint_missing(*args, '--ready', '')
+            lookup.assert_not_called()
+
+    def assert_endpoint_missing(self, *args):
+        status, out, err = self.command(*args)
+        self.assertEqual((status, out), (1, ''), err)
+        self.assertEqual(json.loads(err)['local'], 'endpoint_not_selected')
+
+    def test_absent_store(self):
+        missing = self.store.base / 'absent' / 'store'
+        self.root.return_value = missing
+        for args in self.commands():
+            with self.subTest(command=args[:2]):
+                self.assert_endpoint_missing(*args)
+        self.assertFalse(missing.parent.exists())
+
+    def test_credentials_before_discovery(self):
+        from relay_engine import lifecycle_paths
+
+        with patch.object(lifecycle_paths, 'console_target', wraps=lifecycle_paths.console_target) as lookup:
+            for flags, expected in (((), 'no_session'), (('--key', self.key), 'mixed_credentials')):
+                status, out, err = self.command('submit', 'draft.md', *flags)
+                self.assertEqual((status, out), (1, ''))
+                self.assertEqual(json.loads(err)['local'], expected)
+            lookup.assert_not_called()
 
 
 class EngineServeJoinTests(unittest.TestCase):

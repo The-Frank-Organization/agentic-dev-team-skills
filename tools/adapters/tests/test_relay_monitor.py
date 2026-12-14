@@ -6144,12 +6144,12 @@ class ApiFollowerTests(unittest.TestCase):
                    if op == "session.doorbell-state" for args in rest]
         self.assertEqual(reports, [("armed", None), ("armed", "backlog"),
                                    ("armed", None), ("off", "session-not-current")])
-        self.assertEqual(result, ("session-not-current", "relay: session not current; run adt connect again"))
+        self.assertEqual(result, ("session-not-current", "relay: session not current; run adt connect --key PATH again"))
         self.assertEqual(self.trace[-2:], [("close",), ("replay-cancel",)])
 
     def test_terminal_session_refusal_reports_off_once_and_ends_output_turn(self):
         for refusal, reason, line in (
-            (self.ended, "session-not-current", "relay: session not current; run adt connect again"),
+            (self.ended, "session-not-current", "relay: session not current; run adt connect --key PATH again"),
             (self.replaced, "replaced", "relay: replaced by another window"),
         ):
             with self.subTest(reason=reason):

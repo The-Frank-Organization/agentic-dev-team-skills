@@ -696,6 +696,14 @@ def console_target(root: str, *, keep_client: bool = False) -> ConsoleTarget | C
         return ConsoleTargetUnavailable('identity_unavailable', fault)
 
 
+def running_ready_path(root=None) -> str | None:
+    """Return the checked ready path for the running engine, if available."""
+    from relay_engine import store_layout
+
+    target = console_target(root or str(store_layout.production_root()))
+    return None if isinstance(target, ConsoleTargetUnavailable) else target.ready_path
+
+
 def ready_target(ready_path: str, *, keep_client: bool = False) -> ConsoleTarget | ConsoleTargetUnavailable | ReadyFileInvalid:
     """Resolve an explicit ready file by checking its peer PID and discovery identity."""
     from relay_engine import api_client, store_layout

@@ -146,7 +146,7 @@ class ResolverTests(unittest.TestCase):
         rc, out, err, trace = self.submit(resolver=lambda: None)
         self.assertEqual((rc, out), (1, ""))
         self.assertIn("no_session", err)
-        self.assertEqual(json.loads(err)["remedy"], "run adt connect")
+        self.assertEqual(json.loads(err)["remedy"], "run adt connect --key PATH")
         self.assertEqual(trace, [])
 
     def test_explicit_pair_without_ready_unchanged_with_no_record(self):

@@ -1214,7 +1214,7 @@ class _DoorbellStopped(Exception):
 _DELIVERY_EXITS = {
     "session_replaced": ("replaced", "relay: replaced by another window"),
     "key_replaced": ("replaced", "relay: seat key was replaced"),
-    "session_not_current": ("session-not-current", "relay: session not current; run adt connect again"),
+    "session_not_current": ("session-not-current", "relay: session not current; run adt connect --key PATH again"),
     "seat_stood_down": ("stood-down", "relay: seat stood down"),
     "team_closed": ("stood-down", "relay: your team was closed"),
 }

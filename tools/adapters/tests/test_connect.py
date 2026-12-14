@@ -1612,7 +1612,7 @@ class ConnectTests(unittest.TestCase):
             wire = api_error(registry, "session_not_current")
             refusal = api_client.ApiErrorValue(wire["code"], wire["class"], wire["cause"], wire["remedy"])
             reason = "session-not-current"
-            line = "relay: session not current; run adt connect again"
+            line = "relay: session not current; run adt connect --key PATH again"
         else:
             # This delivery-specific arm is supplied by the stand-in on this base.
             refusal = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "session_replaced"}, "retry")

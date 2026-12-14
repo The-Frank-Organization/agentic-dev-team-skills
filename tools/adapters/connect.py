@@ -5,7 +5,7 @@ import sys
 import time
 import uuid
 
-from relay_engine import api_client
+from relay_engine import api_client, lifecycle_paths
 from relay_engine.adt_cli import CommandGroup
 from relay_engine.api_client import ApiClient, ApiErrorValue, EndpointUnavailable, LocalRefusal
 
@@ -17,11 +17,11 @@ CONNECT_DEADLINE_S = 30.0
 D1 = "adt connect: this Codex gives no session id (CODEX_SESSION_ID); connect is not possible from it"
 LINUX_START_MISMATCH = (
     "adt connect: this window's start time no longer matches its Claude Code record, "
-    "which happens after the system clock changes; restart this Claude Code session, then run adt connect"
+    "which happens after the system clock changes; restart this Claude Code session, then run adt connect --key PATH"
 )
 MACOS_START_MISMATCH = (
     "adt connect: this window's start time no longer matches its Claude Code record; "
-    "restart this Claude Code session, then run adt connect"
+    "restart this Claude Code session, then run adt connect --key PATH"
 )
 BUSY = "adt connect: another connect is running on this machine; run this again when it has finished"
 WRITE_FAILED = "adt connect: the seat record for this window could not be written"
@@ -181,6 +181,8 @@ def run_connect(args, environ, *, open_client, home, clock=time):
             ready_path = environ.get("ADT_READY_FILE")
             if ready_path is None and previous is not None:
                 ready_path = previous.ready_path
+            if ready_path is None:
+                ready_path = lifecycle_paths.running_ready_path()
             ready = api_client.read_ready_file(ready_path)
             client = open_client(ready, deadline=deadline())
             try:

@@ -618,7 +618,7 @@ class ForeignCliTests(admission._SubmitServiceFixture, unittest.TestCase):
             read = self.command('read', 'relay-id', '--ready', '/nonexistent/ready.json')
             opened.assert_not_called()
         self.assertEqual(listing, read)
-        self.assertEqual(listing, (1, b'', '{"local":"no_session","remedy":"run adt connect"}\n'))
+        self.assertEqual(listing, (1, b'', '{"local":"no_session","remedy":"run adt connect --key PATH"}\n'))
 
     def read_lines(self, out):
         fields, _body = out.split(b'\n\n', 1)

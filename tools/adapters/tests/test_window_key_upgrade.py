@@ -26,7 +26,7 @@ BOOT = "1085065a-8cfd-4cb7-8527-38e8fa759cfd"
 ENV = {"ADT_HOST": "claude-code", "CLAUDE_CODE_SESSION_ID": "window-key-test"}
 REFUSAL = (
     "adt connect: this window's start time no longer matches its Claude Code record, "
-    "which happens after the system clock changes; restart this Claude Code session, then run adt connect"
+    "which happens after the system clock changes; restart this Claude Code session, then run adt connect --key PATH"
 )
 
 
@@ -234,7 +234,7 @@ class HostKeyTests(unittest.TestCase):
             self.clock += 7
             linux = self.identity()
         macos_message = ("adt connect: this window's start time no longer matches its Claude Code record; "
-                         "restart this Claude Code session, then run adt connect")
+                         "restart this Claude Code session, then run adt connect --key PATH")
         for identity, probe_result, message in ((macos, True, macos_message), (linux, False, REFUSAL)):
             with (
                 self.subTest(opposite_proc_probe=probe_result),
@@ -255,7 +255,7 @@ class HostKeyTests(unittest.TestCase):
             rc, message = self.connect_refusal()
         self.assertEqual(message,
                          "adt connect: this window's start time no longer matches its Claude Code record; "
-                         "restart this Claude Code session, then run adt connect")
+                         "restart this Claude Code session, then run adt connect --key PATH")
         self.assertNotEqual(rc, 0)
 
     def test_inner_miss_stops_and_cannot_read_outer_seat(self):
