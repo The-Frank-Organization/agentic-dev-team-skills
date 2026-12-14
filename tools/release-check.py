@@ -365,8 +365,19 @@ def adapter_modules(script):
     return sorted(names)
 
 
+# Release candidate run 2 (2026-12-13): steps over 450 s on either leg,
+# longest first. Start these early so they need not wait behind short steps.
+START_FIRST = (
+    "test-adapter.sh",
+    "relay_engine.tests.test_api_service",
+    "relay_engine.tests.test_operator_daemon_join",
+)
+
+
 def step_table(repo):
-    """Every step the tree offers, in run order: engine modules first, then the rest."""
+    """Every step in table order: engine modules first, then the rest.
+    _run_leg starts the START_FIRST steps before the others.
+    """
     repo = Path(repo)
     python = sys.executable
     steps = []
@@ -1081,7 +1092,9 @@ def _run_leg(leg, steps, workers, cap_seconds, leg_out, repo, environ, exclusion
 
     since = datetime.datetime.now().replace(microsecond=0)
     deadline = time.monotonic() + cap_seconds
-    pending = list(active)
+    # Stable sort keeps the remaining steps in table order and leaves receipts unchanged.
+    priority = {name: index for index, name in enumerate(START_FIRST)}
+    pending = sorted(active, key=lambda step: priority.get(step.id, len(priority)))
     running = {}
     sweeps = []
     errors = []
