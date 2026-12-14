@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
-from relay_engine import api_operator_bridge, errors, lifecycle_paths
+from relay_engine import account_layout, api_operator_bridge, errors, lifecycle_paths
 from relay_engine import guardrail as g
 
 
@@ -574,7 +574,8 @@ class TestRulesR22(unittest.TestCase):
 
     def context(self, **values):
         defaults = dict(hooks_dir=None, git_config_paths=(), host_config_paths=(),
-                        kit_hook_files=(), kit_entry_files={}, resolve=lambda path: path)
+                        kit_hook_files=(), kit_entry_files={}, resolve=lambda path: path,
+                        kit_launcher=account_layout.LAUNCHER)
         return g.ClassifierContext(**(defaults | values))
 
     def classify(self, text, context=None, **kwargs):
@@ -720,20 +721,23 @@ class TestRulesR22(unittest.TestCase):
             self.assertIsNone(self.classify(text, context))
 
     def test_kit_entries_parse(self):
+        def parse(text, home):
+            return g.kit_entries(text, home, launcher=account_layout.LAUNCHER)
+
         settings = self.settings(); text = json.dumps(settings)
         expected = frozenset((event, row.get('matcher', ''), hook['command'])
                              for event, rows in settings['hooks'].items() for row in rows for hook in row['hooks'])
-        self.assertEqual(g.kit_entries(text, '/home/u'), expected)
-        self.assertEqual(g.kit_entries('{}', None), frozenset())
+        self.assertEqual(parse(text, '/home/u'), expected)
+        self.assertEqual(parse('{}', None), frozenset())
         for text in ('[]', 'not JSON', 'null'):
-            self.assertIsNone(g.kit_entries(text, None))
+            self.assertIsNone(parse(text, None))
         for launcher in ('"$HOME/.adt/bin/adt"', '$HOME/.adt/bin/adt', '~/.adt/bin/adt',
                          '"${HOME}/.adt/bin/adt"', '"/home/x y/.adt/bin/adt"'):
             text = json.dumps(self.settings(launcher + ' hook PreToolUse'))
-            self.assertEqual(len(g.kit_entries(text, '/home/x y')), 2, launcher)
+            self.assertEqual(len(parse(text, '/home/x y')), 2, launcher)
         for command in ('/opt/adt/bin/adt hook x', '"$HOME/.adt/bin/adt" act x', '"unbalanced'):
-            self.assertEqual(len(g.kit_entries(json.dumps(self.settings(command)), '/home/u')), 1)
-        self.assertEqual(len(g.kit_entries(json.dumps(self.settings('"/home/x y/.adt/bin/adt" hook x')), None)), 1)
+            self.assertEqual(len(parse(json.dumps(self.settings(command)), '/home/u')), 1)
+        self.assertEqual(len(parse(json.dumps(self.settings('"/home/x y/.adt/bin/adt" hook x')), None)), 1)
 
     def test_apply_patch_disable(self):
         context = self.context(hooks_dir='/r/.git/hooks', host_config_paths=('/custom/config.toml',),
@@ -1082,10 +1086,12 @@ class TestRefusedFolders(unittest.TestCase):
         aliases = {"/t/a/operator/k.key": target, "/t/parent/../k.key": target}
         for path, fields in (("/t/a/operator/k.key", {}), ("parent/../k.key", {"cwd": "/t"})):
             with self.subTest(path=path):
-                context = g.ClassifierContext(None, (), (), (), {}, lambda path: aliases.get(path, path))
+                context = g.ClassifierContext(None, (), (), (), {}, lambda path: aliases.get(path, path),
+                                              kit_launcher=account_layout.LAUNCHER)
                 self.assert_denied(self.classify("Read", {"path": path}, refused_folders=(self.OPERATOR,),
                                                 context=context, **fields), self.OPERATOR)
-                identity = g.ClassifierContext(None, (), (), (), {}, lambda path: path)
+                identity = g.ClassifierContext(None, (), (), (), {}, lambda path: path,
+                                               kit_launcher=account_layout.LAUNCHER)
                 self.assertIsNone(self.classify("Read", {"path": path}, refused_folders=(self.OPERATOR,),
                                                 context=identity, **fields))
 
@@ -1100,7 +1106,8 @@ class TestRefusedFolders(unittest.TestCase):
 
     def test_refused_folder_value_never_raises(self):
         def checked(inputs, resolver, tool="Read"):
-            context = g.ClassifierContext(None, (), (), (), {}, resolver)
+            context = g.ClassifierContext(None, (), (), (), {}, resolver,
+                                          kit_launcher=account_layout.LAUNCHER)
             try:
                 return self.classify(tool, inputs, refused_folders=(self.SEAL,), context=context, cwd="/w")
             except (OSError, ValueError) as error:

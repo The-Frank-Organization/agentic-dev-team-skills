@@ -179,11 +179,11 @@ def _classifier_context(host, cwd, environ, home, deadline):
     entries = {}
     for file in claude_paths:
         raw = _read_text(file) if deadline.left() else None
-        if raw is not None and guardrail.kit_entries(raw, str(home)):
+        if raw is not None and guardrail.kit_entries(raw, str(home), launcher=account_layout.LAUNCHER):
             entries[file] = raw
     kit = _kit_hook_paths(claude_dir, codex_dir, codex_paths, claude=claude, codex=codex, deadline=deadline)
     return guardrail.ClassifierContext(hooks_dir, git_config, tuple(dict.fromkeys((*claude_paths, *codex_paths))),
-                                       kit, entries, os.path.realpath)
+                                       kit, entries, os.path.realpath, kit_launcher=account_layout.LAUNCHER)
 
 
 def classifier_context(host: str, cwd: str, environ: Mapping[str, str], *, home: Path):

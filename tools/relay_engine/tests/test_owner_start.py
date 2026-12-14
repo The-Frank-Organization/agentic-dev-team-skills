@@ -2634,13 +2634,26 @@ class MovedAccountTests(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_layout_pins(self):
-        from adapters import hook_files
+        from adapters import hook_files, pre_tool_use
         from relay_engine import account_paths, guardrail, lifecycle_paths
 
         self.assertEqual(self.store.production_root(), self.root)
         self.assertEqual(account_paths.store_root(), self.root)
         self.assertEqual(self.layout.store_root(self.home), self.root)
-        self.assertEqual(guardrail.KIT_LAUNCHER_SUFFIX, '/' + self.layout.LAUNCHER)
+        settings = self.home / '.claude' / 'settings.json'
+        settings.parent.mkdir()
+        with patch.object(self.layout, 'LAUNCHER', 'custom/bin/adt'):
+            command = f'"$HOME/{self.layout.LAUNCHER}" hook PreToolUse'
+            text = json.dumps({'hooks': {'PreToolUse': [{'hooks': [{'command': command}]}]}})
+            settings.write_text(text, encoding='utf-8')
+            context = pre_tool_use.classifier_context('claude-code', '', {}, home=self.home)
+            self.assertEqual(context.kit_entry_files, {str(settings): text})
+            self.assertEqual(context.kit_launcher, self.layout.LAUNCHER)
+        for content, expected in ((text, None), ('{}', 'hook-disable')):
+            payload = {'file_path': str(settings), 'content': content}
+            match = guardrail.classify_tool('Write', payload, (), home=str(self.home), context=context)
+            self.assertEqual(match.effect if match else None, expected)
+
         for name in hook_files.HOOK_NAMES:
             stub = hook_files.stub_text(name).decode()
             self.assertIn('$HOME/' + self.layout.LAUNCHER, stub)
