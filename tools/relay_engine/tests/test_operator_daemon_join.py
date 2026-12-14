@@ -1812,7 +1812,7 @@ store_layout.sqlite3.connect = refused
               patch.object(operator_terminal, '_installed_key', return_value=pub),
               patch.object(os, 'mkdir', side_effect=mkdir),
               self.assertRaises(GuardedBirthObserved)):
-            owner_start.run_owner(root, P, initialize=True, project_name='Selected project', bridge_port=None,
+            owner_start.run_owner(root, P, initialize=True, project_name='selected-project', bridge_port=None,
                                   authorize=authorize, launch=spawn, birth_provider=birth, show=lambda _: None)
         spawn.assert_not_called()
 
@@ -1884,7 +1884,7 @@ elif sys.argv[1:3] == ['engine', 'serve']:
 """)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=str(overlay), HOME=str(home))
         command = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(home / '.adt'),
-                   '--project-id', P, '--bridge-port', '0', '--initialize', '--project-name', 'Selected project']
+                   '--project-id', P, '--bridge-port', '0', '--initialize', '--project-name', 'selected-project']
         terminal_pid, terminal = pty.fork()
         if terminal_pid == 0:
             try:
@@ -2083,7 +2083,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             argv = [sys.executable, str(launcher), 'engine', 'run', '--store-root', str(selected_root),
                     '--project-id', project, '--bridge-port', '0']
             if initialize:
-                argv += ['--initialize', '--project-name', 'Selected project']
+                argv += ['--initialize', '--project-name', 'selected-project']
             return argv
 
         def arm():
@@ -2928,7 +2928,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
 
     def run_parent(self, *, initialize=True, launch=None, show=None):
         return self.parent.run_isolated(
-            self.root, P, seal_root=self.seal_root, initialize=initialize, project_name='Selected' if initialize else None,
+            self.root, P, seal_root=self.seal_root, initialize=initialize, project_name='selected' if initialize else None,
             launch=self.launch if launch is None else launch,
             show=self.stop_when_ready if show is None else show)
 
@@ -3002,7 +3002,7 @@ root, project, adt = sys.argv[1:]
 def launch(command, **options):
     return subprocess.Popen([sys.executable, adt, *command], **options)
 sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with_name('other-seal'),
-                                 initialize=True, project_name='Other',
+                                 initialize=True, project_name='other',
                                  launch=launch, show=lambda line: print(line, flush=True)))
 """
         env = dict(os.environ, PYTHONPATH=str(tools))
@@ -3381,7 +3381,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                    'foreground_fixture_main()', mode, str(self.root), str(self.key),
                    'engine', 'run', '--store-root', str(self.root), '--project-id', project]
         if initialize:
-            command += ['--initialize', '--project-name', 'Selected project']
+            command += ['--initialize', '--project-name', 'selected-project']
         return command
 
     def _wait(self, observation, *, timeout=TEST_PROGRESS_S):

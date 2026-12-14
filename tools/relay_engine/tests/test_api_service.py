@@ -5808,7 +5808,7 @@ class EngineServeSealSetupTests(unittest.TestCase):
         self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
         selection = owner_start.StartSelection.checked(
-            str(root), str(uuid4()), P, project_name='production fixture', initialize=True)
+            str(root), str(uuid4()), P, project_name='production-fixture', initialize=True)
         frame = owner_start.production_birth(selection, lambda *_: None)
         receipt = store_layout._decode_idle_receipt(frame)
         ledger = store_layout.ledger_path(root, P)

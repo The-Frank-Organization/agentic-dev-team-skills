@@ -720,6 +720,18 @@ class StageR(unittest.TestCase):
             scope, = run.fixtures()
         self.assertIn("child writes outside argument targets are not observed", scope.expected)
 
+    def test_r10_initial_project_name(self):
+        from release_stage_r import migration
+
+        area = self.home.resolve()
+        run = migration.MigrationRun(mock.Mock(repo=TOOLS.parent), area, "head")
+        run.scope = mock.Mock()
+        with mock.patch.object(migration, "permit_r10_child", side_effect=InterruptedError) as permit:
+            with self.assertRaises(InterruptedError):
+                run._service_cycle(area, area / "store", "anchor", seal_root=area / "seal", initialize=True)
+        argv = permit.call_args.args[1]
+        self.assertEqual(argv[argv.index("--project-name") + 1], "r10-anchor")
+
     def test_r10_scope_reports_the_sql_statement_audit_limit(self):
         from release_stage_r import migration
 

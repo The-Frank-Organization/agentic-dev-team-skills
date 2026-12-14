@@ -187,7 +187,7 @@ class Restart(unittest.TestCase):
             if Path(line).name == 'ready.json':
                 finish(self.children[-1])
 
-        options = dict(initialize=initialize, project_name='Example' if initialize else None,
+        options = dict(initialize=initialize, project_name='example' if initialize else None,
                        launch=launch, show=show, bridge_port=bridge_port)
         with ThreadPoolExecutor(max_workers=1) as pool:
             try:

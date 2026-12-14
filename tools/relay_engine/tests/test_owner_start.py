@@ -78,7 +78,7 @@ def child_main(path, pub, root, clock, wrong_parent):
                   patch.object(operator_terminal, '_installed_key', return_value=installed_key(pub, None)),
                   patch.object(startup, '_clock_ns', return_value=int(clock))):
                 selection = startup.StartSelection.checked(
-                    root, STORE, PROJECT, project_name='Example', initialize=True, bridge_port=0)
+                    root, STORE, PROJECT, project_name='example', initialize=True, bridge_port=0)
                 if wrong_parent == '1':
                     with patch.object(startup.os, 'getppid', return_value=1):
                         startup.verify_child_start(channel, selection, deadline=time.monotonic() + 5)
@@ -109,7 +109,7 @@ class StartableProjectsTests(unittest.TestCase):
     def birth(self, root):
         with patch.object(self.layout, 'production_root', return_value=root):
             selection = self.startup.StartSelection.checked(
-                root, STORE, PROJECT, initialize=True, project_name='Example')
+                root, STORE, PROJECT, initialize=True, project_name='example')
             return synthetic_birth(selection, lambda *_: None)
 
     def keep(self, project, frame, suffix=''):
@@ -205,7 +205,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=production))
         self.enterContext(patch.object(store_layout, 'production_root', return_value=base / 'production'))
         selection = SimpleNamespace(root=workspace / 'store', seal_root=workspace / 'seal',
-                                    project=PROJECT, initialize=True, project_name='Example')
+                                    project=PROJECT, initialize=True, project_name='example')
         return owner_start, approval_seal, store_layout, selection, production
 
     def test_isolated_birth_installs_given_seal(self):
@@ -234,14 +234,14 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
             with self.subTest(value=value):
                 with self.assertRaisesRegex(startup.StartupRefused, '^startup_selection$'):
                     startup.isolated_selection(selection.root, PROJECT, seal_root=value,
-                                               initialize=True, project_name='Example')
+                                               initialize=True, project_name='example')
                 self.assertEqual(list(workspace.iterdir()), [])
                 self.assertEqual(list(production.iterdir()), [])
 
         selection.seal_root.symlink_to(production, target_is_directory=True)
         with self.assertRaisesRegex(startup.StartupRefused, '^startup_selection$'):
             startup.isolated_selection(selection.root, PROJECT, seal_root=selection.seal_root,
-                                       initialize=True, project_name='Example')
+                                       initialize=True, project_name='example')
         selection.seal_root.unlink()
 
         selection.seal_root.mkdir(mode=0o700)
@@ -253,7 +253,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
         with (patch.object(Path, 'lstat', same_identity),
               self.assertRaisesRegex(startup.StartupRefused, '^startup_selection$')):
             startup.isolated_selection(selection.root, PROJECT, seal_root=selection.seal_root,
-                                       initialize=True, project_name='Example')
+                                       initialize=True, project_name='example')
         self.assertFalse(selection.root.exists())
         self.assertEqual(list(selection.seal_root.iterdir()), [])
         self.assertEqual(list(production.iterdir()), [])
@@ -268,7 +268,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                 with self.subTest(root_name=root_name.name, entry='birth'):
                     with self.assertRaisesRegex(startup.StartupRefused, '^startup_selection$'):
                         startup.isolated_selection(selection.root, PROJECT, seal_root=candidate,
-                                                   initialize=True, project_name='Example')
+                                                   initialize=True, project_name='example')
                 with self.subTest(root_name=root_name.name, entry='serve'):
                     with self.assertRaisesRegex(ValueError, '^seal_root_required$'):
                         seal.resolve_seal_root(selection.root, candidate)
@@ -277,7 +277,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                              selection.seal_root)
             self.assertEqual(
                 startup.isolated_selection(selection.root, PROJECT, seal_root=selection.seal_root,
-                                           initialize=True, project_name='Example').seal_root,
+                                           initialize=True, project_name='example').seal_root,
                 selection.seal_root,
             )
 
@@ -313,12 +313,12 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
         with patch.object(seal, 'production_root', return_value=production):
             self.assertEqual(
                 startup.isolated_selection(selection.root, PROJECT, seal_root=selection.seal_root,
-                                           initialize=True, project_name='Example').seal_root,
+                                           initialize=True, project_name='example').seal_root,
                 selection.seal_root,
             )
             with self.assertRaisesRegex(startup.StartupRefused, '^startup_selection$'):
                 startup.isolated_selection(selection.root, PROJECT, seal_root=production,
-                                           initialize=True, project_name='Example')
+                                           initialize=True, project_name='example')
         self.assertEqual(list(workspace.iterdir()), [])
 
     def test_isolated_path_never_opens_production_seal(self):
@@ -355,7 +355,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'production seal accessed'):
                 canary.read_text()
             checked = startup.isolated_selection(selection.root, PROJECT, seal_root=selection.seal_root,
-                                                initialize=True, project_name='Example')
+                                                initialize=True, project_name='example')
             startup._isolated_birth(checked, STORE)
         self.assertTrue(events)
         self.assertEqual(canary.read_text(), 'untouched')
@@ -422,16 +422,16 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
             cases = (
                 ('production', production, PROJECT, False, None),
                 ('resolved production', alias, PROJECT, False, None),
-                ('descendant of production', production / 'new', PROJECT, True, 'Example'),
+                ('descendant of production', production / 'new', PROJECT, True, 'example'),
                 ('ancestor of production', base, PROJECT, False, None),
-                ('nonprivate workspace', open_workspace / 'new', PROJECT, True, 'Example'),
-                ('relative root', Path('relative'), PROJECT, True, 'Example'),
-                ('dot-dot root', workspace / '..' / 'new', PROJECT, True, 'Example'),
-                ('linked parent', linked_parent / 'new', PROJECT, True, 'Example'),
-                ('noncanonical project', leaf, 'NOT-CANONICAL', True, 'Example'),
-                ('existing leaf', present, PROJECT, True, 'Example'),
+                ('nonprivate workspace', open_workspace / 'new', PROJECT, True, 'example'),
+                ('relative root', Path('relative'), PROJECT, True, 'example'),
+                ('dot-dot root', workspace / '..' / 'new', PROJECT, True, 'example'),
+                ('linked parent', linked_parent / 'new', PROJECT, True, 'example'),
+                ('noncanonical project', leaf, 'NOT-CANONICAL', True, 'example'),
+                ('existing leaf', present, PROJECT, True, 'example'),
                 ('missing project name', leaf, PROJECT, True, None),
-                ('unexpected project name', present, PROJECT, False, 'Example'),
+                ('unexpected project name', present, PROJECT, False, 'example'),
             )
             with patch.object(store_layout, 'production_root', return_value=production):
                 for label, root, project, initialize, name in cases:
@@ -443,16 +443,16 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                         self.assertFalse(leaf.exists())
                 with patch.object(owner_start.os, 'geteuid', return_value=workspace.stat().st_uid + 1):
                     with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
-                        owner_start.isolated_selection(leaf, PROJECT, seal_root=leaf.parent / 'seal', initialize=True, project_name='Example')
+                        owner_start.isolated_selection(leaf, PROJECT, seal_root=leaf.parent / 'seal', initialize=True, project_name='example')
                 stat_path = Path.stat
                 with patch.object(Path, 'stat', autospec=True,
                                   side_effect=lambda path, **kwargs: stat_path(
                                       present if path == production else path, **kwargs)):
                     with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
                         owner_start.isolated_selection(present, PROJECT, seal_root=present.parent / 'seal', initialize=False, project_name=None)
-                good = owner_start.isolated_selection(leaf, PROJECT, seal_root=leaf.parent / 'seal', initialize=True, project_name='Example')
+                good = owner_start.isolated_selection(leaf, PROJECT, seal_root=leaf.parent / 'seal', initialize=True, project_name='example')
                 self.assertEqual((good.root, good.project, good.initialize, good.project_name),
-                                 (leaf, PROJECT, True, 'Example'))
+                                 (leaf, PROJECT, True, 'example'))
 
     def test_isolated_selection_excludes_production_receipt_parent(self):
         from relay_engine import owner_start
@@ -471,9 +471,9 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                     with self.subTest(parent=parent):
                         with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
                             owner_start.isolated_selection(
-                                parent / 'new', PROJECT, seal_root=parent / 'seal', initialize=True, project_name='Example')
+                                parent / 'new', PROJECT, seal_root=parent / 'seal', initialize=True, project_name='example')
                 good = owner_start.isolated_selection(
-                    workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='Example')
+                    workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='example')
                 self.assertEqual(good.root, workspace / 'new')
 
                 # Make the production parent report the same inode as the
@@ -484,7 +484,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
                                       workspace if path == home else path, **kw)):
                     with self.assertRaisesRegex(owner_start.StartupRefused, '^startup_selection$'):
                         owner_start.isolated_selection(
-                            workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='Example')
+                            workspace / 'new', PROJECT, seal_root=workspace / 'seal', initialize=True, project_name='example')
             self.assertFalse(list(home.iterdir()))
             self.assertFalse(list(workspace.iterdir()))
 
@@ -857,9 +857,83 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
                 self.assertEqual(lifecycle_paths.runtime_bases(**options), (str(self.home.joinpath(*components)),))
                 self.assertEqual(lifecycle_paths._runtime_base(**options), (self.home, components))
 
+    def start_named(self, name):
+        self.startup.run_owner(self.root, PROJECT, initialize=True, project_name=name,
+                               bridge_port=None, authorize=self.authorize, launch=self.launch,
+                               birth_provider=self.birth, show=Mock())
+
+    def test_name_before_receipts(self):
+        with self.assertRaisesRegex(self.startup.StartupRefused, '^project_name_invalid$'):
+            self.start_named('Selected project')
+        self.authorize.assert_not_called()
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.receipts.exists())
+        self.assertFalse(self.owner_dir.exists())
+
+    def test_claim_name_limits(self):
+        area = self.home / 'workspace'
+        area.mkdir(mode=0o700)
+
+        def isolated(name):
+            return self.startup.isolated_selection(area / 'root', PROJECT, seal_root=area / 'seal',
+                                                   initialize=True, project_name=name)
+
+        def checked(name):
+            return self.startup.StartSelection.checked(self.root, STORE, PROJECT, initialize=True,
+                                                       project_name=name)
+
+        for name in ('a' * 33, 'Proj', 'has space', '-lead', 'ü', '', 1):
+            for start in (self.start_named, isolated, checked):
+                with self.subTest(name=name, start=start.__name__), self.assertRaisesRegex(
+                        self.startup.StartupRefused, '^project_name_invalid$'):
+                    start(name)
+        for name in ('a', 'proj-a', 'a' * 32):
+            with self.subTest(name=name):
+                self.assertEqual(isolated(name).project_name, name)
+                with self.assertRaises(self.BirthReached):
+                    self.start_named(name)
+                self.assertEqual(self.authorize.call_args.args[0].project_name, name)
+
+    def test_restart_without_name(self):
+        with patch.object(self.startup, '_restart_receipts', side_effect=self.BirthReached) as restart:
+            with self.assertRaises(self.BirthReached):
+                self.run_owner(initialize=False)
+            restart.assert_called_once_with(self.root, PROJECT)
+
+    def test_name_guidance(self):
+        from relay_engine import adt_cli
+
+        tools = Path(__file__).resolve().parents[2]
+        cli = runpy.run_path(str(tools / 'adt'))
+        runner = runpy.run_path(str(tools / 'isolated-start.py'))
+        area = self.home / 'workspace'
+        area.mkdir(mode=0o700)
+        guidance = ('The project name must be 1 to 32 characters: lowercase letters, digits and hyphens, '
+                    'starting with a letter or a digit. Planners claim the project by this name. Nothing was created.\n')
+        args = ['--initialize', '--project-name', 'Selected project']
+        self.authorize.side_effect = ValueError
+        with patch.dict(cli['_run_selected_owner'].__globals__, confirm_owner_start=self.authorize), \
+                redirect_stderr(io.StringIO()) as stderr:
+            code = adt_cli.main(['engine', 'run', '--store-root', str(self.root), '--project-id', PROJECT, *args],
+                                groups=(cli['_engine_owner_group'](),))
+        with self.subTest(command='adt'):
+            self.assertEqual(code, 1)
+            self.assertEqual(stderr.getvalue(), 'adt engine run: ' + guidance)
+            self.authorize.assert_not_called()
+            self.assertFalse(self.owner_dir.exists())
+            self.assertFalse(self.root.exists())
+        with redirect_stderr(io.StringIO()) as stderr, patch.object(subprocess, 'check_output', return_value='b' * 40):
+            code = runner['main'](['--candidate', str(tools.parent), '--head', 'a' * 40,
+                                   '--interpreter', str(Path(sys.executable).absolute()),
+                                   '--workspace', str(area), '--root', str(area / 'root'),
+                                   '--seal-root', str(area / 'seal'), '--project', PROJECT, *args])
+        self.assertEqual(code, 1)
+        self.assertEqual(stderr.getvalue(), 'isolated-start: ' + guidance)
+        self.assertEqual(list(area.iterdir()), [])
+
     def run_owner(self, *, initialize=True):
         self.startup.run_owner(self.root, PROJECT, initialize=initialize,
-                               project_name='Example' if initialize else None,
+                               project_name='example' if initialize else None,
                                bridge_port=None, authorize=self.authorize,
                                launch=self.launch, birth_provider=self.birth, show=Mock())
 
@@ -1003,7 +1077,7 @@ class OwnerStartTests(unittest.TestCase):
         self.enterContext(patch.object(operator_terminal, '_installed_key', return_value=self.raw_key))
         self.enterContext(patch('relay_engine.store_layout.production_root', return_value=self.base / 'store'))
         self.selection = self.startup.StartSelection.checked(
-            self.base / 'store', STORE, PROJECT, project_name='Example', initialize=True, bridge_port=0)
+            self.base / 'store', STORE, PROJECT, project_name='example', initialize=True, bridge_port=0)
         self.owner = self.startup.NativeIdentity.current()
 
     def _reused_project_birth_entry(self, *, isolated, scope=None):
@@ -1017,7 +1091,7 @@ class OwnerStartTests(unittest.TestCase):
         project = str(uuid4())
         enter(patch.dict(os.environ, TMPDIR=str(workspace), XDG_RUNTIME_DIR=''))
         previous = self.startup.isolated_selection(
-            old_root, project, seal_root=seal_root, initialize=True, project_name='Original')
+            old_root, project, seal_root=seal_root, initialize=True, project_name='original')
         self.startup._isolated_birth(previous, str(uuid4()))
         repo = Path(__file__).resolve().parents[3]
 
@@ -1031,7 +1105,7 @@ class OwnerStartTests(unittest.TestCase):
                         '--interpreter', str(Path(sys.executable).absolute()),
                         '--workspace', str(workspace), '--root', str(root),
                         '--seal-root', str(seal_root), '--project', selected,
-                        '--initialize', '--project-name', 'New']
+                        '--initialize', '--project-name', 'new']
                 with patch.object(subprocess, 'check_output', side_effect=['a' * 40 + '\n', b'']):
                     return runner['main'](argv)
         else:
@@ -1049,7 +1123,7 @@ class OwnerStartTests(unittest.TestCase):
 
             def invoke(selected):
                 return adt_cli.main(['engine', 'run', '--initialize', '--store-root', str(root),
-                                     '--project-id', selected, '--project-name', 'New'],
+                                     '--project-id', selected, '--project-name', 'new'],
                                     groups=(cli['_engine_owner_group'](),))
 
         def capture(selected):
@@ -1210,7 +1284,7 @@ with (owner_home.selected(Path(root).parent),
             argv = ['--candidate', str(repo), '--head', 'a' * 40, '--interpreter', interpreter,
                     '--workspace', str(workspace), '--root', str(workspace / 'isolated'),
                     '--seal-root', str(workspace / 'seal'),
-                    '--project', PROJECT, '--initialize', '--project-name', 'Fixture']
+                    '--project', PROJECT, '--initialize', '--project-name', 'fixture']
             def invoke(_root, _project, *, launch, **_):
                 launch(['engine', 'serve'], env=supplied, pass_fds=(11, 12),
                        stdout=13, start_new_session=True)
@@ -1279,7 +1353,7 @@ with (owner_home.selected(Path(root).parent),
                     argv = ['--candidate', str(candidate), '--head', head, '--interpreter',
                             str(Path(sys.executable).absolute()), '--workspace', str(workspace),
                             '--root', str(workspace / 'isolated'), '--seal-root', str(workspace / 'seal'), '--project', PROJECT,
-                            '--initialize', '--project-name', 'Fixture']
+                            '--initialize', '--project-name', 'fixture']
                     diagnostic = io.StringIO()
                     try:
                         with (patch.object(self.startup, 'run_isolated', return_value=0) as launch,
@@ -1362,7 +1436,7 @@ with (owner_home.selected(Path(root).parent),
                     '--candidate', str(candidate), '--head', head, '--interpreter', python,
                     '--workspace', str(workspace), '--root', str(root), '--seal-root', str(workspace / 'seal'),
                     '--project', PROJECT,
-                    '--initialize', '--project-name', 'Flag witness']
+                    '--initialize', '--project-name', 'flag-witness']
             with subprocess.Popen(argv, cwd=area, env=env, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
                 signalled = False
@@ -1449,7 +1523,7 @@ with (owner_home.selected(Path(root).parent),
             deep.mkdir(mode=0o700)
             argv = ['--candidate', str(repo), '--interpreter', str(Path(sys.executable).absolute()),
                     '--workspace', str(deep), '--root', str(deep / 'root'), '--seal-root', str(deep / 'seal'),
-                    '--project', PROJECT, '--initialize', '--project-name', 'Bound witness', '--head', '0' * 40]
+                    '--project', PROJECT, '--initialize', '--project-name', 'bound-witness', '--head', '0' * 40]
             def git(argv, **kwargs):
                 # A clean candidate at the granted head, so main reaches the runtime check.
                 return '0' * 40 if 'rev-parse' in argv else b''
@@ -1545,7 +1619,7 @@ with (owner_home.selected(Path(root).parent),
                 selection or self.selection, owner or self.owner, prove=prover or self.sign,
                 show=lambda line: self.assertTrue(
                     'initialize' in line.lower() and str(self.selection.root) in line and
-                    PROJECT in line and 'Example' in line))
+                    PROJECT in line and 'example' in line))
 
     def exchange(self, attempt, *, child_clock=ISSUED, wrong_parent=False):
         with self.startup.startup_listener() as (listener, path):
@@ -1655,14 +1729,14 @@ with (owner_home.selected(Path(root).parent),
 
             def run_parent():
                 if isolated:
-                    return self.startup.run_isolated(root, PROJECT, seal_root=root.parent / 'seal', initialize=True, project_name='Example',
+                    return self.startup.run_isolated(root, PROJECT, seal_root=root.parent / 'seal', initialize=True, project_name='example',
                                                      launch=launch, show=show)
 
                 def authorize(selection):
                     return self.startup.authorize_owner_start(
                         selection, self.owner, prove=self.sign, show=lambda _: None)
 
-                return self.startup.run_owner(root, PROJECT, initialize=True, project_name='Example',
+                return self.startup.run_owner(root, PROJECT, initialize=True, project_name='example',
                                               bridge_port=None, authorize=authorize, launch=launch,
                                               birth_provider=synthetic_birth, show=show)
 
@@ -1708,7 +1782,7 @@ with (owner_home.selected(Path(root).parent),
         authorize = Mock()
         with self.assertRaisesRegex(self.startup.StartupRefused, '^startup_selection$'):
             self.startup.run_owner(self.base / 'isolated', PROJECT, initialize=True,
-                                   project_name='Example', bridge_port=None, authorize=authorize,
+                                   project_name='example', bridge_port=None, authorize=authorize,
                                    launch=launch, show=Mock())
         authorize.assert_not_called()
         launch.assert_not_called()
@@ -1753,7 +1827,7 @@ with (owner_home.selected(Path(root).parent),
             (workspace / '.adt-owner' / 'receipts').mkdir(mode=0o700, parents=True)
             (workspace / '.adt-owner').chmod(0o700)
             root = workspace / 'selected'
-            selection = self.startup.isolated_selection(root, PROJECT, seal_root=root.parent / 'seal', initialize=True, project_name='Example')
+            selection = self.startup.isolated_selection(root, PROJECT, seal_root=root.parent / 'seal', initialize=True, project_name='example')
             root.mkdir(mode=0o700)
             with self.assertRaisesRegex(self.startup.StartupRefused, '^startup_selection$'):
                 self.startup._isolated_birth(selection, STORE)
@@ -1772,7 +1846,7 @@ with (owner_home.selected(Path(root).parent),
                 self.startup._isolated_restart(selection)
 
             other = workspace / 'other'
-            foreign = self.startup.isolated_selection(other, PROJECT, seal_root=other.parent / 'seal', initialize=True, project_name='Other')
+            foreign = self.startup.isolated_selection(other, PROJECT, seal_root=other.parent / 'seal', initialize=True, project_name='other')
             frame = self.startup._isolated_birth(foreign, STORE)
             receipt_path = receipts / self.startup._receipt_name(root, PROJECT)
             receipt_path.touch(mode=0o600)
@@ -1888,7 +1962,7 @@ with (owner_home.selected(Path(root).parent),
                                return_value=(root.parent / 'birth-seal').resolve()),
                   patch.object(self.startup, '_clock_ns', return_value=ISSUED)):
                 selection = self.startup.StartSelection.checked(
-                    root, STORE, PROJECT, initialize=True, project_name='Example', bridge_port=None)
+                    root, STORE, PROJECT, initialize=True, project_name='example', bridge_port=None)
                 attempt = self.startup.authorize_owner_start(
                     selection, self.owner, prove=self.sign, show=lambda _: None)
                 consume = Mock(wraps=attempt.consume_production_birth)
@@ -1906,7 +1980,7 @@ with (owner_home.selected(Path(root).parent),
         self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
         selection = self.startup.StartSelection.checked(
-            root, STORE, PROJECT, initialize=True, project_name='Example')
+            root, STORE, PROJECT, initialize=True, project_name='example')
         guard_type = store_layout.IncumbentGuard
         arm, materialize = guard_type.arm, guard_type._materialize_birth
         observations = []
@@ -1943,7 +2017,7 @@ with (owner_home.selected(Path(root).parent),
                       patch.object(store_layout.IncumbentGuard, '_materialize_birth', autospec=True,
                                    side_effect=store_layout.IncumbentGuard._materialize_birth) as materialize):
                     selection = self.startup.StartSelection.checked(
-                        root, STORE, PROJECT, initialize=True, project_name='Example')
+                        root, STORE, PROJECT, initialize=True, project_name='example')
                     outcome = RuntimeError if expected == 'unrelated' else self.startup.StartupRefused
                     consume = Mock()
                     with self.assertRaisesRegex(outcome, '^' + expected + '$') as raised:
@@ -2025,7 +2099,7 @@ with (owner_home.selected(Path(root).parent),
               patch.object(store_layout, 'production_root', return_value=root),
               patch.object(self.startup, '_clock_ns', return_value=ISSUED)):
             with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
-                self.startup.run_owner(root, PROJECT, initialize=True, project_name='Example',
+                self.startup.run_owner(root, PROJECT, initialize=True, project_name='example',
                                        bridge_port=None, authorize=authorize, launch=spawn,
                                        birth_provider=birth, show=lambda _: None)
         self.assertFalse(root.exists())
@@ -2064,7 +2138,7 @@ with (owner_home.selected(Path(root).parent),
                       patch.object(store_layout, 'open_ledger_runtime', wraps=store_layout.open_ledger_runtime) as ledger):
                     refusal = 'synthetic-birth-unsettled' if incomplete else 'startup_expired'
                     with self.assertRaisesRegex((self.startup.StartupRefused, store_layout.LayoutFault), refusal):
-                        self.startup.run_owner(root, PROJECT, initialize=True, project_name='Example',
+                        self.startup.run_owner(root, PROJECT, initialize=True, project_name='example',
                                                bridge_port=None, authorize=authorize, launch=spawn,
                                                birth_provider=birth, show=lambda _: None)
                     spawn.assert_not_called()
@@ -2124,13 +2198,13 @@ class IsolatedBridgeStartTests(unittest.TestCase):
                       if path.name == '__pycache__' or path.suffix == '.pyc')
 
     @contextmanager
-    def serving(self, fixture, *extra):
+    def serving(self, fixture, *extra, project_name='sender'):
         """Start isolated-start.py as a caller would; stop its serve child with SIGTERM on exit."""
         argv = [fixture.python, '-s', '-E', '-B', str(fixture.tools / 'isolated-start.py'),
                 '--candidate', str(fixture.candidate), '--head', fixture.head, '--interpreter', fixture.python,
                 '--workspace', str(fixture.workspace), '--root', str(fixture.workspace / 'root'),
                 '--seal-root', str(fixture.workspace / 'seal'), '--project', PROJECT,
-                '--initialize', '--project-name', 'sender', *extra]
+                '--initialize', '--project-name', project_name, *extra]
         outcome = {}
         with subprocess.Popen(argv, cwd=fixture.area, env=fixture.env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
@@ -2284,6 +2358,26 @@ class IsolatedBridgeStartTests(unittest.TestCase):
                 'bytecode': bytecode_before, 'notifier_lines': notifier,
                 'parent_exit': outcome['returncode']}}, sort_keys=True), flush=True)
 
+    def test_claim_initial_project_by_name(self):
+        from contextlib import closing
+        from relay_engine import store_layout
+
+        with tempfile.TemporaryDirectory(prefix='ibn-', dir='/tmp') as scratch:
+            fixture = self.fixture(Path(scratch).resolve())
+
+            def projects():
+                with closing(store_layout.open_catalogue_readonly(fixture.workspace / 'root')) as db:
+                    return [tuple(row) for row in db.execute('SELECT project_id, name FROM project_routes')]
+
+            with self.serving(fixture, project_name='proj-a') as (ready_path, _, outcome):
+                self.assertEqual(projects(), [(PROJECT, 'proj-a')])
+                done = subprocess.run([fixture.python, '-B', str(fixture.tools / 'adt'), 'seat', 'claim',
+                                       'planner', '--project', 'proj-a', '--team', 'local', '--ready', str(ready_path)],
+                                      cwd=fixture.area, env=fixture.env, capture_output=True, timeout=self.PROGRESS_S)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(projects(), [(PROJECT, 'proj-a')])
+            self.assertEqual(outcome['returncode'], 0)
+
     def test_isolated_bridge_page_answers(self):
         import re
         from relay_engine.tests.test_submit import draft
@@ -2406,7 +2500,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
             argv = ['--candidate', str(repo), '--head', 'a' * 40, '--interpreter', interpreter,
                     '--workspace', str(workspace), '--root', str(workspace / 'isolated'),
                     '--seal-root', str(workspace / 'seal'), '--project', PROJECT,
-                    '--initialize', '--project-name', 'Fixture', f'--bridge-port={value}']
+                    '--initialize', '--project-name', 'fixture', f'--bridge-port={value}']
             evidence = io.StringIO()
             with (patch.object(owner_start, 'run_isolated', return_value=0) as run,
                   patch.object(owner_start, 'isolated_selection') as selection,
@@ -2445,11 +2539,11 @@ class IsolatedBridgeStartTests(unittest.TestCase):
                 with self.subTest(port=port), self.assertRaisesRegex(owner_start.StartupRefused,
                                                                      '^startup_selection$'):
                     owner_start.isolated_selection(root, PROJECT, seal_root=workspace / 'seal', initialize=True,
-                                                   project_name='Example', bridge_port=port)
+                                                   project_name='example', bridge_port=port)
             for port in (None, 0, 65535):
                 with self.subTest(port=port):
                     selected = owner_start.isolated_selection(root, PROJECT, seal_root=workspace / 'seal',
-                                                              initialize=True, project_name='Example',
+                                                              initialize=True, project_name='example',
                                                               bridge_port=port)
                     self.assertEqual(selected.bridge_port, port)
 

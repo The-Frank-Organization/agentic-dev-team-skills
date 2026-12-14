@@ -452,7 +452,7 @@ class OwnerBirthTests(unittest.TestCase):
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
             selection = owner_start.StartSelection.checked(
                 str(root), test_owner_start.STORE, test_owner_start.PROJECT,
-                project_name='sink fixture', initialize=True)
+                project_name='sink-fixture', initialize=True)
             owner_start.production_birth(selection, lambda *_: None)
             return root
 
