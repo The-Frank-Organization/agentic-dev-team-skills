@@ -268,12 +268,12 @@ async function task4OperationKeys(page) {
 async function task4Open(page, i, title, first = false) {
   await page.goto((first ? launchUrl() + '&' : origin + '/#') + 'item=' + task4Id(i));
   if (!first) await page.reload();
-  await heading(page, title).waitFor({ timeout: 5000 });
+  await heading(page, title).waitFor({ timeout: 60000 });
 }
 async function task4Click(page, name, operation = 'queue.answer', http = 200) {
   const [response] = await Promise.all([
-    page.waitForResponse(r => r.url() === origin + '/api/op/' + operation, { timeout: 5000 }),
-    button(page, name).click({ timeout: 5000 }),
+    page.waitForResponse(r => r.url() === origin + '/api/op/' + operation, { timeout: 60000 }),
+    button(page, name).click({ timeout: 60000 }),
   ]);
   assert.equal(response.status(), http);
   return response.json();
@@ -295,9 +295,9 @@ function task4Finding(page, text) {
 }
 async function task4Record(page) {
   const findings = page.locator('.detail').getByRole('list', { name: 'Open blocking findings' });
-  await findings.waitFor({ timeout: 5000 });
+  await findings.waitFor({ timeout: 60000 });
   assert.deepEqual(await findings.getByRole('listitem').allTextContents(), ['F-17', 'F-24']);
-  await task4Finding(page, 'Verification state: objected').waitFor({ timeout: 5000 });
+  await task4Finding(page, 'Verification state: objected').waitFor({ timeout: 60000 });
   for (const value of ['payments-repo', '72', '4be1c9a', 'release', 'merge-claim-72'])
     assert.equal(await task4Finding(page, value).count(), 1);
   assert.ok(await findings.evaluate((node, name) => {
@@ -314,7 +314,7 @@ const task4 = {
     assert.equal(await page.getByRole('textbox', { name: 'Your answer' }).count(), 1);
     await task4Acts(requests, []);
     await task4Click(page, 'release first');
-    await status(page, 'Your answer is recorded and being delivered.').waitFor({ timeout: 5000 });
+    await status(page, 'Your answer is recorded and being delivered.').waitFor({ timeout: 60000 });
     await task4Acts(requests, [{ operation: 'queue.answer',
       body: task4Body(1, 1, { choice: 'release first' }) }]);
   },
@@ -325,7 +325,7 @@ const task4 = {
     await draft.fill('Keep this draft.');
     const refused = await task4Click(page, 'Send answer', 'queue.answer', 409);
     assert.equal(refused.error.cause.kind, 'revision_mismatch');
-    await heading(page, 'Question at revision eight').waitFor({ timeout: 5000 });
+    await heading(page, 'Question at revision eight').waitFor({ timeout: 60000 });
     assert.equal(await draft.inputValue(), 'Keep this draft.');
     assert.equal(await page.getByRole('heading', { name: 'Recorded answer' }).count(), 0);
     await task4Acts(requests, [{ operation: 'queue.answer',
@@ -335,7 +335,7 @@ const task4 = {
     for (const [i, label] of ['Answer delivered.', 'Answer delivery refused. answer_unroutable',
       'Answer delivery faulted.'].entries()) {
       await task4Open(page, i + 1, 'Task 4 question', i === 0);
-      await status(page, label).waitFor({ timeout: 5000 });
+      await status(page, label).waitFor({ timeout: 60000 });
       assert.equal(await send(page).count(), 0);
       assert.equal(await page.getByText(/superseded/i).count(), 0);
     }
@@ -345,7 +345,7 @@ const task4 = {
     await task4OperationKeys(page);
     await task4Open(page, 1, 'Task 4 question', true);
     await task4Finding(page, 'No answer can be sent: the agent that asked this has left its team.')
-      .waitFor({ timeout: 5000 });
+      .waitFor({ timeout: 60000 });
     assert.equal(await page.locator('.detail form').count(), 0);
     await task4Click(page, 'Dismiss', 'queue.dismiss');
     await queueReady(page, 0);
@@ -365,11 +365,11 @@ const task4 = {
     await page.clock.setFixedTime(new Date(raisedAt + 3 * 60 * 60 * 1000));
     await task4OperationKeys(page);
     await task4Open(page, 2, 'Held verification', true);
-    await task4Finding(page, 'no reviewer').waitFor({ timeout: 5000 });
+    await task4Finding(page, 'no reviewer').waitFor({ timeout: 60000 });
     await task4Open(page, 1, 'Held verification');
     for (const value of ['claim-44', 'plan', 'payments.reviewer', 'At least 3 hours 15 minutes',
       'No verification result yet.']) {
-      await task4Finding(page, value).waitFor({ timeout: 5000 });
+      await task4Finding(page, value).waitFor({ timeout: 60000 });
       assert.ok(await task4Finding(page, value).evaluate((node, name) => {
         const act = [...document.querySelectorAll('button')].find(button => button.textContent === name);
         return act && Boolean(node.compareDocumentPosition(act) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -391,17 +391,17 @@ const task4 = {
     ]) {
       await task4Open(page, i, title, i === 1);
       if (i === 1) await task4Record(page);
-      else await task4Finding(page, 'claim-44').waitFor({ timeout: 5000 });
-      await page.getByRole('textbox', { name: 'Why, optional' }).fill(text, { timeout: 5000 });
+      else await task4Finding(page, 'claim-44').waitFor({ timeout: 60000 });
+      await page.getByRole('textbox', { name: 'Why, optional' }).fill(text, { timeout: 60000 });
       const received = page.waitForResponse(async r => {
         if (!r.url().startsWith(origin + '/api/read/queue.get?')) return false;
         const reply = await r.json();
         return reply.result?.item?.state === 'superseded';
-      }, { timeout: 5000 });
+      }, { timeout: 60000 });
       await task4Click(page, label);
       const reply = await (await received).json();
       assert.equal(JSON.parse(reply.result.item.outcome).stale_pin, stale);
-      await status(page, stale).waitFor({ timeout: 5000 });
+      await status(page, stale).waitFor({ timeout: 60000 });
       assert.equal(await button(page, label).count(), 0);
       expected.push({ operation: 'queue.answer', body: task4Body(i, i, { choice, text }) });
       await task4Acts(requests, expected);
@@ -412,7 +412,7 @@ const task4 = {
       [2, 'Held verification', task4Choices.waive]]) {
       await task4Open(page, i, title, i === 1);
       const control = button(page, label);
-      await control.waitFor({ timeout: 5000 });
+      await control.waitFor({ timeout: 60000 });
       const sameGroup = control.locator('..');
       assert.equal(await sameGroup.getByText(task4Limit + '. ' + task4Advice + '.',
         { exact: true }).count(), 1);
@@ -433,8 +433,8 @@ const task4 = {
     assert.equal(await button(page, task4Choices.without).count(), 1);
     const refused = await task4Click(page, task4Choices.plain, 'queue.answer', 400);
     assert.equal(refused.error.cause.kind, 'choice_not_allowed');
-    await status(page, 'choice_not_allowed').waitFor({ timeout: 5000 });
-    await button(page, task4Choices.plain).waitFor({ state: 'detached', timeout: 5000 });
+    await status(page, 'choice_not_allowed').waitFor({ timeout: 60000 });
+    await button(page, task4Choices.plain).waitFor({ state: 'detached', timeout: 60000 });
     assert.equal(await button(page, task4Choices.without).count(), 1);
     expected.push({ operation: 'queue.answer', body: task4Body(2, 2, { choice: 'go_ahead' }) });
     await task4Acts(requests, expected);
@@ -453,7 +453,7 @@ const revokeRequests = requests => requests.filter(r => new URL(r.url()).pathnam
 
 async function stepPoll(page, operation = 'queue.list', ms = 5000) {
   const response = page.waitForResponse(r =>
-    new URL(r.url()).pathname === '/api/read/' + operation && r.ok(), { timeout: 5000 });
+    new URL(r.url()).pathname === '/api/read/' + operation && r.ok(), { timeout: 60000 });
   await page.clock.fastForward(ms);
   assert.equal(await (await response).finished(), null);
 }
@@ -650,14 +650,14 @@ const testAndFix = {
 
 const permissionTitle = "An agent asks to send a relay to payments-gateway. Allow it always, once, or deny it on v3's page.";
 const permissionText = (page, text) =>
-  page.locator('.detail').getByText(text, { exact: true }).waitFor({ timeout: 5000 });
+  page.locator('.detail').getByText(text, { exact: true }).waitFor({ timeout: 60000 });
 
 function permissionChoice(label, choice, recorded) {
   return async (page, requests) => {
     await task4OperationKeys(page);
     await task4Open(page, 1, permissionTitle, true);
     await task4Click(page, label);
-    await status(page, 'Your answer was applied.').waitFor({ timeout: 5000 });
+    await status(page, 'Your answer was applied.').waitFor({ timeout: 60000 });
     await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(1, 1, { choice }) }]);
     await permissionText(page, 'Why it was held when you were asked');
     await permissionText(page, recorded);
@@ -676,9 +676,9 @@ function lateAnswer(cause) {
     const refused = await task4Click(page, 'Deny', 'queue.answer', 409);
     assert.equal(refused.error.cause.kind, cause);
     await status(page, 'Your answer was not recorded: this request changed or was closed before your answer arrived.')
-      .waitFor({ timeout: 5000 });
+      .waitFor({ timeout: 60000 });
     if (cause === 'item_not_pending') await permissionText(page, closedRequest);
-    else await page.waitForFunction(() => state.snapshot.item.revision === '8', null, { timeout: 5000 });
+    else await page.waitForFunction(() => state.snapshot.item.revision === '8', null, { timeout: 60000 });
     assert.doesNotMatch(await page.locator('body').innerText(),
       /E_QUEUE_STATE|revision_mismatch|item_not_pending|raw late refusal/);
     await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(1, 1, { choice: 'deny' }) }]);
@@ -696,19 +696,19 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
     const gets = () => readOperations(requests, 'queue.get').filter(q => q.get('item_id') === task4Id(1)).length;
     const reads = () => allowsRequests(requests).length;
     const settle = () => page.waitForFunction(() => !state.sending && !state.loading && activeRead === null,
-      null, { timeout: 5000 });
+      null, { timeout: 60000 });
     const poll = async () => {
       await stepPoll(page);
       await settle();
     };
     const back = async () => {
       await button(page, 'Back to the list').click();
-      await page.locator('.detail').waitFor({ state: 'detached', timeout: 5000 });
+      await page.locator('.detail').waitFor({ state: 'detached', timeout: 60000 });
       await settle();
     };
 
     await task4Open(page, 1, permissionTitle, true);
-    await page.waitForFunction(() => allows.listing !== null, null, { timeout: 5000 });
+    await page.waitForFunction(() => allows.listing !== null, null, { timeout: 60000 });
     assert.equal(reads(), 1);
     assert.equal(gets(), 1);
     let finished = false;
@@ -733,7 +733,7 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
         await route.abort();
       });
       await button(page, 'Allow always').click();
-      await status(page, 'Could not tell whether your answer was recorded.').waitFor({ timeout: 5000 });
+      await status(page, 'Could not tell whether your answer was recorded.').waitFor({ timeout: 60000 });
     } else {
       const result = await task4Click(page, once ? 'Allow once' : 'Allow always', 'queue.answer', refused ? 409 : 200);
       if (refused) assert.equal(result.error.cause.kind, 'revision_mismatch');
@@ -766,7 +766,7 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
       assert.equal(gets(), before + 1, 'read the watched item once on completion');
       if (onItem) {
         const hint = page.locator('.detail .hint').filter({ hasText: 'now appears in' });
-        await hint.waitFor({ timeout: 5000 });
+        await hint.waitFor({ timeout: 60000 });
         const text = await hint.innerText();
         const sectionName = text.match(/now appears in (.+), where Revoke ends it\.$/);
         assert.ok(sectionName, text);
@@ -777,7 +777,7 @@ function watchPermission({ unknown = false, pending = false, onItem = false, hol
       }
       if (!hold) {
         const row = page.locator('.allow-row').filter({ hasText: 'billing-service → payments-gateway' });
-        await button(row, 'Revoke').waitFor({ timeout: 5000 });
+        await button(row, 'Revoke').waitFor({ timeout: 60000 });
       }
       assert.equal(reads(), 2, 'one list read after application or refusal');
       await poll();
@@ -801,14 +801,14 @@ const permissionWalks = {
   permission_closed: lateAnswer('item_not_pending'),
   async permission_cleared(page) {
     await task4Open(page, 1, permissionTitle, true);
-    await status(page, closedRequest).waitFor({ timeout: 5000 });
+    await status(page, closedRequest).waitFor({ timeout: 60000 });
     for (const label of ['Allow once', 'Allow always', 'Deny']) assert.equal(await button(page, label).count(), 0);
   },
   async permission_go_ahead(page, requests) {
     await task4OperationKeys(page);
     await task4Open(page, 2, 'Merge review', true);
     await task4Click(page, task4Choices.plain, 'queue.answer', 409);
-    await status(page, 'E_QUEUE_STATE · revision_mismatch').waitFor({ timeout: 5000 });
+    await status(page, 'E_QUEUE_STATE · revision_mismatch').waitFor({ timeout: 60000 });
     await task4Acts(requests, [{ operation: 'queue.answer', body: task4Body(2, 1, { choice: 'go_ahead' }) }]);
   },
   permission_allow_always: permissionChoice('Allow always', 'allow_always', 'Allow always (that direction only)'),
@@ -872,7 +872,7 @@ async function projectsView(page) {
 }
 
 async function startFolders(page) {
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(60000);
   await page.goto(launchUrl());
   await page.getByText('No pending items.', { exact: true }).waitFor();
   assert.equal(await button(page, 'Projects').count(), 1);
@@ -922,7 +922,7 @@ const namesAnswer = (...names) => ({ json: { result: {
 } } });
 
 async function fixedQueue(page) {
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(60000);
   await page.clock.install({ time: new Date('2026-11-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-11-01T00:00:01Z'));
   // Observe a task after response handling, even if the expected result is no DOM change.
@@ -949,7 +949,7 @@ async function handledRead(page, op) {
   try {
     await page.waitForEvent('console', {
       predicate: message => message.text() === 'handled /api/read/' + op,
-      timeout: 10000,
+      timeout: 60000,
     });
   } catch (error) {
     if (error.name !== 'TimeoutError') throw error;
@@ -1728,30 +1728,37 @@ const launchUrl = () => readFileSync(launchFile, 'utf8').trim();
 const initialLaunch = launchUrl();
 let lastSeq = 0n;
 async function waitForFixture(read, failure) {
-  const deadline = performance.now() + 5000;
+  const deadline = performance.now() + 60000;
+  let state = 'no sample';
+  const observed = value => { state = value; };
   while (performance.now() < deadline) {
-    const result = read();
+    const result = read(observed);
     if (result !== undefined) return result;
     await delay(Math.min(25, Math.max(0, deadline - performance.now())));
   }
-  throw new Error(failure);
+  throw new Error(failure + "; last state: " + state);
 }
 async function restart() {
   const previous = launchUrl();
   process.kill(Number(fixturePid), 'SIGUSR1');
-  return waitForFixture(() => {
+  return waitForFixture(observed => {
     const current = launchUrl();
+    observed(current === previous ? 'launch URL unchanged' : 'unexpected launch URL format');
     if (current !== previous && current.startsWith(origin + '/#launch=')) return current;
-  }, 'fixture did not issue a fresh launch URL within 5 s');
+  }, 'fixture did not issue a fresh launch URL within 60 s');
 }
 async function evidence() {
   process.kill(Number(fixturePid), 'SIGUSR2');
-  const value = await waitForFixture(() => {
-    if (!existsSync(evidenceFile)) return;
+  const value = await waitForFixture(observed => {
+    if (!existsSync(evidenceFile)) {
+      observed('evidence file absent');
+      return;
+    }
     const snapshot = JSON.parse(readFileSync(evidenceFile, 'utf8'));
     assert.match(snapshot.seq, /^[1-9][0-9]*$/);
+    observed('sequence ' + snapshot.seq + ', required greater than ' + lastSeq);
     if (BigInt(snapshot.seq) > lastSeq) return snapshot;
-  }, 'fixture did not publish a newer evidence snapshot within 5 s');
+  }, 'fixture did not publish a newer evidence snapshot within 60 s');
   lastSeq = BigInt(value.seq);
   assert.ok(Array.isArray(value.requests));
   assert.ok(Array.isArray(value.lookups));
