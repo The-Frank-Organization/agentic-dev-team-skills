@@ -480,6 +480,408 @@ class Runner:
         raise TimeoutError
 
 
+# Approved unfilled shell blocks, with final LF. Execute only the matching sheet text.
+TABLE = {
+    (1, 1): ('uname -s\nid -Gn\ncommand -v claude\n', 'run'),
+    (1, 2): ('mkdir -p -m 755 "$HOME/.local/bin"\n', 'run'),
+    (1, 3): ('test -d "$HOME/.local/bin"\ntest -O "$HOME/.local/bin"\ntest ! -L "$HOME/.local/bin"\n', 'run'),
+    (1, 4): ('xcode-select -p\n', 'Darwin only'),
+    (1, 5): ('xcode-select --install\n', 'Darwin only'),
+    (2, 1): ("command -v python3\npython3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'\n", 'run'),
+    (2, 2): ('curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh\n"$HOME/.local/bin/uv" python install 3.13 --default\n', 'Darwin only'),
+    (2, 3): ('"$HOME/.local/bin/python3" -c \'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)\'\n', 'Darwin only'),
+    (2, 4): ('date -u +%Y%m%d-%H%M%S\n', 'run'),
+    (2, 5): ('mkdir -p -m 700 "$HOME/.local/state/adt-setup"\nmkdir -m 700 "<RUN>"\nprintf \'%s\\n\' "<PY>" > "<RUN>/python"\n', 'run'),
+    (3, 1): ('git -C "<SRC>" status --porcelain\ngit -C "<SRC>" rev-parse HEAD\n', 'run'),
+    (3, 2): ('git clone --branch TAG --depth 1 https://github.com/iwnlcern/agentic-dev-team-skills "$HOME/.local/share/adt-kit"\n', 'release only'),
+    (3, 3): ('git -C "<SRC>" remote get-url origin\ngit -C "<SRC>" status --porcelain\ngit -C "<SRC>" rev-parse HEAD\ngit -C "<SRC>" ls-remote origin "refs/tags/TAG" "refs/tags/TAG^{}"\n', 'release only'),
+    (3, 4): ('claude plugin marketplace add "<SRC>"\nclaude plugin install adt-pair@agentic-dev-team-skills\ndiff -rq -x .in_use "<SRC>/plugins/adt-pair" "<KIT>"\n', 'run'),
+    (3, 5): ('test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"\n', 'run'),
+    (3, 6): ('ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"\n', 'run'),
+    (3, 7): ('readlink "$HOME/.local/bin/adt"\n', 'run'),
+    (4, 1): ('"<PY>" -c \'import uuid; print(uuid.uuid4())\' > "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
+    (4, 2): ('test -f "$HOME/.local/state/adt-setup/project-id"\n"<PY>" -c \'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)\' "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
+    (4, 3): ('"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/.adt/bin/adt operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/.adt/bin/adt engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME>; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
+    (4, 4): ('ls "<RUN>"\n', 'run'),
+    (4, 5): ('"<PY>" -c \'import os, sys; print(os.path.realpath(sys.argv[1]))\' "<KIT>/tools/adt"\n', 'run'),
+    (4, 6): ('~/.adt/bin/adt engine status --json\n', 'run'),
+    (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
+    (5, 2): ('command -v python3\npython3 --version\ncommand -v adt\ntest -x "$HOME/.adt/bin/adt"\n', 'run'),
+    (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
+    (6, 2): ('adt connect --key "<KEY>"\n', 'run'),
+    (6, 3): ('adt lint "<RUN>/r0.md"\nadt submit "<RUN>/r0.md"\nadt seat issue <IMPLEMENTER> --skill adt-pair:pair-implementer --boot <R0>\n', 'run'),
+    (7, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md and follow it."\n', 'signed-in Mac'),
+    (7, 2): ('adt read <R1>\n', 'run'),
+    (7, 3): ('adt lint "<RUN>/r2.md"\nadt submit "<RUN>/r2.md"\n', 'run'),
+    (7, 4): ('adt read <R3>\n', 'run'),
+    (8, 1): ('~/.adt/bin/adt engine stop\n', 'run'),
+    (8, 2): ('ls "<RUN>"\n~/.adt/bin/adt engine status --json\n', 'run'),
+}
+SKIPS = {"Darwin only", "release only", "signed-in Mac"}
+PLACEHOLDERS = "RUN PY BIN KIT SRC VERSION ID STORE NAME PYDIR FOLDER PLANNER IMPLEMENTER KEY BOOT R0 R1 R2 R3".split()
+EXITS = ("install.exit", "install-check.exit", "engine.exit")
+REFUSAL = ("adt connect: this Claude Code gives no session id (CLAUDE_CODE_SESSION_ID); "
+           "connect is not possible from it\n")
+RETRIEVAL = " was read by retrieval. This walk does not prove arrival."
+
+
+def fill(text, values):
+    def replace(match):
+        key = match[1]
+        value = values.get(key, "")
+        require(key in PLACEHOLDERS and re.fullmatch(r"[-+@a-zA-Z0-9_./:]+", value),
+                "Invalid sheet value for " + key)
+        return value
+    line = re.sub(r"<([^<>\n]+)>", replace, text)
+    require(not re.search(r"<[^<>]+>", line), "Unfilled sheet value")
+    return line
+
+
+def receipts(folder):
+    def read(path):
+        if not path.exists():
+            return "missing"
+        text = path.read_text().strip()
+        if text.isdecimal():
+            return int(text)
+        return "skipped" if text == "skipped" else "other"
+    return [read(folder / name) for name in EXITS]
+
+
+def check_exits(states, stopped):
+    require(states == [0, 0, 0 if stopped else "missing"], "Unexpected Terminal A receipts")
+
+
+def check_offline(row):
+    require(not row.get("arrival"), "Offline record claims delivery")
+    for item in row["commands"]:
+        if item.get("connect"):
+            require(item["exit"] == 1 and item.get("refusal") == REFUSAL and not item.get("passed"),
+                    "Invalid offline connect record", "Adapter")
+
+
+def check_r3(body, relay):
+    require(body.splitlines() == [relay + RETRIEVAL, "This relay grants no work authority."],
+            "Wrong retrieval statement")
+
+
+class Sheet:
+    def __init__(self, text, tag=None):
+        self.blocks, self.above, self.sections, self.digests = {}, {}, {}, {}
+        sections = re.split(r"^## (?=\d+\.)", text, flags=re.M)[1:]
+        require([part.split(".", 1)[0] for part in sections] == list("123456789"),
+                "Unexpected numbered sections", "Kit")
+        for section, part in enumerate(sections, 1):
+            self.sections[section] = part
+            for index, match in enumerate(re.finditer(r"^\x60{3}sh\n(.*?)^\x60{3}$", part, re.M | re.S), 1):
+                key = section, index
+                self.blocks[key] = match[1]
+                self.above[key] = part[:match.start()].splitlines()[-1]
+        require(self.blocks.keys() == TABLE.keys(), "Unexpected sheet block set", "Kit")
+        for key, (code, route) in TABLE.items():
+            require(route == "run" or route in SKIPS, "Unknown skip reason")
+            if tag and key in ((3, 2), (3, 3)):
+                require(re.fullmatch(r"[-.a-zA-Z0-9_]+", tag), "Invalid tag")
+                code = code.replace("TAG", tag)
+            digest = hashlib.sha256(self.blocks[key].encode()).hexdigest()
+            require(digest == hashlib.sha256(code.encode()).hexdigest(), "Changed block " + str(key), "Kit")
+            self.digests[key] = digest
+
+    def check(self, step, row):
+        row.update(blocks=[], arrival=False)
+        for key, (_, route) in TABLE.items():
+            if key[0] == step:
+                row["blocks"].append(dict(index=key[1], sha256=self.digests[key],
+                                          above=self.above[key], route=route, visits=0))
+
+    def draft(self, section):
+        return re.search(r"^\x60{3}text\n(.*?)^\x60{3}$", self.sections[section], re.M | re.S)[1]
+
+
+class SheetRunner(Runner):
+    def __init__(self, repo, instructions, out, password):
+        super().__init__(repo, instructions, out, password)
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.seat = "planner"
+        self.folder = Path.home() / "adt-first"
+        self.state = Path.home() / ".local/state/adt-setup"
+        self.values = dict(SRC=str(repo), BIN=str(Path.home() / ".local/bin"),
+                           FOLDER=str(self.folder), NAME=self.folder.name,
+                           STORE=str(Path.home() / ".adt/store"),
+                           PLANNER="adt-first-team.planner@adt-first",
+                           IMPLEMENTER="adt-first-team.implementer@adt-first")
+
+    def __call__(self, step, row):
+        self.row = row
+        row["owner"] = ("Kit", "Kit", "Kit", "Platform", "Kit", "Adapter", "Engine", "Platform")[step-1]
+        if self.pid:
+            self.alive()
+        try:
+            (self.computer, self.python, self.plugin, self.start_sheet, self.restart,
+             self.planner, self.exchange, self.stop_sheet)[step-1]()
+            check_offline(row)
+            require(all(b["visits"] or b["route"] != "run" for b in row["blocks"]),
+                    "Unvisited sheet block")
+        finally:
+            if step in (4, 8):
+                row["receipts"] = receipts(self.run_dir)
+
+    def lines(self, section, index, skip=None):
+        for item in self.row["blocks"]:
+            if item["index"] == index:
+                if skip:
+                    item["route"] = skip
+                else:
+                    require(item["route"] == "run", "Attempt to run skipped block")
+                    item["visits"] += 1
+        return self.instructions.blocks[section, index].splitlines()
+
+    def command(self, line, allowed=(0,), timeout=120):
+        action = self.action(["bash", "-c", line] if isinstance(line, str) else line)
+        action["seat"] = self.seat
+        result = subprocess.run(action["argv"], env=self.env, capture_output=True, text=True,
+                                stdin=subprocess.DEVNULL, timeout=timeout)
+        action.update(exit=result.returncode, ended=time.time())
+        require(result.returncode in allowed, "Unexpected command exit")
+        return result
+
+    def block(self, section, index, timeout=120):
+        outputs = []
+        for raw in self.lines(section, index):
+            line = fill(raw, self.values)
+            result = self.command(line, timeout=timeout)
+            text = result.stdout.strip()
+            if line.startswith("adt submit "):
+                key = "R" + re.search(r"/r([0-3])\.md", line)[1]
+                self.values[key] = json.loads(text)["relay_id"]
+                self.row.setdefault("filed", {})[key] = self.values[key]
+            if line.startswith("diff "):
+                require(not result.stdout and not result.stderr, "Installed copy differs", "Kit")
+            if line.startswith("git ") and line.endswith(" status --porcelain"):
+                require(not result.stdout, "Candidate not clean")
+            outputs.append(text)
+        return outputs
+
+    def computer(self):
+        self.folder.mkdir()
+        os.chdir(self.folder)
+        system, groups, claude = self.block(1, 1)
+        require(system == "Linux" and "sudo" in groups.split() and claude, "Wrong walk host")
+        if Path(self.values["BIN"]).exists():
+            self.lines(1, 2, "bin already exists")
+        else:
+            self.block(1, 2)
+        self.block(1, 3)
+
+    def python(self):
+        py = self.block(2, 1)[0]
+        stamp = self.block(2, 4)[0]
+        self.run_dir = self.state / ("run-" + stamp)
+        self.values.update(PY=py, PYDIR=str(Path(py).parent), RUN=str(self.run_dir))
+        self.block(2, 5)
+        self.row.update(python=py, run=str(self.run_dir))
+
+    def link(self):
+        probe = self.command(self.lines(3, 5)[0], (0, 1))
+        if probe.returncode:
+            self.row["commands"][-1]["decision"] = "expected negative probe"
+            self.block(3, 6)
+        else:
+            self.lines(3, 6, "link already exists")
+        require(self.block(3, 7) == [str(Path.home() / ".adt/bin/adt")], "Wrong link")
+
+    def plugin(self):
+        commit = self.block(3, 1)[1]
+        require(commit == self.env["WALK_COMMIT"], "Wrong candidate")
+        version = re.search(r'^KIT_VERSION = "([^"]+)"', (self.repo / "tools/relay_engine/version.py").read_text(), re.M)[1]
+        self.values.update(VERSION=version, KIT=str(Path.home() / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / version))
+        self.row.update(commit=commit, version=version)
+        self.block(3, 4)
+        self.link()
+
+    def start_prompt(self, data):
+        if not self.engine.get("sudo"):
+            self.pending = (self.pending + data)[-8192:]
+            if not self.pending.endswith(b"[sudo] password for walker: "):
+                return
+            require(b"Operator check interpreter: /" in self.pending and
+                    not termios.tcgetattr(self.fd)[3] & termios.ECHO, "Unexpected installation prompt")
+            os.write(self.fd, self.password + b"\n")
+            self.pending = b""
+            self.engine["sudo"] = True
+        else:
+            super().start_prompt(data)
+
+    def start_sheet(self):
+        path = self.state / "project-id"
+        require(not path.is_symlink() and not Path(self.values["STORE"]).exists(), "Existing setup")
+        if not path.exists():
+            self.block(4, 1)
+        else:
+            self.lines(4, 1, "project ID exists")
+        self.project_id = self.block(4, 2)[1]
+        self.values["ID"] = self.project_id
+        self.start_row = self.row
+        line, = self.lines(4, 3)
+        args = ["bash", "-c", fill(line, self.values)]
+        self.engine = self.action(args)
+        self.engine.update(asked=False, answered=False, echo_off=False)
+        self.start_act = "Initialize Store {STORE} and start project {NAME} ({ID})".format(**self.values)
+        self.pending = b""
+        deadline = time.monotonic() + 60
+        self.pid, self.fd = terminal(args, self.env)
+        while time.monotonic() < deadline:
+            self.alive()
+            if not self.engine["answered"]:
+                data = drain(self.fd, 0.1)
+                if data:
+                    self.start_prompt(data)
+                continue
+            self.block(4, 4, max(0.01, deadline - time.monotonic()))
+            states = receipts(self.run_dir)
+            check_exits(states, False)
+            target, = self.block(4, 5, max(0.01, deadline - time.monotonic()))
+            report = (self.run_dir / "install.out").read_text().splitlines()
+            expected = f"Installed {Path.home()}/.adt/bin/adt for Kit {self.values['VERSION']} with Python "
+            version = re.search(r"with Python (\d+)\.(\d+)", report[0])
+            require(report[0].startswith(expected) and report[0].endswith(f"It runs {target}.")
+                    and version and tuple(map(int, version.groups())) >= (3, 11), "Wrong launcher report")
+            require(len(report) == 1 or len(report) == 2 and report[1].startswith("Add ")
+                    and report[1].endswith("/.adt/bin to PATH before you run adt."), "Unexpected install output")
+            self.row["install"] = report
+            result = self.command(self.lines(4, 6)[0], range(256), max(0.01, deadline-time.monotonic()))
+            if not result.returncode:
+                state = status_fields(json.loads(result.stdout))
+                if any(p["project_id"] == self.project_id and p["state"] == "served"
+                       for p in state["projects"]):
+                    require(state["state"] == "running" and not state["held_causes"], "Unhealthy service")
+                    require(time.monotonic() < deadline, "Late service")
+                    self.row["served"] = self.project_id
+                    return
+            time.sleep(min(5, max(0, deadline - time.monotonic())))
+        raise TimeoutError
+
+    def resolution(self, results):
+        py, version, adt = results[:3]
+        match = re.match(r"Python (\d+)\.(\d+)", version)
+        require(py == self.values["PY"] and match and tuple(map(int, match.groups())) >= (3, 11)
+                and adt == self.values["BIN"] + "/adt", "Wrong seat executables")
+        self.row["resolution"] = results[:3]
+
+    def restart(self):
+        self.env["PATH"] = self.values["BIN"] + ":" + self.values["PYDIR"] + ":" + self.env["PATH"]
+        self.base_env = self.env.copy()
+        self.resolution(self.block(5, 2))
+
+    def connect(self, seat, line):
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
+        result = self.command(line, range(256))
+        action = self.row["commands"][-1]
+        action.update(connect=True, passed=False)
+        require(result.returncode == 1 and not result.stdout and result.stderr == REFUSAL,
+                "Unexpected offline connect outcome", "Adapter")
+        action.update(refusal=REFUSAL, decision="offline sign-in in place of connect")
+        response = self.command(["adt", "sign-in", "--host", "claude-code", "--host-session-id",
+                                 "walk-" + seat, "--key", self.values["KEY"]])
+        session = json.loads(response.stdout)["session_id"]
+        require(isinstance(session, str) and session, "Missing offline session")
+        self.env.update(ADT_KEY_FILE=self.values["KEY"], ADT_SESSION_ID=session)
+
+    def planner(self):
+        address, key = self.block(6, 1)[0].split(maxsplit=1)
+        require(address == self.values["PLANNER"], "Wrong planner")
+        self.values["KEY"] = key
+        self.connect("planner", fill(self.lines(6, 2)[0], self.values))
+        self.planner_env = self.env.copy()
+        (self.run_dir / "r0.md").write_text(fill(self.instructions.draft(6), self.values))
+        issued = self.block(6, 3)[2]
+        address, boot = issued.split(maxsplit=1)
+        require(address == self.values["IMPLEMENTER"], "Unexpected implementer")
+        self.values["BOOT"] = boot
+        (self.run_dir / "implementer.md").write_text(fill(self.instructions.draft(9), self.values))
+
+    def read_relay(self, key, output, sender, recipient, subject):
+        header, sep, body = output.partition("\n\n")
+        fields = header.splitlines()
+        for name, value in (("sender", sender), ("to", recipient), ("subject", subject)):
+            require(sep and name + ": " + value in fields, "Wrong relay " + name)
+        if key == "R2":
+            require(self.values["R1"] in body, "Missing R1 reference")
+        if key == "R3":
+            check_r3(body, self.values["R2"])
+        self.row.setdefault("retrieved", {})[key] = self.values[key]
+
+    def exchange(self):
+        self.seat = "implementer"
+        self.env = self.base_env.copy()
+        steps = (self.run_dir / "implementer.md").read_text().splitlines()
+        checks = steps[steps.index("1. Run:") + 1:][:3]
+        require([s.strip() for s in checks] == ["command -v python3", "python3 --version", "command -v adt"],
+                "Unexpected implementer checks")
+        self.resolution([self.command(line.strip()).stdout.strip() for line in checks])
+        boot = Path(self.values["BOOT"]).read_text().splitlines()
+        impl, plan = self.values["IMPLEMENTER"], self.values["PLANNER"]
+        require(boot[:2] == ["adt-pair:pair-implementer", impl] and boot[3] == "adt read " + self.values["R0"],
+                "Unexpected boot")
+        cmd = shlex.split(boot[2])
+        require(len(cmd) == 4 and cmd[:3] == ["adt", "connect", "--key"] and
+                re.fullmatch(r"[-./a-zA-Z0-9_@]+", cmd[3]) and
+                boot[2] in ("adt connect --key " + cmd[3], 'adt connect --key "' + cmd[3] + '"'),
+                "Wrong boot connect")
+        self.values["KEY"] = cmd[3]
+        self.connect("implementer", boot[2])
+        self.read_relay("R0", self.command(boot[3]).stdout, plan, impl, "Boot")
+        self.impl_draft(steps, 1)
+        implementer_env = self.env
+        self.seat, self.env = "planner", self.planner_env
+        self.read_relay("R1", self.block(7, 2)[0], impl, plan, "Connected")
+        (self.run_dir / "r2.md").write_text(fill(self.instructions.draft(7), self.values))
+        self.block(7, 3)
+        self.seat, self.env = "implementer", implementer_env
+        require("   adt read R2" in steps, "Missing implementer read")
+        result = self.command(fill("adt read <R2>", self.values))
+        self.read_relay("R2", result.stdout, plan, impl, "Reply")
+        self.impl_draft(steps, 3)
+        self.seat, self.env = "planner", self.planner_env
+        self.read_relay("R3", self.block(7, 4)[0], impl, plan, "Done")
+
+    def impl_draft(self, steps, number):
+        path = self.run_dir / f"r{number}.md"
+        start = next(i for i, line in enumerate(steps) if line.startswith(f"{number+2}. Write this draft to {path}"))
+        end = steps.index("   Then run:", start)
+        draft = "\n".join(s.removeprefix("   ") for s in steps[start+1:end]) + "\n"
+        if number == 3:
+            draft = draft.replace("R2 arrived before I read it.", self.values["R2"] + RETRIEVAL)
+            check_r3(draft.partition("\n\n")[2], self.values["R2"])
+        path.write_text(draft)
+        for i, verb in enumerate(("lint", "submit"), 1):
+            line = steps[end+i].strip()
+            require(line == f'adt {verb} "{path}"', "Unexpected implementer command")
+            result = self.command(line)
+        key = f"R{number}"
+        self.values[key] = json.loads(result.stdout)["relay_id"]
+        self.row.setdefault("filed", {})[key] = self.values[key]
+
+    def stop_sheet(self):
+        self.env = self.base_env.copy()
+        self.operator("bash", "-c", self.lines(8, 1)[0])
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            drain(self.fd, 0.1)
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                self.pid = None
+                os.close(self.fd)
+                self.engine.update(exit=os.waitstatus_to_exitcode(status), ended=time.time())
+                save(self.out, self.start_row)
+                require(self.engine["exit"] == 0, "Terminal A failed")
+                state = status_fields(json.loads(self.block(8, 2)[1]), True)
+                check_exits(receipts(self.run_dir), True)
+                self.row.update(stopped_at=state["stopped_at"], stopped_by=state["stopped_by"])
+                return
+            time.sleep(2)
+        raise TimeoutError
+
 def main():
     repo, out = Path("/candidate"), Path("/walk-out")
     require(os.getuid() != 0 and Path.home() == Path("/home/walker"), "Wrong walk account")
@@ -488,6 +890,9 @@ def main():
     versions = subprocess.check_output(["dpkg-query", "-W", "sudo", "git", "python3"],
                                        timeout=120, text=True)
     (out / "packages.txt").write_text(versions)
+    if os.environ.get("WALK_COMMIT"):
+        sheet = Sheet((repo / "llms-install.md").read_text(), os.environ.get("WALK_TAG"))
+        return walk(sheet, SheetRunner(repo, sheet, out, password), out)
     instructions = Instructions((repo / "README.md").read_text())
     return walk(instructions, Runner(repo, instructions, out, password), out)
 

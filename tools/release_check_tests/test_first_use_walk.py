@@ -353,3 +353,156 @@ class FirstUse(unittest.TestCase):
                     file.write_text("original")
                     (installed / "extra").touch()
                 w.verify_files(repo, installed, {}, run)
+
+
+class SheetRoute(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.text = (Path(__file__).resolve().parents[2] / "llms-install.md").read_text()
+
+    def runner(self):
+        r = w.SheetRunner(self.root, w.Sheet(self.text), self.root, b"fixture")
+        r.row = dict(commands=[], blocks=[])
+        r.values.update(RUN=str(self.root), PY="/bin/python3", KEY="/key", BIN="/bin",
+                        IMPLEMENTER="a.implementer@a")
+        return r
+
+    def test_block_set(self):
+        sheet = w.Sheet(self.text)
+        self.assertEqual(len(sheet.blocks), 34)
+        self.assertEqual(set(sheet.blocks), set(w.TABLE))
+        for key, (code, reason) in w.TABLE.items():
+            self.assertEqual(sheet.blocks[key], code)
+            self.assertTrue(reason == "run" or reason in w.SKIPS)
+        a, b = sheet.blocks[3, 2], sheet.blocks[3, 3]
+        for tag in (None, "v3.0.0-alpha.1"):
+            text = self.text.replace("TAG", tag or "TAG")
+            w.Sheet(text, tag)
+            for bad in (self.text.replace(a, "SWAP").replace(b, a).replace("SWAP", b),
+                        self.text.replace("uname -s", "uname -a"),
+                        self.text.replace("```sh\n" + a + "```", ""),
+                        self.text.replace("uname -s", "true\n```\n```sh\nuname -s")):
+                with self.assertRaises(w.Failure):
+                    w.Sheet(bad.replace("TAG", tag or "TAG"), tag)
+        with self.assertRaises(w.Failure):
+            w.Sheet(text)
+        for token in ("TAG", "v9"):
+            with self.assertRaises(w.Failure):
+                w.Sheet(text.replace(tag, token, 1), tag)
+
+    def test_swap(self):
+        a, b = w.TABLE[1, 1][0], w.TABLE[1, 2][0]
+        swapped = self.text.replace(a, "SWAP").replace(b, a).replace("SWAP", b)
+        for tag in (None, "v3"):
+            with self.assertRaises(w.Failure):
+                w.Sheet(swapped.replace("TAG", tag or "TAG"), tag)
+
+    def test_skip_reason(self):
+        for reason in ("", "convenience"):
+            with mock.patch.dict(w.TABLE, {(1, 4): (w.TABLE[1, 4][0], reason)}):
+                with self.assertRaises(w.Failure):
+                    w.Sheet(self.text)
+
+    def test_fills(self):
+        sheet = w.Sheet(self.text)
+        values = dict.fromkeys(w.PLACEHOLDERS, "value")
+        for code in sheet.blocks.values():
+            self.assertNotRegex(w.fill(code, values), r"<[^>]+>")
+        with self.assertRaises(w.Failure):
+            w.fill("<UNKNOWN>", values)
+
+    def test_receipts(self):
+        for name, value in zip(w.EXITS, ("0", "1", "skipped")):
+            (self.root / name).write_text(value + "\n")
+        self.assertEqual(w.receipts(self.root), [0, 1, "skipped"])
+        with self.assertRaises(w.Failure):
+            w.check_exits(w.receipts(self.root), False)
+        (self.root / "engine.exit").write_text("invalid")
+        self.assertEqual(w.receipts(self.root)[2], "other")
+
+    @mock.patch.object(subprocess, "run")
+    def test_link(self, run):
+        for probe in (1, 0, 2):
+            for correct in (True, False):
+                r = self.runner()
+                target = str(Path.home() / ".adt/bin/adt") if correct else "/other"
+                run.side_effect = [self.result(probe)] + [self.result()] * (probe == 1) + [self.result(0, target+"\n")]
+                if probe == 2 or not correct:
+                    with self.assertRaises(w.Failure):
+                        r.link()
+                else:
+                    r.link()
+                self.assertEqual(r.row["commands"][0]["exit"], probe)
+                self.assertEqual(len(r.row["commands"]), {0: 2, 1: 3, 2: 1}[probe])
+                if probe == 1:
+                    self.assertEqual(r.row["commands"][0]["decision"], "expected negative probe")
+
+    def result(self, code=0, out="", err=""):
+        return subprocess.CompletedProcess([], code, out, err)
+
+    @mock.patch.object(subprocess, "run")
+    def test_lines(self, run):
+        r = self.runner()
+        run.side_effect = [self.result(1), self.result()]
+        with self.assertRaises(w.Failure):
+            r.block(1, 1)
+        self.assertEqual([c["exit"] for c in r.row["commands"]], [1])
+        run.side_effect = [self.result(), self.result(0, '{"relay_id":"sample-id"}'), self.result()]
+        r.block(6, 3)
+        lines = [call.args[0][-1] for call in run.call_args_list]
+        self.assertEqual(sum(line.startswith("adt submit ") for line in lines), 1)
+        self.assertTrue(lines[-1].endswith("--boot sample-id"))
+        self.assertEqual(len(r.instructions.blocks[4, 3].splitlines()), 1)
+
+    @mock.patch.object(subprocess, "run")
+    def test_connect(self, run):
+        refusal = "adt connect: this Claude Code gives no session id (CLAUDE_CODE_SESSION_ID); connect is not possible from it\n"
+        for code, out, err in [(0, "", refusal), (1, "text", refusal), (1, "", refusal+"more"), (2, "", refusal)]:
+            run.return_value = self.result(code, out, err)
+            with self.assertRaises(w.Failure):
+                self.runner().connect("planner", 'adt connect --key "/key"')
+        r = self.runner()
+        run.side_effect = [self.result(1, "", refusal), self.result(0, '{"session_id":"test"}')]
+        r.connect("planner", 'adt connect --key "/key"')
+        self.assertEqual(r.row["commands"][-1]["argv"][1], "sign-in")
+        self.assertEqual(r.row["commands"][-2]["exit"], 1)
+        w.check_offline(r.row)
+        r.row["commands"][-2]["passed"] = True
+        with self.assertRaises(w.Failure):
+            w.check_offline(r.row)
+
+    def test_resolution(self):
+        r = self.runner()
+        good = ["/bin/python3", "Python 3.13.5", "/bin/adt"]
+        r.resolution(good)
+        for i in range(3):
+            bad = good.copy()
+            bad[i] = "Python 3.10.0" if i == 1 else "/other"
+            with self.assertRaises(w.Failure):
+                r.resolution(bad)
+
+    @mock.patch.object(subprocess, "run")
+    def test_plugin_diff(self, run):
+        r = self.runner()
+        r.values.update(SRC="/src", KIT="/kit")
+        for result in (self.result(1), self.result(0, "Only in source")):
+            run.side_effect = [self.result(), self.result(), result]
+            with self.assertRaises(w.Failure):
+                r.block(3, 4)
+
+    def test_retrieval(self):
+        w.check_offline({"commands": [], "arrival": False})
+        with self.assertRaises(w.Failure):
+            w.check_offline({"commands": [], "arrival": True})
+        w.check_r3("id2 was read by retrieval. This walk does not prove arrival.\nThis relay grants no work authority.\n", "id2")
+        with self.assertRaises(w.Failure):
+            w.check_r3("id2 arrived before I read it.", "id2")
+
+    def test_stop(self):
+        w.check_exits([0, 0, "missing"], False)
+        w.check_exits([0, 0, 0], True)
+        for stopped, code in [(False, 0), (True, "missing"), (True, 1)]:
+            with self.assertRaises(w.Failure):
+                w.check_exits([0, 0, code], stopped)
+        with self.assertRaises(w.Failure):
+            w.status_fields(dict(state="stopped", stopped_at=1, stopped_by=""), True)

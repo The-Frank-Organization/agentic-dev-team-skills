@@ -78,14 +78,22 @@ def checkout(bundle, commit, clone):
     return candidate
 
 
-def launch(candidate, out, image, run=docker):
+def launch(candidate, out, image, run=docker, *, commit=None, tag=None):
     name = "adt-first-use-" + uuid.uuid4().hex
     args = ["run", "--rm", "--network", "none", "--pull", "never", "--name", name, "-i"]
+    if commit:
+        args.extend(["-e", "WALK_COMMIT=" + commit])
+        if tag:
+            args.extend(["-e", "WALK_TAG=" + tag])
     for source, target, mode in ((candidate, "/candidate", "ro"), (HERE / "walk.py", "/walk.py", "ro"),
                                  (out, "/walk-out", "rw")):
         args.extend(["-v", f"{source}:{target}:{mode}"])
     report = dict(name=name, started=time.time(), image=image, removed=False,
                   networks_created=[], volumes_created=[], exit=None)
+    if commit:
+        report.update(host=os.uname().nodename, candidate=commit, tag=tag,
+                      scope="Offline CLI plugin, launcher, operator check, engine start and stop, "
+                            "and adt retrieval without Claude sign-in or live arrival")
     try:
         run(*args, image["image"], input=secrets.token_hex(32) + "\n",
             stderr=subprocess.DEVNULL, timeout=1200)
@@ -130,7 +138,11 @@ def main():
     parser.add_argument("receipt", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--build", action="store_true", help="Allow one initial build")
+    parser.add_argument("--sheet", action="store_true", help="Follow llms-install.md offline")
+    parser.add_argument("--tag", help="Root-approved replacement for the sheet TAG positions")
     args = parser.parse_args()
+    if args.tag and not args.sheet:
+        parser.error("--tag requires --sheet")
     if not re.fullmatch("[0-9a-f]{40}", args.commit):
         parser.error("Use the full candidate commit")
     if os.getuid() == 0:
@@ -139,7 +151,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out.parent) as temp:
         candidate = checkout(args.bundle.resolve(), args.commit, Path(temp).resolve())
         image = resolve(args.receipt, args.build)
-        return launch(candidate, args.out.resolve(), image)
+        return launch(candidate, args.out.resolve(), image,
+                      commit=args.commit if args.sheet else None, tag=args.tag)
 
 
 def interrupt(signum, frame):
