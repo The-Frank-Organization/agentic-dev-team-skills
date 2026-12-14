@@ -19,6 +19,7 @@ from unittest import mock
 
 from relay_engine import slips
 from tools.adapters import hook_files as hooks
+from tools.adapters.tests.account_fixture import use_account
 
 
 MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
@@ -34,6 +35,7 @@ class HookFileTests(unittest.TestCase):
         self.scratch = Path(scratch.name).resolve()
         self.home = self.scratch / "test home"
         self.home.mkdir()
+        use_account(self, self.home)
         self.repo = self.scratch / "checkout"
         self.env = {
             key: value for key, value in os.environ.items()

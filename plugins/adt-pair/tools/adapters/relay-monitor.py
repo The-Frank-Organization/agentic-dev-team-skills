@@ -52,8 +52,12 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 _ADAPTERS_DIR = str(Path(__file__).resolve().parent)
+_TOOLS_DIR = str(Path(_ADAPTERS_DIR).parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
 if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
+from relay_engine import account_layout  # noqa: E402
 import window  # noqa: E402  (tools/adapters/window.py, shipped beside this file)
 
 ROOT_BUDGET = 1.0
@@ -418,8 +422,10 @@ class WindowLock:
     def __init__(self, window_key: str, *, home: Path | None = None):
         if not valid_window_key(window_key):
             raise ValueError("invalid-window-key")
-        folder = (Path.home() if home is None else Path(home)) / ".adt" / "windows"
-        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        home = Path.home() if home is None else home
+        account_layout.ensure_account_folder(home)
+        folder = account_layout.windows(home)
+        folder.mkdir(mode=0o700, exist_ok=True)
         directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             if os.fstat(directory).st_uid != os.getuid():
@@ -2006,11 +2012,7 @@ def arming_text(plugin_root: str, session: str, label: str | None) -> str:
 
 
 def _session_api():
-    # Resolve the sibling tools tree in both a checkout and an installed kit;
-    # no engine package is needed on the normal status or unconnected hooks.
-    tools = str(Path(_ADAPTERS_DIR).parent)
-    if tools not in sys.path:
-        sys.path.insert(0, tools)
+    # Keep the API client lazy on unconnected paths.
     from relay_engine import api_client
     return api_client
 

@@ -18,6 +18,7 @@ import uuid
 from relay_engine import api_client, strings
 from adapters import seat_record
 from tools.adapters.tests.test_seat_record import sign_in_census, sign_in_misses
+from tools.adapters.tests.account_fixture import use_account
 
 HOST, WINDOW = "codex", "host-session"
 IDENTITY = {"seat_id": "seat-a", "seat_address": "lane.implementer", "project_id": "project-a"}
@@ -47,6 +48,7 @@ class SignInTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        use_account(self, self.home)
 
     def module(self):
         name = "adapters.sign_in"
@@ -223,6 +225,7 @@ class SignInTests(unittest.TestCase):
         from relay_engine.tests.test_api_service import ApiServiceTests
 
         ApiServiceTests.setUp(self)
+        use_account(self, self.home)
         ready, _ = ApiServiceTests.start(self)
         key = ClientTests.key_path(self)
         target = Path(__file__).resolve().parents[2] / "adt"

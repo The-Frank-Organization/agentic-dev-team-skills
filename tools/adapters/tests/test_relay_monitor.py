@@ -24,6 +24,7 @@ import types
 import unittest
 from unittest import mock
 from typing import Mapping
+from tools.adapters.tests.account_fixture import use_account
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "relay-monitor.py"
@@ -320,6 +321,8 @@ class TmpEnv(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.assertTrue(pathlib.Path.home().resolve().is_relative_to(self.base),
                         "test HOME escaped its scratch base")
+        pathlib.Path.home().mkdir()
+        use_account(self, pathlib.Path.home())
         for k in (
             "ADT_SEAT",
             "ADT_RELAY_ROOT",
@@ -467,7 +470,7 @@ class SessionIdentityTests(TmpEnv):
         for key in ("a..b", "a b", "$(x)", "é", "", None, 42):
             with self.subTest(window_key=key):
                 with self.assertRaisesRegex(ValueError, "invalid-window-key"):
-                    self.rm.WindowLock(key)
+                    self.rm.WindowLock(key, home=self.base / "home")
 
     def test_normal_session_ids_store_inside_note_directory(self):
         for session in (
@@ -634,8 +637,8 @@ class WindowLockTests(TmpEnv):
             self.assertEqual(self.rm.process_probe(os.getpid()), "alive")
 
     def test_window_lock_second_acquire_fails_and_holder_is_readable(self):
-        a = self.rm.WindowLock("w-s")
-        b = self.rm.WindowLock("w-s")
+        a = self.rm.WindowLock("w-s", home=self.base / "home")
+        b = self.rm.WindowLock("w-s", home=self.base / "home")
         self.assertTrue(a.acquire())
         a.stamp("inst-a")
         self.assertFalse(b.acquire())
@@ -678,7 +681,7 @@ class WindowLockTests(TmpEnv):
         clock = [1700000000]
         store = rm.NoteStore("clock-test")
         key = rm.session_window_key(store.session)
-        lock = rm.WindowLock(key)
+        lock = rm.WindowLock(key, home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         with self.linux_start_fixture(pid, ticks=12345, clock=clock, boot_id=boot_id):
@@ -801,7 +804,7 @@ class WindowLockTests(TmpEnv):
         rm = self.rm
         store = rm.NoteStore("reused-pid")
         key = rm.session_window_key(store.session)
-        lock = rm.WindowLock(key)
+        lock = rm.WindowLock(key, home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         stamp = dict(instance="prior", pid=os.getpid(), start_id="darwin:1700000000.000000")
@@ -1824,7 +1827,7 @@ print(json.dumps({"elapsed": now[0] - 1024.0, "waits": waits, "cache_writes": ca
                   "output": output.getvalue(), "exit": exit_code, "identity": identity}))
 '''
         payload = json.dumps({"session_id": "sess", "hook_event_name": "SessionStart", "source": "startup"})
-        lock = self.rm.WindowLock(self.rm.session_window_key("sess"))
+        lock = self.rm.WindowLock(self.rm.session_window_key("sess"), home=self.base / "home")
         self.assertTrue(lock.acquire())
         try:
             self.assertTrue(lock.stamp("virtual-status-parent", os.getpid(), None))
@@ -1915,7 +1918,7 @@ print(json.dumps({"elapsed": now[0] - 1024.0, "waits": waits, "cache_writes": ca
         leader = {"pid": os.getpid(), "start_time": "Tue Nov  3 09:00:00 2026", "instance": "i-1",
                   "identity": None, "doorbell": {"kit": "1", "sha": "1"}}
         self.store.update(lambda n: n.update(leader=leader, window="cc-1-1"))
-        lock = self.rm.WindowLock("cc-1-1")
+        lock = self.rm.WindowLock("cc-1-1", home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         lock.stamp("i-1")
@@ -2027,7 +2030,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
         from .window_follow_fixture import fixed_window
 
         key = fixed_window(self.rm.window, os.getpid()).key
-        lock = self.rm.WindowLock(key)._path
+        lock = self.rm.WindowLock(key, home=self.base / "home")._path
         started = time.monotonic()
         extra = dict(ADT_TEST_HANDLERS_READY=str(ready), **{hold: "2.0"})
         if hold == "ADT_TEST_STARTUP_DELAY":
@@ -2097,7 +2100,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
 
     def assert_window_free(self):
         key = self.rm.NoteStore("psess").load()["window"]
-        lock = self.rm.WindowLock(key)
+        lock = self.rm.WindowLock(key, home=self.base / "home")
         self.assertTrue(lock.acquire())
         lock.release()
 
@@ -2482,7 +2485,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
                       and node.name == "test_sigterm_inside_the_startup_gap_stops_cleanly")
         observers = [node for node in method.body if isinstance(node, ast.FunctionDef) and node.name == "held_empty_lock"]
         self.assertEqual(len(observers), 1, "actual parent observer required for interference control")
-        leader = self.rm.WindowLock("observer-interleaving")
+        leader = self.rm.WindowLock("observer-interleaving", home=self.base / "home")
         marker = self.base / "worker-acquired"
         scope = {"lock": leader._path, "lock_ready": marker}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(observers[0])], type_ignores=[])),
@@ -2545,7 +2548,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
                 self.assertFalse(thread.is_alive(), "owned observer-control worker leaked")
 
     def test_stamp_after_release_writes_nothing(self):
-        lock = self.rm.WindowLock("w-gap")
+        lock = self.rm.WindowLock("w-gap", home=self.base / "home")
         self.assertTrue(lock.acquire())
         lock.release()
         lock.stamp("late", os.getpid(), "x")  # the stop handler released it first: no write, no error
@@ -2784,7 +2787,7 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.assertIn("Broken pipe", after["exit"]["detail"])
         self.assertIsNone(after["leader"])
         self.assertFalse(acknowledged.exists(), "a failed write was acknowledged")
-        probe = self.rm.WindowLock(after["window"])
+        probe = self.rm.WindowLock(after["window"], home=self.base / "home")
         self.addCleanup(probe.release)
         self.assertTrue(probe.acquire())
 
@@ -2974,7 +2977,7 @@ class DrainTests(TmpEnv):
                 write(dataclasses.replace(connected, connected=live), home=home)
                 observed = []
                 claimed_holder = None
-                lock = rm.WindowLock("cx-sess")
+                lock = rm.WindowLock("cx-sess", home=self.base / "home")
                 self.addCleanup(lock.release)
                 if held:
                     self.assertTrue(lock.acquire())
@@ -3111,7 +3114,7 @@ class DrainTests(TmpEnv):
     def test_stop_drain_prints_foreign_row_with_foreign_line(self):
         foreign = {"relay_id": "abc", "sender": "lane.planner", "subject": "Example", "source_project": "alpha"}
         # A stamped live doorbell holder keeps the arming text out, so the whole document is pinned.
-        lock = self.rm.WindowLock("cx-sess")
+        lock = self.rm.WindowLock("cx-sess", home=self.base / "home")
         self.addCleanup(lock.release)
         self.assertTrue(lock.acquire())
         self.assertTrue(lock.stamp("test-instance", os.getpid(), self.rm.process_start_time(os.getpid())))
@@ -3194,7 +3197,7 @@ class DrainTests(TmpEnv):
                     if stage == "new generation":
                         record = dataclasses.replace(record, generation=2)
                         write(record, home=home)
-                    lock = rm.WindowLock("cx-sess")
+                    lock = rm.WindowLock("cx-sess", home=self.base / "home")
                     if stage == "doorbell acquired":
                         self.assertTrue(lock.acquire())
                         self.assertTrue(lock.stamp("doorbell", os.getpid(), rm.process_start_time(os.getpid())))
@@ -3658,7 +3661,7 @@ t.assertEqual(commands,['version','status'])
         self.store = self.rm.NoteStore("sess")
 
     def _live_status(self, phase="following", bound=True):
-        lock = self.rm.WindowLock("sess-sess")
+        lock = self.rm.WindowLock("sess-sess", home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         me = self.rm.leader_record()
@@ -3712,7 +3715,7 @@ t.assertEqual(commands,['version','status'])
             self.assertEqual(self.rm.leader_record()["identity"], {"kit": "2.9.7", "fp": "abc"})
 
     def test_status_returns_word_for_out_of_range_leader_pid(self):
-        lock = self.rm.WindowLock("sess-sess")
+        lock = self.rm.WindowLock("sess-sess", home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         lock.stamp("oversized")
@@ -3729,7 +3732,7 @@ t.assertEqual(commands,['version','status'])
         leader = rm.leader_record()
         leader["doorbell_armed"] = True
         leader.pop("start_id", None)  # legacy stamp/leader pair exercises the old time comparison
-        lock = rm.WindowLock("sess-sess")
+        lock = rm.WindowLock("sess-sess", home=self.base / "home")
         self.assertTrue(lock.acquire())
         self.addCleanup(lock.release)
         lock.stamp(leader["instance"])
@@ -3761,7 +3764,7 @@ t.assertEqual(commands,['version','status'])
     def test_readiness_states_tied_to_lock_holder(self):
         rm = self.rm
         self.assertEqual(rm.readiness(self.store)[0], "not-started")
-        lock = rm.WindowLock("sess-sess")
+        lock = rm.WindowLock("sess-sess", home=self.base / "home")
         lock.acquire()
         lock.stamp(None, os.getpid(), rm.process_start_time(os.getpid()))  # fold F2: follow's first stamp
         self.assertEqual(
@@ -4484,7 +4487,7 @@ finally:
 
     def test_legacy_leader_sequence_follows_contract(self):
         self._seed_exit()
-        lock = self.rm.WindowLock("sess-psess")
+        lock = self.rm.WindowLock("sess-psess", home=self.base / "home")
         self.assertTrue(lock.acquire())
         legacy = self.rm.leader_record()
         lock.stamp(legacy["instance"])
@@ -5202,7 +5205,7 @@ class DropTests(TmpEnv):
                     os.write(w, b"x" * 4096)
                 except BlockingIOError:
                     break
-            leader = self.rm.WindowLock(record.window_key)
+            leader = self.rm.WindowLock(record.window_key, home=self.base / "home")
             self.assertTrue(leader.acquire())
             try:
                 start = time.monotonic()
@@ -5408,6 +5411,7 @@ class LandedWindowBindingTests(TmpEnv):
         scratch = ApiServiceTests()
         self.addCleanup(scratch.doCleanups)
         scratch.setUp()
+        use_account(self, scratch.home)
         ready, _ = scratch.start()
         adt = SCRIPT.parents[1] / "adt"
 

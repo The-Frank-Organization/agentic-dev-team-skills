@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Literal, TYPE_CHECKING
 
-from relay_engine import errors, guardrail, strings
+from relay_engine import account_layout, errors, guardrail, strings
 
 from . import seat_record
 
@@ -235,7 +235,7 @@ def _ask(home: Path, deadline: Deadline, effect: str, ref: str, host: str, sessi
     if head is not None:
         argv.extend(("--head", head))
     argv.extend(("--no-record",) if seat is None else ("--seat", seat))
-    return run_act(argv, deadline_ms=budget_ms, launcher=home / ".adt/bin/adt",
+    return run_act(argv, deadline_ms=budget_ms, launcher=account_layout.launcher(home),
                    deadline=deadline, waiting=seat is not None)
 
 

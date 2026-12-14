@@ -14,6 +14,7 @@ import types
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
 from tools.adapters import connect, resolver, window, window_record
 from tools.adapters.tests import test_connect
 from tools.adapters.tests.test_relay_monitor import FollowProcessMixin, TmpEnv, follow_argv, load_script, ns
@@ -34,7 +35,9 @@ class HostKeyTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name) / "home"
+        use_account(self, self.home)
         self.other = Path(temp.name) / "other"
+        self.other.mkdir()
         self.sessions = self.home / ".claude" / "sessions"
         self.sessions.mkdir(parents=True)
         self.rows = {10: (11, "python", 3), 11: (12, "sh", 4),
@@ -544,13 +547,13 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
     def test_refused_window_start_leaves_window_held_and_session_available(self):
         rm = self.rm
         key = "cc-23-100"
-        owner = rm.WindowLock(key)
+        owner = rm.WindowLock(key, home=self.base / "home")
         self.assertTrue(owner.acquire())
         self.addCleanup(owner.release)
         found = rm.window.Window("claude-code", key, 23, BEFORE, None, "structural")
         with mock.patch.object(rm, "follow_window", return_value=found):
             self.assertEqual(rm.follow(ns(session="psess", host="claude-code")), 0)
-        self.assertFalse(rm.WindowLock(key).acquire())
+        self.assertFalse(rm.WindowLock(key, home=self.base / "home").acquire())
         with self.old_lock():
             pass
 

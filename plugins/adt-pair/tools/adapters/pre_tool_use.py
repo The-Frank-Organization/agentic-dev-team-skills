@@ -12,7 +12,7 @@ import sys
 import time
 import tomllib
 
-from relay_engine import account_paths, approval_seal, errors, guardrail, lifecycle_paths, strings
+from relay_engine import account_layout, account_paths, approval_seal, errors, guardrail, lifecycle_paths, strings
 
 from . import authority_hooks as auth
 from .host_detect import hook_host
@@ -257,7 +257,7 @@ def _ask(who, row, action, cwd, home, environ, deadline):
         if target is not None:
             args.extend(("--target", target))
     args.extend(("--seat", who.seat_id) if seated else ("--no-record",))
-    return auth.run_act(args, launcher=home / ".adt/bin/adt", deadline_ms=ms, deadline=deadline,
+    return auth.run_act(args, launcher=account_layout.launcher(home), deadline_ms=ms, deadline=deadline,
                         waiting=seated, cwd=cwd or None, environ=environ)
 
 
@@ -274,7 +274,7 @@ def _key_folders(record, home):
     projects = store / "projects"
     refused = tuple(map(os.path.realpath, (approval_seal.production_root(), store / "operator",
                                           projects / "*" / "keys")))
-    if (record is not None and home is not None and os.path.realpath(home) == os.path.realpath(store.parent)
+    if (record is not None and home is not None and os.path.realpath(home) == os.path.realpath(account_paths.account_home())
             and _CANONICAL_ID.fullmatch(record.project_id) and _CANONICAL_ID.fullmatch(record.seat_id)):
         return refused, (os.path.realpath(projects / record.project_id / "keys" / record.seat_id),)
     return refused, ()

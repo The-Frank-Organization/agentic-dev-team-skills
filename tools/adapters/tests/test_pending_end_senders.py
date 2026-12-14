@@ -18,6 +18,7 @@ from relay_engine.api_client import (
     ApiClient, ApiErrorValue, EndpointUnavailable, LocalRefusal, ReadyFile,
     _registry_and_digest,
 )
+from tools.adapters.tests.account_fixture import use_account
 
 
 # Bound a hung child only. The test checks that the operation key survives reload.
@@ -62,6 +63,7 @@ class PendingEndSendersTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
+        use_account(self, self.home)
         self.key = self.home / "seat.key"
         self.key.write_text("adt-seat-key-v1 12345678-abcd-1234-abcd-123456789abc " + "a" * 43 + "\n")
         self.key.chmod(0o600)

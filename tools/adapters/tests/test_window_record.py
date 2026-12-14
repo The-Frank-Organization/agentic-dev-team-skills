@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
 from tools.adapters import store_lock
 from tools.adapters.tests.test_relay_monitor import load_script
 
@@ -20,6 +21,7 @@ class WindowRecordTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.base = Path(scratch.name)
         self.home = self.base / "home"
+        use_account(self, self.home)
         self.home.mkdir()
         self.runtime = self.base / "runtime"
         self.runtime.mkdir()
@@ -105,7 +107,7 @@ class WindowRecordTests(unittest.TestCase):
     def test_window_lock_lives_beside_window_record(self):
         rm = load_script()
         with mock.patch.dict(os.environ, {"TMPDIR": str(self.runtime)}):
-            first = rm.WindowLock("cx-lock-test")
+            first = rm.WindowLock("cx-lock-test", home=self.home)
             self.assertTrue(first.acquire())
             self.addCleanup(first.release)
             expected = self.home / ".adt/windows/cx-lock-test.lock"

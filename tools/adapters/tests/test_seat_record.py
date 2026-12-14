@@ -17,6 +17,8 @@ import time
 import unittest
 from unittest import mock
 
+from tools.adapters.tests.account_fixture import use_account
+
 REPO = Path(__file__).resolve().parents[3]
 # Bound a hung child only. The test checks the child output for ready and busy.
 DIRECTORY_LOCK_WAITER_HANG_GUARD_SECONDS = 60
@@ -291,6 +293,7 @@ class SeatRecordTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name) / "home ü space"
+        use_account(self, self.home)
         self.home.mkdir()
 
     def child(self, code, *args):

@@ -18,7 +18,8 @@ import unittest
 from unittest.mock import patch
 
 from adapters import hook_files, seat_record
-from relay_engine import api_client, errors, lifecycle_paths, slips, strings
+from tools.adapters.tests.account_fixture import disposable_account, use_account
+from relay_engine import account_layout, account_paths, api_client, errors, lifecycle_paths, slips, strings
 
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -50,6 +51,7 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.home = self.scratch / "home space"
+        use_account(self, self.home)
         self.repo = self.scratch / "checkout"
         self.codex = self.scratch / "codex-config"
         self.bin = self.scratch / "bin"
@@ -141,7 +143,8 @@ class Fixture(unittest.TestCase):
     @contextlib.contextmanager
     def fresh_record_home(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.scratch)))
-        with patch.multiple(self, home=home, env={**self.env, "HOME": str(home)}):
+        with disposable_account(home), patch.multiple(
+                self, home=home, env={**self.env, "HOME": str(home), "PYTHONPATH": os.environ["PYTHONPATH"]}):
             self.write_launcher()
             yield
 
@@ -908,6 +911,19 @@ class KeyFolderTests(Fixture):
     def key_record(self, *, project=None, seat=None, home=None):
         seat_record.write("codex", SESSION, seat or self.seat, "fixture.implementer",
                           project or self.project, home=home or self.home)
+
+    def test_own_key_uses_account_home_with_nested_store(self):
+        from adapters import pre_tool_use
+
+        self.key_record()
+        record = seat_record.read("codex", SESSION, home=self.home)
+        store = account_layout.store_root(self.home)
+        own = store / "projects" / self.project / "keys" / self.seat
+        with patch.object(account_paths, "store_root", return_value=store):
+            refused, exceptions = pre_tool_use._key_folders(record, self.home)
+            self.assertIn(str(store / "operator"), refused)
+            self.assertEqual(exceptions, (str(own),))
+            self.assertEqual(pre_tool_use._key_folders(record, store.parent), (refused, ()))
 
     def test_key_folders_supplied(self):
         self.key_record()

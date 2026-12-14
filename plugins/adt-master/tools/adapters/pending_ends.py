@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Literal
 
+from relay_engine import account_layout
+
 if __package__:
     from . import store_lock
 else:
@@ -84,7 +86,7 @@ def _load(path: Path) -> PendingEnd | None:
 
 def _scan(*, home: Path, deadline: float | None = None,
           clock=time) -> tuple[list[PendingEnd], list[Path]]:
-    folder = Path(home) / ".adt" / "pending-ends"
+    folder = account_layout.pending_ends(home)
     records, malformed = [], []
     def budget():
         if deadline is not None and clock.monotonic() >= deadline:
@@ -128,11 +130,12 @@ def write(pe: PendingEnd, *, home: Path) -> Path:
     _decode(data)
     if len(data) > 65536:
         raise ValueError("pending-end record too large")
-    folder = Path(home) / ".adt" / "pending-ends"
+    folder = account_layout.pending_ends(home)
     path = folder / _filename(pe)
     if os.path.lexists(path) and _load(path) is None:
         raise ValueError("existing pending-end record is unreadable")
-    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+    account_layout.ensure_account_folder(home)
+    folder.mkdir(mode=0o700, exist_ok=True)
     directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         if os.fstat(directory).st_uid != os.getuid():
@@ -157,7 +160,7 @@ def write(pe: PendingEnd, *, home: Path) -> Path:
 
 def get_or_create(pe: PendingEnd, *, home: Path) -> PendingEnd | None:
     """Publish or reuse an identity's key under the caller's pending-store lock."""
-    path = Path(home) / ".adt" / "pending-ends" / _filename(pe)
+    path = account_layout.pending_ends(home) / _filename(pe)
     current = _load(path)
     if current is None:
         write(pe, home=home)
@@ -171,7 +174,7 @@ def get_or_create(pe: PendingEnd, *, home: Path) -> PendingEnd | None:
 
 def replace_if(expected: PendingEnd, new: PendingEnd | None, *, home: Path) -> bool:
     """Replace or remove the exact record under the caller's pending-store lock."""
-    path = Path(home) / ".adt" / "pending-ends" / _filename(expected)
+    path = account_layout.pending_ends(home) / _filename(expected)
     if _load(path) != expected:
         return False
     if new is None:

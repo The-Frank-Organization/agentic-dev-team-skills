@@ -7,6 +7,8 @@ import os.path
 import re
 import shlex
 
+from relay_engine import account_layout
+
 
 BRIDGE_OPERATION_PREFIX: str = "/api/op/"
 LAUNCH_FRAGMENT: str = "#launch="
@@ -128,7 +130,7 @@ def table() -> dict:
     }
 
 
-KIT_LAUNCHER_SUFFIX = '/.adt/bin/adt'
+KIT_LAUNCHER_SUFFIX = '/' + account_layout.LAUNCHER
 
 
 @dataclass(frozen=True)

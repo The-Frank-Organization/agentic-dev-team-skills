@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 from adapters import resolver, seat_record, window_record
+from tools.adapters.tests.account_fixture import disposable_account, use_account
 from relay_engine import api_client
 
 
@@ -53,6 +54,7 @@ class ConnectTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name)
+        use_account(self, self.home)
         self.key = self.home / "key-b"
         self.key.touch(mode=0o600)
         self.ready = str(self.home / "ready")
@@ -1862,7 +1864,8 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
             ("before-sign-in", "b", ("b", "b")),
             ("after-service-write", None, ("b", "b")),
         ):
-            with self.subTest(phase=phase, initial=initial), tempfile.TemporaryDirectory() as directory:
+            with (self.subTest(phase=phase, initial=initial), tempfile.TemporaryDirectory() as directory,
+                  disposable_account(directory)):
                 home = Path(directory)
                 (home / "key").touch(mode=0o600)
                 marker = home / "service-session"

@@ -16,7 +16,8 @@ import time
 import unittest
 from unittest import mock
 
-from relay_engine import api_client, api_protocol
+from tools.adapters.tests.account_fixture import use_account
+from relay_engine import account_layout, api_client, api_protocol, lifecycle_paths
 from tools.adapters.tests.test_relay_monitor import load_script
 
 
@@ -73,10 +74,28 @@ class Service:
         pass
 
 
+class AccountModeTests(unittest.TestCase):
+    def test_windows_lock_keeps_darwin_runtime_private(self):
+        from tools.adapters import store_lock
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        use_account(self, home)
+        previous = os.umask(0o022)
+        try:
+            with store_lock.held(store_lock.WINDOWS, home=home, deadline=None):
+                self.assertTrue(account_layout.windows(home).is_dir())
+        finally:
+            os.umask(previous)
+        runtime = lifecycle_paths.runtime_dir("01234567-89ab-4def-8abc-0123456789ab",
+                                              platform="darwin", environ={}, home=str(home))
+        self.assertEqual(Path(runtime), home.joinpath(*account_layout.RUNTIME_COMPONENTS, "0123456789ab4def"))
+        self.assertEqual(account_layout.account_folder(home).stat().st_mode & 0o7777, 0o700)
+
+
 class StoreLocksTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.dict(os.environ, {"HOME": str(self.home)}))
+        use_account(self, self.home)
         self.rm = load_script()
         import pending_ends
         import window_record
