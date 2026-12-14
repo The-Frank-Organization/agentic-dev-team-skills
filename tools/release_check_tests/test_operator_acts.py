@@ -1,5 +1,7 @@
 """The macOS operator runner never uses live authentication in these tests."""
 
+import ast
+import io
 import json
 import os
 import pty
@@ -52,16 +54,119 @@ class OperatorActsTests(TestCase):
         self.assertIn('terminal', step.observed)
         run.assert_not_called()
 
-    def test_missing_prompt_fails_with_the_command_and_a_finite_wait(self):
-        def silent(argv, *, timeout, **kwargs):
-            self.assertGreater(timeout, 0)
-            self.assertLessEqual(timeout, 180)
-            raise subprocess.TimeoutExpired(argv, timeout)
+    def test_checked_acts_have_no_deadline(self):
+        from release_stage_r import operator_acts
 
-        step = self.session(silent).act('store', 'migrate', 'continue', 'job')
-        self.assertNotEqual(step.exit, 0)
-        self.assertIn('store migrate continue', step.observed)
-        self.assertIn('timed out', step.observed)
+        run = mock.Mock(return_value=subprocess.CompletedProcess((), 0))
+        for prefix in operator_acts._CHECKED:
+            with self.subTest(prefix=prefix):
+                self.session(run).act(*prefix, 'fixture')
+                self.assertNotIn('timeout', run.call_args.kwargs)
+
+    def _terminal_answer(self, interrupt):
+        from release_stage_r import operator_acts
+
+        tools = self.home / 'tools'
+        tools.mkdir()
+        (tools / 'adt').write_text(textwrap.dedent("""
+            import os, signal
+            assert os.tcgetpgrp(0) == os.getpgrp()
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            assert input('Answer? ') == 'f'
+        """))
+        result = self.home / 'result'
+        pid, tty = pty.fork()
+        if pid == 0:
+            try:
+                # Only the old runner uses this shortened deadline.
+                with mock.patch.object(operator_acts, 'ACT_TIMEOUT', 1, create=True):
+                    step = operator_acts.Session(self.home).act('store', 'migrate', 'continue', 'job')
+                result.write_text(json.dumps([step.exit, os.tcgetpgrp(0) == os.getpgrp()]))
+            finally:
+                os._exit(0)
+        reaped = False
+        try:
+            observed = bytearray()
+            deadline = time.monotonic() + 60
+            while b'Answer? ' not in observed:
+                self.assertTrue(select.select([tty], [], [], max(0, deadline - time.monotonic()))[0])
+                self.assertTrue(chunk := os.read(tty, 4096))
+                observed.extend(chunk)
+            if interrupt:
+                os.write(tty, b'\x03')
+            else:
+                time.sleep(1.2)
+                if not result.exists():
+                    os.write(tty, b'f\n')
+            while time.monotonic() < deadline:
+                if os.waitpid(pid, os.WNOHANG)[0] == pid:
+                    reaped = True
+                    break
+                time.sleep(0.02)
+            self.assertTrue(reaped, 'operator harness did not return')
+            code, restored = json.loads(result.read_text())
+            self.assertTrue(restored)
+            return code
+        finally:
+            os.close(tty)
+            if not reaped:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
+
+    def test_slow_answer_succeeds(self):
+        self.assertEqual(self._terminal_answer(False), 0)
+
+    def test_control_c_interrupts_only_the_foreground_act(self):
+        self.assertEqual(self._terminal_answer(True), -signal.SIGINT)
+
+    def test_guidance_precedes_each_act(self):
+        from relay_engine import strings
+        from release_stage_r import operator_acts
+
+        def run(argv, **kwargs):
+            seen.append(output.getvalue())
+            return subprocess.CompletedProcess(argv, 0)
+
+        for phase in ('fixture', 'real-root'):
+            seen = []
+            session = operator_acts.Session(self.home, terminal=lambda: True, run=run,
+                                            scratch=self.home / phase)
+            with mock.patch('sys.stderr', new_callable=io.StringIO) as output:
+                for project, team in [('r10-fixture', 'r10fixture'), ('r10-undo', 'r10undo')]:
+                    if phase == 'real-root':
+                        project = 'r10-real-root'
+                    session.act('store', 'migrate', 'start', project, '/source')
+                    output.seek(0)
+                    output.truncate()
+                    session.act('store', 'migrate', 'continue', 'job')
+                    if phase == 'fixture':
+                        question = strings.render('store-migration-team-prompt', team=team)
+                        cutover = strings.render('store-migration-yes-prompt', project=project)
+                        self.assertIn(question + ' f', seen[-1])
+                        self.assertIn(cutover + ' yes', seen[-1])
+                    else:
+                        for note in seen:
+                            self.assertIn('your own teams', note)
+                            self.assertIn('answer pin', note)
+                            self.assertNotIn('[f/r]', note)
+                            self.assertNotIn('yes', note)
+                        break
+
+    def test_question_table_matches_store_cli(self):
+        from relay_engine import store_cli
+        from release_stage_r import operator_acts
+
+        tree = ast.parse(Path(store_cli.__file__).read_text())
+        keys = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == 'ask':
+                prompt = node.args[0]
+                self.assertEqual(ast.unparse(prompt.func), 'strings.render')
+                keys.append(ast.literal_eval(prompt.args[0]))
+        self.assertCountEqual(keys, operator_acts.QUESTIONS)
 
     def test_unmark_requires_the_exact_refusal_for_this_job(self):
         job = '019a7850-0000-7000-8000-000000000001'
@@ -96,8 +201,7 @@ class OperatorActsTests(TestCase):
         pid, tty = pty.fork()
         if pid == 0:
             try:
-                with mock.patch.object(operator_acts, 'ACT_TIMEOUT', 4):
-                    step = operator_acts.Session(self.home).act('store', 'unmark', job)
+                step = operator_acts.Session(self.home).act('store', 'unmark', job)
                 result.write_text(json.dumps({'exit': step.exit, 'observed': step.observed}))
             finally:
                 os._exit(0)
@@ -167,10 +271,10 @@ class OperatorActsTests(TestCase):
         operator.assert_not_called()
         session.assert_not_called()
 
-    def test_timeout_reaps_child_if_group_kill_is_denied(self):
+    def test_interrupt_reaps_child_if_group_kill_is_denied(self):
         from release_stage_r import operator_acts
         child = mock.Mock(pid=2001)
-        child.wait.side_effect = [subprocess.TimeoutExpired(('stub',), 1), -signal.SIGTERM]
+        child.wait.side_effect = [KeyboardInterrupt(), -signal.SIGTERM]
         original_open = os.open
 
         def fake_terminal(path, flags, *args, **kwargs):
@@ -181,16 +285,15 @@ class OperatorActsTests(TestCase):
              mock.patch.object(operator_acts, '_foreground') as foreground, \
              mock.patch.object(operator_acts.subprocess, 'Popen', return_value=child), \
              mock.patch.object(operator_acts.os, 'killpg', side_effect=[None, PermissionError()]) as kill:
-            step = operator_acts.Session(self.home, terminal=lambda: True).act(
-                'store', 'migrate', 'continue', 'fixture')
-        self.assertEqual(step.exit, 124)
-        self.assertIn('timed out', step.observed)
+            with self.assertRaises(KeyboardInterrupt):
+                operator_acts.Session(self.home, terminal=lambda: True).act(
+                    'store', 'migrate', 'continue', 'fixture')
         self.assertEqual(kill.call_args_list, [mock.call(child.pid, signal.SIGTERM),
                                               mock.call(child.pid, signal.SIGKILL)])
         self.assertEqual(child.wait.call_count, 2)
         self.assertEqual(foreground.call_args.args[-1], os.getpgrp())
 
-    def test_timeout_reaps_the_foreground_act_and_its_grandchild(self):
+    def test_interrupt_reaps_the_foreground_act_and_its_grandchild(self):
         from release_stage_r import operator_acts
         tools = self.home / 'tools'
         tools.mkdir()
@@ -218,11 +321,14 @@ class OperatorActsTests(TestCase):
         pid, tty = pty.fork()
         if pid == 0:
             try:
-                with mock.patch.object(operator_acts, 'ACT_TIMEOUT', 1):
+                try:
                     step = operator_acts.Session(self.home).act('store', 'migrate', 'continue', 'fixture')
-                restored = os.tcgetpgrp(0) == os.getpgrp()
+                except KeyboardInterrupt:
+                    restored = os.tcgetpgrp(0) == os.getpgrp()
+                else:
+                    os._exit(1)
                 pending = result.with_suffix('.pending')
-                pending.write_text(f'{step.exit} {int(restored)}')
+                pending.write_text(f'interrupted {int(restored)}')
                 pending.replace(result)
                 while not checked.exists():
                     time.sleep(0.02)
@@ -230,10 +336,14 @@ class OperatorActsTests(TestCase):
                 os._exit(0)
 
         deadline = time.monotonic() + 60
+        sent = False
         owned = ()
         reaped = False
         try:
             while time.monotonic() < deadline and not result.exists():
+                if not sent and pids.exists() and len(pids.read_text().split()) == 3:
+                    os.kill(pid, signal.SIGINT)
+                    sent = True
                 if os.waitpid(pid, os.WNOHANG)[0] == pid:
                     reaped = True
                     break
@@ -244,11 +354,11 @@ class OperatorActsTests(TestCase):
             self.assertTrue(result.exists(), 'the act runner did not return')
             self.assertTrue(owned, 'the stub did not start both processes')
             self.assertEqual(foreground, 1, 'the stub did not own the original terminal')
-            self.assertEqual(result.read_text(), '124 1', 'timeout did not restore foreground ownership')
+            self.assertEqual(result.read_text(), 'interrupted 1', 'interrupt did not restore foreground ownership')
             deadline = time.monotonic() + 60
             while any(_running(process) for process in owned) and time.monotonic() < deadline:
                 time.sleep(0.02)
-            self.assertFalse([process for process in owned if _running(process)], 'act process survived timeout')
+            self.assertFalse([process for process in owned if _running(process)], 'act process survived interrupt')
         finally:
             for process in owned:
                 if _running(process):

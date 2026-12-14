@@ -4381,6 +4381,16 @@
   },
   {
     "file": "tools/release_check_tests/test_operator_acts.py",
+    "function": "OperatorActsTests._terminal_answer",
+    "call": "time.sleep(1.2)",
+    "value": 1.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "simulate an operator answering after the former deadline in the pty test",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_operator_acts.py",
     "function": "OperatorActsTests.test_unmark_observer_displays_the_line_before_stub_exits.<script>",
     "call": "time.sleep(0.02)",
     "value": 0.02,
@@ -4391,7 +4401,7 @@
   },
   {
     "file": "tools/release_check_tests/test_operator_acts.py",
-    "function": "OperatorActsTests.test_timeout_reaps_the_foreground_act_and_its_grandchild",
+    "function": "OperatorActsTests.test_interrupt_reaps_the_foreground_act_and_its_grandchild",
     "call": "time.sleep(0.02)",
     "value": 0.02,
     "unit": "s",
