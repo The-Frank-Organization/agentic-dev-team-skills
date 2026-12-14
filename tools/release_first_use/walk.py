@@ -363,7 +363,7 @@ class Runner:
             time.sleep(0.25)
         raise TimeoutError
 
-    def sign_in(self, seat, key):
+    def run_sign_in_command(self, seat, key):
         self.env = self.base_env.copy()
         response = self.run("adt", "sign-in", "--host", "claude-code", "--host-session-id",
                             "walk-" + seat, "--key", key, private=True)
@@ -389,7 +389,7 @@ class Runner:
         address, key = self.run("adt", "seat", "claim", role[1], "--project", PROJECT,
                                 "--team", "walk-team").strip().split(maxsplit=1)
         require(address == "walk-team.planner@" + PROJECT, "Wrong planner")
-        self.sign_in("planner", key)
+        self.run_sign_in_command("planner", key)
 
     def issue(self):
         path = Path.home() / "boot.md"
@@ -410,7 +410,7 @@ class Runner:
         self.key = connect[3]
 
     def retrieve(self):
-        self.sign_in("implementer", self.key)
+        self.run_sign_in_command("implementer", self.key)
         answer = self.run("adt", "read", self.relay, private=True)
         header, separator, body = answer.partition("\n\n")
         require(separator and body == BODY and any(line in ("to: " + ADDRESS, "to: " + ADDRESS + "@" + PROJECT)
