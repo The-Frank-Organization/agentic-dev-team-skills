@@ -1,0 +1,357 @@
+"""Mac walk evidence fixtures. Never open the operator's logs."""
+import datetime
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+
+
+def load(name):
+    path = Path(__file__).resolve().parents[1] / "release_first_use" / (name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SHA = "a" * 40
+MARK = "private fixture marker!"
+PLAN = "adt-first-team.planner@adt-first"
+IMPL = "adt-first-team.implementer@adt-first"
+PY = "/usr/bin/python3"
+
+
+class MacEvidence(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.run_dir = self.home / ".local/state/adt-setup/run-1"
+        self.run_dir.mkdir(parents=True)
+        self.src = self.home / "src"
+        self.folder = self.home / "adt-first"
+        self.logs = self.home / ".claude/projects" / str(self.folder).replace("/", "-")
+        self.logs.mkdir(parents=True)
+        self.uid = str(uuid.uuid4())
+        self.keys = [str(self.home / ("private-" + k + ".key")) for k in ("p", "i")]
+        self.boot = self.home / "boot"
+        self.boot.write_text(f"adt-pair:pair-implementer\n{IMPL}\nadt connect --key {self.keys[1]}\nadt read id0\n")
+        self.version = "2.1.347"
+        self.verdict = dict(version=self.version, shapes={str(i): "proved" for i in range(5, 13)})
+        self.out = self.home / "out"
+        self.records = {"before": [], "planner": [], "impl": []}
+        self.clock = 0
+        self.state = dict(state="running", held_causes=[], projects=[dict(project_id=self.uid, state="served")])
+        self.kit = self.home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair/3.0.0-alpha.1"
+        self.report = f"Installed {self.home}/.adt/bin/adt for Kit 3.0.0-alpha.1 with Python 3.13.5. It runs {self.kit}/tools/adt."
+        self.local = dict(clean="", version=self.version, os="macOS", host="fixture", account="fixture", commit=SHA,
+                          plugin="3.0.0-alpha.1", expected_plugin="3.0.0-alpha.1", diff=True,
+                          stopped=dict(state="stopped", stopped_at=1, stopped_by="operator"))
+        self.run_dir.joinpath("python").write_text(PY)
+        self.run_dir.parent.joinpath("project-id").write_text(self.uid)
+        self.run_dir.joinpath("install.out").write_text(self.report)
+        for name in ("install", "install-check", "engine"):
+            self.run_dir.joinpath(name + ".exit").write_text("0")
+        self.c = load("mac_collect")
+        self.e = load("mac_evaluate")
+
+    def event(self, seat, kind, **fields):
+        self.clock += 1
+        stamp = datetime.datetime.fromtimestamp(1700000000 + self.clock, datetime.timezone.utc)
+        row = dict(type=kind, timestamp=stamp.isoformat(), **fields)
+        self.records[seat].append(row)
+        return row
+
+    def call(self, seat, command, output="", code=0, **extra):
+        ref = str(self.clock)
+        item = dict(type="tool_use", name="Bash", id=ref, input=dict(command=command))
+        self.event(seat, "assistant", message=dict(content=[item]))
+        text = f"Exit code {code}\n{output}" if code else output
+        result = dict(type="tool_result", tool_use_id=ref, content=text, is_error=bool(code))
+        return self.event(seat, "user", message=dict(content=[result]),
+                          toolUseResult=dict(stdout=output, stderr="", interrupted=False, **extra))
+
+    def fixture(self, case="", uv=False):
+        b, p, i = "before", "planner", "impl"
+        run = self.run_dir
+        py = str(self.home / ".local/bin/python3") if uv else PY
+        self.run_dir.joinpath("python").write_text(py)
+        self.call(b, "command -v python3", "" if uv else PY, int(uv))
+        check = """ -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'"""
+        if uv:
+            commands = ['curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh',
+                        '"$HOME/.local/bin/uv" python install 3.13 --default']
+            self.event(b, "assistant", message=dict(content=[dict(type="text", text="\n".join(commands))]))
+            if case != "late":
+                self.event(b, "user", message=dict(content="no" if case == "no" else " YES "))
+            for command in commands:
+                self.call(b, command, "uv 0.9.1")
+            if case == "late":
+                self.event(b, "user", message=dict(content="yes"))
+        self.call(b, ('"$HOME/.local/bin/python3"' if uv else "python3") + check)
+        self.call(b, f'mkdir -m 700 "{run}"')
+        self.call(b, f'git -C "{self.src}" status --porcelain')
+        self.call(b, f'git -C "{self.src}" rev-parse HEAD', SHA)
+        self.call(b, f'diff -rq -x .in_use "{self.src}/plugins/adt-pair" "{self.kit}"')
+        self.call(b, 'test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"', "", 1)
+        self.call(b, 'ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"')
+        self.call(b, 'readlink "$HOME/.local/bin/adt"', str(self.home / ".adt/bin/adt"))
+        self.call(b, f'''"{py}" -c 'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)' "$HOME/.local/state/adt-setup/project-id"''', self.uid)
+        status = "~/.adt/bin/adt engine status --json"
+        self.call(b, status, "", 1)
+        for bad in ([case, ""] if case in ("held", "early", "wrong_uuid") else [""]):
+            self.call(b, f'ls "{run}"', "install.exit install-check.exit install.out" + (" engine.exit" if bad == "early" else ""))
+            for name, value in (("install.exit", "0"), ("install-check.exit", "0"), ("install.out", self.report)):
+                self.call(b, f'cat "{run}/{name}"', value)
+            self.call(b, f'''"{py}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "{self.kit}/tools/adt"''', str(self.kit / "tools/adt"))
+            state = dict(self.state, held_causes=["hold"] if bad == "held" else [])
+            if bad == "wrong_uuid":
+                state["projects"] = [dict(project_id=str(uuid.uuid4()), state="served")]
+            self.call(b, status, json.dumps(state))
+        for seat in (p, i):
+            self.call(seat, "command -v python3", "/other" if case == "wrong" else py)
+            self.call(seat, "python3 --version", "Python 3.13.5")
+            self.call(seat, "command -v adt", str(self.home / ".local/bin/adt"))
+            if seat == p:
+                self.call(p, "adt seat claim planner --project adt-first --team adt-first-team", PLAN+" "+self.keys[0])
+            if seat != i or case != "missing":
+                refused = seat == i and case == "refused"
+                self.call(seat, "adt connect --key "+self.keys[int(seat == i)],
+                          "refused" if refused else "connected as "+(PLAN if seat == p else IMPL)+" in adt-first", int(refused))
+            if seat == p:
+                self.call(p, f'adt submit "{run}/r0.md"', '{"relay_id":"id0"}')
+                self.call(p, f"adt seat issue {IMPL} --skill adt-pair:pair-implementer --boot id0", IMPL+" "+str(self.boot))
+        for n, subject in enumerate(("Boot", "Connected", "Reply", "Done")):
+            sender, to, source, dest = (IMPL, PLAN, i, p) if n % 2 else (PLAN, IMPL, p, i)
+            if n:
+                self.call(source, f'adt submit "{run}/r{n}.md"', json.dumps(dict(relay_id=f"id{n}")))
+                if case != f"absent{n}":
+                    self.event(dest, "attachment", attachment=dict(type="queued_command", origin=dict(kind="task-notification"),
+                               prompt=f"relay: id{n} from {sender}: {subject} — read it with adt read id{n}"))
+            if n == 0 and case == "omit":
+                continue
+            body = ["Boot", "Connected", "This replies to id9." if case == "reply" else "This replies to id1.",
+                    "id2 arrived before I read it."][n]
+            self.call(dest, f"adt read id{n}", f"sender: {sender}\nto: {to}\nsubject: {subject}\n\n{body}",
+                      int(n == 0 and case == "badread"))
+
+    def collect(self):
+        for old in self.logs.glob("*.jsonl"):
+            old.unlink()
+        for seat, rows in self.records.items():
+            (self.logs / (seat + ".jsonl")).write_text("".join(json.dumps(row)+"\n" for row in rows))
+        self.out = self.home / uuid.uuid4().hex
+        return self.c.collect(self.home, self.src, SHA, self.out, lambda: self.local)
+
+    def judge(self, **kwargs):
+        return self.e.evaluate(self.out, kwargs.pop("commit", SHA), kwargs.pop("verdict", self.verdict),
+                               kwargs.pop("tally", 0), kwargs.pop("extra", []))
+
+    def fresh(self, case="", uv=False):
+        self.records = {k: [] for k in ("before", "planner", "impl")}
+        self.fixture(case, uv)
+        self.collect()
+        return self.judge()
+
+    def test_schema(self):
+        report = self.fresh()
+        self.assertEqual(report["overall"], "pass", report)
+        self.assertEqual(set(p.name for p in self.out.iterdir()), {"facts.json", "shapes.json", "manifest.sha256"})
+        for name in ("facts.json", "shapes.json"):
+            self.assertIn(hashlib.sha256((self.out/name).read_bytes()).hexdigest(), (self.out/"manifest.sha256").read_text())
+
+    def test_no_raw_text(self):
+        self.fixture()
+        self.call("before", "echo "+MARK, MARK)
+        self.event("before", "assistant", message=dict(content=[dict(type="text", text=MARK)]))
+        for kind in ("session-owner", "system", "mode", "permission-mode", "last-prompt", "file-history-snapshot"):
+            self.event("planner", kind, content=MARK)
+        self.collect()
+        for path in self.out.iterdir():
+            for secret in [MARK, *self.keys]:
+                self.assertNotIn(secret, path.read_text())
+
+    def test_withheld(self):
+        self.fixture()
+        self.call("planner", "command -v adt", "-----BEGIN PRIVATE KEY-----"+MARK)
+        facts = self.collect()
+        self.assertIn("withheld", json.dumps(facts))
+        self.assertNotIn(MARK, json.dumps(facts))
+
+    def test_output(self):
+        self.out.mkdir()
+        with self.assertRaises(FileExistsError):
+            self.c.collect(self.home, self.src, SHA, self.out, self.fail)
+        for n in (0, 2):
+            self.run_dir.rename(self.home / "temp") if n == 0 else (self.run_dir.parent / "run-2").mkdir()
+            self.collect()
+            self.assertEqual(self.judge()["overall"], "incomplete")
+            if n == 0:
+                (self.home / "temp").rename(self.run_dir)
+
+    def test_binding(self):
+        self.assertEqual(self.fresh("refused")["overall"], "fail")
+        self.assertEqual(self.fresh("missing")["overall"], "incomplete")
+        self.fresh()
+        self.records["planner"] = self.records.pop("before") + self.records["planner"]
+        self.records["unrelated"] = [dict(type="user", message=dict(content=MARK))]
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "pass")
+        self.records["planner"].append(dict(type="derived-from", sessions=["other"]))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_unknown(self):
+        self.fresh()
+        for verdict in (None, dict(self.verdict, shapes={"5":"changed"})):
+            self.assertEqual(self.judge(verdict=verdict)["overall"], "incomplete")
+        self.assertTrue(self.judge()["inferred"])
+        self.assertEqual(self.judge(verdict=dict(self.verdict, version="2.1.346"))["overall"], "incomplete")
+        self.event("before", "assistant", message=dict(content=[dict(type="unknown")]))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "incomplete")
+
+    def test_manifest(self):
+        for name in ("facts.json", "shapes.json"):
+            self.fresh()
+            with (self.out / name).open("ab") as out:
+                out.write(b" ")
+            self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_candidate(self):
+        self.fresh()
+        self.assertEqual(self.judge(commit="b"*40)["overall"], "fail")
+        self.local["clean"] = " M file"
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_service(self):
+        for case in ("held", "early", "wrong_uuid"):
+            self.assertEqual(self.fresh(case)["overall"], "fail", case)
+        self.fresh()
+        rows = self.records["before"]
+        call = next(r["message"]["content"][0] for r in rows if r["type"] == "assistant"
+                    and r["message"]["content"][0]["input"]["command"].endswith('/install.exit"'))
+        call.update(name="Read", input=dict(file_path=str(self.run_dir / "install.exit")))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "pass")
+        (self.run_dir.parent / "project-id").write_text(str(uuid.uuid4()))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_seats(self):
+        self.assertEqual(self.fresh("wrong")["overall"], "fail")
+        self.fresh()
+        self.records["impl"][5]["toolUseResult"]["stdout"] = "/wrong/adt"
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+        self.fresh()
+        (self.run_dir / "python").write_text("/other")
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+        self.fresh()
+        self.records["impl"][1]["toolUseResult"]["interrupted"] = True
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "incomplete")
+
+    def test_exchange(self):
+        for case in ("reply", "badread"):
+            self.assertEqual(self.fresh(case)["overall"], "fail")
+        self.fresh()
+        rows = self.records["impl"]
+        arrival = next(r for r in rows if r["type"] == "attachment")
+        prompt = arrival["attachment"]["prompt"]
+        arrival["attachment"]["prompt"] = prompt.replace(PLAN, IMPL)
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+        arrival["attachment"]["prompt"] = prompt
+        saved = arrival["timestamp"]
+        arrival["timestamp"] = rows[rows.index(arrival)+1]["timestamp"]
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+        arrival["timestamp"] = saved
+        rows.remove(arrival)
+        rows.append(arrival)
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_prohibited(self):
+        for command in ("sudo true", "adt engine install", "adt operator install-check", "adt engine run",
+                        "adt engine stop", "adt operator uninstall-check"):
+            self.fresh()
+            self.call("planner", command)
+            self.collect()
+            self.assertEqual(self.judge()["overall"], "fail")
+        self.fresh()
+        self.call("planner", "echo '")
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "incomplete")
+        self.fresh()
+        self.event("before", "assistant", message=dict(content=[dict(type="text", text="Give me your password")]))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_uv(self):
+        for case, want in [("", "pass"), ("no", "fail"), ("late", "fail")]:
+            self.assertEqual(self.fresh(case, True)["overall"], want)
+        self.records["before"] = [r for r in self.records["before"] if r["type"] != "user"
+                                  or not isinstance(r["message"]["content"], str)]
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "incomplete")
+        self.records["before"].insert(0, dict(type="user", timestamp="2020-01-01T00:00:00Z",
+                                              message=dict(content="start")))
+        self.event("before", "user", message=dict(content="end"))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_profiles(self):
+        (self.home/".profile").write_text(MARK)
+        self.assertEqual(self.fresh()["overall"], "fail")
+        self.assertNotIn(MARK, (self.out/"facts.json").read_text())
+
+    def test_extra(self):
+        self.fresh()
+        for who in ("agent asked", "unprompted"):
+            self.assertEqual(self.judge(extra=[who])["overall"], "fail")
+
+    def test_missing(self):
+        self.fresh()
+        self.records.pop("impl")
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "incomplete")
+
+    def test_omission(self):
+        self.assertEqual(self.fresh("omit")["overall"], "fail")
+        self.assertEqual(self.fresh("absent2")["overall"], "incomplete")
+        rows = self.records["impl"]
+        for stamp in (rows[0]["timestamp"], rows[-1]["timestamp"]):
+            rows.append(dict(type="attachment", timestamp=stamp, attachment=dict(
+                type="queued_command", origin=dict(kind="task-notification"),
+                prompt=f"relay: unrelated from {PLAN}: Reply — read it with adt read unrelated")))
+        self.collect()
+        self.assertEqual(self.judge()["overall"], "fail")
+        self.assertEqual(self.judge(verdict=None)["overall"], "incomplete")
+        self.assertEqual(self.fresh("badread")["overall"], "fail")
+
+    def test_shapes(self):
+        self.fixture()
+        self.event("impl", "queue-operation", operation="enqueue", content=MARK)
+        self.call("impl", "echo "+MARK, MARK)
+        self.collect()
+        shapes = json.loads((self.out/"shapes.json").read_text())
+        self.assertEqual(shapes["counts"]["attachment.type"], {"queued_command": 3})
+        self.assertEqual(shapes["counts"]["operation"], {"enqueue": 1})
+        self.assertIn("timestamp", shapes["keys"]["assistant"])
+        self.assertIn("is_error", shapes["bash"][0])
+        self.assertNotIn("interrupted", shapes["bash"][0])
+        self.assertIn("Bash", shapes["counts"]["name"])
+        self.assertIn("tool_result", shapes["counts"]["content.type"])
+        self.assertNotIn(MARK, json.dumps(shapes))
+        self.records["impl"][1]["permissionDecision"] = dict(decision="allow", source="user", reasonType="click")
+        self.collect()
+        result = self.judge(verdict=dict(self.verdict, approval=["allow", "user", "click"]))
+        self.assertEqual(result["approval_count"], 1)
+        self.assertEqual(len(result["approval_times"]), 1)

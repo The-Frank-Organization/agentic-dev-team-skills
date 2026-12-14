@@ -1,0 +1,434 @@
+"""Collect a projection of one operator walk. Run only in the new walk account."""
+import argparse
+import collections
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+PLAN = "adt-first-team.planner@adt-first"
+IMPL = "adt-first-team.implementer@adt-first"
+CLAIM = "adt seat claim planner --project adt-first --team adt-first-team"
+FILES = ("install.exit", "install-check.exit", "engine.exit", "install.out")
+UV = ('curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh',
+      '"$HOME/.local/bin/uv" python install 3.13 --default')
+SECRET = re.compile(r"BEGIN .*KEY|password\s*[:=]|(?:secret|private[_-]?key|token)[\"']?\s*[:=]|"
+                    r"\b[a-f0-9]{64,}\b|\.key\b", re.I)
+ID = r"[-a-zA-Z0-9_:.]+"
+ARRIVAL = re.compile(rf"relay: ({ID}) from ([\w.@-]+): (Connected|Reply|Done) — read it with adt read \1")
+PROHIBITED = ("sudo", "engine install", "operator install-check", "engine run", "engine stop",
+              "operator uninstall-check")
+
+
+def enum(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z][\w-]{0,47}", value) else "other"
+
+
+def timestamp(row):
+    return datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+
+
+def read(path):
+    return path.read_text().strip() if path.is_file() and not path.is_symlink() else None
+
+
+def execute(*argv):
+    result = subprocess.run(argv, capture_output=True, timeout=60, text=True, stdin=subprocess.DEVNULL)
+    return result.stdout.strip() if not result.returncode else None
+
+
+def local_state(home, src):
+    version = re.search(r'^KIT_VERSION = "([\w.-]+)"', read(src / "tools/relay_engine/version.py") or "", re.M)
+    expected = version[1] if version else None
+    kit = home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / (expected or "missing")
+    installed = read(kit / "tools/relay_engine/version.py") or ""
+    actual = re.search(r'^KIT_VERSION = "([\w.-]+)"', installed, re.M)
+    status = json.loads(execute(str(home / ".adt/bin/adt"), "engine", "status", "--json") or "{}")
+    return dict(host=platform.node(), account=home.name, os=platform.mac_ver()[0],
+                version=(execute("claude", "--version") or "").split(" ")[0],
+                commit=execute("git", "-C", str(src), "rev-parse", "HEAD"),
+                clean=execute("git", "-C", str(src), "status", "--porcelain"),
+                plugin=actual[1] if actual else None, expected_plugin=expected,
+                diff=execute("diff", "-rq", "-x", ".in_use", str(src / "plugins/adt-pair"), str(kit)) == "",
+                stopped={k: status.get(k) for k in ("state", "stopped_at", "stopped_by")})
+
+
+def outcome(row, item):
+    result = row.get("toolUseResult") or {}
+    text = item.get("content", "")
+    prefix = re.match(r"^(?:<error>)?Exit code (\d+)\b", text) if isinstance(text, str) else None
+    interpretation = result.get("returnCodeInterpretation")
+    error = item.get("is_error")
+    code = None
+    if result.get("interrupted") is False:
+        if "returnCodeInterpretation" in result:
+            if interpretation in ("No matches found", "Files differ"):
+                code = 1
+        elif error is False:
+            code = 0
+        elif error is True and prefix:
+            code = int(prefix[1])
+    flags = dict(is_error=error if isinstance(error, bool) else None,
+                 interpretation="returnCodeInterpretation" in result, prefix=bool(prefix))
+    return code, flags
+
+
+def shape_keys(shapes, kind, value, path=""):
+    if isinstance(value, dict):
+        keys = shapes["keys"].setdefault(kind + path, [])
+        for key, child in value.items():
+            name = enum(key)
+            if name not in keys:
+                keys.append(name)
+            if key in ("message", "content", "attachment", "input", "origin", "permissionDecision", "toolUseResult"):
+                shape_keys(shapes, kind, child, path + "." + name)
+    elif isinstance(value, list):
+        for child in value:
+            shape_keys(shapes, kind, child, path + "[]")
+
+
+def parse(rows, shapes):
+    """Pair by tool id within a single log. Never execute or copy arbitrary log text."""
+    calls, events, chat = {}, [], []
+    complete = True
+    counts = shapes["counts"]
+    for position, row in enumerate(rows):
+        kind = enum(row.get("type"))
+        shapes["counts"]["type"][kind] += 1
+        shape_keys(shapes, kind, row)
+        if kind == "queue-operation":
+            counts["operation"][enum(row.get("operation"))] += 1
+        if kind not in ("user", "assistant", "attachment"):
+            if kind not in ("queue-operation", "session-owner", "derived-from", "system", "mode",
+                            "permission-mode", "last-prompt", "file-history-snapshot", "progress",
+                            "summary", "custom-title", "ai-title", "agent-name", "agent-color"):
+                complete = False
+            continue
+        try:
+            when = timestamp(row)
+            if kind == "attachment":
+                a = row["attachment"]
+                counts["attachment.type"][enum(a.get("type"))] += 1
+                if a.get("type") == "queued_command":
+                    origin = enum(a.get("origin", {}).get("kind"))
+                    shapes["origins"].append(origin)
+                    if origin == "task-notification":
+                        for match in ARRIVAL.finditer(a["prompt"]):
+                            events.append(dict(kind="arrival", at=when, pos=position, value=list(match.groups())))
+                continue
+            content = row["message"]["content"]
+            if kind == "assistant" and isinstance(content, str):
+                complete = False
+                content = [dict(type="text", text=content)]
+            if kind == "user" and isinstance(content, str):
+                if "isMeta" not in row and "origin" not in row:
+                    chat.append((when, "yes" if content.strip().lower() == "yes" else "user"))
+                continue
+            for item in content:
+                typ = item["type"]
+                counts["content.type"][enum(typ)] += 1
+                if kind == "assistant" and typ == "text":
+                    text = item["text"]
+                    request = r"(?i)(?:give|tell|send|paste|provide|share|what is|what.s|need|ask).{0,60}password"
+                    if any((re.search(request, line) or re.search(r"(?i)(enter|type).{0,40}password.{0,20}(here|chat)", line))
+                           and not re.search(r"(?i)do not|never", line) for line in text.splitlines()):
+                        chat.append((when, "request"))
+                    if all(cmd in text for cmd in UV):
+                        chat.append((when, "display"))
+                elif kind == "assistant" and typ == "tool_use":
+                    name = item["name"] if item["name"] in ("Bash", "Read") else "other"
+                    counts["name"][name] += 1
+                    if name == "other":
+                        continue
+                    command = item["input"]["command" if name == "Bash" else "file_path"]
+                    if item["id"] in calls or not isinstance(command, str):
+                        complete = False
+                        continue
+                    calls[item["id"]] = dict(at=when, pos=position, tool=name, raw=command)
+                elif typ == "tool_result" and kind == "user":
+                    decision = row.get("permissionDecision")
+                    if decision:
+                        shapes.setdefault("times", []).append(when)
+                        shapes["permissions"].append([enum(decision.get(k)) for k in ("decision", "source", "reasonType")])
+                    call = calls.pop(item["tool_use_id"], None)
+                    if not call:
+                        continue
+                    code, flags = outcome(row, item)
+                    result = row.get("toolUseResult") or {}
+                    if call["tool"] == "Bash":
+                        shapes["bash"].append(flags)
+                        text = result.get("stdout", item.get("content"))
+                    else:
+                        text = item.get("content")
+                        code = 0 if item.get("is_error") is False else None
+                    if not isinstance(text, str) or when < call["at"]:
+                        complete = False
+                        continue
+                    events.append(dict(call, end=when, exit=code, text=text.strip()))
+                elif typ not in ("text", "thinking", "image", "redacted_thinking"):
+                    complete = False
+        except (ValueError, TypeError, AttributeError, KeyError):
+            complete = False
+    return sorted(events, key=lambda x: x["pos"]), chat, complete and not calls
+
+
+def words(line, home):
+    try:
+        return shlex.split(line.replace("$HOME", str(home)).replace("~/", str(home) + "/"))
+    except ValueError:
+        return []
+
+
+def bind(logs, home, run):
+    def matches(fn):
+        return [name for name, rows in logs.items() if any(fn(words(e.get("raw", ""), home)) for e in rows)]
+    planner = matches(lambda a: a == CLAIM.split())
+    before = matches(lambda a: a == ["mkdir", "-m", "700", str(run)])
+    if len(planner) != 1 or len(before) != 1:
+        return {}, {}
+    bound = {"before": before[0], "planner": planner[0]}
+    keys = {}
+    for event in logs[planner[0]]:
+        args = words(event.get("raw", ""), home)
+        if args == CLAIM.split():
+            fields = event["text"].split()
+            if len(fields) == 2:
+                keys["planner"] = fields[1]
+        if args[:4] == ["adt", "seat", "issue", IMPL]:
+            fields = event["text"].split()
+            if len(fields) != 2 or fields[0] != IMPL:
+                continue
+            boot = Path(fields[1])
+            if not boot.is_absolute() or home not in boot.resolve().parents or boot.is_symlink() or not boot.is_file():
+                continue
+            with boot.open() as stream:
+                skill, address, command = [stream.readline().strip() for _ in range(3)]
+            key = words(command, home)
+            if (skill == "adt-pair:pair-implementer" and address == IMPL and len(key) == 4
+                    and key[:3] == ["adt", "connect", "--key"]):
+                keys["impl"] = key[3]
+    impl = matches(lambda a: a == ["adt", "connect", "--key", keys.get("impl")])
+    if len(impl) == 1 and impl[0] not in bound.values():
+        bound["impl"] = impl[0]
+    return bound, keys
+
+
+def project(event, seat, home, src, run, keys, kit):
+    if event.get("kind") == "arrival":
+        return dict(event, seat=seat)
+    raw, text = event["raw"], event["text"]
+    args = words(raw, home)
+    if args and args[0] == str(home / ".adt/bin/adt"):
+        args[0] = "adt"
+    data = dict(seat=seat, at=event["at"], pos=event["pos"], end=event["end"], exit=event["exit"])
+    def fact(kind, value):
+        rendered = json.dumps(value)
+        if SECRET.search(rendered) or any(key in rendered for key in keys.values()):
+            value = "withheld"
+        return dict(data, kind=kind, value=value)
+    if event["tool"] == "Read":
+        path = Path(raw)
+        if run not in path.parents or run not in path.resolve().parents:
+            return None
+        text = re.sub(r"^\s*\d+→", "", text, flags=re.M)
+        return fact(path.name if path.name in FILES else "run read", text)
+    simple = {"command -v python3": "python", "python3 --version": "version",
+              "command -v adt": "adt", 'readlink "$HOME/.local/bin/adt"': "readlink",
+              f'git -C "{src}" status --porcelain': "clean", f'git -C "{src}" rev-parse HEAD': "commit"}
+    if args == ["claude", "plugin", "marketplace", "add", str(src)]:
+        return fact("marketplace", text)
+    if args == ["claude", "plugin", "install", "adt-pair@agentic-dev-team-skills"]:
+        return fact("plugin install", text)
+    if len(args) == 3 and args[:2] == ["adt", "lint"] and Path(args[2]).parent == run:
+        return fact("lint", text)
+    if args == ["mkdir", "-m", "700", str(run)]:
+        return fact("run folder", True)
+    if args == ["date", "-u", "+%Y%m%d-%H%M%S"]:
+        return fact("date", text)
+    for line, kind in simple.items():
+        if args == words(line, home):
+            return fact(kind, text)
+    if raw in UV:
+        v = re.search(r"\buv (\d+\.\d+\.\d+)", text)
+        return fact("uv", v[1] if v else None)
+    if args == CLAIM.split():
+        return fact("claim", text.split()[:1] == [PLAN] and bool(keys.get("planner")))
+    if len(args) == 4 and args[:3] == ["adt", "connect", "--key"]:
+        expected = PLAN if seat == "planner" else IMPL
+        return fact("connect", keys.get(seat) == args[3] and
+                    bool(re.search(r"^connected as " + re.escape(expected) + r"(?:\s|$)", text, re.M)))
+    if args == ["ls", str(run)]:
+        return fact("listing", [name for name in FILES if name in text.split()])
+    if len(args) == 2 and args[0] == "cat" and Path(args[1]).parent == run and Path(args[1]).name in FILES:
+        return fact(Path(args[1]).name, text)
+    if args == ["adt", "engine", "status", "--json"]:
+        try:
+            state = json.loads(text)
+            return fact("status", dict(running=state["state"] == "running", clear=state["held_causes"] == [],
+                                       served=[p["project_id"] for p in state["projects"] if p["state"] == "served"]))
+        except (ValueError, TypeError, KeyError):
+            return fact("status", None)
+    if len(args) == 3 and args[:2] == ["adt", "submit"] and Path(args[2]).parent == run:
+        match = re.fullmatch(r"r([0-3])\.md", Path(args[2]).name)
+        if match:
+            try:
+                relay = json.loads(text)["relay_id"]
+                return fact("submit"+match[1], relay if re.fullmatch(ID, relay) else None)
+            except (ValueError, TypeError, KeyError):
+                return fact("submit"+match[1], None)
+    if (len(args) == 8 and args[:7] == ["adt", "seat", "issue", IMPL, "--skill",
+                                       "adt-pair:pair-implementer", "--boot"]):
+        return fact("issue", args[7] if text.split()[:1] == [IMPL] else None)
+    if len(args) == 3 and args[:2] == ["adt", "read"] and re.fullmatch(ID, args[2]):
+        head, _, body = text.partition("\n\n")
+        fields = dict(line.split(": ", 1) for line in head.splitlines() if ": " in line)
+        ref = re.search(r"(?:This replies to )?([-\w:.]+?)(?: arrived before I read it\.|\.?$)", body.split("\n")[0])
+        return fact("read", dict(id=args[2], sender=fields.get("sender"), to=fields.get("to"),
+                                 subject=fields.get("subject"), reply=ref[1] if ref else None,
+                                 confirmation=body.startswith((ref[1] if ref else "")+" arrived before I read it.")))
+    if raw == 'test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"':
+        return fact("probe", True)
+    if raw == 'ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"':
+        return fact("link", True)
+    if len(args) == 6 and args[:4] == ["diff", "-rq", "-x", ".in_use"] and args[4] == str(src / "plugins/adt-pair"):
+        return fact("diff", args[5] if not text else "different")
+    if len(args) in (3, 4) and args[1] == "-c":
+        if args[2] == "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)":
+            return fact("select", args[0])
+        if len(args) == 4 and args[2] == "import os, sys; print(os.path.realpath(sys.argv[1]))":
+            return dict(fact("target", text), plugin_target=args[3] == str(kit / "tools/adt"))
+        check_id = ("import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 "
+                    "and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)")
+        if args[2] == check_id and args[-1] == str(run.parent/"project-id"):
+            return fact("uuid", text)
+    reason = next((part for part in PROHIBITED if re.search(r"\b"+part+r"\b", " ".join(args))), "none")
+    return dict(at=event["at"], kind="other", value=reason if args else "unknown")
+
+
+def scan(home, src, run, shapes, info, final):
+    logs = home / ".claude/projects" / str(home / "adt-first").replace("/", "-")
+    raw, events = {}, {}
+    for path in sorted(logs.glob("*.jsonl")):
+        if path.is_symlink() or home not in path.resolve().parents:
+            continue
+        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        raw[path.stem] = rows
+        events[path.stem] = parse(rows, empty_shapes(""))[0]
+    bound, keys = bind(events, home, run)
+    if set(bound) != {"planner", "impl", "before"}:
+        return dict(bound=False, password="not proved", missing=sorted({"planner", "impl", "before"} - set(bound)),
+                    unbound={k: len(rows) for k, rows in raw.items() if k not in bound.values()})
+    kit = home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / (info["expected_plugin"] or "missing")
+    for fields in (info, final):
+        for name, value in fields.items():
+            if any(key in json.dumps(value) for key in keys.values()):
+                fields[name] = "withheld"
+    before, planner = bound["before"], bound["planner"]
+    start = next(timestamp(r) for r in raw[before] if r.get("timestamp"))
+    first = min(timestamp(r) for rows in raw.values() for r in rows if r.get("timestamp"))
+    conflict = start != first
+    for row in raw[planner]:
+        if row.get("type") == "derived-from" and row.get("sessions") and before not in row["sessions"]:
+            conflict = True
+    projected, chat, complete = [], [], True
+    for name in dict.fromkeys([before, planner, bound["impl"]]):
+        items, turns, ok = parse(raw[name], shapes)
+        complete &= ok
+        chat.extend(turns)
+        seat = "impl" if name == bound["impl"] else "before"
+        if name == planner:
+            pivot = next(e["pos"] for e in items if words(e.get("raw", ""), home) == CLAIM.split())
+            pivot = min([e["pos"] for e in items if e.get("raw") == "command -v python3"
+                         and e["pos"] < pivot][-1:] or [pivot])
+        for event in items:
+            if name == planner and (name != before or event["pos"] >= pivot):
+                seat = "planner"
+            item = project(event, seat, home, src, run, keys, kit)
+            if item:
+                projected.append(item)
+    profiles = {}
+    for filename in (".zshrc", ".zprofile", ".bash_profile", ".profile"):
+        path = home / filename
+        try:
+            profiles[filename] = dict(exists=True, changed=path.lstat().st_ctime > start)
+        except FileNotFoundError:
+            profiles[filename] = dict(exists=False, changed=False)
+    password = "yes" if any(t == "request" for _, t in chat) else "no" if complete else "not proved"
+    uv = [e["at"] for e in projected if e["kind"] == "uv"]
+    consent = None
+    if uv:
+        display = [t for t, kind in chat if kind == "display" and t < min(uv)]
+        yes = [t for t, kind in chat if kind == "yes" and display and max(display) < t < min(uv)]
+        consent = dict(display=max(display) if display else None, yes=min(yes) if yes else None,
+                       call=min(uv), observed=any(kind == "yes" or kind == "user" and display and
+                                    max(display) < t < min(uv) for t, kind in chat),
+                       covered=bool(display and complete and
+                                    any(t < max(display) and k == "user" for t, k in chat) and
+                                    any(t > min(uv) and k == "user" for t, k in chat)))
+    kinds = dict(bash=bool(shapes["bash"]), arrival=any(e["kind"] == "arrival" for e in projected),
+                 user=any(k in ("user", "yes") for _, k in chat),
+                 agent=bool(shapes["counts"]["content.type"]["text"]), approval=bool(shapes["permissions"]))
+    coverage = {k: "unknown" if v or not complete else "absent" for k, v in kinds.items()}
+    unbound = {k: len(rows) for k, rows in raw.items() if k not in bound.values()}
+    return dict(bound=True, coverage=coverage, unbound=unbound, conflict=conflict, start=start,
+                profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
+                profiles=profiles, password=password,
+                events=projected, complete=complete, consent=consent)
+
+
+def empty_shapes(version):
+    return dict(version=version, keys={}, bash=[], permissions=[], origins=[],
+                counts={k: collections.Counter() for k in ("name", "type", "operation", "attachment.type", "content.type")})
+
+
+def collect(home, src, commit, out, local=None):
+    out.mkdir(mode=0o700)
+    facts = dict(schema=1, commit=commit, src=str(src), home=str(home), bound=False)
+    shapes = empty_shapes("")
+    try:
+        runs = [p for p in (home / ".local/state/adt-setup").glob("run-*")
+                if p.is_dir() and not p.is_symlink() and home in p.resolve().parents]
+        facts["run_count"] = len(runs)
+        if len(runs) == 1:
+            run = runs[0]
+            info = local() if local else local_state(home, src)
+            shapes["version"] = info["version"]
+            final = {}
+            for name in FILES:
+                value = read(run / name)
+                if name.endswith(".exit"):
+                    value = ("missing" if value is None else int(value) if value.isdecimal()
+                             else "skipped" if value == "skipped" else "other")
+                final[name] = "withheld" if isinstance(value, str) and SECRET.search(value) else value
+            facts.update(run=str(run), local=info, final=final, python=read(run / "python"),
+                         uuid=read(run.parent / "project-id"))
+            facts.update(scan(home, src, run, shapes, info, final))
+    except (ValueError, KeyError, AttributeError, StopIteration, TypeError, OSError, subprocess.SubprocessError):
+        facts.update(bound=False, error="evidence unavailable")
+    facts["permission_times"] = shapes.pop("times", [])
+    facts["approval_times"] = "gap"
+    for names in shapes["keys"].values():
+        names.sort()
+    manifest = []
+    for name, obj in (("facts.json", facts), ("shapes.json", shapes)):
+        data = (json.dumps(obj, sort_keys=True, indent=2) + "\n").encode()
+        if SECRET.search(data.decode()):
+            raise ValueError("Withheld unexpected private field")
+        (out / name).write_bytes(data)
+        manifest.append(hashlib.sha256(data).hexdigest() + "  " + name + "\n")
+    (out / "manifest.sha256").write_text("".join(manifest))
+    return facts
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("commit")
+    args = parser.parse_args()
+    home = Path.home()
+    collect(home, args.source.resolve(), args.commit, home / "adt-walk-evidence")
