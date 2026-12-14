@@ -1627,6 +1627,29 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
         self.assertTrue(ready, child.stderr.read() if not ready else None)
         return Path(ready)
 
+    @staticmethod
+    def _communicate_installed(child, marker):
+        started = time.monotonic()
+        try:
+            return child.communicate(timeout=HOST_PROGRESS_CEILING_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            # Capture the state before start_installed_store kills or drains the child.
+            elapsed = time.monotonic() - started
+            status = child.poll()
+            error.add_note(json.dumps({
+                'elapsed_seconds': elapsed,
+                'pid': child.pid,
+                'state': 'live' if status is None else 'exited',
+                'returncode': status,
+                'stdout_open': not child.stdout.closed,
+                'stderr_open': not child.stderr.closed,
+                'stdout_bytes': len(error.stdout or b''),
+                'stderr_bytes': len(error.stderr or b''),
+                'marker': marker.name,
+                'marker_present': marker.exists(),
+            }))
+            raise
+
     def assert_preopen_refusal(self, launcher, root, directory, admission=None, *, raw=None):
         marker = directory / 'ordinary-open'
         locator = root / lifecycle_paths._LIVE_LOCATOR
@@ -1652,7 +1675,7 @@ store_layout.sqlite3.connect = refused
             with (_planted_sitecustomize(directory, plant_source),
                   self.start_installed_store(launcher, root, directory, admission,
                                              environment=env, pass_fds=fds) as child):
-                output, diagnostic = child.communicate(timeout=6)
+                output, diagnostic = self._communicate_installed(child, marker)
                 self.assertEqual((child.returncode, output), (1, b''), diagnostic)
             self.assertFalse(marker.exists())
             after = (locator.stat().st_ino, locator.read_bytes()) if locator.exists() else None
@@ -1683,7 +1706,7 @@ store_layout.sqlite3.connect = refused
                         '--store-root', str(root), '--print'], timeout=TEST_PROGRESS_S)
                     self.assertTrue(printed.startswith(observation['bridge_origin'].encode()))
                 child.terminate()
-                output, diagnostic = child.communicate(timeout=5)
+                output, diagnostic = self._communicate_installed(child, ready)
                 self.assertEqual((child.returncode, output), (0, b''), diagnostic)
                 self.assertFalse(ready.exists())
             received, reader = reader, None
