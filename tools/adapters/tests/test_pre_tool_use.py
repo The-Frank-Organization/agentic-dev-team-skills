@@ -903,7 +903,7 @@ class KeyFolderTests(Fixture):
                             f"pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir={str(self.home)!r})")
 
     def store_key(self, seat, project=None):
-        return self.home / ".adt/projects" / (project or self.project) / "keys" / seat / "fixture"
+        return account_layout.store_root(self.home) / "projects" / (project or self.project) / "keys" / seat / "fixture"
 
     def read_key(self, path, entry, **kwargs):
         return self.hook(tool="Read", inputs={"file_path": str(path)}, script=entry, **kwargs)
@@ -930,7 +930,7 @@ class KeyFolderTests(Fixture):
         entry = self.account_entry()
         seal = ("Library/Application Support/adt-approval-seal" if sys.platform == "darwin"
                 else ".local/share/adt-approval-seal")
-        for path in (self.store_key(self.other), self.home / ".adt/operator/fixture",
+        for path in (self.store_key(self.other), account_layout.store_root(self.home) / "operator/fixture",
                      self.home / seal / "fixture"):
             with self.subTest(path=path, tool="Read"):
                 self.assert_refusal(self.read_key(path, entry), self.code)
@@ -964,7 +964,7 @@ class KeyFolderTests(Fixture):
         # A raw project traversal can name a real protected key via an alias.
         key_directory = self.store_key(self.seat).parent.parent
         key_directory.mkdir(parents=True)
-        (self.home / ".adt/keys").symlink_to(key_directory, target_is_directory=True)
+        (account_layout.store_root(self.home) / "keys").symlink_to(key_directory, target_is_directory=True)
         for role, values in (("project", (self.project.upper(), "..", "not-a-uuid")),
                              ("seat", (self.seat.upper(), "..", "not-a-uuid"))):
             for value in values:
