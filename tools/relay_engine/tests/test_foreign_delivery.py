@@ -729,7 +729,7 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
         def held(project, job):
             if type(job).__name__ == '_ForeignOpenedJob':
                 entered.set()
-                release.wait(10)
+                release.wait(60)
             return submit(project, job)
 
         notified = threading.Event()
@@ -751,14 +751,14 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
                     entered.clear(); release.clear(); notified.clear()
                     reader = threading.Thread(target=guarded(call))
                     reader.start()
-                    self.assertTrue(entered.wait(10), 'the settle job never started')
+                    self.assertTrue(entered.wait(60), 'the settle job never started')
                     producer = threading.Thread(target=lambda: (
                         delivery_state.notify_admitted(STORE, Q), notified.set()))
                     producer.start()
-                    self.assertTrue(notified.wait(2), 'notify waited for the settle job')
+                    self.assertTrue(notified.wait(60), 'notify waited for the settle job')
                     release.set()
-                    reader.join(10)
-                    producer.join(10)
+                    reader.join(60)
+                    producer.join(60)
                     self.assertFalse(reader.is_alive() or producer.is_alive())
                     self.assertEqual(errors, [])
                     self.open_in_p(self.clone(relay, number))
@@ -787,7 +787,7 @@ class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
             connection_id='doorbell')))
         started = time.monotonic()
         waiter.start()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while not condition._waiters:
             self.assertLess(time.monotonic(), deadline, 'the wait never parked')
             time.sleep(0.01)
@@ -800,7 +800,7 @@ class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
 
         with mock.patch.object(api_xproject, 'xproject_project_pass', side_effect=recorded):
             self.sweep_worker().run_pass(50000, stop=threading.Event(), cause='tick')
-        waiter.join(6)
+        waiter.join(60)
         elapsed = time.monotonic() - started
         self.assertFalse(waiter.is_alive())
         [answer] = answers

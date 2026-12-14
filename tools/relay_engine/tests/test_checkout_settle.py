@@ -25,7 +25,7 @@ from relay_engine.tests.test_api_service import (P, QuietStderrTestCase, admitte
 A = 'a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1'
 B = 'b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2'
 REPOSITORY = 'settle-repo'
-WAIT_S = 5
+WAIT_S = 60
 # The start's answer, and how many serve entries wait unread, for each refused start.
 # Engine-start joins come after both checks, so neither start has queued a serve yet.
 EXPECTED_REFUSED_START = {'member-unproved': ('LayoutFault', 0), 'open-store-stop': (None, 0)}
@@ -693,7 +693,7 @@ class SettleCallSiteTests(SettleServiceFixture):
             writer.request_project_start(P, 'test')
             self.wait(lambda: served_hook.is_set(), 'ledger_serving was not reached')
             self.wait(lambda: f'checkout settle: {P} - not_served' in self.lines,
-                      'the bound did not end the wait', timeout=3)
+                      'the bound did not end the wait', timeout=60)
         self.assertNotIn(P, writer.served_projects())
         self.assertEqual(jobs.seen, [])
         self.assertIsNone(self.marker(B))

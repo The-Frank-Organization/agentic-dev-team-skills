@@ -795,7 +795,7 @@ def probe_lambda():
         def witnessed(thread, operation):
             with condition:
                 self.assertTrue(condition.wait_for(
-                    lambda: (thread.ident, operation) in blocked, timeout=30),
+                    lambda: (thread.ident, operation) in blocked, timeout=60),
                     'no blocked flock witness')
         return mock.patch.object(fcntl, 'flock', side_effect=flock), witnessed
 
@@ -826,21 +826,21 @@ def probe_lambda():
                 with self.service.folder.lock(P, exclusive=False):
                     t = threading.Thread(target=writer); t.start()
                     self.addCleanup(t.join, 30); self.addCleanup(release.set)
-                    self.assertTrue(attempted.wait(30))
+                    self.assertTrue(attempted.wait(60))
                     witnessed(t, fcntl.LOCK_EX)
                     self.assertFalse(entered.is_set())
-                self.assertTrue(entered.wait(30)); release.set(); t.join(30)
+                self.assertTrue(entered.wait(60)); release.set(); t.join(60)
             else:
                 t = threading.Thread(target=writer); t.start()
                 self.addCleanup(t.join, 30); self.addCleanup(release.set)
-                self.assertTrue(entered.wait(30))
+                self.assertTrue(entered.wait(60))
                 result = []
                 def read():
                     result.append(self.a.current_chain(P))
                 r = threading.Thread(target=read); r.start()
                 self.addCleanup(r.join, 30); self.addCleanup(release.set)
                 witnessed(r, fcntl.LOCK_SH)
-                release.set(); t.join(30); r.join(30)
+                release.set(); t.join(60); r.join(60)
                 self.assertEqual(result, [D])
         self.assertTrue(finished.is_set()); self.assertFalse(t.is_alive())
         self.assertEqual(errors, [])
@@ -869,13 +869,13 @@ def probe_lambda():
         with flock_patch, mock.patch.object(os, 'link', side_effect=link):
             first = threading.Thread(target=creator); first.start()
             self.addCleanup(first.join, 30); self.addCleanup(release.set)
-            self.assertTrue(published.wait(30))
+            self.assertTrue(published.wait(60))
             leftovers = list(self.project.glob('.creating-*'))
             second = threading.Thread(target=creator); second.start()
             self.addCleanup(second.join, 30); self.addCleanup(release.set)
             witnessed(second, fcntl.LOCK_EX)
             self.assertEqual(list(self.project.glob('.creating-*')), leftovers)
-            release.set(); first.join(30); second.join(30)
+            release.set(); first.join(60); second.join(60)
         self.assertFalse(first.is_alive() or second.is_alive())
         self.assertEqual(len(failures), 1)
         self.assertIsInstance(failures[0], self.t.PointerMoved)

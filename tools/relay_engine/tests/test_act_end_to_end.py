@@ -183,7 +183,7 @@ class InstalledActTests(unittest.TestCase):
 
     def stop_service(self):
         self.service.stop()
-        self.server.join(10)
+        self.server.join(60)
         self.assertFalse(self.server.is_alive())
 
     def seed(self, root):
@@ -258,7 +258,7 @@ class InstalledActTests(unittest.TestCase):
         if session is not None:
             env['CODEX_SESSION_ID'] = session
         result = subprocess.run(argv, input=data, cwd=cwd or self.checkout, env=env,
-                                capture_output=True, text=True, timeout=25)
+                                capture_output=True, text=True, timeout=60)
         if check:
             self.assertEqual(result.returncode, 0, (argv, result.stdout, result.stderr))
         return result

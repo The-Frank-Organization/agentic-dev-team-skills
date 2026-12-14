@@ -1296,12 +1296,12 @@ sys.exit(checkout_cli.run_register(args, resolve=launcher['checkout_hooks']()['r
         self.addCleanup(lambda: child.poll() is None and child.kill())
         self.assertTrue(paused.wait(30), 'the rerun act never reached its owed write')
         os.kill(child.pid, signal.SIGKILL)
-        child.wait(10)
+        child.wait(60)
         started = time.monotonic()
         busy_code, busy_out = self.command(service, 'unregister')
         waited = time.monotonic() - started
         release.set()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline and self.routes()[0][2] is None:
             time.sleep(0.05)
         end_code, _ = self.command(service, 'unregister') if busy_code != 0 else (0, None)

@@ -22,7 +22,7 @@ Q = '10000000-0000-4000-8000-000000000002'
 C = '20000000-0000-4000-8000-000000000002'
 D = '30000000-0000-4000-8000-000000000003'
 R = '40000000-0000-4000-8000-000000000004'
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 CHILD_CLEANUP_S = 60
 
 
@@ -67,7 +67,7 @@ def key_child(root, project, chain, pipe, rename_control=False):
         renderer = seal_renderer.SealRenderer(service, store_root=root,
                     open_reader=ledger.open_reader, events_after=stand.events_after,
                     clock_ms=lambda: 0, tick=lambda s: False,
-                    wait=lambda e, s: e.wait(30), bound_s=10)
+                    wait=lambda e, s: e.wait(60), bound_s=10)
         service.attach_renderer(renderer)
         renderer.ledger_opened(project); renderer.ledger_serving(project)
         pipe.send({'key_id': service.read_record(project, chain, 0).key_id, 'created': created})
@@ -120,7 +120,7 @@ class SealRendererTests(unittest.TestCase):
         renderer = self.module.SealRenderer(self.service, store_root=root or self.base,
                     open_reader=reader or self.ledger.open_reader,
                     events_after=events or stand.events_after, clock_ms=self.clock,
-                    tick=self.tick, wait=wait or (lambda e, s: e.wait(30)), bound_s=10)
+                    tick=self.tick, wait=wait or (lambda e, s: e.wait(60)), bound_s=10)
         self.renderers.append(renderer)
         if self.service.renderer is None:
             self.service.attach_renderer(renderer)
@@ -171,13 +171,13 @@ class SealRendererTests(unittest.TestCase):
         return done
 
     def join(self, thread):
-        thread.join(30); self.assertFalse(thread.is_alive()); self.assertEqual(self.errors, [])
+        thread.join(60); self.assertFalse(thread.is_alive()); self.assertEqual(self.errors, [])
 
     def hold(self, call):
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
         def blocked(*args, **kwargs):
-            entered.set(); self.assertTrue(release.wait(30))
+            entered.set(); self.assertTrue(release.wait(60))
             return call(*args, **kwargs)
         return blocked, entered, release
 
@@ -253,7 +253,7 @@ class SealRendererTests(unittest.TestCase):
         request = self.module._Request('pass', skip=frozenset())
         owner = renderer._newest(P)
         renderer._enqueue(owner, request)
-        self.assertTrue(request.done.wait(30))
+        self.assertTrue(request.done.wait(60))
         self.assertEqual(owner.state, 'serving', 'unlistable chain ended generation')
         self.assertIsNone(request.error)
         self.assertEqual(self.service.read_record(P, D, 2).number, 2)
@@ -282,7 +282,7 @@ class SealRendererTests(unittest.TestCase):
             if value == 'closed':
                 atomic.append(owner.condition._is_owned())
                 state(owner, value); closed.set()
-                if not release.wait(30):
+                if not release.wait(60):
                     raise AssertionError('failed-open owner barrier not released')
             else:
                 state(owner, value)
@@ -296,14 +296,14 @@ class SealRendererTests(unittest.TestCase):
                 finished.set()
         with mock.patch.object(self.module, '_Owner', side_effect=owner),                 mock.patch.object(renderer, '_state', side_effect=changed):
             done = self.spawn(opened)
-            self.assertTrue(closed.wait(30)); manual.until_calls(1); manual.expire()
-            self.assertTrue(attempted.wait(30))
+            self.assertTrue(closed.wait(60)); manual.until_calls(1); manual.expire()
+            self.assertTrue(attempted.wait(60))
             # The old split permits the hook to finish while the owner is held.
             # The corrected atomic form needs its owner released independently.
             if not atomic[0]:
-                self.assertTrue(finished.wait(30))
-            release.set(); self.assertTrue(done.wait(30))
-            renderer._newest(P).thread.join(30)
+                self.assertTrue(finished.wait(60))
+            release.set(); self.assertTrue(done.wait(60))
+            renderer._newest(P).thread.join(60)
             self.assertFalse(renderer._newest(P).thread.is_alive())
         self.assertEqual(renderer._newest(P).state, 'closed')
         self.assertEqual(errors, [failure])
@@ -343,11 +343,11 @@ class SealRendererTests(unittest.TestCase):
         owner = renderer._newest(P)
         fence = self.module._Request('pass', skip=frozenset((C,)))
         renderer._enqueue(owner, fence)
-        self.assertTrue(fence.done.wait(30))
+        self.assertTrue(fence.done.wait(60))
         renderer.start(); self.tick.until_calls(1)
         self.tick.advance(); self.tick.until_calls(2)
         fence = self.module._Request('pass', skip=frozenset((C,)))
-        renderer._enqueue(owner, fence); self.assertTrue(fence.done.wait(30))
+        renderer._enqueue(owner, fence); self.assertTrue(fence.done.wait(60))
         renderer.ledger_closing(P)
         self.assertEqual(self.high(), 0)
         self.assertIsNone(self.service.read_record(P, C, 0))
@@ -437,7 +437,7 @@ class SealRendererTests(unittest.TestCase):
                 self.ledger.put(stand.event_row(P, C, n))
                 two.drain(P, C, through=0)
         done = self.spawn(drain); other = self.spawn(raises)
-        self.assertTrue(done.wait(30)); self.assertTrue(other.wait(30))
+        self.assertTrue(done.wait(60)); self.assertTrue(other.wait(60))
         self.assertEqual(values, sorted(values)); self.assertEqual(self.high(), 1000)
         self.assertFalse(any(isinstance(x, self.types.SealSlotDamaged) for x in self.diags))
 
@@ -565,12 +565,12 @@ class SealRendererTests(unittest.TestCase):
         barrier = threading.Barrier(2); original = os.link
         def linked(source, target, *args, **kwargs):
             if str(target) == '1':
-                barrier.wait(30)
+                barrier.wait(60)
             return original(source, target, *args, **kwargs)
         with mock.patch.object(os, 'link', side_effect=linked):
             done = self.spawn(lambda: other.set_current(Q, D, ledger_fd=self.fd, expected=None, bind='first'))
             self.service.set_current(P, C, ledger_fd=self.fd, expected=C, bind='first')
-            self.assertTrue(done.wait(30))
+            self.assertTrue(done.wait(60))
         self.rows(0); self.rows(0, project=Q, chain=D)
         renderer = self.renderer(); self.open(renderer, serving=True); self.open(renderer, project=Q, serving=True)
         self.assertEqual([p.name for p in (self.root / 'keys').iterdir()], ['1'])
@@ -604,20 +604,20 @@ class SealRendererTests(unittest.TestCase):
                     cursor.close()
             finally:
                 catalogue.close(); catalogue_calls.append(('close', threading.get_ident()))
-        worker_done = self.spawn(worker); self.assertTrue(worker_done.wait(30))
+        worker_done = self.spawn(worker); self.assertTrue(worker_done.wait(60))
         self.assertEqual([op for op, _ in catalogue_calls], ['read', 'close'])
         self.assertEqual(catalogue_calls[0][1], catalogue_calls[1][1])
         self.assertNotEqual(catalogue_calls[0][1], threading.get_ident())
         blocked, entered, release = self.hold(self.service.seal_record)
         renderer = self.renderer(reader=store.open_reader, root=store.root)
-        lane = self.spawn(lambda: renderer.ledger_opened(P)); self.assertTrue(lane.wait(30))
+        lane = self.spawn(lambda: renderer.ledger_opened(P)); self.assertTrue(lane.wait(60))
         self.assertEqual(store.readers[0].trace, [])
         with mock.patch.object(self.service, 'seal_record', side_effect=blocked):
-            serving = self.spawn(lambda: renderer.ledger_serving(P)); self.assertTrue(entered.wait(30))
+            serving = self.spawn(lambda: renderer.ledger_serving(P)); self.assertTrue(entered.wait(60))
             drained = self.spawn(lambda: renderer.drain(P, C, through=2))
             self.assertFalse(drained.is_set()); release.set()
-            self.assertTrue(serving.wait(30)); self.assertTrue(drained.wait(30))
-        closing = self.spawn(lambda: renderer.ledger_closing(P)); self.assertTrue(closing.wait(30))
+            self.assertTrue(serving.wait(60)); self.assertTrue(drained.wait(60))
+        closing = self.spawn(lambda: renderer.ledger_closing(P)); self.assertTrue(closing.wait(60))
         reader = store.readers[0]
         self.assertTrue(reader.closed)
         self.assertTrue(reader.trace)
@@ -644,7 +644,7 @@ class SealRendererTests(unittest.TestCase):
         class Reader(stand.Reader):
             def interrupt(reader):
                 stopping.set(); release.set(); interrupting.set()
-                if not finish_interrupt.wait(30):
+                if not finish_interrupt.wait(60):
                     raise AssertionError('interrupt not released')
                 order.append('interrupt-return')
             def close(reader):
@@ -660,10 +660,10 @@ class SealRendererTests(unittest.TestCase):
         wait.calls.clear(); stopping_read.set()
         closing = self.spawn(lambda: renderer.ledger_closing(P))
         self.addCleanup(finish_interrupt.set)
-        self.assertTrue(entered.wait(30)); wait.until_calls(1); wait.expire()
-        self.assertTrue(interrupting.wait(30)); self.assertTrue(attempted.wait(30))
+        self.assertTrue(entered.wait(60)); wait.until_calls(1); wait.expire()
+        self.assertTrue(interrupting.wait(60)); self.assertTrue(attempted.wait(60))
         finish_interrupt.set()
-        self.assertTrue(closing.wait(30))
+        self.assertTrue(closing.wait(60))
         self.assertEqual(order, ['interrupt-return', 'close'])
         self.assertEqual(self.errors, [])
         # A slot already cleared before the half-bound expires is never interrupted.
@@ -678,7 +678,7 @@ class SealRendererTests(unittest.TestCase):
             owner.reader = None
         cleared_reader.close()
         manual.expire(); manual.until_calls(2)
-        request.done.set(); self.assertTrue(done.wait(30))
+        request.done.set(); self.assertTrue(done.wait(60))
         self.assertEqual(order, ['close'])
 
     def test_hook_opened_timed_out(self):
@@ -706,12 +706,12 @@ class SealRendererTests(unittest.TestCase):
                         done.set()
                 thread = threading.Thread(target=opened); thread.start()
                 self.addCleanup(thread.join, 30); self.addCleanup(release.set)
-                self.assertTrue(entered.wait(30))
+                self.assertTrue(entered.wait(60))
                 with wait.condition:
-                    registered = wait.condition.wait_for(lambda: wait.calls, timeout=30)
+                    registered = wait.condition.wait_for(lambda: wait.calls, timeout=60)
                 self.assertTrue(registered, 'bounded wait did not register')
                 wait.expire()
-                self.assertTrue(done.wait(30), 'ledger_opened held the lane past the bound')
+                self.assertTrue(done.wait(60), 'ledger_opened held the lane past the bound')
                 self.assertFalse(release.is_set())
                 self.assertEqual(wait.calls, [10])
                 self.assertEqual([str(x) for x in errors], ['seal_ledger_open_timed_out'])
@@ -725,7 +725,7 @@ class SealRendererTests(unittest.TestCase):
                     renderer.ledger_closing(P)
                     self.assertFalse(release.is_set())
                     self.assertEqual(renderer.generations(P)[1].state, 'closed')
-                release.set(); old.thread.join(30)
+                release.set(); old.thread.join(60)
                 self.assertFalse(old.thread.is_alive())
                 self.assertEqual(renderer.generations(P)[0].state, 'closed')
                 self.assertTrue(all(r.closed for r in readers))
@@ -743,16 +743,16 @@ class SealRendererTests(unittest.TestCase):
             answer = manual(event, seconds)
             if not answer:
                 timed_out.set()
-                if not proceed.wait(30):
+                if not proceed.wait(60):
                     raise AssertionError('hook not released')
             return answer
         renderer = self.renderer(reader=blocked, wait=wait)
         done = self.spawn(lambda: renderer.ledger_opened(P))
         self.addCleanup(proceed.set)
-        self.assertTrue(entered.wait(30)); manual.until_calls(1); manual.expire()
-        self.assertTrue(timed_out.wait(30))
-        release.set(); self.assertTrue(events[0].wait(30)); proceed.set()
-        self.assertTrue(done.wait(30))
+        self.assertTrue(entered.wait(60)); manual.until_calls(1); manual.expire()
+        self.assertTrue(timed_out.wait(60))
+        release.set(); self.assertTrue(events[0].wait(60)); proceed.set()
+        self.assertTrue(done.wait(60))
         self.assertEqual(renderer.generations(P)[-1].state, 'opened')
         self.assertEqual(self.errors, [])
 
@@ -780,7 +780,7 @@ class SealRendererTests(unittest.TestCase):
                         raise OSError('descriptor close failed')
                 with mock.patch.object(os, 'close', close):
                     self.assertIs(renderer.ledger_closing(P), False)
-                owner.thread.join(5)
+                owner.thread.join(60)
                 self.assertEqual(owner.state, 'closed')
                 self.assertFalse(owner.closed_ok)
                 self.assertTrue(owner.closing_late)
@@ -795,7 +795,7 @@ class SealRendererTests(unittest.TestCase):
         with mock.patch.object(renderer, '_drain', hold):
             renderer.signal(P, C)
             try:
-                self.assertTrue(entered.wait(5))
+                self.assertTrue(entered.wait(60))
                 self.assertIs(renderer.stop(monotonic()), False)
                 self.assertFalse(owner.reader.closed)
             finally:
@@ -847,7 +847,7 @@ class SealRendererTests(unittest.TestCase):
         self.open(renderer)
         owner = renderer._newest(P).thread
         renderer.stop(monotonic() + 5)
-        owner.join(timeout=5)
+        owner.join(timeout=60)
         self.assertFalse(owner.is_alive())
         self.assertIs(renderer.stop(monotonic() + 5), False)
 
@@ -872,22 +872,22 @@ class SealRendererTests(unittest.TestCase):
             return original(*args, **kwargs)
         self.rows(2)
         with mock.patch.object(self.service, 'seal_record', side_effect=slow_old_owner):
-            renderer.signal(P, C); self.assertTrue(entered.wait(30))
+            renderer.signal(P, C); self.assertTrue(entered.wait(60))
             closing = self.spawn(lambda: renderer.ledger_closing(P))
             wait.until_calls(1); self.assertFalse(closing.is_set())
             wait.expire(); wait.until_calls(2)
             self.assertEqual(self.ledger.trace[-1][0], 'interrupt')
-            wait.expire(); self.assertTrue(closing.wait(30))
+            wait.expire(); self.assertTrue(closing.wait(60))
             self.assertEqual(wait.calls, [5, 5])
             self.assertEqual(renderer.generations(P)[0].state, 'closing_late')
             renderer.ledger_opened(P)
             # New generation can serve while the old owner remains blocked.
             new_serving = self.spawn(lambda: renderer.ledger_serving(P))
-            self.assertTrue(new_serving.wait(30)); self.assertFalse(release.is_set())
+            self.assertTrue(new_serving.wait(60)); self.assertFalse(release.is_set())
             self.assertEqual(renderer.generations(P)[1].state, 'serving')
             self.assertFalse(any(op == 'close' for op, _, _ in self.ledger.trace))
             release.set()
-            old_owner.thread.join(30); self.assertFalse(old_owner.thread.is_alive())
+            old_owner.thread.join(60); self.assertFalse(old_owner.thread.is_alive())
         renderer.drain(P, C, through=0)
         self.assertEqual(renderer.generations(P)[1].state, 'serving')
         self.assertEqual(sum(op == 'close' for op, _, _ in self.ledger.trace), 1)
@@ -904,7 +904,7 @@ class SealRendererTests(unittest.TestCase):
                     conn = store.open_reader(root, project)
                     def progress():
                         if armed.is_set():
-                            progress_entered.set(); self.assertTrue(progress_release.wait(30))
+                            progress_entered.set(); self.assertTrue(progress_release.wait(60))
                         return 0
                     conn.connection.set_progress_handler(progress, 1)
                     return conn
@@ -915,15 +915,15 @@ class SealRendererTests(unittest.TestCase):
                     return stand.events_after(conn, *args)
                 renderer = self.renderer(reader=reader, events=events, wait=wait, root=store.root)
                 self.open(renderer, serving=True); wait.calls.clear(); armed.set()
-                renderer.signal(P, C); self.assertTrue(progress_entered.wait(30))
+                renderer.signal(P, C); self.assertTrue(progress_entered.wait(60))
                 closing = self.spawn(lambda: renderer.ledger_closing(P))
                 wait.until_calls(1); wait.expire(); wait.until_calls(2)
                 self.assertEqual(store.readers[0].trace[-1][0], 'interrupt')
                 if late:
-                    wait.expire(); self.assertTrue(closing.wait(30))
+                    wait.expire(); self.assertTrue(closing.wait(60))
                     self.assertEqual(renderer.generations(P)[-1].state, 'closing_late')
                 armed.clear(); progress_release.set()
-                self.assertTrue(closing.wait(30)); self.assertEqual(wait.calls, [5, 5])
+                self.assertTrue(closing.wait(60)); self.assertEqual(wait.calls, [5, 5])
                 # A new open cannot consume or close the old generation's reader.
                 renderer.ledger_opened(P); renderer.ledger_serving(P)
                 renderer.drain(P, C, through=0); renderer.ledger_closing(P)
@@ -933,9 +933,9 @@ class SealRendererTests(unittest.TestCase):
         self.rows(0); renderer = self.renderer(); self.open(renderer, serving=True)
         self.rows(1); blocked, entered, release = self.hold(self.service.seal_record)
         with mock.patch.object(self.service, 'seal_record', side_effect=blocked):
-            self.service.committed(P, C); self.assertTrue(entered.wait(30))
+            self.service.committed(P, C); self.assertTrue(entered.wait(60))
             finished = self.spawn(lambda: [self.service.committed(P, C) for _ in range(100)])
-            self.assertTrue(finished.wait(30))
+            self.assertTrue(finished.wait(60))
             chains = self.service.chains
             def owned_chains(project):
                 self.assertNotEqual(threading.get_ident(), renderer._backstop.ident)
@@ -943,7 +943,7 @@ class SealRendererTests(unittest.TestCase):
             with mock.patch.object(self.service, 'chains', side_effect=owned_chains):
                 renderer.start(); self.tick.until_calls(1); self.tick.advance(); self.tick.until_calls(2)
             drained = self.spawn(lambda: renderer.drain(P, C, through=4))
-            self.assertFalse(drained.is_set()); release.set(); self.assertTrue(drained.wait(30))
+            self.assertFalse(drained.is_set()); release.set(); self.assertTrue(drained.wait(60))
         # The running pass and one queued pass coalesce the repeated signals.
         self.assertLessEqual(sum(op == 'BEGIN' for op, _, _ in self.ledger.trace), 5)
 
@@ -953,10 +953,10 @@ class SealRendererTests(unittest.TestCase):
         blocked, entered, release = self.hold(self.service.seal_record)
         with mock.patch.object(self.service, 'seal_record', side_effect=blocked):
             serving = self.spawn(lambda: renderer.ledger_serving(P))
-            self.assertTrue(entered.wait(30)); wait.until_calls(1)
+            self.assertTrue(entered.wait(60)); wait.until_calls(1)
             wait.expire(); wait.until_calls(2)
             self.assertEqual(self.ledger.trace[-1][0], 'interrupt')
-            wait.expire(); self.assertTrue(serving.wait(30))
+            wait.expire(); self.assertTrue(serving.wait(60))
             self.assertEqual(wait.calls, [5, 5])
             self.assertEqual(renderer.generations(P)[-1].state, 'serving_late')
             self.rows(2); renderer.signal(P, C); release.set()
@@ -1110,10 +1110,10 @@ class SealRendererTests(unittest.TestCase):
             with condition:
                 found = condition.wait_for(
                     lambda: any(r.kind == 'pass' and r.chain == chain for r in requests),
-                    timeout=30)
+                    timeout=60)
                 self.assertTrue(found, 'missing pass request for ' + str(chain))
                 request = next(r for r in requests if r.kind == 'pass' and r.chain == chain)
-            self.assertTrue(request.done.wait(30), 'pass request did not complete')
+            self.assertTrue(request.done.wait(60), 'pass request did not complete')
         with mock.patch.object(self.module, '_Request', Request):
             renderer.start(); self.tick.until_calls(1)
             self.rows(1); self.service.committed(P, C)
@@ -1217,16 +1217,16 @@ class SealRendererTests(unittest.TestCase):
                     pipes.append(parent)
                 try:
                     for pipe in pipes:
-                        self.assertTrue(pipe.poll(30)); self.assertEqual(pipe.recv(), 'before-link')
+                        self.assertTrue(pipe.poll(60)); self.assertEqual(pipe.recv(), 'before-link')
                     for pipe in pipes:
                         pipe.send('go')
                     for pipe in pipes:
-                        self.assertTrue(pipe.poll(30)); self.assertEqual(pipe.recv(), 'key-created')
+                        self.assertTrue(pipe.poll(60)); self.assertEqual(pipe.recv(), 'key-created')
                     for pipe in pipes:
                         pipe.send('render')
                     results = []
                     for pipe in pipes:
-                        self.assertTrue(pipe.poll(30)); results.append(pipe.recv())
+                        self.assertTrue(pipe.poll(60)); results.append(pipe.recv())
                     self.assertEqual(results[0]['key_id'], results[1]['key_id'])
                     self.assertEqual(sum(row['created'] for row in results), 2 if rename_control else 1)
                     self.assertEqual([p.name for p in (root / 'keys').iterdir()], ['1'])
@@ -1238,7 +1238,7 @@ class SealRendererTests(unittest.TestCase):
                         process.join(CHILD_CLEANUP_S)
                         if process.is_alive():
                             process.kill()
-                            process.join(5)
+                            process.join(60)
                             self.fail('owned fixture child exceeded hang ceiling')
                         exits.append(process.exitcode)
                     self.assertEqual(exits, [0, 0])

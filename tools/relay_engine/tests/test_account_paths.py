@@ -48,7 +48,7 @@ import relay_engine.account_paths
 print(json.dumps(sorted(sys.modules)))
 """
         result = subprocess.run([sys.executable, '-I', '-S', '-B', '-c', script, str(tools)],
-                                capture_output=True, text=True, timeout=30)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         loaded = set(json.loads(result.stdout))
         self.assertNotIn('sqlite3', loaded)

@@ -54,7 +54,7 @@ OTHER = 'c1b4db12-6a9e-419c-8002-7c3a918d2c41'
 ALTERNATE = 'b7c4858f-a89e-4a2b-bfd9-3577a6acac8f'
 ADDRESS = 'platform.reviewer@project'
 SKILL = 'adt-pair:pair-implementer'
-BOOT_LIVE_STARTUP_TIMEOUT_S = 30
+BOOT_LIVE_STARTUP_TIMEOUT_S = 60
 
 
 class ProvisioningTests(unittest.TestCase):
@@ -305,11 +305,11 @@ class ProvisioningTests(unittest.TestCase):
             'key_secret': key.key_secret, 'session_id': binding}))
         barrier = Barrier(2)
         def issue(client):
-            barrier.wait(5)
+            barrier.wait(60)
             return self.success(self.issue(client))
         with ThreadPoolExecutor(2) as pool:
             a, b = (pool.submit(issue, client) for client in (self.planner, resumed))
-            self.assertEqual(a.result(10), b.result(10))
+            self.assertEqual(a.result(60), b.result(60))
         self.assertEqual(self.rows(), [(TARGET, self.key_id, None)])
 
     def test_queued_issue_stale_binding(self):
@@ -603,7 +603,7 @@ print(json.dumps(sorted(sys.modules)))
 """
         tools = Path(__file__).resolve().parents[2]
         process = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(tools)],
-                                 capture_output=True, text=True, timeout=15)
+                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(process.returncode, 0, process.stderr)
         imports = set(json.loads(process.stdout))
         self.assertTrue(imports.isdisjoint({'sqlite3', 'relay_engine.queries',

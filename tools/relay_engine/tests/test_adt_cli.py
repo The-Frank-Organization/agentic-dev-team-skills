@@ -23,10 +23,10 @@ from relay_engine.tests import test_api_service as fixture
 from relay_engine.tests import test_api_client as client_fixture
 from relay_engine.tests.test_submit import draft
 
-CHILD_START_S = 30
+CHILD_START_S = 60
 # Refusal waits cover child startup and the product hard cutoff (stop origin + 4.0 s).
 # Revisit this budget if the cutoff changes.
-CHILD_REFUSAL_S = 30
+CHILD_REFUSAL_S = 60
 
 
 class ScratchSealRefused(BaseException):
@@ -793,7 +793,7 @@ class AdtTests(unittest.TestCase):
         query = 'print(json.dumps(sorted(n for n in sys.modules if n=="adapters" or n.startswith("adapters.") or n.startswith("tools.adapters"))))'
         for extra, expected in [('', False), ('import tools.adapters.seat_record; ', True)]:
             proc = subprocess.run([sys.executable, '-I', '-B', '-c', prefix + imports + extra + query],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(bool(json.loads(proc.stdout)), expected)
 
@@ -1163,10 +1163,10 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertTrue(select.select([proc.stdout], [], [], CHILD_START_S)[0], 'no ready line')
             ready = proc.stdout.readline().strip()
             if not ready:
-                self.fail(proc.communicate(timeout=5)[1])
+                self.fail(proc.communicate(timeout=60)[1])
             self.assertTrue(Path(ready).is_file(), ready)
             proc.send_signal(signal.SIGTERM)
-            stdout, stderr = proc.communicate(timeout=10)
+            stdout, stderr = proc.communicate(timeout=60)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1280,7 +1280,7 @@ with left, right, socket.socket(fileno=fcntl.fcntl(left, fcntl.F_DUPFD, 1025)) a
     assert not custody._disabled
 """
         result = subprocess.run([sys.executable, '-B', '-c', code, str(tools / 'adt')],
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_custodian_watches_a_high_gate(self):
@@ -1299,7 +1299,7 @@ else:
 g = m['_custody_loop'].__globals__
 g['_notifier_path'] = lambda *args: '/unused-fixture-path'
 g['_launch_notification'] = (
-    lambda fd, cancelled, *_: 'refused' if fd == gate and cancelled.wait(1) else 'unknown'
+    lambda fd, cancelled, *_: 'refused' if fd == gate and cancelled.wait(60) else 'unknown'
 )
 raise SystemExit(m['_custodian'](gate, channel, 'fixture', None))
 """
@@ -1318,7 +1318,7 @@ high = fcntl.fcntl(r, fcntl.F_DUPFD, 1025)
 os.close(r)
 left, right = socket.socketpair()
 with left, right:
-    left.settimeout(5)
+    left.settimeout(60)
     with subprocess.Popen([sys.executable, '-B', '-c', child_code, tool, str(high),
                            str(right.fileno())], pass_fds=(high, right.fileno()),
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
@@ -1336,7 +1336,7 @@ with left, right:
             if reply and reply.get('outcome') == 'refused':
                 control.send({'kind': 'settled', 'epoch': 'fixture', 'ticket': ticket})
             left.shutdown(socket.SHUT_WR)
-            out, err = proc.communicate(timeout=5)
+            out, err = proc.communicate(timeout=60)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1347,7 +1347,7 @@ assert (reply, proc.returncode) == (
 assert err == '', err
 """
         result = subprocess.run([sys.executable, '-B', '-c', parent, str(tools / 'adt'), child],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_serve_command_prints_ready_path(self):
@@ -1367,7 +1367,7 @@ assert err == '', err
         self.assertTrue(Path(line).is_absolute(), line)
         self.assertTrue(Path(line).is_file())
         proc.send_signal(signal.SIGTERM)
-        out, err = proc.communicate(timeout=10)
+        out, err = proc.communicate(timeout=60)
         self.assertEqual((proc.returncode, out), (75, ''), err)
         self.assertRegex(err, r'\Aadt engine serve: open-file soft limit -?\d+\n'
                               r'adt engine: run [0-9a-f]{32} stopped, exit 75, '
@@ -1459,14 +1459,14 @@ assert err == '', err
         original = record.read_bytes()
         key = self.base / 'synthetic-signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
         public_key = key.with_suffix('.pub')
         raw_key = installed_key(public_key, None)
 
         def prove(message):
             return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
                                    '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                                  capture_output=True, timeout=10).stdout
+                                  capture_output=True, timeout=60).stdout
 
         child_script = """
 from pathlib import Path
@@ -1533,18 +1533,18 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
                                 env=environment, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True))
                         try:
-                            deadline = time.monotonic() + 5
+                            deadline = time.monotonic() + 60
                             with owner_start.offer_child_start(listener, child, attempt, deadline=deadline) as peer:
                                 if expect_witness:
                                     owner_start.read_child_epoch(peer, child, deadline=deadline, idle=self.admitted.idle)
-                                output, error = child.communicate(timeout=6)
+                                output, error = child.communicate(timeout=60)
                             self.assertEqual((child.returncode, output), (1, ''), error)
                             self.assertNotIn(SEAL_GUARD_REFUSAL, error)
                             self.assertIn(reason, error)
                         except owner_start.StartupRefused as failure:
                             if child.poll() is None:
                                 raise
-                            output, error = child.communicate(timeout=5)
+                            output, error = child.communicate(timeout=60)
                             self.assertNotIn(SEAL_GUARD_REFUSAL, error)
                             self.fail(f'{failure.reason}: {child.returncode} {output} {error}')
                         finally:

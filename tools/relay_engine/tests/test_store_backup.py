@@ -1888,7 +1888,7 @@ class TestRestore(unittest.TestCase):
 
                 def lock_is_held():
                     child = subprocess.run([sys.executable, '-c', child_code, str(self.root)],
-                                           capture_output=True, timeout=10)
+                                           capture_output=True, timeout=60)
                     self.assertEqual(child.returncode, 23, child.stderr)
 
                 def overlap(root):

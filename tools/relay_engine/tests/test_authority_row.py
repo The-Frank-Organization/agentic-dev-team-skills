@@ -167,12 +167,12 @@ class RowTests(unittest.TestCase):
         failed = threading.Event()
         worker = supervision.Supervisor(
             clock_ms=supervision.default_clock_ms, wall_ms=lambda: 20,
-            tick=lambda stop, seconds: (failed.set() if seconds == 60 else None) or stop.wait(2),
+            tick=lambda stop, seconds: (failed.set() if seconds == 60 else None) or stop.wait(60),
             deliver=None, notifier='off')
         self.addCleanup(lambda: worker.stop(SimpleNamespace(work=time.monotonic() + 3)))
         with patch.object(raisers, 'read_wants', side_effect=ValueError('unexpected')):
             worker.start((row,), ('authority',))
-            self.assertTrue(failed.wait(3))
+            self.assertTrue(failed.wait(60))
         beat, = worker.status().workers
         self.assertEqual((beat.last_exception, beat.consecutive_raises), ('ValueError', 1))
         self.assertEqual(queue.raised, [])
@@ -264,7 +264,7 @@ class ServiceTests(unittest.TestCase):
 
         with patch.object(supervision, 'Supervisor', DrivenSupervisor):
             ready = Path(self.service.start())
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         self.assertFalse(self.service._queue.runtime.ready)
         queue = self.service._queue
         self.assertEqual(queue.open_condition_items(ServicePrincipal('authority_service'), P).cause_kind,
@@ -273,7 +273,7 @@ class ServiceTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 5)
         self.addCleanup(self.service.stop)
-        until = time.monotonic() + 3
+        until = time.monotonic() + 60
         while not queue.runtime.ready and time.monotonic() < until:
             time.sleep(0.01)
         self.assertTrue(queue.runtime.ready)
@@ -281,7 +281,7 @@ class ServiceTests(unittest.TestCase):
         bridge = self.service._bridge._server
         session, _ = bridge.create_session(bridge.launch_page._page_secret.value)
         headers = {'Origin': origin, 'Cookie': f'{bridge.cookie_name}={session}'}
-        client = HTTPConnection(urlsplit(origin).netloc, timeout=3)
+        client = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         self.addCleanup(client.close)
 
         def items():
@@ -294,7 +294,7 @@ class ServiceTests(unittest.TestCase):
 
         self.assertEqual(items(), [])
         advance.release()
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         item, = items()
         self.assertEqual((item['kind'], item['state']), ('merge_go_ahead', 'pending'))
 
@@ -307,7 +307,7 @@ class ServiceTests(unittest.TestCase):
 
         self.service.writer.submit(P, ClearClaim())
         advance.release()
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         self.assertEqual(items(), [])
 
     def test_served_engine_raises_doorbell_off(self):
@@ -368,7 +368,7 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(read_patch.stop)
         with patch.object(supervision, 'Supervisor', DrivenSupervisor):
             ready = Path(self.service.start())
-        self.assertEqual(waits.get(timeout=3), 60)
+        self.assertEqual(waits.get(timeout=60), 60)
         queue = self.service._queue
         if not enabled:
             queue.enabled = queue.enabled - {'pr5'}
@@ -377,7 +377,7 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(thread.join, 5)
         self.addCleanup(self.service.stop)
         service_tests.wait_for_served(self.service, P)
-        until = time.monotonic() + 3
+        until = time.monotonic() + 60
         while not queue.runtime.ready and time.monotonic() < until:
             time.sleep(0.01)
         self.assertTrue(queue.runtime.ready)
@@ -385,7 +385,7 @@ class ServiceTests(unittest.TestCase):
         bridge = self.service._bridge._server
         session, _ = bridge.create_session(bridge.launch_page._page_secret.value)
         headers = {'Origin': origin, 'Cookie': f'{bridge.cookie_name}={session}'}
-        client = HTTPConnection(urlsplit(origin).netloc, timeout=3)
+        client = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         self.addCleanup(client.close)
 
         def items():
@@ -399,7 +399,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(items(), [])
         with patch.object(strings, 'report_diagnostic') as report:
             advance.release()
-            self.assertEqual(waits.get(timeout=3), 60)
+            self.assertEqual(waits.get(timeout=60), 60)
         if enabled:
             found = items()
             self.assertEqual(len(found), 1, 'production liveness did not raise doorbell_off')

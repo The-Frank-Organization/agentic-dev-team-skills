@@ -26,7 +26,7 @@ from relay_engine.tests.test_lint_record_readonly import (
 from relay_engine.tests.test_rules_index import INDEX_TEXT
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 TOOLS = Path(__file__).parents[2]

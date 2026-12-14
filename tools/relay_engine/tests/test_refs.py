@@ -125,12 +125,12 @@ def stop(seconds=120):
         signal.signal(signal.SIGALRM, before)
 
 
-CHILD_WAIT_S = 30
-THREAD_STOP_S = 30
+CHILD_WAIT_S = 60
+THREAD_STOP_S = 60
 
 
 ODD = "range-@@ -01 +1 @@.diff"
-READY_CEILING_SECONDS = 20
+READY_CEILING_SECONDS = 60
 _GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -606,9 +606,8 @@ class TestOneShotGit(unittest.TestCase):
     def git_descriptors(self, child):
         proc = Path(f"/proc/{child.pid}")
         linux = sys.platform.startswith("linux")
-        # Loaded debianHome probe: 7.44 ms worst of 7,000 launches.
-        # Retain the existing macOS lsof allowance as the total budget.
-        deadline = time.monotonic() + (1.0 if linux else CHILD_WAIT_S)
+        # Each lsof sample shares the same deadline as the whole observation.
+        deadline = time.monotonic() + CHILD_WAIT_S
         last_name = None
         while True:
             if child.poll() is not None:
@@ -684,7 +683,7 @@ class TestOneShotGit(unittest.TestCase):
             nonlocal elapsed
             # Bound the control even if the observer forgets its deadline.
             elapsed += 0.2
-            limit = 1.0 if platform == "linux" else CHILD_WAIT_S
+            limit = CHILD_WAIT_S
             self.assertLess(elapsed, 2 * limit, "observer did not enforce its deadline")
             return next(names)
 

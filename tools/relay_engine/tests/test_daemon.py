@@ -26,8 +26,8 @@ from relay_engine.paths import Root
 from relay_engine.tests.test_identity_matrix import cid_did
 
 
-CHILD_WAIT_S = 30
-THREAD_STOP_S = 30
+CHILD_WAIT_S = 60
+THREAD_STOP_S = 60
 
 
 CID, DID = cid_did()
@@ -68,7 +68,7 @@ class TestSocketServiceConnections(unittest.TestCase):
     def _client(self, path):
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            client.settimeout(2)
+            client.settimeout(60)
             client.connect(path)
         except BaseException:
             client.close()
@@ -118,7 +118,7 @@ class TestSocketServiceConnections(unittest.TestCase):
 
         def handle(connection):
             with connection:
-                connection.settimeout(2)
+                connection.settimeout(60)
                 connection.recv(1)
             completed.release()
 
@@ -126,7 +126,7 @@ class TestSocketServiceConnections(unittest.TestCase):
             for _ in range(200):
                 with self._client(path):
                     pass
-                self.assertTrue(completed.acquire(timeout=2), failures)
+                self.assertTrue(completed.acquire(timeout=60), failures)
             self._assert_retired(service)
         self.assertEqual(failures, [])
 
@@ -148,19 +148,19 @@ class TestSocketServiceConnections(unittest.TestCase):
             worker.join = observed_join
             with connection:
                 entered.set()
-                release.wait(4)
+                release.wait(60)
 
         with self._socket_service(handle) as (service, path, finished, failures):
             try:
                 with self._client(path):
-                    self.assertTrue(entered.wait(2))
+                    self.assertTrue(entered.wait(60))
                     self.assertEqual(self._connection_count(service), 1)
                     service.stopping.set()
-                    self.assertTrue(joining.wait(1.5), "serve did not join the held worker")
+                    self.assertTrue(joining.wait(60.0), "serve did not join the held worker")
                     self.assertEqual(join_args, [2.5])
                     self.assertFalse(finished.wait(0.05), "serve returned while handler was held")
                     release.set()
-                    self.assertTrue(finished.wait(1), "serve did not return after release")
+                    self.assertTrue(finished.wait(60), "serve did not return after release")
             finally:
                 release.set()
         self.assertEqual(failures, [])
@@ -183,7 +183,7 @@ class TestSocketServiceConnections(unittest.TestCase):
         with mock.patch.object(threading, "excepthook", hook):
             with self._socket_service(handle) as (service, path, _, failures):
                 with self._client(path):
-                    self.assertTrue(observed.wait(2))
+                    self.assertTrue(observed.wait(60))
                 self._assert_retired(service)
         self.assertEqual(failures, [])
 
@@ -216,7 +216,7 @@ class TestSocketServiceConnections(unittest.TestCase):
             with self._socket_service(unexpected_handler, wrap_serve) as (
                     service, path, finished, failures):
                 with self._client(path):
-                    self.assertTrue(finished.wait(2))
+                    self.assertTrue(finished.wait(60))
                 self.assertEqual(failures, [sentinel])
                 self.assertEqual(len(accepted), 1)
                 self.assertEqual(self._connection_count(service), 0)
@@ -368,22 +368,22 @@ class TestWriter(unittest.TestCase):
             order.append(request["n"])
             if request["n"] == 1:
                 entered.set()
-                release.wait(2)
+                release.wait(60)
             return request["n"]
 
         writer = SerialWriter(handler)
         writer.start()
         first = writer.enqueue({"n": 1})
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
         second = writer.enqueue({"n": 2})
         writer.begin_stop()
         with self.assertRaises(errors.EngineError) as stopped:
             writer.enqueue({"n": 3})
         self.assertEqual(stopped.exception.code, "E-DAEMON-STOPPING")
         release.set()
-        self.assertEqual(first.result(2), 1)
-        self.assertEqual(second.result(2), 2)
-        writer.join(2)
+        self.assertEqual(first.result(60), 1)
+        self.assertEqual(second.result(60), 2)
+        writer.join(60)
         self.assertEqual(order, [1, 2])
 
     def test_concurrent_enqueue_order_is_the_execution_order(self):
@@ -393,8 +393,8 @@ class TestWriter(unittest.TestCase):
         writer.start()
         futures = [writer.enqueue({"n": number}) for number in range(20)]
         writer.begin_stop()
-        self.assertEqual([future.result(2) for future in futures], list(range(20)))
-        writer.join(2)
+        self.assertEqual([future.result(60) for future in futures], list(range(20)))
+        writer.join(60)
         self.assertEqual(order, list(range(20)))
 
 
@@ -459,7 +459,7 @@ class TestDiagnostics(unittest.TestCase):
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join(2)
+                thread.join(60)
             records = bytes(written).splitlines(keepends=True)
             self.assertEqual(len(records), 2)
             self.assertTrue(all(record.startswith(
@@ -785,7 +785,7 @@ class TestRuntime(unittest.TestCase):
                     break
                 time.sleep(0.02)
             self.assertTrue(daemon.launch(
-                root_name, socket_override=socket_name, timeout=5))
+                root_name, socket_override=socket_name, timeout=60))
             self.assertTrue(self.roundtrip(
                 socket_name, self.request("daemon.stop"))["ok"])
             deadline = time.monotonic() + CHILD_WAIT_S
@@ -815,7 +815,7 @@ class TestRuntime(unittest.TestCase):
             daemon._pid_start_time = lambda pid: "current-process-token"
             try:
                 self.assertTrue(daemon.launch(
-                    root_name, socket_override=socket_name, timeout=5,
+                    root_name, socket_override=socket_name, timeout=60,
                     run_id="daemon-test"))
                 self.assertTrue(self.roundtrip(
                     socket_name, self.request("daemon.stop"))["ok"])

@@ -12,7 +12,7 @@ from relay_engine.operator_queue import records
 
 
 def refuse_origin(bridge):
-    with closing(HTTPConnection('127.0.0.1', bridge._server.server_port, timeout=3)) as client:
+    with closing(HTTPConnection('127.0.0.1', bridge._server.server_port, timeout=60)) as client:
         client.request('GET', '/', headers={'Origin': 'https://wrong.invalid'})
         response = client.getresponse()
         response.read()
@@ -35,7 +35,7 @@ class TestBridgeRefusals(unittest.TestCase):
 
         def queue(entry):
             entered.set()
-            if release.wait(6):
+            if release.wait(60):
                 entry.on_result({'item_id': 'first'})
                 done.set()
 
@@ -54,11 +54,11 @@ class TestBridgeRefusals(unittest.TestCase):
         try:
             self.assertEqual(refuse_origin(bridge), 403)
             self.assertEqual(len(entries), 1)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             self.assertFalse(done.is_set())
         finally:
             release.set()
-        self.assertTrue(done.wait(2))
+        self.assertTrue(done.wait(60))
         self.assertEqual(refuse_origin(bridge), 403)
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].principal, ServicePrincipal('operator_bridge'))

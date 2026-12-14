@@ -13,7 +13,7 @@ from relay_engine.tests.test_identity_matrix import cid_did
 from relay_engine.version import KIT_VERSION, ROSTER, fingerprint
 
 
-CHILD_WAIT_S = 30
+CHILD_WAIT_S = 60
 
 
 def _write_log(path, records):

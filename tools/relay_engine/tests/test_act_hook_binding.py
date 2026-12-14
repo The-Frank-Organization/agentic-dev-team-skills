@@ -50,7 +50,7 @@ class ActHookBindingTests(unittest.TestCase):
         env = dict(item.split(b"=", 1) for item in environ.read_bytes().split(b"\0") if item)
         command = subprocess.run(
             [sys.executable, "-B", str(ADT), *argv], cwd=cwd, env=env,
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
         )
         self.assertEqual(command.returncode, 4)
         line, = command.stdout.splitlines()

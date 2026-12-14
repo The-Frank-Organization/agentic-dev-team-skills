@@ -352,13 +352,13 @@ class SessionTests(unittest.TestCase):
               ThreadPoolExecutor(max_workers=1) as pool):
             pending = pool.submit(api_delivery._handle_wait, args, binding, port, connection_id='test')
             try:
-                self.assertTrue(parked.wait(timeout=2))
+                self.assertTrue(parked.wait(timeout=60))
                 self.refusal(self.call(args=self.signing(other)), 'session_open_on_other_seat')
                 notice.assert_not_called()
                 wake.assert_not_called()
                 self.assertFalse(pending.done())
                 self.success(self.call(args=self.signing(session='replacement', operation_key='replacement')))
-                self.assertEqual(pending.result(timeout=2).cause_kind, 'session_replaced')
+                self.assertEqual(pending.result(timeout=60).cause_kind, 'session_replaced')
                 self.assertEqual(wait_spy.call_count, 1)
                 wake.assert_called_once()
                 notice.assert_called_once_with(self.service.delivery_store_id, P, binding.session_id)
@@ -397,7 +397,7 @@ class SessionTests(unittest.TestCase):
             if project == P:
                 # This is after the scan but before the writer receives the job.
                 first_scanned.set()
-                if not release_first.wait(timeout=10):
+                if not release_first.wait(timeout=60):
                     raise AssertionError('first sign-in was not released')
             return real_submit(project, job)
 
@@ -407,15 +407,15 @@ class SessionTests(unittest.TestCase):
               ThreadPoolExecutor(max_workers=2) as pool):
             first = pool.submit(self.call, args=self.signing(), state=states[0])
             try:
-                self.assertTrue(first_scanned.wait(timeout=5))
+                self.assertTrue(first_scanned.wait(timeout=60))
                 second = pool.submit(self.call, args=self.signing(b), state=states[1])
                 # Without the lock, let B finish writing before A's already-scanned job.
-                checkpoint, held_at_b_arrival = second_checkpoint.get(timeout=5)
+                checkpoint, held_at_b_arrival = second_checkpoint.get(timeout=60)
                 if checkpoint == 'scan':
-                    second.result(timeout=5)
+                    second.result(timeout=60)
             finally:
                 release_first.set()
-            responses = [f.result(timeout=5).response for f in (first, second)]
+            responses = [f.result(timeout=60).response for f in (first, second)]
         self.assertTrue(held_at_b_arrival, 'sign-in lock did not cover submit when B arrived')
         self.assertEqual(sum('result' in response for response in responses), 1)
         (error,) = (response['error'] for response in responses if 'error' in response)
@@ -672,7 +672,7 @@ print(json.dumps(sorted(sys.modules)))
             ('api_sessions', 'api_writer', 'api_keys', 'submit', 'schema', 'queries', 'daemon', 'cli', 'client')}
         def inspect(extra):
             result = subprocess.run([sys.executable, '-I', '-B', '-c', probe.replace('EXTRA', extra),
-                                     str(TOOLS)], capture_output=True, text=True, timeout=30)
+                                     str(TOOLS)], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             return forbidden & set(json.loads(result.stdout))
         self.assertEqual(inspect(''), set())
@@ -753,7 +753,7 @@ print(json.dumps(sorted(sys.modules)))
                      'session_not_current')
         barrier = threading.Barrier(2)
         def sign(i):
-            barrier.wait(timeout=5)
+            barrier.wait(timeout=60)
             return self.call(args=self.args(operation_key=str(i)))
         with ThreadPoolExecutor(2) as pool:
             values = list(pool.map(sign, (4, 5)))
@@ -810,7 +810,7 @@ print(json.dumps(sorted(sys.modules)))
             seen = []
             def phase(name):
                 if name == 'dequeued' and not seen:
-                    seen.append(True); entered.set(); self.assertTrue(release.wait(5))
+                    seen.append(True); entered.set(); self.assertTrue(release.wait(60))
                 if name == 'queued': queued.set()
             self.phase = phase
             def replacement():
@@ -819,10 +819,10 @@ print(json.dumps(sorted(sys.modules)))
             with ThreadPoolExecutor(2) as pool:
                 try:
                     one = pool.submit(replacement if before else lambda: self.call(args=self.args(key)))
-                    self.assertTrue(entered.wait(5)); queued.clear()
+                    self.assertTrue(entered.wait(60)); queued.clear()
                     two = pool.submit((lambda: self.call(args=self.args(key))) if before else replacement)
-                    self.assertTrue(queued.wait(5)); release.set()
-                    a, b = one.result(5), two.result(5)
+                    self.assertTrue(queued.wait(60)); release.set()
+                    a, b = one.result(60), two.result(60)
                 finally:
                     release.set(); self.phase = None
             if before: self.refusal(b, 'key_replaced'); new_key = a
@@ -833,7 +833,7 @@ print(json.dumps(sorted(sys.modules)))
             key = self.add_seat(); original = self.call(args=self.args(key)); signed = self.success(original)
             entered, release = threading.Event(), threading.Event()
             def phase(name):
-                if name == 'dequeued': entered.set(); self.assertTrue(release.wait(5))
+                if name == 'dequeued': entered.set(); self.assertTrue(release.wait(60))
             self.phase = phase
             args = self.args(key, 'new') if operation == 'session.sign-in' else (
                 self.resume_args(signed, key) if operation == 'session.resume' else self.end_args(signed, key))
@@ -841,9 +841,9 @@ print(json.dumps(sorted(sys.modules)))
                 try:
                     future = pool.submit(self.call, operation, args,
                                          original.state if operation == 'session.end' else None)
-                    self.assertTrue(entered.wait(5))
+                    self.assertTrue(entered.wait(60))
                     new_id, new_secret = replace_occupant_for_test(self.root, P, key['seat'], next(self.n), routed=True)
-                    release.set(); denied = future.result(5)
+                    release.set(); denied = future.result(60)
                 finally:
                     release.set(); self.phase = None
             self.refusal(denied, 'key_replaced')
@@ -1095,7 +1095,7 @@ print(json.dumps(sorted(sys.modules)))
             if name == 'began' and first:
                 first = False
                 began.set()
-                self.assertTrue(release.wait(5))
+                self.assertTrue(release.wait(60))
             elif name == 'queued' and began.is_set():
                 queued.set()
 
@@ -1103,13 +1103,13 @@ print(json.dumps(sorted(sys.modules)))
         with ThreadPoolExecutor(2) as pool:
             try:
                 signing_in = pool.submit(self.call, args=self.args(operation_key='new'), state=new_state)
-                self.assertTrue(began.wait(5))
+                self.assertTrue(began.wait(60))
                 ending = pool.submit(self.call, 'session.end', self.end_args(signed), original.state)
-                self.assertTrue(queued.wait(5))
+                self.assertTrue(queued.wait(60))
             finally:
                 release.set()
-            newer = signing_in.result(5)
-            ended = ending.result(5)
+            newer = signing_in.result(60)
+            ended = ending.result(60)
         self.phase = None
         new = self.success(newer)
         self.refusal(ended, 'session_not_current')

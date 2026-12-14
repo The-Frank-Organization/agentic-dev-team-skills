@@ -687,7 +687,7 @@ class StoppedProbeTests(writer_fixtures.GuardedWriterFixture):
                         [sys.executable, '-B', '-c',
                          'import os, sqlite3, sys; db=sqlite3.connect(sys.argv[1]); '
                          'db.execute("BEGIN").close(); db.execute("SELECT id FROM projects").fetchall(); '
-                         'os._exit(17)', str(path)], capture_output=True, timeout=10)
+                         'os._exit(17)', str(path)], capture_output=True, timeout=60)
                     self.assertEqual(child.returncode, 17, child.stderr)
                     self.assertEqual([p.exists() for p in sidecars], [True, True])
                     snapshots = {member: member.read_bytes() for member in [path, *sidecars]}

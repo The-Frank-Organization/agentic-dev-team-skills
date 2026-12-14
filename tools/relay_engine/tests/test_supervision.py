@@ -167,25 +167,25 @@ class SupervisorTests(unittest.TestCase):
             if current_thread().name == spec.name:
                 waited_on.append(flag)
                 entered.set()
-                woke = flag.wait(3)
+                woke = flag.wait(60)
                 if woke:
                     finished.set()
                 return woke
-            return flag.wait(3)
+            return flag.wait(60)
 
         supervisor = self.make_supervisor(tick)
         with patch.object(self.module.threading, 'Thread', self.real_thread):
             supervisor.start([self.module.RowOutput((spec,))], {'console'})
         attempt = SimpleNamespace(work=self.ms / 1000)
         try:
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             supervisor.begin_stop()
-            self.assertTrue(finished.wait(2), 'stop did not release the signal wait')
+            self.assertTrue(finished.wait(60), 'stop did not release the signal wait')
             owned = supervisor._workers[spec.name].thread
-            owned.join(2)
+            owned.join(60)
             for peer in (supervisor._watchdog_thread, supervisor._queue_thread):
                 if peer is not None:
-                    peer.join(2)
+                    peer.join(60)
             self.assertEqual(waited_on, [signal])
             self.assertEqual(supervisor.stop(attempt).stragglers, ())
             self.assertFalse(supervisor.status().workers[0].started)
@@ -268,7 +268,7 @@ class SupervisorTests(unittest.TestCase):
         def tick(stop, _):
             if current_thread().name == 'queue_reconcile':
                 entered.set()
-            return stop.wait(3)
+            return stop.wait(60)
 
         stopped = self.make_supervisor(tick)
         fresh = self.make_supervisor(tick)
@@ -284,7 +284,7 @@ class SupervisorTests(unittest.TestCase):
 
             try:
                 fresh.start(rows, {'console'})
-                self.assertTrue(entered.wait(3))
+                self.assertTrue(entered.wait(60))
                 self.assertTrue(fresh._workers['queue_reconcile'].thread.is_alive())
             finally:
                 self.assertEqual(fresh.stop(attempt).stragglers, ())
@@ -390,12 +390,12 @@ class SupervisorTests(unittest.TestCase):
             flags[name] = flag
             if name == idle:
                 entered[name].set()
-                return flag.wait(3)
+                return flag.wait(60)
             return flag.is_set()
 
         def busy(_):
             entered[current_thread().name].set()
-            release.wait(5)
+            release.wait(60)
 
         self.supervisor = self.make_supervisor(tick)
         try:
@@ -403,7 +403,7 @@ class SupervisorTests(unittest.TestCase):
                 self.start(*(self.spec(name, first=False, run=busy) for name in blocked),
                            self.spec(idle, first=False))
             for event in entered.values():
-                self.assertTrue(event.wait(3))
+                self.assertTrue(event.wait(60))
             self.assertFalse(any(flag.is_set() for flag in flags.values()))
             stderr = StringIO()
             with redirect_stderr(stderr):

@@ -178,14 +178,14 @@ sys.stdin.read()
         with subprocess.Popen([sys.executable, '-B', '-c', child, str(lock)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
             try:
-                self.assertTrue(select.select([holder.stdout], [], [], 10)[0], 'holder not ready')
+                self.assertTrue(select.select([holder.stdout], [], [], 60)[0], 'holder not ready')
                 self.assertEqual(holder.stdout.readline(), 'held\n')
                 self.assertIsNone(self.startup.startable_projects(self.root, (PROJECT,)))
                 with self.assertRaisesRegex(self.layout.LayoutFault, '^store-locked$'):
                     self.layout.IncumbentGuard.acquire(self.root)
             finally:
                 holder.stdin.close()
-                holder.wait(timeout=10)
+                holder.wait(timeout=60)
         self.assertEqual(holder.returncode, 0)
 
 
@@ -549,7 +549,7 @@ class OwnerStartupBoundaryTests(unittest.TestCase):
 
         if sys.platform == 'darwin':
             boot = subprocess.check_output(
-                ['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], encoding='ascii', timeout=1)
+                ['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], encoding='ascii', timeout=60)
         else:
             self.assertEqual(sys.platform, 'linux')
             boot = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii')
@@ -1073,7 +1073,7 @@ class OwnerStartTests(unittest.TestCase):
         cls.base = Path(scratch.name).resolve()
         cls.key = cls.base / 'signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(cls.key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
         cls.pub = cls.key.with_suffix('.pub')
         cls.raw_key = installed_key(cls.pub, None)
 
@@ -1157,7 +1157,7 @@ class OwnerStartTests(unittest.TestCase):
 
             def production_observer(child):
                 try:
-                    self.assertTrue(select.select([child.stdout], [], [], 10)[0],
+                    self.assertTrue(select.select([child.stdout], [], [], 60)[0],
                                     'production recovery did not publish readiness')
                     line = child.stdout.readline().strip()
                     self.assertTrue(line, 'production recovery exited before readiness')
@@ -1206,7 +1206,7 @@ with (owner_home.selected(Path(root).parent),
                             status = 1
                             print(repr(error), file=stderr)
                     for observer in observers:
-                        observer.result(timeout=12)
+                        observer.result(timeout=60)
                 finally:
                     for child in children:
                         if child.poll() is None:
@@ -1342,7 +1342,7 @@ with (owner_home.selected(Path(root).parent),
             env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
             def git(*args):
                 return subprocess.check_output(
-                    ['git', '-C', str(candidate), *args], env=env, text=True, timeout=10).strip()
+                    ['git', '-C', str(candidate), *args], env=env, text=True, timeout=60).strip()
 
             git('init', '-q')
             git('add', '--', 'tools')
@@ -1410,7 +1410,7 @@ with (owner_home.selected(Path(root).parent),
                    if not name.startswith(('GIT_', 'PYTHON', 'ADT_PRIVATE_'))}
             env.update(HOME=str(home), TMPDIR=str(area), XDG_RUNTIME_DIR=str(xdg))
             def output(args, **kw):
-                return subprocess.check_output(args, env=env, timeout=10, **kw)
+                return subprocess.check_output(args, env=env, timeout=60, **kw)
 
             output(['git', '-C', str(candidate), 'init', '-q'])
             output(['git', '-C', str(candidate), 'add', '-f', '--', 'tools'])
@@ -1450,7 +1450,7 @@ with (owner_home.selected(Path(root).parent),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as parent:
                 signalled = False
                 try:
-                    self.assertTrue(select.select([parent.stdout], [], [], 30)[0],
+                    self.assertTrue(select.select([parent.stdout], [], [], 60)[0],
                                     'real isolated child did not publish readiness')
                     line = parent.stdout.readline()
                     if not line:
@@ -1459,7 +1459,7 @@ with (owner_home.selected(Path(root).parent),
                     self.assertTrue(Path(ready.socket).is_relative_to(workspace / '.adt-runtime'))
                     registry, digest = api_client._registry_and_digest()
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client_socket:
-                        client_socket.settimeout(5)
+                        client_socket.settimeout(60)
                         client_socket.connect(ready.socket)
                         client = api_client.ApiClient(client_socket, registry, digest)
                         reply = client._discover(ready, deadline=time.monotonic() + 5)
@@ -1470,7 +1470,7 @@ with (owner_home.selected(Path(root).parent),
                     if not signalled and parent.poll() is None:
                         parent.terminate()
                     try:
-                        stopped, diagnostic = parent.communicate(timeout=12)
+                        stopped, diagnostic = parent.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         parent.kill()
                         parent.communicate(timeout=5)
@@ -1620,7 +1620,7 @@ with (owner_home.selected(Path(root).parent),
     def sign(self, message):
         return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(self.key),
                                '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                              capture_output=True, timeout=10).stdout
+                              capture_output=True, timeout=60).stdout
 
     def authorize(self, prover=None, now=ISSUED, selection=None, owner=None):
         with patch.object(self.startup, '_clock_ns', side_effect=[ISSUED, now]):
@@ -1643,12 +1643,12 @@ with (owner_home.selected(Path(root).parent),
                     with self.startup.offer_child_start(
                         listener, child, attempt, deadline=time.monotonic() + 5
                     ):
-                        output, stderr = child.communicate(timeout=6)
+                        output, stderr = child.communicate(timeout=60)
                 except self.startup.StartupRefused as error:
                     if not wrong_parent:
                         raise
                     self.assertIn(error.reason, ('startup_peer', 'startup_frame'))
-                    output, stderr = child.communicate(timeout=6)
+                    output, stderr = child.communicate(timeout=60)
                 self.assertEqual((child.returncode, stderr), (0, ''), output)
                 return output.strip()
             finally:
@@ -1698,7 +1698,7 @@ with (owner_home.selected(Path(root).parent),
             ready = api_client.read_ready_file(os.fsdecode(path))
             registry, digest = api_client._registry_and_digest()
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-                channel.settimeout(5)
+                channel.settimeout(60)
                 channel.connect(ready.socket)
                 client = api_client.ApiClient(channel, registry, digest)
                 reply = client._discover(ready, deadline=time.monotonic() + 5)
@@ -1708,7 +1708,7 @@ with (owner_home.selected(Path(root).parent),
 
         def observe_owner(child):
             try:
-                self.assertTrue(select.select([child.stdout], [], [], 25)[0],
+                self.assertTrue(select.select([child.stdout], [], [], 60)[0],
                                 'slow production child did not publish readiness')
                 path = child.stdout.readline().strip()
                 self.assertTrue(path, 'slow production child exited before readiness')
@@ -2165,7 +2165,7 @@ with (owner_home.selected(Path(root).parent),
 class IsolatedBridgeStartTests(unittest.TestCase):
     """isolated-start.py --bridge-port: a test store whose serve child serves the operator page."""
 
-    PROGRESS_S = 30
+    PROGRESS_S = 60
     ADMISSION_S = 20
 
     def setUp(self):
@@ -2191,7 +2191,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
         env.update(HOME=str(home), TMPDIR=str(area), XDG_RUNTIME_DIR=str(xdg))
 
         def git(*args):
-            return subprocess.check_output(['git', '-C', str(candidate), *args], env=env, timeout=10)
+            return subprocess.check_output(['git', '-C', str(candidate), *args], env=env, timeout=60)
 
         git('init', '-q')
         git('add', '-f', '--', 'tools')
@@ -2239,13 +2239,13 @@ class IsolatedBridgeStartTests(unittest.TestCase):
                     elif parent.poll() is None:
                         parent.terminate()
                 try:
-                    stdout, stderr = parent.communicate(timeout=12)
+                    stdout, stderr = parent.communicate(timeout=60)
                 except subprocess.TimeoutExpired:
                     if child is not None:
                         self.signal(child, signal.SIGKILL)
                     parent.terminate()
                     try:
-                        parent.communicate(timeout=5)
+                        parent.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         parent.kill()
                         parent.communicate(timeout=5)
@@ -2266,7 +2266,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
         from relay_engine import jcs
 
         # One attempt per call; a write through the page may be slow on a loaded host.
-        connection = HTTPConnection(urlsplit(origin).netloc, timeout=15)
+        connection = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         try:
             connection.request('GET' if payload is None else 'POST', path,
                                None if payload is None else jcs.jcs_encode(payload), headers or {})

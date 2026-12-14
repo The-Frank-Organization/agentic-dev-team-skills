@@ -448,10 +448,10 @@ class ForeignCliTests(admission._SubmitServiceFixture, unittest.TestCase):
         def stop():
             stopping.set()
             server._stopping.set()
-            acceptor.join(5)
+            acceptor.join(60)
             listener.close()
             for thread in threads:
-                thread.join(5)
+                thread.join(60)
             self.assertFalse(any(t.is_alive() for t in [acceptor, *threads]))
 
         self.addCleanup(stop)

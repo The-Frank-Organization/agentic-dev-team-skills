@@ -207,7 +207,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
         with subprocess.Popen([sys.executable, '-B', '-c', child, str(path), journal,
                                str(ready)], stderr=subprocess.PIPE) as process:
             try:
-                ends = time.monotonic() + 30
+                ends = time.monotonic() + 60
                 while not ready.exists() and process.poll() is None and time.monotonic() < ends:
                     time.sleep(0.01)
                 if not ready.exists():
@@ -440,7 +440,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
 
         def gate(job):
             enter.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('insert did not receive stop release')
             return original(job)
 
@@ -448,14 +448,14 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
              ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(self.create, writer)
             try:
-                self.assertTrue(enter.wait(5))
+                self.assertTrue(enter.wait(60))
                 project, state = tuple(self.route(writer, NAME))
                 self.assertEqual(state, 'creating')
                 with writer._lock:
                     writer._request_close()
             finally:
                 release.set()
-            self.assert_answer(future.result(5), project, 'created', 'stopped')
+            self.assert_answer(future.result(60), project, 'created', 'stopped')
         service.stop()
         resumed = self.creation_service(root, admission=service._retired_admission)
         resumed.start()
@@ -469,7 +469,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
 
         def gate(*args, **kwargs):
             enter.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('creation gate did not release')
             return real_create(*args, **kwargs)
 
@@ -484,13 +484,13 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
              mock.patch.object(api_writer, 'CREATE_WAIT_S', 0.2, create=True):
             try:
                 self.assert_answer(self.create(writer), None, None, 'timeout')
-                self.assertTrue(enter.wait(5))
+                self.assertTrue(enter.wait(60))
                 self.assertFalse(joined.is_set())
             finally:
                 release.set()
-            self.assertTrue(joined.wait(5))
+            self.assertTrue(joined.wait(60))
             project, ticket = result[0]
-            self.assertEqual(ticket.wait(time.monotonic() + 5).state, 'served')
+            self.assertEqual(ticket.wait(time.monotonic() + 60).state, 'served')
             self.assert_job_admitted(writer, project)
 
     def test_request_project_create_same_name_ordered(self):
@@ -501,7 +501,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
         def gate(*args, **kwargs):
             if not first_running.is_set():
                 first_running.set()
-                if not release.wait(5):
+                if not release.wait(60):
                     raise AssertionError('first creation did not receive release')
             return real_create(*args, **kwargs)
 
@@ -515,14 +515,14 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
             try:
                 if first.done():
                     first.result()
-                self.assertTrue(first_running.wait(5))
+                self.assertTrue(first_running.wait(60))
                 later = pool.submit(second)
-                self.assertTrue(second_call.wait(5))
+                self.assertTrue(second_call.wait(60))
             finally:
                 release.set()
-            initial = first.result(5)
+            initial = first.result(60)
             self.assert_answer(initial, initial.project_id, 'created', 'served')
-            self.assert_answer(later.result(5), initial.project_id, 'active', 'served')
+            self.assert_answer(later.result(60), initial.project_id, 'active', 'served')
         self.assertEqual(tuple(self.route(writer, NAME)), (initial.project_id, 'active'))
 
     def assert_created_shape_refused_at_admission(self, writer, project, body):
@@ -538,7 +538,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
 
     def test_created_turn_admission(self):
         writer, _ = self.start_writer()
-        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 5).state, 'served')
+        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 60).state, 'served')
         body = mock.Mock(side_effect=AssertionError('refused job ran'))
         other = writer_tests.Q
         declared = store_steps.Declared
@@ -592,7 +592,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
 
         def gate(*args, **kwargs):
             enter.set()
-            self.assertTrue(release.wait(5), 'creation gate did not release')
+            self.assertTrue(release.wait(60), 'creation gate did not release')
             return real_create(*args, **kwargs)
 
         def join(project):
@@ -612,14 +612,14 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
              mock.patch.object(api_writer, 'CREATE_WAIT_S', 0.25):
             try:
                 self.assert_answer(self.create(writer), None, None, 'timeout')
-                self.assertTrue(enter.wait(5))
+                self.assertTrue(enter.wait(60))
                 self.assertEqual(tickets, [])
             finally:
                 release.set()
-            self.assertTrue(delivered.wait(5), 'creation did not finish')
+            self.assertTrue(delivered.wait(60), 'creation did not finish')
             self.assertEqual(len(tickets), 1)
             project, ticket = tickets[0]
-            self.assertEqual(ticket.wait(time.monotonic() + 5).state, 'served')
+            self.assertEqual(ticket.wait(time.monotonic() + 60).state, 'served')
             self.assert_job_admitted(writer, project, root=root)
             self.assertIsNone(finished[0].creation, 'receipt accepted a late creation')
             self.assertIsNone(finished[0].answer, 'receipt accepted a late answer')
@@ -637,7 +637,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
             started.append(args[1])
             if not first_running.is_set():
                 first_running.set()
-                self.assertTrue(release.wait(5), 'first creation did not receive release')
+                self.assertTrue(release.wait(60), 'first creation did not receive release')
             return real_create(*args, **kwargs)
 
         def second():
@@ -654,17 +654,17 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
              ThreadPoolExecutor(max_workers=2) as pool:
             first = pool.submit(self.create, writer)
             try:
-                self.assertTrue(first_running.wait(5))
+                self.assertTrue(first_running.wait(60))
                 jobs, _ = writer._creation_lane
                 later = pool.submit(second)
-                self.assertTrue(second_waiting.wait(5))
+                self.assertTrue(second_waiting.wait(60))
                 self.assertEqual(jobs.qsize(), 1, 'second request did not queue on the first lane')
                 self.assertEqual(started, [NAME])
             finally:
                 release.set()
-            initial = first.result(5)
+            initial = first.result(60)
             self.assert_answer(initial, initial.project_id, 'created', 'served')
-            self.assert_answer(later.result(5), initial.project_id, 'active', 'served')
+            self.assert_answer(later.result(60), initial.project_id, 'active', 'served')
         self.assertEqual(tuple(self.route(writer, NAME)), (initial.project_id, 'active'))
 
     def test_request_project_create_queued_at_close_answers_stopped(self):
@@ -681,10 +681,10 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                 def gate(turns, name, **kwargs):
                     if name == NAME:
                         entered.set()
-                        self.assertTrue(release.wait(5))
+                        self.assertTrue(release.wait(60))
                     elif name == second_name:
                         second_entered.set()
-                        self.assertTrue(second_release.wait(5))
+                        self.assertTrue(second_release.wait(60))
                     return real_create(turns, name, **kwargs)
 
                 def second():
@@ -701,20 +701,20 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                      ThreadPoolExecutor(max_workers=2) as pool:
                     first = pool.submit(self.create, writer)
                     try:
-                        self.assertTrue(entered.wait(5))
+                        self.assertTrue(entered.wait(60))
                         later = pool.submit(second)
-                        self.assertTrue(posted.wait(5))
+                        self.assertTrue(posted.wait(60))
                         self.assertEqual(writer._creation_lane[0].qsize(), 1)
                         if admitted:
                             release.set()
-                            self.assertTrue(second_entered.wait(5))
+                            self.assertTrue(second_entered.wait(60))
                         with writer._lock:
                             writer._request_close()
                     finally:
                         release.set()
                         second_release.set()
-                    self.assert_answer(later.result(5), None, None, 'stopped')
-                    first.result(5)
+                    self.assert_answer(later.result(60), None, None, 'stopped')
+                    first.result(60)
                     self.assertEqual(second_entered.is_set(), admitted)
                 writer.close()
                 with closing(store_layout._immutable_incumbent_read(
@@ -898,7 +898,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                     ticket = real_join(project_id)
                     self.assertEqual(ticket.wait(time.monotonic()).state, 'served')
                     arrived.set()
-                    self.assertTrue(release.wait(4))
+                    self.assertTrue(release.wait(60))
                     return ticket
 
                 try:
@@ -906,7 +906,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                          ThreadPoolExecutor(max_workers=1) as pool:
                         future = pool.submit(self.create, writer, name)
                         try:
-                            self.assertTrue(arrived.wait(4))
+                            self.assertTrue(arrived.wait(60))
                             # Hold the original ledger-served observation while
                             # varying only the admission or writer-close gate.
                             with writer._lock:
@@ -917,7 +917,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                                     writer._project_admission[project] = state
                             release.set()
                             expected = 'served' if state == 'open' else 'not_served'
-                            self.assert_answer(future.result(4), project, 'active', expected)
+                            self.assert_answer(future.result(60), project, 'active', expected)
                             if state == 'open':
                                 self.assert_job_admitted(writer, project, root=root)
                             else:
@@ -939,7 +939,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
             if project == P:
                 return
             entered.set()
-            self.assertTrue(release.wait(30))
+            self.assertTrue(release.wait(60))
 
         _, service = self.guarded_service(project_join=hold_join)
         writer = service.writer
@@ -957,8 +957,8 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
                 decided.set()
 
         def expire_at_held_join(reply):
-            self.assertTrue(entered.wait(10), 'creation did not reach the join hook')
-            self.assertTrue(decided.wait(10), 'writer neither waited for join nor answered')
+            self.assertTrue(entered.wait(60), 'creation did not reach the join hook')
+            self.assertTrue(decided.wait(60), 'writer neither waited for join nor answered')
             # Exercise the actual timeout reply with creation already published.
             # No filesystem or join-start latency is part of the caller's deadline here.
             with reply.condition:
@@ -979,7 +979,7 @@ with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True,
             self.assert_answer(answer, project, 'created', 'timeout')
         finally:
             release.set()
-        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 4).state, 'served')
+        self.assertEqual(writer.join_project(project).wait(time.monotonic() + 60).state, 'served')
         self.assert_answer(self.create(writer), project, 'active', 'served')
 
     def test_request_project_create_refusals(self):

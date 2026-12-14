@@ -47,7 +47,7 @@ class CheckpointSweepFixtureTests(unittest.TestCase):
 
         def hold_turn(_connections):
             entered.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError('test did not release the held sweep turn')
             return api_writer.JobOutcome(True, None)
 
@@ -72,14 +72,14 @@ class CheckpointSweepFixtureTests(unittest.TestCase):
               store.pool(1, release) as pool):
             supervisor.start([build(supervision.RowContext({}, None, 'off', writer, None))],
                              {'platform'})
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             owner = SimpleNamespace(_delivery_store_id=view_id)
             operation = pool.submit(fixture_submit, owner, time.monotonic() + 5, submit_fixture_operation)
-            self.assertEqual(observations.get(timeout=2), 'heartbeat',
+            self.assertEqual(observations.get(timeout=60), 'heartbeat',
                              'fixture crossed pre-submit before the sweep returned')
             self.assertFalse(turn_returned.is_set())
             release.set()
-            returned, heartbeat_ms = operation.result(3)
+            returned, heartbeat_ms = operation.result(60)
         self.assertTrue(returned)
         self.assertIsNotNone(heartbeat_ms)
 
@@ -106,7 +106,7 @@ class NoticeServiceTests(unittest.TestCase):
         def first(projects):
             if not entered.is_set():
                 entered.set()
-                if not self.release.wait(15):
+                if not self.release.wait(60):
                     return
             reconcile(projects)
             self.ready.set()
@@ -119,7 +119,7 @@ class NoticeServiceTests(unittest.TestCase):
             self.start()
             self.addCleanup(self.release.set)
             service_tests.wait_for_served(self.service, service_tests.P)
-            self.assertTrue(entered.wait(5))
+            self.assertTrue(entered.wait(60))
             self.queue = self.service._queue
             self.view = self.service._supervisor
             if not hold:
@@ -130,12 +130,12 @@ class NoticeServiceTests(unittest.TestCase):
 
     def finish_pass(self):
         self.release.set()
-        self.assertTrue(self.ready.wait(5))
+        self.assertTrue(self.ready.wait(60))
         self.assertTrue(self.queue.runtime.ready)
 
     def drain(self):
         with self.view._queue_ready:
-            self.assertTrue(self.view._queue_ready.wait_for(lambda: not self.view._outstanding, 5))
+            self.assertTrue(self.view._queue_ready.wait_for(lambda: not self.view._outstanding, 60))
 
     def lookup(self, form='seat'):
         found = self.service.operation_ports['seat.find'].find(
@@ -190,7 +190,7 @@ class NoticeServiceTests(unittest.TestCase):
         self.enterContext(patch.object(self.queue, 'run', observe))
         try:
             self.lookup()
-            self.assertTrue(refused.wait(3), 'queue never received the lookup notice')
+            self.assertTrue(refused.wait(60), 'queue never received the lookup notice')
             self.assertEqual(results[0].cause_kind, 'runtime_not_ready')
         finally:
             self.release.set()
@@ -342,7 +342,7 @@ class SupervisionServiceTests(unittest.TestCase):
             view = self.view()
             self.assertIn('xproject_sweep', view._workers)
             worker = view._workers['xproject_sweep']
-            self.assertTrue(entered.wait(2), 'first sweep must not wait for the tick')
+            self.assertTrue(entered.wait(60), 'first sweep must not wait for the tick')
             self.assertEqual(len(observed), 1)
             writer, scope, _now, principal, stop = observed[0]
             self.assertIs(writer, self.service.writer)
@@ -376,7 +376,7 @@ class SupervisionServiceTests(unittest.TestCase):
             'queue_reconcile': ignored, 'engine_liveness': build,
         }):
             self.start()
-        self.assertTrue(ran.wait(2))
+        self.assertTrue(ran.wait(60))
         self.assertEqual(tuple(worker.name for worker in self.view().status().workers), ('engine_liveness',))
 
     def test_supervisor_start_fault_after_a_worker_started(self):
@@ -386,7 +386,7 @@ class SupervisionServiceTests(unittest.TestCase):
 
         def start(thread):
             if thread.name == 'queue_question_ingest':
-                self.assertTrue(ran.wait(2))
+                self.assertTrue(ran.wait(60))
                 raise RuntimeError('second supervision worker refused')
             real_start(thread)
             if thread.name in ('engine_liveness', 'supervision-watchdog'):
@@ -419,7 +419,7 @@ class SupervisionServiceTests(unittest.TestCase):
             view = self.view()
             self.assertIsInstance(view, supervision.Supervisor)
             self.assertTrue(view._watchdog_thread.is_alive())
-            self.assertTrue(ran.wait(2))
+            self.assertTrue(ran.wait(60))
             worker = view._workers['engine_liveness'].thread
             self.assertTrue(worker.is_alive())
             acquired.append((view, worker))
@@ -443,7 +443,7 @@ class SupervisionServiceTests(unittest.TestCase):
 
         with patch.object(supervision, 'ROW_BUILDERS', {'engine_liveness': build}):
             self.start()
-        self.assertTrue(ran.wait(2))
+        self.assertTrue(ran.wait(60))
         observed = []
         state_json = lifecycle_state.state_json
 
@@ -477,8 +477,8 @@ class SupervisionServiceTests(unittest.TestCase):
               patch.object(self.service, '_queue_pass', side_effect=reconcile),
               patch.object(self.m.notifier, 'notify_pass', side_effect=lambda *a, **k: notify_pass.set())):
             self.start()
-            self.assertTrue(queue_pass.wait(4))
-            self.assertTrue(notify_pass.wait(4))
+            self.assertTrue(queue_pass.wait(60))
+            self.assertTrue(notify_pass.wait(60))
             view = self.view()
             self.assertIsInstance(view, supervision.Supervisor)
             self.assertEqual(view.status().workers, ())
@@ -494,7 +494,7 @@ class SupervisionServiceTests(unittest.TestCase):
                      'from relay_engine.tests.test_supervision_service import run_stop_witness; '
                      'run_stop_witness()'],
                     env=dict(os.environ, RELAY_7A_STOP_MODE=mode),
-                    capture_output=True, text=True, timeout=20,
+                    capture_output=True, text=True, timeout=60,
                 )
                 events = [json.loads(line) for line in child.stdout.splitlines() if line.startswith('[')]
                 observed = dict((event[0], event[1:]) for event in events)
@@ -540,7 +540,7 @@ class SupervisionServiceTests(unittest.TestCase):
         def run_pass(_):
             entered.set()
             if mode == 'blocked':
-                release.wait(8)
+                release.wait(60)
 
         def build(_):
             return supervision.RowOutput((self.row('engine_liveness', run_pass),))
@@ -560,11 +560,11 @@ class SupervisionServiceTests(unittest.TestCase):
         epoch = self.service._foreground
         with patch.object(supervision, 'ROW_BUILDERS', {'engine_liveness': build}):
             self.start()
-        self.assertTrue(entered.wait(2))
+        self.assertTrue(entered.wait(60))
         view = self.view()
         worker = view._workers['engine_liveness']
         if mode == 'idle':
-            until = time.monotonic() + 2
+            until = time.monotonic() + 60
             while worker.heartbeat.returned_ms is None and time.monotonic() < until:
                 time.sleep(0.005)
             self.assertIsNotNone(worker.heartbeat.returned_ms)

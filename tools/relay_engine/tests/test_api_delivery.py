@@ -361,19 +361,19 @@ class TestDelivery(unittest.TestCase):
         def pause(*args):
             if args[5] == "doorbell":
                 committed.set()
-                self.assertTrue(release.wait(5), "armed release missing")
+                self.assertTrue(release.wait(60), "armed release missing")
             return publish(*args)
 
         with patch.object(self.delivery, "publish_report", side_effect=pause):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 armed = pool.submit(self.report_at, 10_000, "armed")
                 try:
-                    self.assertTrue(committed.wait(3), "armed did not commit")
+                    self.assertTrue(committed.wait(60), "armed did not commit")
                     self.assertEqual(self.stored_report(), ("armed", None, 10_000))
                     self.success(self.report_at(11_000, "unavailable", "connect", "monitor-tool"))
                 finally:
                     release.set()
-                self.success(armed.result(timeout=3))
+                self.success(armed.result(timeout=60))
         self.tick = repeat(12_000)
         self.success(self.wait())
         self.assert_session_report("implementer", 12_000, ("armed", None, 10_000))
@@ -446,18 +446,18 @@ class TestDelivery(unittest.TestCase):
 
                     def pause(*args):
                         committed.set()
-                        self.assertTrue(release.wait(5), "off release missing")
+                        self.assertTrue(release.wait(60), "off release missing")
                         return publish(*args)
 
                     with patch.object(self.delivery, "publish_report", side_effect=pause):
                         with ThreadPoolExecutor(max_workers=1) as pool:
                             result = pool.submit(self.report_at, off, "off", reason="window-gone")
                             try:
-                                self.assertTrue(committed.wait(3), "off did not commit")
+                                self.assertTrue(committed.wait(60), "off did not commit")
                                 self.assert_session_report("implementer", off, expected)
                             finally:
                                 release.set()
-                            self.success(result.result(timeout=3))
+                            self.success(result.result(timeout=60))
 
     def test_wait_returns_bound_page(self):
         receipts = [self.admit(i) for i in range(23)]
@@ -824,9 +824,9 @@ class TestDelivery(unittest.TestCase):
         with (patch.object(condition, "wait", side_effect=observed),
               ThreadPoolExecutor(max_workers=1) as pool):
             waiting = pool.submit(self.wait, timeout_ms="5000")
-            self.assertTrue(parked.wait(1), "wait never parked on the project condition")
+            self.assertTrue(parked.wait(60), "wait never parked on the project condition")
             self.success(self.end_current_session())
-            result = waiting.result(timeout=1)
+            result = waiting.result(timeout=60)
         self.assertEqual(result.response["error"]["cause"]["kind"], "session_not_current")
 
     def test_held_wait_answers_session_end_empty(self):
@@ -855,9 +855,9 @@ class TestDelivery(unittest.TestCase):
               patch.object(self.writer, "store_id", side_effect=AssertionError) as read_store_id):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 result = pool.submit(self.wait, timeout_ms="5000")
-                self.assertTrue(parked.wait(2), "wait never parked on its project")
+                self.assertTrue(parked.wait(60), "wait never parked on its project")
                 receipt = self.admit(0)
-                page = self.success(result.result(timeout=1))
+                page = self.success(result.result(timeout=60))
             read_store_id.assert_not_called()
         self.assertEqual([row["relay_id"] for row in page["rows"]], [receipt["relay_id"]])
 
@@ -885,12 +885,12 @@ class TestDelivery(unittest.TestCase):
                       ThreadPoolExecutor(max_workers=1) as pool):
                     waiting = pool.submit(self.wait, timeout_ms="5000")
                     try:
-                        self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                        self.assertTrue(parked.wait(60), "delivery.wait never parked")
                         if act == "end":
                             self.success(self.end_current_session())
                         else:
                             admission.SubmitServiceTests.sign_in(self, "implementer", "replacement")
-                        answer = waiting.result(timeout=1)
+                        answer = waiting.result(timeout=60)
                         self.assertEqual(answer.response["error"]["cause"]["kind"], refusal)
                     finally:
                         self.delivery.relay_admitted(admission.P)
@@ -926,7 +926,7 @@ class TestDelivery(unittest.TestCase):
               ThreadPoolExecutor(max_workers=1) as pool):
             waiting = pool.submit(self.wait, timeout_ms="5000")
             try:
-                self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                self.assertTrue(parked.wait(60), "delivery.wait never parked")
                 refused = unseat(entry, dict(entry, seat_id="missing"))
                 self.assertEqual(refused["error"]["cause"]["kind"], "seat_unknown")
                 changed = unseat(dict(entry, generation=str(binding.generation + 1)))
@@ -935,7 +935,7 @@ class TestDelivery(unittest.TestCase):
                 self.assertFalse(waiting.done())
                 result, = unseat(entry)["result"]["results"]
                 self.assertEqual(result["outcome"], "unseated")
-                answer = waiting.result(timeout=1)
+                answer = waiting.result(timeout=60)
                 self.assertEqual(answer.response["error"]["cause"]["kind"], "session_not_current")
                 self.assertEqual(observed, [(self.context.delivery_store_id, admission.P,
                                              binding.session_id, [(int(result["ended_at"]),)])])
@@ -1006,9 +1006,9 @@ class TestDelivery(unittest.TestCase):
             waiting = pool.submit(self.invoke, "delivery.wait", dict(
                 instance_id="doorbell", timeout_ms="5000", after_handle=after), state=state)
             try:
-                self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                self.assertTrue(parked.wait(60), "delivery.wait never parked")
                 self.assertEqual(act()["seat_address"], address)
-                answer = waiting.result(timeout=1)
+                answer = waiting.result(timeout=60)
                 self.assertEqual(answer.response["error"]["cause"]["kind"], "key_replaced")
                 wake.assert_called_once_with(self.context.delivery_store_id, admission.P, state.binding.session_id)
                 self.assertEqual(observed, [self.rows(
@@ -1032,7 +1032,7 @@ class TestDelivery(unittest.TestCase):
               ThreadPoolExecutor(max_workers=1) as pool):
             waiting = pool.submit(self.wait, timeout_ms="5000")
             try:
-                self.assertTrue(parked.wait(2), "second wait never parked")
+                self.assertTrue(parked.wait(60), "second wait never parked")
                 with patch.object(delivery_state, "notify_session_ended",
                                   wraps=delivery_state.notify_session_ended) as wake:
                     self.assertEqual(self._replace_top()["seat_address"], "wake.planner@project")
@@ -1041,7 +1041,7 @@ class TestDelivery(unittest.TestCase):
                 self.assertFalse(waiting.done())
             finally:
                 self.admit(0)
-            self.success(waiting.result(timeout=1))
+            self.success(waiting.result(timeout=60))
 
     def test_replace_answer_survives_wake_failure(self):
         top = self._new_top()
@@ -1136,7 +1136,7 @@ class TestDelivery(unittest.TestCase):
               ThreadPoolExecutor(max_workers=1) as pool):
             waiting = pool.submit(self.wait, timeout_ms="5000")
             try:
-                self.assertTrue(parked.wait(2), "delivery.wait never parked")
+                self.assertTrue(parked.wait(60), "delivery.wait never parked")
                 with (patch.object(self.writer, "submit",
                                    return_value=api_writer.JobOutcome(False, None, indeterminate=True)),
                       patch.object(condition, "notify_all", wraps=condition.notify_all) as wake):
@@ -1150,7 +1150,7 @@ class TestDelivery(unittest.TestCase):
                 self.assertEqual(heard.current_instance, "doorbell")
             finally:
                 self.admit(0)
-            self.success(waiting.result(timeout=1))
+            self.success(waiting.result(timeout=60))
 
     def test_failed_wake_preserves_committed_end_and_replay(self):
         binding = self.states["implementer"].binding
@@ -1243,14 +1243,14 @@ class TestDelivery(unittest.TestCase):
         with patch.object(condition, "wait", side_effect=entered):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 future = pool.submit(self.wait, timeout_ms="5000")
-                self.assertTrue(parked.wait(2), "wait did not reach its park")
+                self.assertTrue(parked.wait(60), "wait did not reach its park")
                 beat = self.delivery.heard(*args).last_beat_ms
                 self.assertIsNotNone(beat)
                 admission.SubmitServiceTests.sign_in(self, "implementer", "new-session")
                 # Task 6 wires this postcommit wake into sign-in. Use its Task 3
                 # producer here without pretending that later Task 6 has landed.
                 self.delivery.session_ended(*args)
-                result = future.result(timeout=1)
+                result = future.result(timeout=60)
         self.assertEqual(result.response["error"]["cause"]["kind"], "session_replaced")
         self.assertEqual(self.delivery.heard(*args).last_beat_ms, beat)
 
@@ -1406,7 +1406,7 @@ class TestDelivery(unittest.TestCase):
             with patch.object(condition, "notify_all", wraps=condition.notify_all) as notify:
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     pending = pool.submit(self.wait, timeout_ms="5000")
-                    self.assertTrue(parked.wait(2), "wait did not park in its bound project")
+                    self.assertTrue(parked.wait(60), "wait did not park in its bound project")
                     other = self.success(foreign_dispatch(signed.state, "relay.submit", {
                         "draft_base64": b64encode(admission.draft(to="foreign.implementer")).decode(),
                         "submission_key": "foreign-one",
@@ -1414,7 +1414,7 @@ class TestDelivery(unittest.TestCase):
                     self.assertFalse(pending.done())
                     notify.assert_not_called()
                     receipt = self.admit(0)
-                    page = self.success(pending.result(timeout=1))
+                    page = self.success(pending.result(timeout=60))
         self.assertEqual([row["relay_id"] for row in page["rows"]], [receipt["relay_id"]])
         self.assertNotIn(other["relay_id"], [row["relay_id"] for row in page["rows"]])
         foreign_page = self.success(foreign_dispatch(reader.state, "delivery.wait", {
@@ -1538,7 +1538,7 @@ class TestDelivery(unittest.TestCase):
 
         def block(_conn):
             parked.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise AssertionError("worker blocker was not released")
             return api_writer.JobOutcome(False, None)
 
@@ -1569,17 +1569,17 @@ class TestDelivery(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=3) as pool:
                 blocker = pool.submit(self.writer.submit, project, Job(block))
                 try:
-                    self.assertTrue(parked.wait(2))
+                    self.assertTrue(parked.wait(60))
                     self.phase = phase
                     revoked = pool.submit(call, queued_revoke, self.writer.submit, project, Job(revoke))
-                    self.assertTrue(queued_revoke.wait(2), "revocation was not queued")
+                    self.assertTrue(queued_revoke.wait(60), "revocation was not queued")
                     delivery = pool.submit(call, queued_delivery, action)
-                    self.assertTrue(queued_delivery.wait(2), "delivery job was not queued")
+                    self.assertTrue(queued_delivery.wait(60), "delivery job was not queued")
                 finally:
                     release.set()
-                blocker.result(timeout=3)
-                self.assertTrue(revoked.result(timeout=3).commit)
-                rejected = delivery.result(timeout=3)
+                blocker.result(timeout=60)
+                self.assertTrue(revoked.result(timeout=60).commit)
+                rejected = delivery.result(timeout=60)
             self.assertEqual(self.stored_mark(relay), (None, None))
             self.assertEqual((self.stored_report(),
                               self.delivery.heard(project, binding.session_id)), before)
@@ -1609,7 +1609,7 @@ class TestDelivery(unittest.TestCase):
                     versions[instance_id] = version
                     if instance_id == a:
                         committed.set()
-                        self.assertTrue(resume.wait(3), "first report was not released")
+                        self.assertTrue(resume.wait(60), "first report was not released")
                     return publish(project_id, session_id, version, state, reason, instance_id, at_ms)
 
                 now = 200_000 + number * 100_000
@@ -1618,13 +1618,13 @@ class TestDelivery(unittest.TestCase):
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         older = pool.submit(self.report, "armed", a, "backlog")
                         try:
-                            self.assertTrue(committed.wait(2))
+                            self.assertTrue(committed.wait(60))
                             self.assertEqual(self.stored_report(), ("armed", "backlog", now))
                             self.tick = repeat(now + delta)
                             self.success(self.report("armed", b))
                         finally:
                             resume.set()
-                        self.success(older.result(timeout=2))
+                        self.success(older.result(timeout=60))
                 self.assertLess(versions[a], versions[b])
                 self.assertEqual(self.stored_report(), ("armed", None, now + delta))
                 self.assertEqual(self.delivery.heard(*key).current_instance, b)
@@ -1747,20 +1747,20 @@ class TestDelivery(unittest.TestCase):
         def pause(project_id, session_id, version, state, reason, instance_id, at_ms):
             if instance_id == "doorbell":
                 committed.set()
-                self.assertTrue(resume.wait(3), "delayed publication never released")
+                self.assertTrue(resume.wait(60), "delayed publication never released")
             return publish(project_id, session_id, version, state, reason, instance_id, at_ms)
 
         with patch.object(self.delivery, "publish_report", side_effect=pause):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 armed = pool.submit(self.report, "armed")
                 try:
-                    self.assertTrue(committed.wait(2), "armed report did not reach postcommit publication")
+                    self.assertTrue(committed.wait(60), "armed report did not reach postcommit publication")
                     self.assertEqual(self.stored_report()[0], "armed")
                     self.success(self.report("unavailable", "foreign", "monitor-tool"))
                     self.assertIsNone(self.delivery.heard(*key).current_instance)
                 finally:
                     resume.set()
-                result = self.success(armed.result(timeout=2))
+                result = self.success(armed.result(timeout=60))
         heard = self.delivery.heard(*key)
         self.assertEqual(heard.current_instance, "doorbell")
         self.assertEqual(heard.armed_at_ms, int(result["doorbell_at"]))

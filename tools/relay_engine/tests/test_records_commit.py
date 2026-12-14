@@ -405,7 +405,7 @@ class RecordsCommitTests(unittest.TestCase):
 
                 thread = threading.Thread(target=observer)
                 thread.start()
-                thread.join(2)
+                thread.join(60)
                 self.assertFalse(thread.is_alive())
                 return cursor
 

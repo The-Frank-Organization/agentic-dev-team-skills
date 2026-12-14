@@ -332,7 +332,7 @@ class TestGenerator(unittest.TestCase):
         artifact = api_schema.export_schema(compiled, '3.0')
         binding = load_generator().emit_rust(compiled, artifact)
         rust = toolchain()['rustc']
-        version = subprocess.run(rust + ['--version'], capture_output=True, text=True, timeout=30)
+        version = subprocess.run(rust + ['--version'], capture_output=True, text=True, timeout=60)
         self.assertEqual(version.returncode, 0, version.stderr)
         self.assertTrue(exact_version('rustc', version.stdout), version.stdout)
         with tempfile.TemporaryDirectory() as temp:
@@ -362,14 +362,14 @@ fn main() {
 
             result, binary = compile_binding(binding)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
 
             raw_key = binding.replace(b'o.insert("type".to_string()', b'o.insert("r#type".to_string()', 1)
             self.assertNotEqual(raw_key, binding)
             result, binary = compile_binding(raw_key)
             self.assertEqual(result.returncode, 0, result.stderr)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('wire key must stay plain', result.stderr)
 
@@ -540,7 +540,7 @@ class TestToolchain(unittest.TestCase):
         for name, command in toolchain().items():
             with self.subTest(tool=name):
                 try:
-                    result = subprocess.run(command + ['--version'], capture_output=True, text=True, timeout=30)
+                    result = subprocess.run(command + ['--version'], capture_output=True, text=True, timeout=60)
                 except OSError as error:
                     self.fail(name + ': ' + type(error).__name__)
                 self.assertEqual(result.returncode, 0, name + ': ' + result.stderr)

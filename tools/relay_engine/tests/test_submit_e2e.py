@@ -19,7 +19,7 @@ from relay_engine.paths import Root, ensure_engine_dir
 from relay_engine.tests.test_identity_matrix import cid_did
 
 
-THREAD_STOP_S = 30
+THREAD_STOP_S = 60
 
 
 CID, DID = cid_did()

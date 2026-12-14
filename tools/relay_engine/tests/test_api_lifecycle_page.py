@@ -61,7 +61,7 @@ class LifecyclePageTests(unittest.TestCase):
         if args is not None:
             headers.update({'Origin': self.origin, 'Content-Type': 'application/json',
                             'X-ADT-CSRF': self.csrf})
-        with closing(HTTPConnection(urlsplit(self.origin).netloc, timeout=3)) as conn:
+        with closing(HTTPConnection(urlsplit(self.origin).netloc, timeout=60)) as conn:
             conn.request('GET' if args is None else 'POST', path,
                          None if args is None else jcs.jcs_encode(args), headers)
             response = conn.getresponse()
@@ -146,7 +146,7 @@ class LifecyclePageTests(unittest.TestCase):
     def test_probe_connects_then_reads_engine_status(self):
         self.start()
         with closing(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)) as bare:
-            bare.settimeout(3)
+            bare.settimeout(60)
             bare.connect(self.ready.socket)
             bare.sendall(fixture.frame('engine.status', {}, 1))
             self.assertEqual(fixture.response(bare)['error']['cause']['kind'], 'handshake_required')

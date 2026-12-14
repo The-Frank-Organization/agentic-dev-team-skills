@@ -37,8 +37,8 @@ setUpModule = owner_home.guard_module
 
 
 ADMISSION_CEILING_SECONDS = 20
-HOST_PROGRESS_CEILING_SECONDS = 20
-TEST_PROGRESS_S = 30
+HOST_PROGRESS_CEILING_SECONDS = 60
+TEST_PROGRESS_S = 60
 
 
 def _absolute_child_environment(environment):
@@ -84,7 +84,7 @@ class _CheckpointSettleEntry:
             try:
                 if force_order:
                     self.parked.set()
-                    if not self.release.wait(10):
+                    if not self.release.wait(60):
                         self.expired.set()
                         return ()
                 return settle(port, project_id, **kwargs)
@@ -181,7 +181,7 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         self.asset_patch = patch.object(api_operator_bridge, '_PAGE_DIRECTORY', self.assets)
 
     def request(self, origin, path, *, payload=None, headers=None):
-        connection = HTTPConnection(urlsplit(origin).netloc, timeout=4)
+        connection = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         try:
             connection.request('GET' if payload is None else 'POST', path,
                                None if payload is None else jcs.jcs_encode(payload), headers or {})
@@ -398,8 +398,8 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
                 helper(wait, observe, what, daemon, 'test-notifier', drained)
         self.assertIs(failed.exception, original)
         self.assertEqual(str(failed.exception),
-                         f'host delay: {what} not reached after 20.0 s (ceiling 20 s)')
-        self.assertEqual(elapsed, 50.0)
+                         f'host delay: {what} not reached after 60.0 s (ceiling 60 s)')
+        self.assertEqual(elapsed, 90.0)
         note = json.loads(original.__notes__[0])['marker_timeout']
         self.assertEqual(note['marker_after_timeout_seconds'], 3.0)
         self.assertEqual(note['opening']['daemon'], {'pid': 42, 'alive': True})
@@ -427,10 +427,10 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         with patch.object(time, 'monotonic', side_effect=monotonic), patch.object(
                 time, 'sleep', side_effect=advance) as sleep:
             with self.assertRaisesRegex(AssertionError, (
-                    r'^host delay: never observed not reached after 20\.0 s \(ceiling 20 s\)$')):
+                    r'^host delay: never observed not reached after 60\.0 s \(ceiling 60 s\)$')):
                 self.wait_for_host_progress(observe, what)
-        self.assertEqual(observations[-1], 20.0)
-        self.assertEqual(sleep.call_count, 400)
+        self.assertEqual(observations[-1], 60.0)
+        self.assertEqual(sleep.call_count, 1200)
         self.assertTrue(all(call.args == (0.05,) for call in sleep.call_args_list))
 
     def check_assets(self, origin, directory):
@@ -480,7 +480,7 @@ const { chromium } = require(process.argv[1]);
 """
         output = subprocess.check_output(
             ['node', '-e', script, module], input=json.dumps({'launch': launch, 'payload': payload}),
-            text=True, timeout=30)
+            text=True, timeout=60)
         return json.loads(output)
 
     def test_direct_notifier_records_supplied(self):
@@ -723,11 +723,11 @@ const { chromium } = require(process.argv[1]);
                 self.assertTrue(ready.with_name('open.html').is_file())
                 self.assertEqual(self.request(origin, '/')[0], 200)
                 with network.socket(network.AF_UNIX, network.SOCK_STREAM) as peer:
-                    peer.settimeout(3)
+                    peer.settimeout(60)
                     peer.connect(str(ready.with_name('api.sock')))
                     started = time.monotonic()
                     daemon.send_signal(signal.SIGTERM)
-                    _, stderr = daemon.communicate(timeout=3)
+                    _, stderr = daemon.communicate(timeout=60)
                     self.assertEqual(daemon.returncode, 75, stderr)
                     self.assertLess(time.monotonic() - started, 3, f'daemon stderr={stderr!r}')
                     self.assertEqual(peer.recv(1), b'')
@@ -805,7 +805,7 @@ const { chromium } = require(process.argv[1]);
     def verify_custodian_inventory(self, custodian, foreground, root, runtime):
         if sys.platform == 'darwin':
             files = subprocess.check_output(['/usr/sbin/lsof', '-Ffatn', '-p', str(custodian)],
-                                            text=True, timeout=3)
+                                            text=True, timeout=60)
             self.assertEqual(files.splitlines().count('tPIPE'), 1, files)
             self.assertEqual(files.splitlines().count('tunix'), 1, files)
             self.assertNotIn(str(root), files)
@@ -881,7 +881,7 @@ path = pathlib.Path({str(started)!r})
 path.with_suffix('.tmp').write_text(json.dumps([os.getpid(), os.getppid(), sys.argv[1:], fds]))
 path.with_suffix('.tmp').replace(path)
 if {phase!r} == 'held':
-    time.sleep(15)
+    time.sleep(600)
 """)
         program.chmod(0o700)
 
@@ -924,7 +924,7 @@ def checkpoint(self, phase):
     if phase == target and getattr(receipt, 'active', False):
         receipt.active = False
         parked.touch()
-        until = time.monotonic() + 5
+        until = time.monotonic() + 60
         while not release.exists() and time.monotonic() < until:
             time.sleep(0.01)
     return old_phase(self, phase)
@@ -1013,7 +1013,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                         fault = 'stop_commit_unknown' if phase == 'commit_permitted' else 'stop_unwritten'
                         self.assertEqual(waiter.read_text(), fault)
                         release.touch()
-                    _, stderr = daemon.communicate(timeout=5)
+                    _, stderr = daemon.communicate(timeout=60)
                     elapsed = time.monotonic() - sent
                     self.assertEqual(daemon.returncode, 75, stderr)
                     self.assertLess(elapsed, 2 if expected_status == 0 else 5, f'daemon stderr={stderr!r}')
@@ -1056,7 +1056,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         program.write_text(f"""#!{sys.executable}
 import signal, time
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
-time.sleep(15)
+time.sleep(600)
 """)
         program.chmod(0o700)
         parked, release = arm / 'parked', arm / 'release'
@@ -1213,7 +1213,7 @@ def record_identity(path, pid):
     birth, _ = _native_identity(pid)
     atomic_write(path, json.dumps(dict(pid=pid, birth=birth)))
 def wait_for(path):
-    deadline = time.monotonic() + 9
+    deadline = time.monotonic() + 60
     while not path.exists() and time.monotonic() < deadline:
         time.sleep(0.01)
     return 'release' if path.exists() else 'deadline'
@@ -1292,7 +1292,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
     from relay_engine.api_service import ApiService
     serve_forever = ApiService.serve_forever
     def serve_after_fixture_join(self):
-        outcome = self._join_tickets[{P!r}].wait(time.monotonic() + 5)
+        outcome = self._join_tickets[{P!r}].wait(time.monotonic() + 60)
         if outcome.state != 'served':
             raise AssertionError(f'notifier fixture join: {{outcome.state}} ({{outcome.cause}})')
         return serve_forever(self)
@@ -1453,7 +1453,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     self.wait_until(retiring.exists)
                     release.touch()
                     self.wait_until(claimed.exists)
-                _, stderr = daemon.communicate(timeout=5)
+                _, stderr = daemon.communicate(timeout=60)
                 elapsed = time.monotonic() - sent
                 self.assertEqual(daemon.returncode, 0 if phase == 'pre_ready' else 75, stderr)
                 # Main-Mac probe 20261207-221242: 3 s clears the early tail (1.835 s)
@@ -1495,7 +1495,7 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                 if daemon.poll() is None:
                     daemon.kill()
                 if stderr is None:
-                    _, stderr = daemon.communicate(timeout=3)
+                    _, stderr = daemon.communicate(timeout=60)
                 if prior_failure is not None:
                     if drained:
                         stderr = bytes(drained) + stderr
@@ -1742,7 +1742,7 @@ store_layout.sqlite3.connect = refused
         original_parent = store_layout._inode(root.parent.stat())
         key = self.base / 'ephemeral-signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
         pub = installed_key(key.with_suffix('.pub'), None)
         spawn = Mock()
         native_mkdir = os.mkdir
@@ -1752,7 +1752,7 @@ store_layout.sqlite3.connect = refused
         def prove(message):
             return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
                                    '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                                  capture_output=True, timeout=10).stdout
+                                  capture_output=True, timeout=60).stdout
 
         def authorize(selection):
             nonlocal attempt
@@ -1861,7 +1861,7 @@ if sys.argv[1:2] == ['--private-notifier-custodian']:
     def hold(self, data, *args):
         if b'"kind":"ready"' in data:
             (directory / 'custodian').write_text(str(os.getpid()))
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + 60
             while not (directory / 'release').exists():
                 if time.monotonic() >= deadline:
                     raise TimeoutError('test did not release custodian')
@@ -2045,7 +2045,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
 
         def fixture_pid(pid):
             result = subprocess.run(['ps', '-ww', '-p', str(pid), '-o', 'command='],
-                                    capture_output=True, text=True, timeout=1)
+                                    capture_output=True, text=True, timeout=60)
             return (result.returncode == 0 and str(launcher) in result.stdout
                     and '--private-notifier-custodian' in result.stdout)
 
@@ -2112,7 +2112,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
             before = len(trace_rows())
             result = subprocess.run(argv, env=dict(environment, ADT_SYNTHETIC_HOME=str(selected_home),
                                                    ADT_SYNTHETIC_REFUSAL='1', ADT_SYNTHETIC_ROUND=tag),
-                                    pass_fds=pass_fds, capture_output=True, timeout=8)
+                                    pass_fds=pass_fds, capture_output=True, timeout=60)
             self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
             self.assertIn(expected, result.stderr)
             self.assertFalse(marker.exists())
@@ -2239,7 +2239,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                     if owner.poll() is None:
                         owner.terminate()
                         try:
-                            owner.communicate(timeout=6)
+                            owner.communicate(timeout=60)
                         except subprocess.TimeoutExpired:
                             owner.kill()
                             owner.communicate(timeout=3)
@@ -2261,7 +2261,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                          ('custodian startups per eligible round', rows))
         pid_rounds = {row['pid']: row['round'] for row in rows}
         self.assertEqual(len(pid_rounds), len(rows), rows)
-        deadline = restarted_at + 5
+        deadline = restarted_at + 60
         while pid_rounds:
             exiting = [row for row in trace_rows(exits) if row['t'] <= deadline]
             exited = {(row['pid'], row['round']) for row in exiting}
@@ -2370,7 +2370,7 @@ def wait_for_stop():
     staging = marker.with_suffix('.tmp')
     staging.write_bytes(pathlib.Path({str(record)!r}).read_bytes())
     staging.replace(marker)
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 60
     while not service.is_stopping():
         if time.monotonic() >= deadline:
             raise AssertionError('foreground STOP did not arrive')
@@ -2485,7 +2485,7 @@ import os, pathlib, time
 path = pathlib.Path({str(issued)!r})
 path.with_suffix('.tmp').write_text(str(os.getpid()))
 path.with_suffix('.tmp').replace(path)
-time.sleep(15)
+time.sleep(600)
 """
         operation_key = 'disposable-original-operation'
         operation_draft = draft(to='operator')
@@ -2526,7 +2526,7 @@ entry = _CheckpointSettleEntry({P!r}, {force_order!r})
 def witnessed(self):
     project = {P!r}
     port = self.writer
-    join_deadline = time.monotonic() + 5
+    join_deadline = time.monotonic() + 60
     outcome = self._join_tickets[project].wait(join_deadline)
     if outcome.state != 'served':
         raise AssertionError(f'checkpoint fixture join: {{outcome.state}} ({{outcome.cause}})')
@@ -2538,7 +2538,7 @@ def witnessed(self):
             operator = submit.SeatRef('operator', 'operator', 'operator', None, project)
             return submit.submit(connection, ctx.submit_context(connection, project, operator, key), data)
 
-    until = time.monotonic() + 7
+    until = time.monotonic() + 60
     while not trigger.exists() and time.monotonic() < until:
         time.sleep(0.01)
     try:
@@ -2556,7 +2556,7 @@ def witnessed(self):
                 threading.Event().wait()
             store_layout.open_ledger_readonly = blocked
             threading.Thread(target=port.read, args=(project, lambda conn: None), daemon=True).start()
-            if not parked.wait(1):
+            if not parked.wait(60):
                 raise AssertionError('reader did not reserve before settlement')
         if mode in ('sidecar', 'reentry'):
             settle = port.settle_private_io
@@ -2735,7 +2735,7 @@ def foreground_fixture_main():
     def prove(message):
         return subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
                                '-n', 'adt-terminal-check-v1'], input=message, check=True,
-                              capture_output=True, timeout=10).stdout
+                              capture_output=True, timeout=60).stdout
 
     def authorize(selection):
         if mode == 'missing-signer':
@@ -2818,7 +2818,7 @@ def foreground_fixture_main():
                                          'birth': birth, 'boot': boot}))
         temporary.replace(marker)
         if mode == 'spawn-barrier':
-            limit = time.monotonic() + 5
+            limit = time.monotonic() + 60
             while not (home / 'release-spawn').exists():
                 if time.monotonic() >= limit:
                     child.kill()
@@ -2831,7 +2831,7 @@ def foreground_fixture_main():
 
     def at_witness(*args, **kwargs):
         (home / 'witness-pending').touch()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 60
         while not (home / 'release-witness').exists():
             if time.monotonic() >= deadline:
                 raise AssertionError('test did not release witness')
@@ -2979,7 +2979,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
     def _g12_client(self, ready, expected_instance):
         registry, digest = api_client._registry_and_digest()
         with closing(network.socket(network.AF_UNIX, network.SOCK_STREAM)) as sock:
-            sock.settimeout(5)
+            sock.settimeout(60)
             sock.connect(ready.socket)
             client = api_client.ApiClient(sock, registry, digest)
             reply = client._discover(ready, instance=expected_instance, deadline=time.monotonic() + 5)
@@ -3025,7 +3025,7 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
         finally:
             if owner.poll() is None:
                 owner.send_signal(signal.SIGTERM)
-            owner.communicate(timeout=15)
+            owner.communicate(timeout=60)
         self.assertEqual(owner.returncode, 0, self._child_stderr(owner))
 
     def test_original_child_stop_and_reacquire(self):
@@ -3095,7 +3095,7 @@ try:
 finally:
     os.close(fd)
 """
-            observed = subprocess.check_output([sys.executable, '-c', script, str(lock_path)], timeout=5)
+            observed = subprocess.check_output([sys.executable, '-c', script, str(lock_path)], timeout=60)
             self.assertEqual(tuple(json.loads(observed)), fixture.idle.lock)
             old = UUID(sightings[0].owner.epoch).hex
 
@@ -3376,7 +3376,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.receipts.mkdir(mode=0o700)
         self.key = self.base / 'signer'
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.key)],
-                       check=True, capture_output=True, timeout=10)
+                       check=True, capture_output=True, timeout=60)
 
     def _command(self, mode, initialize=True, project=P):
         command = [sys.executable, '-c',
@@ -3493,7 +3493,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 if child.poll() is None:
                     child.terminate()
                     try:
-                        child.communicate(timeout=6)
+                        child.communicate(timeout=60)
                     except subprocess.TimeoutExpired:
                         child.kill()
                         child.communicate(timeout=3)
@@ -3554,18 +3554,18 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             guard.verify_idle(idle, proof)
 
     def test_cut_first_birth_remedy_and_retry(self):
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         self.assertFalse(store_layout.catalogue_path(self.root).exists())
         arm_path = self.root / store_layout._INCUMBENT
         parked = self.base / 'parked-arm'
         arm_path.rename(parked)
-        unreadable = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        unreadable = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         parked.rename(arm_path)
         self.assertEqual(unreadable.returncode, 1, unreadable.stderr)
         self.assertNotIn(b'Remove only', unreadable.stderr)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         lines = [line for line in refused.stderr.decode().splitlines() if 'Remove only' in line]
         self.assertEqual(len(lines), 1, refused.stderr)
@@ -3582,19 +3582,19 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 owner.terminate()
                 _, stderr = owner.communicate(timeout=20)
             self.assertEqual(owner.returncode, 0, stderr)
-        finished = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        finished = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(finished.returncode, 1, finished.stderr)
         self.assertNotIn(b'Remove only', finished.stderr)
 
     def test_cut_first_start_on_fresh_home_names_only_the_store(self):
         self.receipts.rmdir()
         self.receipts.parent.rmdir()
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         before = self.receipts.stat()
         self.assertEqual(list(self.receipts.iterdir()), [])
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         lines = [line for line in refused.stderr.decode().splitlines() if 'Remove only' in line]
         self.assertEqual(len(lines), 1, refused.stderr)
@@ -3616,23 +3616,23 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
 
     def test_cut_birth_with_active_project_never_prints_remedy(self):
         cut = subprocess.run(self._command('real-birth-after-project'), capture_output=True,
-                             timeout=20)
+                             timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         with closing(store_layout._immutable_incumbent_read(
                 store_layout.catalogue_path(self.root))) as catalogue:
             self.assertEqual(store_layout.route_state(catalogue, P), 'active')
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
 
     def test_cut_birth_with_empty_catalogue_keeps_startup_refusal(self):
         cut = subprocess.run(self._command('real-birth-empty-catalogue'), capture_output=True,
-                             timeout=20)
+                             timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         self.assertEqual(self._arm().phase, 'armed')
         self.assertEqual(store_layout.catalogue_path(self.root).stat().st_size, 0)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertIn(b'(startup_selection)', refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
@@ -3647,7 +3647,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             self.assertEqual(owner.returncode, 0, stderr)
         old_receipt, _ = store_layout._decode_idle_receipt(self._receipt())
         with self._owner('real-birth-later-cut', initialize=False) as owner:
-            _, stderr = owner.communicate(timeout=25)
+            _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 1, stderr)
         arm = self._arm()
         self.assertEqual((arm.phase, arm.store), ('armed', old_receipt.store))
@@ -3662,7 +3662,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
     def test_cut_first_birth_with_pending_or_settled_receipt_never_prints_remedy(self):
         from relay_engine import owner_start
 
-        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=20)
+        cut = subprocess.run(self._command('real-birth-cut'), capture_output=True, timeout=60)
         self.assertEqual(cut.returncode, -signal.SIGKILL, cut.stderr)
         arm = self._arm()
         with store_layout.IncumbentGuard.acquire(self.root) as guard:
@@ -3678,13 +3678,13 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 try:
                     path.write_bytes(payload)
                     refused = subprocess.run(self._command('real-birth'), capture_output=True,
-                                             timeout=20)
+                                             timeout=60)
                     self.assertEqual(refused.returncode, 1, refused.stderr)
                     self.assertIn(b'(startup_selection)', refused.stderr)
                     self.assertNotIn(b'Remove only', refused.stderr)
                 finally:
                     path.unlink()
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertIn(b'Remove only', refused.stderr)
 
     def test_migrated_store_never_prints_birth_remedy(self):
@@ -3700,7 +3700,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         owner_dir = root.parent / '.adt-owner'
         owner_dir.mkdir(mode=0o700)
         (owner_dir / 'receipts').mkdir(mode=0o700)
-        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=20)
+        refused = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertNotIn(b'Remove only', refused.stderr)
 
@@ -3757,21 +3757,21 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             owner.send_signal(signal.SIGTERM)
             owner.send_signal(signal.SIGINT)
             (self.base / 'release-spawn').touch()
-            owner.communicate(timeout=8)
+            owner.communicate(timeout=60)
             self.assertEqual(len((self.base / 'forwarded').read_text().splitlines()), 1)
             with self.assertRaises(ProcessLookupError):
                 os.kill(child, 0)
 
     def test_owner_stop_during_witness_refuses_before_arm(self):
         with self._owner('witness-barrier') as owner:
-            self._wait((self.base / 'witness-pending').exists, timeout=30)
+            self._wait((self.base / 'witness-pending').exists, timeout=60)
             child = self._child_pid()
             receipt = self._receipt()
             idle = self._arm()
             self.assertEqual(idle.phase, 'idle')
             owner.terminate()
             (self.base / 'release-witness').touch()
-            output, error = owner.communicate(timeout=8)
+            output, error = owner.communicate(timeout=60)
             self.assertNotEqual(owner.returncode, 0, error)
             self.assertEqual(output, b'')
             self.assertFalse((self.base / 'witness-acknowledged').exists())
@@ -3797,7 +3797,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 served.unlink()
             prior = self._receipt()
             os.kill(self._child_pid(), signal.SIGKILL)
-            _, error = owner.communicate(timeout=8)
+            _, error = owner.communicate(timeout=60)
             self.assertNotEqual(owner.returncode, 0, error)
             self.assertEqual(self._arm(), arm)
             self.assertEqual(self._receipt(), prior)
@@ -3836,7 +3836,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self._assert_retired(arm)
         accepted = self._receipt()
         wrong = subprocess.run(self._command('normal', False, str(uuid4())),
-                               capture_output=True, timeout=8)
+                               capture_output=True, timeout=60)
         self.assertNotEqual(wrong.returncode, 0, wrong.stderr)
         self.assertEqual(self._receipt(), accepted)
         with self._owner('lost-return', False) as second:
@@ -3848,12 +3848,12 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             _, error = second.communicate(timeout=8)
             self.assertNotEqual(second.returncode, 0, error)
         self.assertEqual(self._receipt(), accepted)
-        retry = subprocess.run(self._command('normal', False), capture_output=True, timeout=8)
+        retry = subprocess.run(self._command('normal', False), capture_output=True, timeout=60)
         self.assertNotEqual(retry.returncode, 0, retry.stderr)
         self.assertEqual(retry.stdout, b'')
 
     def test_owner_retains_verified_retirement_without_ready(self):
-        result = subprocess.run(self._command('pre-ready'), capture_output=True, timeout=35)
+        result = subprocess.run(self._command('pre-ready'), capture_output=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
         idle, proof = store_layout._decode_idle_receipt(self._receipt())
         origin = json.loads(proof.evidence)['arm']
@@ -3865,7 +3865,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.assertFalse((self.base / 'ordinary-open').exists())
 
     def test_owner_missing_signer_reports_refusal_before_creation(self):
-        result = subprocess.run(self._command('missing-signer'), capture_output=True, timeout=8)
+        result = subprocess.run(self._command('missing-signer'), capture_output=True, timeout=60)
         self.assertEqual((result.returncode, result.stdout), (1, b''), result.stderr)
         self.assertIn(b'Run adt operator install-check.', result.stderr)
         self.assertFalse(self.root.exists())

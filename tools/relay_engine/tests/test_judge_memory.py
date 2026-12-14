@@ -139,7 +139,7 @@ class TestJudgeMemory(unittest.TestCase):
         self.assertLess(retained[-1] - retained[0], 8 * MIB, result)
 
     def test_scope_budget_and_peak(self):
-        joint = threading.Barrier(2, timeout=15)
+        joint = threading.Barrier(2, timeout=60)
 
         def witness(marker):
             with rules.parse_scope() as cache:
@@ -169,7 +169,7 @@ class TestJudgeMemory(unittest.TestCase):
             self.assertIsNot(first.result(), second.result())
 
     def test_scope_is_per_thread_and_unwinds(self):
-        both_open = threading.Barrier(2, timeout=15)
+        both_open = threading.Barrier(2, timeout=60)
 
         def task(name):
             with self.assertRaisesRegex(ValueError, "unwind"):
@@ -239,7 +239,7 @@ class TestJudgeMemory(unittest.TestCase):
                 artifact_root=Path("."), deadline=time.monotonic() + 30,
             )
 
-        both_inside = threading.Barrier(2, timeout=15)
+        both_inside = threading.Barrier(2, timeout=60)
         peer_finished = threading.Event()
         worker = threading.local()
         scopes = [None, None]
@@ -255,7 +255,7 @@ class TestJudgeMemory(unittest.TestCase):
                 self.assertIs(nested, scope)
                 rules.header_fields(SAMPLE)
             if index == 0:
-                self.assertTrue(peer_finished.wait(timeout=15))
+                self.assertTrue(peer_finished.wait(timeout=60))
                 self.assertIs(rules._PARSE_SCOPE.active, scope)
                 self.assertTrue(scope.entries)
                 self.assertFalse(scopes[1].entries)

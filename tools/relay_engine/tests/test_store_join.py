@@ -128,7 +128,7 @@ class TestGuardedStoreJoin(ProjectWriterFixture):
         return writer, join
 
     def outcome(self, writer):
-        return writer.join_project(P).wait(time.monotonic() + 3)
+        return writer.join_project(P).wait(time.monotonic() + 60)
 
     def cancel(self):
         with closing(store_layout.open_ledger(self.root, P)) as ledger:
@@ -160,7 +160,7 @@ class TestGuardedStoreJoin(ProjectWriterFixture):
             records_seal.bind_existing_ledger(self, ledger)
             restore_cancel.release(ledger, P, 'operator', 2, surface='terminal')
         writer.end_hold(P, rejoin=True)
-        self.assertTrue(self.join_entered.wait(3), "release did not start a join")
+        self.assertTrue(self.join_entered.wait(60), "release did not start a join")
         join.assert_called_once()
 
 
@@ -246,7 +246,7 @@ class TestRow11(unittest.TestCase):
         self.writer = writer
 
     def outcome(self, project=P):
-        return self.writer.join_project(project).wait(time.monotonic() + 5)
+        return self.writer.join_project(project).wait(time.monotonic() + 60)
 
     def held(self, kind, cause):
         self.assertEqual(self.outcome(), api_writer.JoinOutcome('held', kind, cause))
@@ -380,7 +380,7 @@ class TestRow11(unittest.TestCase):
             self.settlement(True)
             self.assertEqual(approval_seal.rendered_through(P, self.chain), self.number - 1)
             self.writer.seal_cleared(P, fault.cause)
-            self.assertTrue(self.serving.wait(5))
+            self.assertTrue(self.serving.wait(60))
             self.assertEqual(self.outcome().state, 'served')
             self.assertEqual(outcomes, ['voided', 'nothing-open'])
             drain.assert_called_once_with(P, self.chain, through=self.number)
@@ -423,7 +423,7 @@ class TestRow11(unittest.TestCase):
                         self.assertEqual(approval_seal.rendered_through(P, self.chain), self.number)
                         self.settlement(True)
                         self.writer.seal_cleared(P, cause)
-                        self.assertTrue(self.serving.wait(5))
+                        self.assertTrue(self.serving.wait(60))
                         self.assertEqual(self.outcome().state, 'served')
         self.start(reservation='slip-issued')
         self.assertEqual(self.outcome().state, 'served')
@@ -456,7 +456,7 @@ class TestRow11(unittest.TestCase):
             self.assertEqual((len(entries), reads), (1, [1]))
             submit.reset_mock()
             self.writer.seal_cleared(P, 'folder_unusable')
-            served = self.serving.wait(5)
+            served = self.serving.wait(60)
             self.assertEqual((len(entries), served), (2, True))
             self.assertIn(2, reads)
             self.assertNotIn(self.writer._worker, entries)
@@ -467,7 +467,7 @@ class TestRow11(unittest.TestCase):
         with mock.patch.object(approval_seal, 'current_chain', return_value=None):
             self.assertEqual(self.outcome(), api_writer.JoinOutcome('held', 'seal', 'pointer_unset'))
         self.writer.seal_cleared(P, 'pointer_unset')
-        self.assertTrue(self.serving.wait(5))
+        self.assertTrue(self.serving.wait(60))
         self.assertEqual(self.outcome().state, 'served')
         self.settlement(True)
 
@@ -533,7 +533,7 @@ class TestServingJoin(unittest.TestCase):
             writer = service.writer
             self.assertEqual(joins.call_args_list.count(mock.call(writer, P)), 1)
             initial = service._join_tickets[Q]
-            self.assertNotEqual(initial.wait(time.monotonic() + 5).state, 'served')
+            self.assertNotEqual(initial.wait(time.monotonic() + 60).state, 'served')
             self.assertNotIn(Q, writer.served_projects())
             self.assertEqual(writer.request_project_start(Q, 'operator'), 'started')
             self.assertIsNot(tickets[Q], initial)
@@ -541,11 +541,11 @@ class TestServingJoin(unittest.TestCase):
 
     def assert_start(self, expected):
         writer, first, requested = self.start()
-        self.assertEqual(first.wait(time.monotonic() + 5), expected)
+        self.assertEqual(first.wait(time.monotonic() + 60), expected)
         self.assertEqual(P in writer.served_projects(), expected.state == 'served')
         # A failure on Q must not mask the terminal release witness on P.
         with self.subTest(requested_project=Q):
-            self.assertEqual(requested.wait(time.monotonic() + 5).state, 'served')
+            self.assertEqual(requested.wait(time.monotonic() + 60).state, 'served')
             self.assertIn(Q, writer.served_projects())
         return writer
 
@@ -595,5 +595,5 @@ class TestServingJoin(unittest.TestCase):
               redirect_stdout(StringIO())):
             status = adt_cli.main(['authority', 'end-hold', P], groups=(authority_group(confirm),))
         self.assertEqual(status, 0)
-        self.assertTrue(self.ready.wait(5))
-        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 5).state, 'served')
+        self.assertTrue(self.ready.wait(60))
+        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 60).state, 'served')

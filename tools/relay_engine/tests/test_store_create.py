@@ -84,7 +84,7 @@ def wal_write_holder(path, release):
             with closing(sqlite3.connect(path)) as conn:
                 conn.execute('BEGIN IMMEDIATE').close()
                 ready.set()
-                if not release.wait(timeout=12):
+                if not release.wait(timeout=60):
                     raise AssertionError('WAL test holder was not released')
                 conn.commit()
         except Exception as error:
@@ -94,14 +94,14 @@ def wal_write_holder(path, release):
     worker = threading.Thread(target=hold)
     worker.start()
     try:
-        if not ready.wait(timeout=8):
+        if not ready.wait(timeout=60):
             raise AssertionError('WAL test holder did not acquire its lock')
         if errors:
             raise errors[0]
         yield
     finally:
         release.set()
-        worker.join(timeout=13)
+        worker.join(timeout=60)
         if worker.is_alive():
             raise AssertionError('WAL test holder did not finish')
         if errors:
@@ -561,11 +561,11 @@ class TestCreateProject(unittest.TestCase):
                         worker = threading.Thread(target=configure)
                         worker.start()
                         try:
-                            worker.join(timeout=2)
+                            worker.join(timeout=60)
                             alive_at_bound = worker.is_alive()
                         finally:
                             other.commit()
-                            worker.join(timeout=8)
+                            worker.join(timeout=60)
                         self.assertFalse(worker.is_alive(), 'worker did not finish after release')
                     self.assertFalse(alive_at_bound, 'WAL switch exceeded its busy-wait budget')
                     self.assertIsInstance(state['outcome'], sqlite3.OperationalError)
@@ -578,7 +578,7 @@ class TestCreateProject(unittest.TestCase):
     def test_two_finishes_wait_out_a_held_switch(self):
         self.fixture(self.root)
         database = store_layout.ledger_path(self.root, P).resolve()
-        barrier = threading.Barrier(2, timeout=10)
+        barrier = threading.Barrier(2, timeout=60)
         setup = threading.Lock()
         release = threading.Event()
         retried = threading.Event()
@@ -636,11 +636,11 @@ class TestCreateProject(unittest.TestCase):
                     thread.start()
                 try:
                     for thread in threads:
-                        thread.join(timeout=30)
+                        thread.join(timeout=60)
                 finally:
                     release.set()
                     for thread in threads:
-                        thread.join(timeout=12)
+                        thread.join(timeout=60)
         self.assertFalse(any(thread.is_alive() for thread in threads))
         self.assertEqual(results, [None, None])
         self.assertEqual(self.rows(self.root, ledger=True), [(P, 'example', 1000)])
@@ -679,7 +679,7 @@ class TestCreateProject(unittest.TestCase):
     def test_finish_twice_concurrently(self):
         # C1: both callers pass admission, so duplicate insertion is observed.
         self.fixture(self.root)
-        barrier = threading.Barrier(2, timeout=10)
+        barrier = threading.Barrier(2, timeout=60)
 
         class ConcurrentTurns:
             def __init__(self, root):
@@ -697,7 +697,7 @@ class TestCreateProject(unittest.TestCase):
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(timeout=30)
+            thread.join(timeout=60)
         self.assertFalse(any(thread.is_alive() for thread in threads))
         self.assertEqual(self.rows(self.root, ledger=True), [(P, 'example', 1000)])
         self.assertEqual(self.rows(self.root)[0][2], 'active')

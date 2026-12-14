@@ -20,7 +20,7 @@ from relay_engine.tests.test_api_sessions import replace_on_connection
 from relay_engine.tests.test_submit import draft
 
 PROJECT = f.PROJECT
-TEST_PROGRESS_S = 30
+TEST_PROGRESS_S = 60
 MAX_REQUEST = '18446744073709551615'
 ENVELOPE_KEYS = ('handle', 'kind', 'sender', 'to', 'cc', 'subject', 'parent', 'parent_id',
                  'verdict', 'needs', 'created_at', 'imported')

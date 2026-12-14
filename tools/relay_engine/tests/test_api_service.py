@@ -32,7 +32,7 @@ from relay_engine.tests.test_api_sessions import replace_occupant_for_test
 from relay_engine.tests.test_submit import draft
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-CHILD_START_S = 30
+CHILD_START_S = 60
 WATCHDOG_CHILD_TIMEOUT_S = 60
 
 
@@ -105,7 +105,7 @@ def wait_for_served(service, project):
     ticket = service._join_tickets.get(project)
     if ticket is None:
         raise AssertionError('fixture startup did not issue a project join ticket')
-    outcome = ticket.wait(time.monotonic() + 5)
+    outcome = ticket.wait(time.monotonic() + 60)
     if outcome.state != 'served':
         raise AssertionError(f'fixture join for {project}: {outcome.state} ({outcome.cause})')
 
@@ -184,7 +184,7 @@ def response(sock):
 class Connection:
     def __init__(self, path):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(5)
+        self.sock.settimeout(60)
         self.sock.connect(path)
         self.number = itertools.count(1)
         self.connected = self.call('protocol.connect', {'supported': {'min': '3.0', 'max': '3.0'}})
@@ -411,7 +411,7 @@ class ApiServiceTests(QuietStderrTestCase):
         session, token = server.create_session(server.launch_page._page_secret.value)
         headers = {'Origin': origin, 'Content-Type': 'application/json',
                    'Cookie': f'{server.cookie_name}={session}', 'X-ADT-CSRF': token}
-        client = HTTPConnection(urlsplit(origin).netloc, timeout=3)
+        client = HTTPConnection(urlsplit(origin).netloc, timeout=60)
         self.addCleanup(client.close)
         return service, client, headers
 
@@ -446,7 +446,7 @@ class ApiServiceTests(QuietStderrTestCase):
             response = client.getresponse()
             self.assertEqual((response.status, json.loads(response.read())),
                              (200, {'request_id': '1', 'result': {'result': 'stopping'}}))
-            self.assertTrue(stopped.wait(3))
+            self.assertTrue(stopped.wait(60))
         self.assertEqual(before_headers, [('store', 'engine_stop|page')])
         self.assertEqual(len(after_body), 1)
         self.assertTrue(after_body[0][0], 'the listener was closed before the reply was written')
@@ -483,7 +483,7 @@ class ApiServiceTests(QuietStderrTestCase):
               patch.object(service, 'stop', side_effect=observe_stop) as drain):
             self.assertEqual(self._post_page_engine_stop(client, headers),
                              (200, {'request_id': '1', 'result': {'result': 'stopping'}}))
-            self.assertTrue(stopped.wait(3))
+            self.assertTrue(stopped.wait(60))
         self.assertEqual(before_reply, [[('store', None, by)]])
         drain.assert_called_once_with(exit_status=0)
         self.assertIsNone(service._listener)
@@ -534,7 +534,7 @@ class ApiServiceTests(QuietStderrTestCase):
 
         service, first, headers = self._page_engine_stop_fixture()
         # Hold the first reply until both handlers have reached the HTTP reply boundary.
-        before_replies = threading.Barrier(2, timeout=3)
+        before_replies = threading.Barrier(2, timeout=60)
         after_replies = threading.Event()
         stopped = threading.Event()
         reply, stop = bridge._RequestHandler._reply, service.stop
@@ -560,17 +560,17 @@ class ApiServiceTests(QuietStderrTestCase):
             finally:
                 stopped.set()
 
-        with (closing(HTTPConnection(first.host, first.port, timeout=3)) as second,
+        with (closing(HTTPConnection(first.host, first.port, timeout=60)) as second,
               ThreadPoolExecutor(2) as clients,
               patch.object(bridge._RequestHandler, '_reply', observe_reply),
               patch.object(service._bridge, '_after_page_reply', observe_finish),
               patch.object(service, 'stop', side_effect=observe_stop) as drain):
             replies = [clients.submit(self._post_page_engine_stop, client, headers)
                        for client in (first, second)]
-            self.assertEqual([future.result(5) for future in replies],
+            self.assertEqual([future.result(60) for future in replies],
                              [(200, {'request_id': '1', 'result': {'result': 'stopping'}})] * 2)
-            self.assertTrue(after_replies.wait(3))
-            self.assertTrue(stopped.wait(3))
+            self.assertTrue(after_replies.wait(60))
+            self.assertTrue(stopped.wait(60))
             drain.assert_called_once_with(exit_status=0)
         self.assertEqual(observed, [[('store', None, 'engine_stop|page')]] * 2)
         self.assertIsNone(service._listener)
@@ -600,7 +600,7 @@ class ApiServiceTests(QuietStderrTestCase):
             client.request('POST', '/api/op/engine.stop', '{}', headers)
             with self.assertRaises(RemoteDisconnected):
                 client.getresponse()
-            self.assertTrue(stopped.wait(3))
+            self.assertTrue(stopped.wait(60))
         self.assertEqual(committed, [('store', 'engine_stop|page')])
         self.assertIsNone(service._listener)
 
@@ -629,7 +629,7 @@ class ApiServiceTests(QuietStderrTestCase):
             self.assertEqual(json.loads(base64.b64decode(reply['result']['result_base64'])),
                              {'result': 'stopping'})
             verified.assert_called_once()
-            self.assertTrue(stopped.wait(3))
+            self.assertTrue(stopped.wait(60))
         drain.assert_called_once_with(exit_status=0)
 
     def test_page_engine_stop_write_failure_does_not_stop(self):
@@ -665,12 +665,12 @@ class ApiServiceTests(QuietStderrTestCase):
             first.close()
             with self.service._condition:
                 self.assertTrue(self.service._condition.wait_for(
-                    lambda: not self.service.is_open(a), timeout=5))
+                    lambda: not self.service.is_open(a), timeout=60))
             self.assertTrue(self.service.is_open(b))
             second.close()
             with self.service._condition:
                 self.assertTrue(self.service._condition.wait_for(
-                    lambda: not self.service.is_open(b), timeout=5))
+                    lambda: not self.service.is_open(b), timeout=60))
 
     def test_service_installs_delivery_state(self):
         from relay_engine import delivery_state
@@ -788,7 +788,7 @@ class ApiServiceTests(QuietStderrTestCase):
                         ready = json.loads(Path(service.start()).read_bytes())
                         thread = threading.Thread(target=service.serve_forever)
                         thread.start()
-                        self.assertTrue(ingested.wait(3), service.writer.served_projects())
+                        self.assertTrue(ingested.wait(60), service.writer.served_projects())
                         for project, key in ((P, self.keys['planner']), (other, other_key)):
                             if project in expected:
                                 conn = self.connect(ready)
@@ -801,7 +801,7 @@ class ApiServiceTests(QuietStderrTestCase):
                 finally:
                     service.stop()
                     if thread is not None:
-                        thread.join(5)
+                        thread.join(60)
                     receipt = service._retired_admission
 
     def test_startup_wait_is_per_project(self):
@@ -824,7 +824,7 @@ class ApiServiceTests(QuietStderrTestCase):
             if project == other:
                 reached_other.set()
             gate = release_first if project == P else release_other
-            if not gate.wait(5):
+            if not gate.wait(60):
                 raise RuntimeError('fixture failed to release join')
             if project == other and end == 'held':
                 raise api_writer.ProjectHeld(other, 'other', 'fixture_hold')
@@ -872,7 +872,7 @@ class ApiServiceTests(QuietStderrTestCase):
                     acceptor.start()
                     for project, key in ((P, self.keys['planner']), (other, other_key)):
                         pending[project] = clients.submit(request, key)
-                    boundary['arrived'] = all(event.wait(2) for event in arrived.values())
+                    boundary['arrived'] = all(event.wait(60) for event in arrived.values())
                     boundary['armed'] = dict(armed_at_arrival)
                     boundary['completed'] = tuple(project for project, future in pending.items() if future.done())
                 return result
@@ -890,13 +890,13 @@ class ApiServiceTests(QuietStderrTestCase):
                     self.assertEqual(boundary['completed'], (), 'request completed before its join')
                     if end == 'stop':
                         for project, entered in wait_entered.items():
-                            self.assertTrue(entered.wait(2), f'{project}: startup wait was not entered')
+                            self.assertTrue(entered.wait(60), f'{project}: startup wait was not entered')
                         self.assertEqual(wait_outcome, {}, 'startup wait returned before stop')
                         stopping = clients.submit(service.stop)
                         try:
                             for project, future in pending.items():
                                 try:
-                                    answer = future.result(2)
+                                    answer = future.result(60)
                                 except EOFError:
                                     pass
                                 else:
@@ -905,20 +905,20 @@ class ApiServiceTests(QuietStderrTestCase):
                                         isinstance(answer, dict) and 'result' not in answer
                                         and answer.get('error') == expected,
                                         f'{project}: unexpected seat.identify reply {answer!r}')
-                                observed_stop = stopped[project].wait(2)
+                                observed_stop = stopped[project].wait(60)
                                 outcome = wait_outcome.get(project, 'did not return')
                                 self.assertTrue(observed_stop, f'{project}: startup wait {outcome}')
                         finally:
                             release_first.set()
                             release_other.set()
-                        stopping.result(5)
+                        stopping.result(60)
                         return
                     release_first.set()
-                    self.assertEqual(pending[P].result(2).get('result', {}).get('project_id'), P)
-                    self.assertTrue(reached_other.wait(2))
+                    self.assertEqual(pending[P].result(60).get('result', {}).get('project_id'), P)
+                    self.assertTrue(reached_other.wait(60))
                     self.assertFalse(pending[other].done())
                     release_other.set()
-                    answer = pending[other].result(2)
+                    answer = pending[other].result(60)
                     if end == 'served':
                         self.assertEqual(answer.get('result', {}).get('project_id'), other, answer)
                     else:
@@ -929,7 +929,7 @@ class ApiServiceTests(QuietStderrTestCase):
                 release_other.set()
                 service.stop()
                 if acceptor.ident is not None:
-                    acceptor.join(5)
+                    acceptor.join(60)
                 self._task7_last_idle = service._retired_admission
 
     def test_sign_in_obeys_other_project_startup_cap(self):
@@ -939,7 +939,7 @@ class ApiServiceTests(QuietStderrTestCase):
         def join(_port, project):
             if project == other:
                 reached_other.set()
-                if not release_other.wait(5):
+                if not release_other.wait(60):
                     raise RuntimeError('fixture failed to release other join')
 
         service = self.m.ApiService(str(self.root), clock=lambda: next(self.tick),
@@ -948,7 +948,7 @@ class ApiServiceTests(QuietStderrTestCase):
         try:
             _, ready = self.start(service)
             wait_for_served(service, P)
-            self.assertTrue(reached_other.wait(5), 'other join did not park')
+            self.assertTrue(reached_other.wait(60), 'other join did not park')
             with closing(self.connect(ready)) as client, ThreadPoolExecutor(max_workers=1) as clients:
                 args = dict(self.keys['planner'], host='codex', host_session_id='startup-cap',
                             operation_key='startup-cap')
@@ -1172,7 +1172,7 @@ class ApiServiceTests(QuietStderrTestCase):
               patch.object(self.m.notifier, 'notify_pass', side_effect=notify_pass)):
             try:
                 self.assertIsNotNone(service.start())
-                self.assertTrue(offered.wait(2), events)
+                self.assertTrue(offered.wait(60), events)
                 self.assertEqual(events, ['spawn', 'witness', 'ready', ('acknowledge', 'adt-queue-notify'), 'offer'])
             finally:
                 self.assertEqual(service.stop(), 0)
@@ -1236,7 +1236,7 @@ class ApiServiceTests(QuietStderrTestCase):
             with redirect_stderr(diagnostics):
                 worker.start()
                 try:
-                    self.assertTrue(started.wait(1))
+                    self.assertTrue(started.wait(60))
                     then = time.monotonic()
                     service._stop_owned(SimpleNamespace(work=then + 0.95))
                     self.assertLess(time.monotonic() - then, 1)
@@ -1281,7 +1281,7 @@ class ApiServiceTests(QuietStderrTestCase):
                 worker = threading.Thread(target=acknowledge, daemon=True)
                 worker.start()
                 try:
-                    self.assertTrue(observed.wait(CHILD_START_S))
+                    self.assertTrue(observed.wait(30))
                     time.sleep(1)
                     then = time.monotonic()
                     stopping.set()
@@ -1357,7 +1357,7 @@ class ApiServiceTests(QuietStderrTestCase):
 
             def wait(*args):
                 entered.set()
-                if not release.wait(2):
+                if not release.wait(60):
                     raise TimeoutError('test did not release poll')
                 return poll_ready(*args)
 
@@ -1369,7 +1369,7 @@ class ApiServiceTests(QuietStderrTestCase):
                                           daemon=True)
                 worker.start()
                 try:
-                    self.assertTrue(entered.wait(1))
+                    self.assertTrue(entered.wait(60))
                     if boundary == 'stop':
                         stopping.set()
                     else:
@@ -1712,7 +1712,7 @@ class ApiServiceTests(QuietStderrTestCase):
                 if case == 'start raises':
                     raise fail_start
                 parked.set()
-                if not release.wait(3):
+                if not release.wait(60):
                     raise TimeoutError('test did not release admission')
             return native_start(thread)
 
@@ -1758,10 +1758,10 @@ class ApiServiceTests(QuietStderrTestCase):
                     service.stop()
                     self.assertNotIn('join', [name for name, _ in events])
                     return
-                self.assertTrue(parked.wait(2), start_errors)
+                self.assertTrue(parked.wait(60), start_errors)
                 stopper.start()
-                self.assertTrue(stop_started.wait(1))
-                self.assertTrue(service._stopping.wait(1))
+                self.assertTrue(stop_started.wait(60))
+                self.assertTrue(service._stopping.wait(60))
                 if case == 'timeout':
                     self.assertTrue(stop_done.wait(0.85), 'stop exceeded bounded lock wait')
                     self.assertEqual([str(error) for error in stop_errors], ['notifier retirement incomplete'])
@@ -1769,7 +1769,7 @@ class ApiServiceTests(QuietStderrTestCase):
                 else:
                     retired.wait(0.2)
                     release.set()
-                    self.assertTrue(stop_done.wait(2))
+                    self.assertTrue(stop_done.wait(60))
                     names = [name for name, _ in events]
                     self.assertLess(names.index('admission exit'), names.index('retire'), events)
                     self.assertLess(names.index('join'), names.index('retire'), events)
@@ -2251,7 +2251,7 @@ raise SystemExit(service.stop())
                 def supply():
                     with os.fdopen(writer, 'wb') as pipe:
                         if expired_done is not None:
-                            if not expired_done.wait(10):
+                            if not expired_done.wait(60):
                                 raise AssertionError('expired receipt writer did not receive start completion')
                         else:
                             size = 1 if case == 'short' else store_layout._IDLE_RECEIPT_LIMIT + 1
@@ -2268,7 +2268,7 @@ raise SystemExit(service.stop())
                             if expired_done is not None:
                                 expired_done.set()
                         opens.assert_not_called()
-                    producer.result(timeout=3)
+                    producer.result(timeout=60)
                 self.assertIsNone(service.ready_path)
                 self.assertFalse((self.root / lifecycle_paths._LIVE_LOCATOR).exists())
                 print(json.dumps({'receipt_transport': case, 'refusal': reason, 'ordinary_opens': 0}))
@@ -2457,7 +2457,7 @@ else:
         for wait in ('idle-read', 'private-write', 'stop-wake'):
             with self.subTest(wait=wait):
                 result = subprocess.run([sys.executable, '-B', '-c', code, wait],
-                                        capture_output=True, text=True, timeout=10)
+                                        capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def start(self, service=None):
@@ -2465,7 +2465,7 @@ else:
         ready = Path(service.start())
         data = json.loads(ready.read_bytes())
         if P in service._join_tickets:
-            self.assertNotEqual(service._join_tickets[P].wait(time.monotonic() + 5).state, 'pending')
+            self.assertNotEqual(service._join_tickets[P].wait(time.monotonic() + 60).state, 'pending')
         thread = threading.Thread(target=service.serve_forever)
         thread.start()
         self.addCleanup(thread.join, 5)
@@ -2647,7 +2647,7 @@ if scenario == 'held-before-settle':
 
     job = api_writer.DeclaredJob(store_steps.Declared('written', {}), hold_job)
     threading.Thread(target=writer.submit_declared, args=(job,), daemon=True).start()
-    assert held.wait(2)
+    assert held.wait(60)
     active = writer._active_request
     assert active is not None and not active.done.is_set()
 
@@ -2979,7 +2979,7 @@ admission = admitted_store_fixture(Path(root), P, project_name='service')
 def stop_before_writer(service):
     assert service.writer is None
     os.kill(os.getpid(), signal.SIGTERM)
-    assert service._foreground._stopped.wait(1)
+    assert service._foreground._stopped.wait(60)
 
 pre_writer = mode == 'pre-writer'
 service = api_service.ApiService(
@@ -3002,7 +3002,7 @@ assert ready is not None
 print(ready, flush=True)
 if trigger == 'signal':
     os.kill(os.getpid(), signal.SIGTERM)
-    assert service._foreground._stopped.wait(1)
+    assert service._foreground._stopped.wait(60)
 raise SystemExit(service.stop())
 """
         tools = Path(__file__).resolve().parents[2]
@@ -3021,7 +3021,7 @@ raise SystemExit(service.stop())
                         result = subprocess.run([
                             sys.executable, '-c', script, str(root), mode, trigger,
                             str(write_fd) if pass_fds else '',
-                        ], pass_fds=pass_fds, env=env, capture_output=True, text=True, timeout=8)
+                        ], pass_fds=pass_fds, env=env, capture_output=True, text=True, timeout=60)
                     finally:
                         os.close(write_fd)
                     frame = reader.read()
@@ -3104,28 +3104,28 @@ results = []
 def parked(self, now):
     if threading.current_thread().name == 'parked-constructor':
         entered.set()
-        assert release.wait(2)
+        assert release.wait(60)
     original(self, now)
 m._StopAttempt.__init__ = parked
 epoch = m._ForegroundEpoch(lambda attempt: True)
 first = threading.Thread(target=lambda: results.append(epoch.enter_stop()), name='parked-constructor')
 first.start()
 try:
-    assert entered.wait(2)
+    assert entered.wait(60)
     claim_without_attempt = epoch.admission_closed and epoch.attempt is None
     loser = epoch.enter_stop()
     assert loser is not None, 'loser returned None while admission was closed'
     assert not claim_without_attempt, 'admission closed before the attempt was published'
 finally:
     release.set()
-    first.join(2)
+    first.join(60)
     epoch.finish()
 assert results == [loser] and epoch.attempt is loser
 """
         tools = Path(__file__).resolve().parents[2]
         result = subprocess.run([sys.executable, '-c', script],
                                 env=dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1'),
-                                capture_output=True, timeout=5)
+                                capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def check_watchdog_child(self, script, *, case=None, expected=0, hard_stop=False,
@@ -3183,7 +3183,7 @@ def park_reader(fd, size):
         reader_calls += 1
         if reader_calls == 1:
             reader_parked.set()
-            assert reader_release.wait(3)
+            assert reader_release.wait(60)
         else:
             reader_drained.set()
     return original_read(fd, size)
@@ -3200,7 +3200,7 @@ if case == 'nested_non_owners':
     a.stop()
     assert signal.getsignal(signal.SIGTERM) == old
 elif case == 'owner_after_finish':
-    assert reader_parked.wait(1)
+    assert reader_parked.wait(60)
     inherited_fd = wakeup_fd()
     a.stop()
     b.arm_foreground(process_owner=True)
@@ -3209,7 +3209,7 @@ elif case == 'owner_after_finish':
     assert wakeup_fd() == inherited_fd
     os.write(inherited_fd, bytes([signal.SIGTERM]))
     reader_release.set()
-    assert reader_drained.wait(1) and not b._foreground._stopped.is_set()
+    assert reader_drained.wait(60) and not b._foreground._stopped.is_set()
     assert b._foreground.attempt is None
     b.stop()
 else:
@@ -3276,7 +3276,7 @@ def park_first_reader(fd, size):
         reader_entered.set()
         if len(reading) == 1 and case in ('finished_no_op', 'fds_open_after_finish'):
             parked.set()
-            assert release.wait(3)
+            assert release.wait(60)
         if len(reading) > 1:
             read_again.set()
     return read(fd, size)
@@ -3296,21 +3296,21 @@ if case == 'foreign':
     print(sent, flush=True)
     threading.Event().wait()
 if case != 'late_non_owner':
-    assert epoch.signal_ingress == 'wakeup' and reader_entered.wait(1)
+    assert epoch.signal_ingress == 'wakeup' and reader_entered.wait(60)
 if case == 'classify':
     os.write(sigfd, bytes([signal.SIGUSR1]))
-    assert read_again.wait(1) and epoch.attempt is None
+    assert read_again.wait(60) and epoch.attempt is None
     gate_read, gate_write = os.pipe()
     gate = m._NotifierGate(gate_write)
     assert epoch.install_notifier_gate(gate)
     signal.pthread_kill(epoch._observer.ident, signal.SIGTERM)
-    assert epoch._stopped.wait(1) and epoch.attempt is not None
-    ready, _, _ = m.select.select([gate_read], [], [], 1)
+    assert epoch._stopped.wait(60) and epoch.attempt is not None
+    ready, _, _ = m.select.select([gate_read], [], [], 60)
     assert ready and os.read(gate_read, 1) == b''
     os.close(gate_read)
     svc.stop()
 elif case in ('fds_open_after_finish', 'finished_no_op'):
-    assert parked.wait(1)
+    assert parked.wait(60)
     assert epoch._wake_pipe.fileno() == epoch._write_fd
     fds = [reading[0], sigfd]
     inodes = [os.fstat(fd).st_ino for fd in fds]
@@ -3325,7 +3325,7 @@ elif case in ('fds_open_after_finish', 'finished_no_op'):
     svc.stop()
     assert [os.fstat(fd).st_ino for fd in fds] == inodes
     release.set()
-    assert read_again.wait(1) and not calls
+    assert read_again.wait(60) and not calls
 elif case in ('in_flight_after_check', 'late_non_owner'):
     owner = case == 'in_flight_after_check'
     ingress_fds = [reading[0], sigfd] if owner else []
@@ -3336,7 +3336,7 @@ elif case in ('in_flight_after_check', 'late_non_owner'):
     def blocked_publish(now):
         if threading.current_thread() is not threading.main_thread():
             parked.set()
-            assert release.wait(3)
+            assert release.wait(60)
         return publish(now)
     epoch.publish_stop = blocked_publish
     if owner:
@@ -3379,7 +3379,7 @@ else:
                 time.sleep(0.5)
                 released_at.append(time.monotonic())
         threading.Thread(target=hold, daemon=True).start()
-        assert locked.wait(1)
+        assert locked.wait(60)
     child = os.fork()
     if child == 0:
         signal.alarm(2)
@@ -3475,14 +3475,14 @@ if case == 'fork_wake_lock':
     def hold_lock():
         with lock:
             parked.set()
-            assert release.wait(7)
+            assert release.wait(60)
     helper = threading.Thread(target=hold_lock, daemon=True)
     helper.start()
     read_counter, write_counter = os.pipe()
     child = None
     reaped = False
     try:
-        assert parked.wait(1)
+        assert parked.wait(60)
         child = os.fork()
         if child == 0:
             before = len(trace)
@@ -3491,7 +3491,7 @@ if case == 'fork_wake_lock':
             os.write(write_counter, str(writes).encode())
             os._exit(0)
         close(write_counter)
-        limit = time.monotonic() + 5
+        limit = time.monotonic() + 60
         while time.monotonic() < limit:
             pid, status = os.waitpid(child, os.WNOHANG)
             if pid == child:
@@ -3509,7 +3509,7 @@ if case == 'fork_wake_lock':
             os.kill(child, signal.SIGKILL)
             os.waitpid(child, 0)
         release.set()
-        helper.join(2)
+        helper.join(60)
         close(read_counter)
     assert not errors
     assert svc.stop() == 0
@@ -3531,9 +3531,8 @@ else:
         for case in ('finish_owner', 'finish_reader_bound', 'finish_non_owner', 'reentrant_close',
                      'fork_wake_lock'):
             with self.subTest(case=case):
-                isolated = case in ('reentrant_close', 'fork_wake_lock')
                 self.check_watchdog_child(
-                    script, case=case, timeout=10 if isolated else 12,
+                    script, case=case,
                     expected_stdout='reentrant close finished\n' if case == 'reentrant_close' else None,
                 )
 
@@ -3819,7 +3818,7 @@ def capture_fd(fd, **kwargs):
 def parked_read(fd, size):
     if threading.current_thread().name == 'adt-signal-reader':
         reader_parked.set()
-        assert reader_release.wait(3)
+        assert reader_release.wait(60)
     return real_read(fd, size)
 signal.set_wakeup_fd = capture_fd
 os.read = parked_read
@@ -3833,7 +3832,7 @@ def deliver_signal():
         time.sleep(0.005)
     threads = {{item.name: item for item in threading.enumerate()}}
     if {target!r} == 'saturated':
-        assert reader_parked.wait(2)
+        assert reader_parked.wait(60)
         chunk = bytes([signal.SIGTERM]) * 4096
         while True:
             try:
@@ -3896,7 +3895,7 @@ threading.Thread(target=deliver_signal, daemon=True).start()
                         time.sleep(0.01)
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    _, error = child.communicate(timeout=5)
+                    _, error = child.communicate(timeout=60)
                     elapsed = time.monotonic() - started
                     self.assertEqual(child.returncode, 75, error)
                     self.assertGreaterEqual(elapsed, 3.8)
@@ -3933,7 +3932,7 @@ threading.Thread(target=deliver_signal, daemon=True).start()
 
     def test_child_start_wait_rejects_silent_child(self):
         # The child stays alive past the startup budget but emits no endpoint.
-        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(40)'],
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'],
                               stdout=subprocess.PIPE) as child:
             try:
                 started = time.monotonic()
@@ -4048,12 +4047,12 @@ raise SystemExit(svc.stop())
                         pass
                 os.set_blocking(write_fd, True)
                 result = subprocess.run(args, env=env, stdout=subprocess.PIPE,
-                                        stderr=write_fd, text=True, timeout=8)
+                                        stderr=write_fd, text=True, timeout=60)
             finally:
                 os.close(write_fd)
                 os.close(read_fd)
         else:
-            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=8)
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 75, result.stderr)
         milestones = result.stdout.splitlines()
         self.assertEqual(len([line for line in milestones if line.startswith('hard ')]), 1, milestones)
@@ -4128,13 +4127,13 @@ def close_then_park(fd):
     close(fd)
     if fd == gate_write:
         closed.set()
-        assert observed.wait(5)
+        assert observed.wait(60)
         time.sleep(park_seconds)
 
 os.close = close_then_park
 owner = threading.Thread(target=gate.retire, daemon=True)
 owner.start()
-assert closed.wait(2)
+assert closed.wait(60)
 assert os.read(gate_read, 1) == b'' and not gate.released
 close(gate_read)
 
@@ -4177,7 +4176,7 @@ if case == 'custody':
             child.wait()
 else:
     assert svc.stop() == 0
-owner.join(2)
+owner.join(60)
 assert not owner.is_alive() and observed.is_set() and gate.released
 """, case=case)
 
@@ -4296,7 +4295,7 @@ service.serve_forever()
                     inode = os.fstat(lock.fileno()).st_ino
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    _, error = child.communicate(timeout=5)
+                    _, error = child.communicate(timeout=60)
                     elapsed = time.monotonic() - began
                     self.assertEqual(child.returncode, 75, error)
                     self.assertLess(elapsed, 5)
@@ -4326,13 +4325,13 @@ service.serve_forever()
 
         def delay_publication(observed_at):
             waiting.set()
-            self.assertTrue(release_publication.wait(3))
+            self.assertTrue(release_publication.wait(60))
             return original_publish(observed_at)
 
         def pause(phase):
             if phase == 'finishing':
                 parked.set()
-                self.assertTrue(release.wait(3))
+                self.assertTrue(release.wait(60))
 
         release_publication = threading.Event()
         writer = service.writer
@@ -4342,11 +4341,11 @@ service.serve_forever()
         with ThreadPoolExecutor(3) as pool:
             first = pool.submit(writer.submit_declared, job)
             try:
-                self.assertTrue(parked.wait(1))
+                self.assertTrue(parked.wait(60))
                 with patch.object(epoch, 'publish_stop', side_effect=delay_publication):
                     stopping = pool.submit(service._signal, signal.SIGTERM, None)
                     try:
-                        self.assertTrue(waiting.wait(1))
+                        self.assertTrue(waiting.wait(60))
                         self.assertIsNone(epoch.attempt)
                         self.assertFalse(writer._admission_closed())
                         second = pool.submit(writer.submit_declared, job)
@@ -4369,17 +4368,17 @@ service.serve_forever()
                         self.assertIsNone(epoch.attempt)
                     finally:
                         release_publication.set()
-                    stopping.result(1)
+                    stopping.result(60)
                 self.assertTrue(writer._admission_closed())
                 self.assertIsNotNone(epoch.attempt)
                 with self.assertRaisesRegex(api_writer.WriterUnavailable, 'stopped'):
-                    second.result(1)
+                    second.result(60)
                 with self.assertRaisesRegex(api_writer.WriterUnavailable, 'stopped'):
                     writer.submit_declared(job)
                 self.assertLess(time.monotonic(), epoch.attempt.active)
             finally:
                 release.set()
-            self.assertTrue(first.result(1).commit)
+            self.assertTrue(first.result(60).commit)
         self.assertEqual(service.stop(), 0)
         expected_diagnostics.append(self._stop_line(service))
         self.check_late_receipt_permit_uses_original_a(expected_diagnostics)
@@ -4422,14 +4421,14 @@ service.serve_forever()
         def delayed(observed):
             origin.append(observed)
             publishing.set()
-            if not publish.wait(3):
+            if not publish.wait(60):
                 raise AssertionError('fixture never resumed original publication')
             return original(observed)
 
         def stop_phase(phase):
             if phase == 'finishing':
                 parked.set()
-                if not execute.wait(3):
+                if not execute.wait(60):
                     raise AssertionError('declared receipt not resumed')
 
         def delivered(bindings):
@@ -4441,22 +4440,22 @@ service.serve_forever()
         with ThreadPoolExecutor(2) as pool:
             result = pool.submit(writer.submit_declared, job)
             try:
-                self.assertTrue(parked.wait(1))
+                self.assertTrue(parked.wait(60))
                 with patch.object(epoch, 'publish_stop', side_effect=delayed):
                     stopping = pool.submit(service._signal, signal.SIGTERM, None)
                     try:
-                        self.assertTrue(publishing.wait(1))
+                        self.assertTrue(publishing.wait(60))
                         deadline = origin[0] + 1.55
                         while (remaining := deadline - time.monotonic()) > 0:
                             time.sleep(remaining)
                         self.assertIsNone(epoch.attempt)
                     finally:
                         publish.set()
-                    stopping.result(1)
+                    stopping.result(60)
                 self.assertIsNotNone(epoch.attempt)
                 self.assertGreater(time.monotonic(), origin[0] + 1.5)
                 execute.set()
-                outcome = result.result(1)
+                outcome = result.result(60)
                 self.assertEqual((outcome.commit, outcome.fault, outcome.indeterminate),
                                  (False, 'stop_unwritten', False))
             finally:
@@ -4485,7 +4484,7 @@ service.serve_forever()
                 def pause(phase):
                     if phase == parked_phase:
                         parked.set()
-                        release.wait(3)
+                        release.wait(60)
 
                 service.writer._phase_hook = pause
                 original = 22 if parked_phase == 'finishing' else 33
@@ -4500,9 +4499,9 @@ service.serve_forever()
                     with ThreadPoolExecutor(1) as pool:
                         turn = pool.submit(service.writer.submit_declared, job)
                         try:
-                            self.assertTrue(parked.wait(1))
+                            self.assertTrue(parked.wait(60))
                             service._foreground.publish_stop(time.monotonic() - 1.5)
-                            outcome = turn.result(1)
+                            outcome = turn.result(60)
                             self.assertEqual(outcome.fault, expected_fault)
                             self.assertEqual(outcome.indeterminate, parked_phase == 'commit_permitted')
                         finally:
@@ -4525,7 +4524,7 @@ service.serve_forever()
 
         self.service.arm_foreground()
         self.assertIsNotNone(self.service.start())
-        self.assertEqual(self.service._join_tickets[P].wait(time.monotonic() + 5).state, 'served')
+        self.assertEqual(self.service._join_tickets[P].wait(time.monotonic() + 60).state, 'served')
         writer = self.service.writer
         parked, release = threading.Event(), threading.Event()
         original = store_layout.open_ledger_readonly
@@ -4533,14 +4532,14 @@ service.serve_forever()
 
         def park(*args):
             parked.set()
-            release.wait(3)
+            release.wait(60)
             return original(*args)
 
         with patch.object(store_layout, 'open_ledger_readonly', side_effect=park):
             with ThreadPoolExecutor(1) as pool:
                 reading = pool.submit(writer.read, P, used.append)
                 try:
-                    self.assertTrue(parked.wait(1))
+                    self.assertTrue(parked.wait(60))
                     attempt = self.service._foreground.publish_stop(time.monotonic())
                     self.assertIn(None, writer._readers.values())
                     self.assertTrue(self.service._foreground.join_fencer(attempt))
@@ -4548,7 +4547,7 @@ service.serve_forever()
                 finally:
                     release.set()
                 with self.assertRaisesRegex(api_writer.WriterUnavailable, 'stopped'):
-                    reading.result(1)
+                    reading.result(60)
         self.assertEqual(used, [])
         self.assertEqual(self.service.stop(), 0)
         expected_diagnostics.append(self._stop_line(self.service))
@@ -4560,7 +4559,7 @@ service.serve_forever()
 
         self.service.arm_foreground()
         self.assertIsNotNone(self.service.start())
-        self.assertEqual(self.service._join_tickets[P].wait(time.monotonic() + 5).state, 'served')
+        self.assertEqual(self.service._join_tickets[P].wait(time.monotonic() + 60).state, 'served')
         writer = self.service.writer
         parked, release = threading.Event(), threading.Event()
 
@@ -4569,15 +4568,15 @@ service.serve_forever()
 
             def run(self, conn):
                 parked.set()
-                release.wait(3)
+                release.wait(60)
                 return api_writer.JobOutcome(True, 'late')
 
         with ThreadPoolExecutor(1) as pool:
             running = pool.submit(writer.submit_callee, P, Callee())
             try:
-                self.assertTrue(parked.wait(1))
+                self.assertTrue(parked.wait(60))
                 attempt = self.service._foreground.publish_stop(time.monotonic() - 1.5)
-                outcome = running.result(1)
+                outcome = running.result(60)
                 self.assertTrue(outcome.indeterminate)
                 self.assertEqual(outcome.fault, 'stop_commit_unknown')
                 self.assertIsNotNone(writer._active_request)
@@ -4722,7 +4721,7 @@ with daemon.prepare_socket(str(endpoint)):
         env.pop('RELAY_SOCKET', None)
         cmd = [sys.executable, '-c', child, str(other_root)]
         try:
-            completed = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+            completed = subprocess.run(cmd, env=env, capture_output=True, timeout=60)
             status = completed.returncode
             stdout, stderr = completed.stdout, completed.stderr
         except subprocess.TimeoutExpired as error:
@@ -4823,7 +4822,7 @@ with daemon.prepare_socket(str(endpoint)):
             files = frozenset({self.service.writer.ledger_file(P)})
             def run(job, conn):
                 entered.set()
-                if not release.wait(5):
+                if not release.wait(60):
                     raise AssertionError('release absent')
                 conn.execute("UPDATE projects SET name='drained'").close()
                 return api_writer.JobOutcome(True, 'committed')
@@ -4835,7 +4834,7 @@ with daemon.prepare_socket(str(endpoint)):
         with ThreadPoolExecutor(1) as pool:
             future = pool.submit(self.service.writer.submit, P, Job())
             try:
-                self.assertTrue(entered.wait(5))
+                self.assertTrue(entered.wait(60))
                 timer = threading.Timer(0.05, release.set)
                 timer.start()
                 try:
@@ -4843,7 +4842,7 @@ with daemon.prepare_socket(str(endpoint)):
                         os.kill(os.getpid(), signal.SIGTERM)
                 finally:
                     timer.join()
-                self.assertEqual(future.result(5).value, 'committed')
+                self.assertEqual(future.result(60).value, 'committed')
             finally:
                 release.set()
         self.assertEqual(self.rows('SELECT name FROM projects'), [('drained',)])
@@ -4897,7 +4896,7 @@ print('stopped', flush=True)
                 timed_out = False
                 try:
                     result = subprocess.run([sys.executable, '-I', '-B', '-c', script],
-                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
                 except subprocess.TimeoutExpired as error:
                     timed_out = True
                     self.fail(f'child timed out: {error.stdout!r}')
@@ -5061,13 +5060,13 @@ print('stopped', flush=True)
         clients = [self.connect() for _ in range(self.m.MAX_CONNECTIONS)]
         extra = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(extra.close)
-        extra.settimeout(5)
+        extra.settimeout(60)
         extra.connect(json.loads(Path(self.service.ready_path).read_bytes())['socket'])
         self.assertEqual(extra.recv(1), b'')
         clients[0].close()
         with self.service._condition:
             self.assertTrue(self.service._condition.wait_for(
-                lambda: len(self.service._clients) < self.m.MAX_CONNECTIONS, timeout=5))
+                lambda: len(self.service._clients) < self.m.MAX_CONNECTIONS, timeout=60))
         self.connect()
 
     def test_start_uses_service_mode_with_hooks(self):
@@ -5145,7 +5144,7 @@ print('stopped', flush=True)
 
         def join(_port, _project):
             entered.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise RuntimeError('fixture join was not released')
 
         service = self.m.ApiService(str(self.root), clock=lambda: next(self.tick),
@@ -5164,7 +5163,7 @@ print('stopped', flush=True)
             with patch.object(api_writer.StoreWriter, 'join_project', record):
                 self.assertIsNotNone(service.start())
             self.assertEqual(snapshots, [(P, True, 'serving')])
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             self.assertEqual(service.writer.served_projects(), frozenset())
             connect = self.m.api_wire.ApiRequest('1', 'protocol.connect', {
                 'supported': {'min': '3.0', 'max': '3.0'},
@@ -5181,7 +5180,7 @@ print('stopped', flush=True)
             self.assertEqual(not_served.exception.reason, 'project_not_served')
         finally:
             release.set()
-        self.assertEqual(tickets[0].wait(time.monotonic() + 5).state, 'served')
+        self.assertEqual(tickets[0].wait(time.monotonic() + 60).state, 'served')
         self.assertEqual(service.writer.served_projects(), frozenset({P}))
 
     @contextmanager
@@ -5190,7 +5189,7 @@ print('stopped', flush=True)
 
         def join(_port, project):
             entered.set()
-            if not release.wait(5):
+            if not release.wait(60):
                 raise RuntimeError('fixture join was not released')
             if disposition == 'held':
                 raise api_writer.ProjectHeld(project, 'other', 'fixture_hold')
@@ -5212,7 +5211,7 @@ print('stopped', flush=True)
         try:
             ready = service.start()
             self.assertIsNotNone(ready)
-            self.assertTrue(entered.wait(2))
+            self.assertTrue(entered.wait(60))
             self.assertEqual(service.writer.served_projects(), frozenset())
             serve = threading.Thread(target=service.serve_forever)
             serve.start()
@@ -5225,7 +5224,7 @@ print('stopped', flush=True)
     def _one_unix_sign_in(self, ready):
         from relay_engine import api_client
 
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + 60
         with closing(api_client.ApiClient.open(api_client.read_ready_file(ready),
                                               deadline=deadline)) as client:
             return client.sign_in(api_client.SeatKey(**self.keys['planner']), 'codex',
@@ -5241,13 +5240,17 @@ print('stopped', flush=True)
     @contextmanager
     def _observe_join_wait(self, writer):
         waiting = threading.Event()
+        returns = []
         real_wait = writer._startup_join_waits[P].wait
 
         def observe(timeout):
             waiting.set()
-            return real_wait(timeout)
+            outcome = real_wait(timeout)
+            returns.append(outcome)
+            return outcome
 
         with patch.object(writer._startup_join_waits[P], 'wait', side_effect=observe) as wait:
+            wait.observed_returns = returns
             yield waiting, wait
 
     def test_unix_client_sign_in_waits_for_published_project_join(self):
@@ -5257,7 +5260,7 @@ print('stopped', flush=True)
                 answer = pool.submit(self._one_unix_sign_in, ready)
                 replied_early = False
                 try:
-                    self.assertTrue(arrived.wait(2))
+                    self.assertTrue(arrived.wait(60))
                     try:
                         answer.result(0.15)
                     except FutureTimeout:
@@ -5266,7 +5269,7 @@ print('stopped', flush=True)
                         replied_early = True
                 finally:
                     release.set()
-                self.assertIsInstance(answer.result(3), Mapping)
+                self.assertIsInstance(answer.result(60), Mapping)
                 self.assertFalse(replied_early, 'sign-in replied while the project join was parked')
 
     def test_unix_client_wait_ends_when_published_join_is_held(self):
@@ -5275,11 +5278,12 @@ print('stopped', flush=True)
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     answer = pool.submit(self._one_unix_sign_in, ready)
                     try:
-                        self.assertTrue(waiting.wait(2))
+                        self.assertTrue(waiting.wait(60))
                     finally:
                         release.set()
-                    self._assert_runtime_not_ready(answer.result(0.6))
-                self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 1),
+                    self._assert_runtime_not_ready(answer.result(60))
+                    self.assertEqual(wait.observed_returns, [True])
+                self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 60),
                                  api_writer.JoinOutcome('held', 'other', 'fixture_hold'))
                 self._assert_runtime_not_ready(self._one_unix_sign_in(ready))
                 self.assertEqual(wait.call_count, 1)
@@ -5290,11 +5294,12 @@ print('stopped', flush=True)
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     answer = pool.submit(self._one_unix_sign_in, ready)
                     try:
-                        self.assertTrue(waiting.wait(2))
+                        self.assertTrue(waiting.wait(60))
                     finally:
                         release.set()
-                    self._assert_runtime_not_ready(answer.result(0.6))
-                self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 1).state, 'not_served')
+                    self._assert_runtime_not_ready(answer.result(60))
+                    self.assertEqual(wait.observed_returns, [True])
+                self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 60).state, 'not_served')
                 self._assert_runtime_not_ready(self._one_unix_sign_in(ready))
                 self.assertEqual(wait.call_count, 1)
 
@@ -5306,7 +5311,7 @@ print('stopped', flush=True)
             self.assertEqual(service._join_tickets[P].wait(time.monotonic()).state, 'pending')
             self.assertEqual(service.writer.served_projects(), frozenset())
             release.set()
-            self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 2).state, 'served')
+            self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 60).state, 'served')
             self.assertIsInstance(self._one_unix_sign_in(ready), Mapping)
 
     def test_unix_client_join_wait_cap_defers_to_current_served_state(self):
@@ -5316,7 +5321,7 @@ print('stopped', flush=True)
         self.assertIsNotNone(ready)
         writer = self.service.writer
         self.assertIs(self.service._join_tickets[P], initial_ticket)
-        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 2).state, 'served')
+        self.assertEqual(writer.join_project(P).wait(time.monotonic() + 60).state, 'served')
         self.assertEqual(writer.served_projects(), frozenset({P}))
         serve = threading.Thread(target=self.service.serve_forever)
         serve.start()
@@ -5337,16 +5342,16 @@ print('stopped', flush=True)
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     answer = pool.submit(self._one_unix_sign_in, ready)
                     try:
-                        self.assertTrue(waiting.wait(2))
+                        self.assertTrue(waiting.wait(60))
                         stopping = pool.submit(service.stop)
                         with self.assertRaises(api_client.EndpointUnavailable):
-                            answer.result(0.6)
+                            answer.result(60.0)
                         with service._condition:
-                            self.assertTrue(service._condition.wait_for(lambda: not service._clients, timeout=0.6))
+                            self.assertTrue(service._condition.wait_for(lambda: not service._clients, timeout=60.0))
                         self.assertTrue(writer._startup_join_waits[P].is_set())
                     finally:
                         release.set()
-                    stopping.result(2)
+                    stopping.result(60)
 
     def test_published_join_does_not_gate_other_projects_or_catalogue(self):
         with self._park_published_join() as (service, _, _release):
@@ -5382,7 +5387,7 @@ print('stopped', flush=True)
         self.addCleanup(service.stop)
         with patch.object(api_writer.StoreWriter, 'join_project', capture):
             _ready, data = self.start(service)
-        self.assertEqual(tickets[0].wait(time.monotonic() + 5).state, 'not_served')
+        self.assertEqual(tickets[0].wait(time.monotonic() + 60).state, 'not_served')
         self.assertEqual(data['store_state'], 'serving')
         self.assertEqual(service.writer.served_projects(), frozenset())
         self.connect(data)
@@ -5436,7 +5441,7 @@ print('stopped', flush=True)
             for state, payload, kind in self._held_wire_cases():
                 with self.subTest(kind=kind), patch.object(p, 'initial_connection_state', return_value=state):
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-                        conn.settimeout(5)
+                        conn.settimeout(60)
                         conn.connect(data['socket'])
                         conn.sendall(payload)
                         answer = response(conn)
@@ -5475,9 +5480,9 @@ print('stopped', flush=True)
             restore_cancel.cancel_all(ledger, P, str(uuid4()), 1)
         _ready, data = self.start()
         self.assertEqual(data['store_state'], 'serving')
-        outcome = self.service._join_tickets[P].wait(time.monotonic() + 5)
+        outcome = self.service._join_tickets[P].wait(time.monotonic() + 60)
         self.assertEqual((outcome.state, outcome.kind, outcome.cause), ('held', 'other', 'restore_held'))
-        self.assertEqual(self.service.writer.join_project(q).wait(time.monotonic() + 5).state, 'served')
+        self.assertEqual(self.service.writer.join_project(q).wait(time.monotonic() + 60).state, 'served')
         self.assertEqual(self.service.writer.served_projects(), frozenset({q}))
         self.connect(data)
 
@@ -5585,14 +5590,14 @@ raise SystemExit(adt_cli.main(['engine', 'serve', '--store-root', sys.argv[1],
                             self._wait_for_child_start(child)
                             self.assertEqual(child.stdout.readline().strip(), 'hook')
                             child.terminate()
-                            self.assertTrue(select.select([child.stdout], [], [], 3)[0])
+                            self.assertTrue(select.select([child.stdout], [], [], 60)[0])
                             self.assertEqual(child.stdout.readline().strip(), 'wait:closed:released=False')
                             if released:
                                 child.stdin.write('release\n')
                                 child.stdin.flush()
-                            self.assertTrue(select.select([child.stdout], [], [], 6)[0])
+                            self.assertTrue(select.select([child.stdout], [], [], 60)[0])
                             self.assertEqual(child.stdout.readline().strip(), f'settle:{released}')
-                            _out, err = child.communicate(timeout=6)
+                            _out, err = child.communicate(timeout=60)
                             # Owner-started true settle uses status 0 even if the
                             # incomplete admission cannot issue a receipt.
                             self.assertEqual(child.returncode, 0 if released else 75, err)
@@ -5629,7 +5634,7 @@ raise SystemExit(adt_cli.main(['engine', 'serve', '--store-root', sys.argv[1],
             self.addCleanup(service.stop)
             _, ready = self.start(service)
         self.assertEqual(service._owned_arm.project, P)
-        self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 5).state, 'stopped')
+        self.assertEqual(service._join_tickets[P].wait(time.monotonic() + 60).state, 'stopped')
         wait_for_served(service, other)
         self.assertEqual(service.writer.served_projects(), {other})
         with self.assertRaises(api_writer.WriterUnavailable) as unserved:

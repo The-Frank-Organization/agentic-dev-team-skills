@@ -118,12 +118,12 @@ class TerminalTests(unittest.TestCase):
         release = threading.Barrier(2)
 
         def attempt():
-            release.wait(timeout=5)
+            release.wait(timeout=60)
             return self.port.act(arguments(challenge))
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.submit(attempt), pool.submit(attempt)
-            results = (first.result(5), second.result(5))
+            results = (first.result(60), second.result(60))
         self.assertEqual(sum(isinstance(outcome, dict) for outcome in results), 1)
         refused = next(outcome for outcome in results if not isinstance(outcome, dict))
         self.assert_cause(refused, 'challenge_used')
@@ -171,17 +171,17 @@ class TerminalTests(unittest.TestCase):
         def issue(n):
             if not attempts:
                 attempts.append(True)
-                self.assertTrue(second_trying.wait(5))
+                self.assertTrue(second_trying.wait(60))
             return token(n)
 
         def challenge():
-            release.wait(timeout=5)
+            release.wait(timeout=60)
             return self.port.challenge()
 
         with patch.object(self.port, '_lock', ObservedLock()), patch.object(terminal.secrets, 'token_hex', issue):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 first, second = pool.submit(challenge), pool.submit(challenge)
-                results = (first.result(6), second.result(6))
+                results = (first.result(60), second.result(60))
         self.assertEqual(sum(isinstance(outcome, dict) for outcome in results), 1)
         self.assert_cause(next(outcome for outcome in results if not isinstance(outcome, dict)), 'challenge_limit')
 

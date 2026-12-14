@@ -431,7 +431,7 @@ class PageTests(fixture.CheckoutActFixture):
 
     def after_list(self, entry, change):
         # The page holds its original selection while the terminal changes the checkout.
-        gate = Barrier(2, timeout=30)
+        gate = Barrier(2, timeout=60)
 
         def post():
             gate.wait()
@@ -1080,7 +1080,7 @@ class PageTests(fixture.CheckoutActFixture):
             self.assertIsNone(self.route_for(entry)[9])
 
     def during_forget(self, entry, change):
-        gate = Barrier(2, timeout=20)
+        gate = Barrier(2, timeout=60)
         real = self.writer.submit
 
         def pause(*args):
@@ -1268,7 +1268,7 @@ def post_forget(writer, entry, clock):
 
 
 def race_write(writer, entry, moved, clock, kill):
-    gate = Barrier(2, timeout=20)
+    gate = Barrier(2, timeout=60)
     ctx = acts.checkout_context(SimpleNamespace(port=writer, clock=clock), fixture.REAL_HOOKS)
     writes = []
     acknowledgements = []

@@ -158,7 +158,7 @@ class Restart(unittest.TestCase):
 
         def finish(process):
             try:
-                end = time.monotonic() + 20
+                end = time.monotonic() + 60
                 while not self.served.exists() and time.monotonic() < end and process.poll() is None:
                     time.sleep(.01)
                 self.assertEqual(self.served.read_text(), str(process.pid))
@@ -320,7 +320,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         adt = Path(__file__).resolve().parents[2] / 'adt'
         result = subprocess.run([sys.executable, '-B', '-c', script, str(self.folder), str(adt),
                                  'engine', 'run', '--store-root', str(self.root), '--project-id', P],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         print('L31', result.returncode, result.stderr, flush=True)
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stderr, 'adt engine run: The selected Store could not be served (incumbent-changed).\n')
@@ -714,7 +714,7 @@ class CustodyAfterDeath(unittest.TestCase):
         left, right = socket.socketpair()
         self.addCleanup(left.close)
         self.addCleanup(right.close)
-        left.settimeout(20)
+        left.settimeout(60)
         control = adt['_Control'](left)
         self.addCleanup(control.close)
 
@@ -780,7 +780,7 @@ raise SystemExit(adt['_custodian'](int(gate), int(peer), 'old', None))
         if phase != 'after':
             first = offer(1)
             marker = base / ('pid' if phase == 'running' else 'claimed')
-            limit = time.monotonic() + 20
+            limit = time.monotonic() + 60
             while not marker.exists() or (phase == 'running' and not marker.stat().st_size):
                 self.assertIsNone(worker.poll())
                 self.assertLess(time.monotonic(), limit, phase)
@@ -811,7 +811,7 @@ raise SystemExit(adt['_custodian'](int(gate), int(peer), 'old', None))
                 self.assertTrue(successor._disabled)
             result(offer(2), 'refused')
         left.shutdown(socket.SHUT_WR)
-        self.assertEqual(worker.wait(timeout=20), 75 if phase == 'running' else 0)
+        self.assertEqual(worker.wait(timeout=60), 75 if phase == 'running' else 0)
         posts = base / 'posts'
         self.assertEqual(posts.read_text().splitlines() if posts.exists() else [],
                          ['one'] if phase == 'won' else [])

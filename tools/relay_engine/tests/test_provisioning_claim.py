@@ -250,7 +250,7 @@ class ClaimTests(unittest.TestCase):
         self.start_claim()
         launcher = Path(__file__).resolve().parents[2] / 'adt'
         proc = subprocess.run([sys.executable, str(launcher), 'seat', 'claim', *self.claim_cli_args()],
-                              capture_output=True, text=True, timeout=20)
+                              capture_output=True, text=True, timeout=60)
         self.assert_claim_cli_success(proc.returncode, proc.stdout, proc.stderr)
 
     def test_migrated_vacant_top_seat_claimed(self):

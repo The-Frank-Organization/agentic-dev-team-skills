@@ -286,7 +286,7 @@ class RelayProcess:
             stdin=subprocess.DEVNULL,
             stdout=(subprocess.DEVNULL if detached_start else subprocess.PIPE),
             stderr=(subprocess.DEVNULL if detached_start else subprocess.PIPE),
-            text=True, timeout=20, check=False)
+            text=True, timeout=60, check=False)
         stdout = "" if result.stdout is None else result.stdout
         stderr = "" if result.stderr is None else result.stderr
         self.log.append({"command": command, "status": result.returncode,

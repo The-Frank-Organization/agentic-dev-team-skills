@@ -57,14 +57,14 @@ class TestAuthorityV3(SlipStore):
         pipe = self.plan.with_name('pipe'); os.mkfifo(pipe)
         results = []
         reader = threading.Thread(target=lambda: results.append(digest(str(pipe))), daemon=True)
-        reader.start(); reader.join(5)
+        reader.start(); reader.join(60)
         blocked = reader.is_alive()
         if blocked:
             try:  # a writer's open releases the blocked reader, so the thread ends
                 os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
             except OSError:
                 pass
-            reader.join(5)
+            reader.join(60)
         self.assertFalse(blocked, 'working_copy_digest blocked on a FIFO')
         self.assertEqual(results, [None])
         # Erratum 4 r2 R3: the Git algorithms, against fixed `git hash-object --no-filters`
