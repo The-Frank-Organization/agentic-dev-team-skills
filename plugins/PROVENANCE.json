@@ -1052,7 +1052,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/lifecycle_paths.py",
-    "sha256": "7dd9cf2e77f9e0760343822d2cff1c3a8c6172eb763c1de8ffff9b2a0e6b0c2f",
+    "sha256": "841c1e41936ff5063e73f326f98c16b7d642cb1e13c987996b35b3d361b268e9",
     "source": "tools/relay_engine/lifecycle_paths.py"
   },
   {
@@ -1172,7 +1172,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/owner_start.py",
-    "sha256": "31ffbeb69ddff6451a80f7a9ea31df5cc3dc38feb497558df62d30e88b6b857c",
+    "sha256": "c01bc130f18665d648cf377fa83d5cbf86f3cf141e4dfbdbd2ad52ddd62e362a",
     "source": "tools/relay_engine/owner_start.py"
   },
   {
@@ -2348,7 +2348,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/lifecycle_paths.py",
-    "sha256": "7dd9cf2e77f9e0760343822d2cff1c3a8c6172eb763c1de8ffff9b2a0e6b0c2f",
+    "sha256": "841c1e41936ff5063e73f326f98c16b7d642cb1e13c987996b35b3d361b268e9",
     "source": "tools/relay_engine/lifecycle_paths.py"
   },
   {
@@ -2468,7 +2468,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/owner_start.py",
-    "sha256": "31ffbeb69ddff6451a80f7a9ea31df5cc3dc38feb497558df62d30e88b6b857c",
+    "sha256": "c01bc130f18665d648cf377fa83d5cbf86f3cf141e4dfbdbd2ad52ddd62e362a",
     "source": "tools/relay_engine/owner_start.py"
   },
   {
@@ -3548,7 +3548,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/lifecycle_paths.py",
-    "sha256": "7dd9cf2e77f9e0760343822d2cff1c3a8c6172eb763c1de8ffff9b2a0e6b0c2f",
+    "sha256": "841c1e41936ff5063e73f326f98c16b7d642cb1e13c987996b35b3d361b268e9",
     "source": "tools/relay_engine/lifecycle_paths.py"
   },
   {
@@ -3668,7 +3668,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/owner_start.py",
-    "sha256": "31ffbeb69ddff6451a80f7a9ea31df5cc3dc38feb497558df62d30e88b6b857c",
+    "sha256": "c01bc130f18665d648cf377fa83d5cbf86f3cf141e4dfbdbd2ad52ddd62e362a",
     "source": "tools/relay_engine/owner_start.py"
   },
   {

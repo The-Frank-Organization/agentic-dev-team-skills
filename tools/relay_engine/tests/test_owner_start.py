@@ -24,7 +24,10 @@ from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 from relay_engine import operator_terminal
+from relay_engine.tests import owner_home
 from relay_engine.tests.test_api_service import runtime_home
+
+setUpModule = owner_home.guard_module
 
 
 STORE = str(UUID(int=1))
@@ -70,7 +73,8 @@ def child_main(path, pub, root, clock, wrong_parent):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             channel.connect(path)
-            with (patch('relay_engine.store_layout.production_root', return_value=Path(root)),
+            with (owner_home.selected(Path(root).parent),
+                  patch('relay_engine.store_layout.production_root', return_value=Path(root)),
                   patch.object(operator_terminal, '_installed_key', return_value=installed_key(pub, None)),
                   patch.object(startup, '_clock_ns', return_value=int(clock))):
                 selection = startup.StartSelection.checked(
@@ -93,6 +97,7 @@ class StartableProjectsTests(unittest.TestCase):
         self.startup = owner_start
         self.layout = store_layout
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        owner_home.fixture(self, self.home)
         self.root = self.home / '.adt'
         self.enterContext(patch.object(self.layout, 'production_root', return_value=self.root))
         self.frame = self.birth(self.root)
@@ -185,6 +190,9 @@ sys.stdin.read()
 
 class OwnerStartupBoundaryTests(unittest.TestCase):
     BOOT = str(UUID(int=7))
+
+    def setUp(self):
+        owner_home.fixture(self)
 
     def _isolated_seal_fixture(self):
         from relay_engine import approval_seal, owner_start, store_layout
@@ -811,6 +819,7 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
 
         self.startup = owner_start
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        owner_home.fixture(self, self.home)
         self.root = self.home / '.adt'
         self.owner_dir = self.home / '.adt-owner'
         self.receipts = self.owner_dir / 'receipts'
@@ -818,6 +827,35 @@ class InitializeReceiptDirectoriesTests(unittest.TestCase):
         self.authorize = Mock(side_effect=lambda selection: SimpleNamespace(selection=selection))
         self.birth = Mock(side_effect=self.BirthReached)
         self.launch = Mock()
+
+    def test_receipts_use_the_account_home_before_birth(self):
+        from relay_engine import account_layout
+
+        with patch.object(account_layout, 'owner_receipts', wraps=account_layout.owner_receipts) as receipts:
+            with self.assertRaises(self.BirthReached):
+                self.run_owner()
+        self.assertIn(self.home, [Path(call.args[0]) for call in receipts.call_args_list])
+        self.assertTrue(account_layout.owner_receipts(self.home).is_dir())
+        self.assertFalse(self.root.exists())
+
+    def test_isolated_store_selection_leaves_the_account_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            area = Path(directory).resolve()
+            selected = self.startup.isolated_selection(
+                area / 'store', PROJECT, seal_root=area / 'seal', initialize=True, project_name='fixture')
+            self.assertEqual(selected.root, area / 'store')
+            self.assertEqual(list(self.home.iterdir()), [])
+            self.assertEqual(list(area.iterdir()), [])
+
+    def test_runtime_fallback_uses_the_layout_components(self):
+        from relay_engine import account_layout, lifecycle_paths
+
+        components = ('alternate', 'runtime')
+        with patch.object(account_layout, 'RUNTIME_COMPONENTS', components):
+            for platform in ('darwin', 'linux'):
+                options = dict(platform=platform, home=str(self.home), environ={})
+                self.assertEqual(lifecycle_paths.runtime_bases(**options), (str(self.home.joinpath(*components)),))
+                self.assertEqual(lifecycle_paths._runtime_base(**options), (self.home, components))
 
     def run_owner(self, *, initialize=True):
         self.startup.run_owner(self.root, PROJECT, initialize=initialize,
@@ -957,7 +995,8 @@ class OwnerStartTests(unittest.TestCase):
         cls.raw_key = installed_key(cls.pub, None)
 
     def setUp(self):
-        runtime_home(self)
+        home, _ = runtime_home(self)
+        owner_home.fixture(self, home)
         spec = importlib.util.find_spec('relay_engine.owner_start')
         self.assertIsNotNone(spec, 'signed startup admission is missing')
         self.startup = importlib.import_module(spec.name)
@@ -997,6 +1036,7 @@ class OwnerStartTests(unittest.TestCase):
                     return runner['main'](argv)
         else:
             cli = runpy.run_path(str(repo / 'tools' / 'adt'))
+            enter(owner_home.selected(root.parent))
             enter(patch.object(store_layout, 'production_root', return_value=root))
             enter(patch.object(approval_seal, 'production_root', return_value=seal_root))
 
@@ -1051,7 +1091,9 @@ from relay_engine import adt_cli, approval_seal, operator_terminal, store_layout
 from relay_engine.tests.test_owner_start import installed_key
 
 root, seal, pub, *args = sys.argv[1:]
-with (patch.object(store_layout, 'production_root', return_value=Path(root)),
+from relay_engine.tests import owner_home
+with (owner_home.selected(Path(root).parent),
+      patch.object(store_layout, 'production_root', return_value=Path(root)),
       patch.object(approval_seal, 'production_root', return_value=Path(seal)),
       patch.object(operator_terminal, '_installed_key', return_value=installed_key(Path(pub), None))):
     raise SystemExit(adt_cli.main(args))
@@ -1541,6 +1583,7 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
         receipts.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, TMPDIR=str(base), XDG_RUNTIME_DIR=''))
         if not isolated:
+            owner_home.fixture(self, root.parent)
             self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
 
         child_program = '''
@@ -1555,7 +1598,9 @@ mode, root, pub, delay, *command = sys.argv[1:]
 time.sleep(int(delay))
 if mode == 'isolated':
     raise SystemExit(adt_cli.main(command))
-with (patch.object(store_layout, 'production_root', return_value=Path(root)),
+from relay_engine.tests import owner_home
+with (owner_home.selected(Path(root).parent),
+      patch.object(store_layout, 'production_root', return_value=Path(root)),
       patch.object(approval_seal, 'production_root',
                    return_value=(Path(root).parent / 'served-seal').resolve()),
       patch.object(operator_terminal, '_installed_key', return_value=installed_key(Path(pub), None))):
@@ -1976,7 +2021,8 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
             consume(root, selection.store, PROJECT, expected)
             consume(root, selection.store, PROJECT, expected)
 
-        with (patch.object(store_layout, 'production_root', return_value=root),
+        with (owner_home.selected(root.parent),
+              patch.object(store_layout, 'production_root', return_value=root),
               patch.object(self.startup, '_clock_ns', return_value=ISSUED)):
             with self.assertRaisesRegex(store_layout.LayoutFault, 'birth-unproved'):
                 self.startup.run_owner(root, PROJECT, initialize=True, project_name='Example',
@@ -2011,7 +2057,8 @@ with (patch.object(store_layout, 'production_root', return_value=Path(root)),
                     now[0] = EXPIRES
                     return frame
 
-                with (patch.object(store_layout, 'production_root', return_value=root),
+                with (owner_home.selected(home),
+                      patch.object(store_layout, 'production_root', return_value=root),
                       patch.object(self.startup, '_clock_ns', side_effect=lambda: now[0]),
                       patch.object(store_layout, 'open_catalogue', wraps=store_layout.open_catalogue) as catalogue,
                       patch.object(store_layout, 'open_ledger_runtime', wraps=store_layout.open_ledger_runtime) as ledger):
@@ -2037,6 +2084,9 @@ class IsolatedBridgeStartTests(unittest.TestCase):
 
     PROGRESS_S = 30
     ADMISSION_S = 20
+
+    def setUp(self):
+        owner_home.fixture(self)
 
     def fixture(self, area):
         """A committed candidate checkout of the shipped tools, and a caller with its own HOME and XDG base."""

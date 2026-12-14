@@ -17,12 +17,15 @@ from unittest.mock import patch
 from uuid import UUID
 
 from relay_engine import lifecycle_paths as paths
+from relay_engine.tests import owner_home
 from relay_engine import approval_seal, operator_terminal, owner_start as owner, store_layout as layout
 from relay_engine.tests import test_owner_start as signed, test_api_service as service_tests
 
 P = signed.PROJECT
 Q = str(UUID(int=3))
 Guard = layout.IncumbentGuard
+
+setUpModule = owner_home.guard_module
 
 
 def child():
@@ -65,6 +68,7 @@ def child():
         if (base / 'cut-arm').exists():
             stack.enter_context(patch.object(Guard, 'arm', arm_then_exit))
         if kind == 'production':
+            stack.enter_context(owner_home.selected(base))
             key = signed.installed_key(Path(pub), None)
             stack.enter_context(patch.object(layout, 'production_root', return_value=base / '.adt'))
             stack.enter_context(patch.object(approval_seal, 'production_root', return_value=base / 'seal'))
@@ -84,7 +88,8 @@ class Restart(unittest.TestCase):
     sign = signed.OwnerStartTests.sign
 
     def setUp(self):
-        service_tests.runtime_home(self)
+        home, _ = service_tests.runtime_home(self)
+        owner_home.fixture(self, home)
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.folder)))
         self.root = self.folder / '.adt'
@@ -203,6 +208,7 @@ class Restart(unittest.TestCase):
         if production:
             self.production = True
             self.projects.append(Q)
+            owner_home.fixture(self, self.folder)
             self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
         with self.assertRaisesRegex(owner.StartupRefused, '^retirement-incomplete$'):
@@ -280,6 +286,7 @@ class Restart(unittest.TestCase):
     def test_idle_without_delivery(self):
         self.production = True
         self.projects.append(Q)
+        owner_home.fixture(self, self.folder)
         self.enterContext(patch.object(layout, 'production_root', return_value=self.root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=self.seal))
         (self.folder / 'drop').touch()

@@ -22,7 +22,10 @@ import time
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
-from relay_engine import approval_seal, approvals, errors, jcs, lifecycle_paths, operator_terminal, store_layout, strings
+from relay_engine import (
+    account_layout, account_paths, approval_seal, approvals, errors, jcs, lifecycle_paths,
+    operator_terminal, store_layout, strings,
+)
 
 
 _WINDOW_NS = 120_000_000_000
@@ -171,6 +174,14 @@ def _isolated_seal_root(value, root, workspace_fd):
     return seal_root
 
 
+def _same_production_parent(workspace, production):
+    try:
+        parent = production.parent.stat()
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(workspace, parent)
+
+
 def isolated_selection(root, project, *, seal_root, initialize, project_name,
                        bridge_port=None) -> IsolatedSelection:
     try:
@@ -197,7 +208,7 @@ def isolated_selection(root, project, *, seal_root, initialize, project_name,
             workspace = os.fstat(fd)
             if (workspace.st_uid != os.geteuid() or stat.S_IMODE(workspace.st_mode) != 0o700
                     or not os.path.samestat(workspace, root.parent.lstat())
-                    or any(os.path.samestat(workspace, prod.parent.stat())
+                    or any(_same_production_parent(workspace, prod)
                            for prod in production_paths)):
                 raise StartupRefused('startup_selection')
             try:
@@ -764,7 +775,8 @@ def read_child_epoch(channel: socket.socket, child, *, deadline: float,
 
 @contextmanager
 def _receipt_directory(root, *, create=False):
-    home = root.parent
+    home = Path(account_paths.account_home()) if root == _production_root() else root.parent
+    receipts = account_layout.owner_receipts(home)
     try:
         with ExitStack() as stack:
             home_fd = os.open(home, store_layout._DIRECTORY)
@@ -780,7 +792,7 @@ def _receipt_directory(root, *, create=False):
                             or store_layout._inode(info) != expected or not os.path.samestat(opened, info)):
                         raise StartupRefused('receipt-directory-unproved')
 
-            for name in ('.adt-owner', 'receipts'):
+            for name in receipts.relative_to(home).parts:
                 parent = ids[-1][2]
                 created = False
                 try:

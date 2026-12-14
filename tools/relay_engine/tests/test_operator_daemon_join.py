@@ -28,9 +28,12 @@ from relay_engine import (
     api_client, api_operator_bridge, api_service, jcs, lifecycle_paths, queries, store_layout, submit,
 )
 from relay_engine.operator_queue import records
+from relay_engine.tests import owner_home
 from relay_engine.tests import test_api_service as service_fixture
 from relay_engine.tests.test_api_service import P
 from relay_engine.tests.test_submit import draft
+
+setUpModule = owner_home.guard_module
 
 
 ADMISSION_CEILING_SECONDS = 20
@@ -139,7 +142,8 @@ def _submit_checkpoint_fixture_operation(owner, deadline, submit_operation):
 class _AbsoluteChildEnvironmentCase(unittest.TestCase):
     def setUp(self):
         super().setUp()
-        service_fixture.runtime_home(self)
+        home, _ = service_fixture.runtime_home(self)
+        owner_home.fixture(self, home)
         # Resolve before a launch changes directories, including inherited launches.
         if 'PYTHONPATH' in os.environ:
             inherited = {'PYTHONPATH': os.environ['PYTHONPATH']}
@@ -164,6 +168,7 @@ class OperatorDaemonJoinTests(_AbsoluteChildEnvironmentCase):
         super().setUp()
         service_fixture.ApiServiceTests.setUp(
             self, cli_serve=self._testMethodName == 'test_cli_bridge_publishes_and_retires_on_term')
+        owner_home.fixture(self, self.home)
         self.service.bridge_port = 0
         self.service._notifier_mode = 'configured'
         env = patch.dict(os.environ, {'XDG_RUNTIME_DIR': ''})
@@ -1833,7 +1838,8 @@ import hmac, os, pathlib, socket, sys, time
 sys.path.insert(0, {str(launcher.parent)!r})
 from relay_engine import adt_cli, approval_seal, operator_terminal, owner_start, submit
 directory = pathlib.Path({str(overlay)!r})
-submit._home = lambda: {str(home)!r}
+from relay_engine import account_paths
+account_paths.account_home = lambda: {str(home)!r}
 seal_root = (pathlib.Path({str(home)!r}) / 'served-seal').resolve()
 approval_seal.production_root = lambda: seal_root
 
@@ -1964,7 +1970,9 @@ sys.path.insert(0, {str(installed)!r})
 from relay_engine import adt_cli, api_service, approval_seal, operator_terminal, owner_start, store_layout, submit
 base = pathlib.Path(os.environ['ADT_SYNTHETIC_HOME'])
 assert base.is_relative_to(pathlib.Path({str(scratch)!r}))
-submit._home = lambda: str(base)
+from relay_engine import account_paths
+os.environ['HOME'] = str(base)
+account_paths.account_home = lambda: str(base)
 seal_root = (base / 'served-seal').resolve()
 approval_seal.production_root = lambda: seal_root
 trace = pathlib.Path({str(trace)!r})
@@ -2716,6 +2724,9 @@ def foreground_fixture_main():
 
     mode, root, key, *argv = sys.argv[1:]
     root, key = Path(root), Path(key)
+    from relay_engine import account_paths
+    os.environ['HOME'] = str(root.parent)
+    account_paths.account_home = lambda: str(root.parent)
     pub = key.with_suffix('.pub')
 
     def prove(message):
@@ -2871,6 +2882,7 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
         self.receipts.mkdir(mode=0o700)
         self.home = self.base / 'home'
         self.home.mkdir(mode=0o700)
+        owner_home.fixture(self, self.home)
         self.enterContext(patch.dict(os.environ, HOME=str(self.home), TMPDIR=str(self.base), XDG_RUNTIME_DIR=''))
         self.children = []
         self.ready = []
@@ -3354,6 +3366,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         self.temp = self.base / 'tmp'
         self.temp.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, TMPDIR=str(self.temp)))
+        owner_home.fixture(self, self.base)
         self.root = self.base / '.adt'
         self.receipts = self.base / '.adt-owner' / 'receipts'
         self.receipts.parent.mkdir(mode=0o700)
