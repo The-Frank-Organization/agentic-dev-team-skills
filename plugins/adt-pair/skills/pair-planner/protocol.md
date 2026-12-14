@@ -3,7 +3,7 @@
 # Agentic Dev Team Protocol
 
 Use this rulebook for judgment; the engine decides relay grammar and admission.
-Role scope: Master Planner (`master-planner`), Master Reviewer (`master-reviewer`), Domain Planner (`domain-planner`), Domain Reviewer (`domain-reviewer`), Pair Planner (`pair-planner`), Pair Implementer (`pair-implementer`) and legacy Planner (`planner`).
+Role scope: `master-planner`, `master-reviewer`, `orchestrator-planner`, `orchestrator-reviewer`, `domain-planner`, `domain-reviewer`, `pair-planner`, `pair-implementer` and `planner`.
 
 ## Scope note
 
@@ -218,6 +218,7 @@ Preserve failed or partial evidence and named exceptions; an accepted break does
 ## Tool pointers
 
 File via `adt submit DRAFT` (`_dispatch` in `tools/relay_engine/adt_cli.py`).
-Read `tools/TESTING.md` for everyday checks; do not copy its commands into role instructions.
+agentic-dev-team-skills repository only — Read `tools/TESTING.md` for everyday checks; do not copy its commands into role instructions.
 For relay field grammar use `parse` in `tools/relay_engine/header.py`; do not reproduce the field table in working instructions.
-For filing paths use `_rendered_path` in `tools/relay_engine/ledger.py`; do not invent a receipt or rewrite a filed path.
+In 2.9.7, for filing paths use `_rendered_path` in `tools/relay_engine/ledger.py`; do not invent a receipt or rewrite a filed path.
+In v3, use `relay_id` for RELAY_ID.

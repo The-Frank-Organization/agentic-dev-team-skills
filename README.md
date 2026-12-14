@@ -62,7 +62,8 @@ generator.
 Plus **`tools/`** — the relay engine and `relay lint`, which checks relay structure rather than claim truth, the generator and host adapters.
 See [tools/TESTING.md](tools/TESTING.md) for the checks and their fixture matrices.
 
-Current version: v2.9.7 — four-tier vocabulary, three nested plugins, canonical-source generator.
+Current stable release: v2.9.7.
+This tree is Kit 3.0.0-alpha.1, an alpha; each plugin's `.claude-plugin/plugin.json` and `tools/relay_engine/version.py` report `3.0.0-alpha.1`.
 
 ## Install
 
@@ -92,11 +93,10 @@ documented in `tools/adapters/README.md`.
 
   Codex discovers `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` natively, so
   the Claude Code marketplace layout serves both hosts unchanged, with skill adjacency intact.
-  Fallback (air-gapped installs, or any other `.agents/skills` host): copy
-  `plugins/adt-<tier>/skills/*` into `.agents/skills/` (project) or `~/.agents/skills/` (user), and
-  `plugins/adt-<tier>/tools/` to `~/.agents/skills/tools/`; `~/.codex/skills` remains a working
-  deprecated destination. Manual copy needs no manifest (filesystem discovery:
-  https://learn.chatgpt.com/docs/build-skills).
+  Fallback (air-gapped installs, or any other `.agents/skills` host): choose one skills root, `.agents/skills/` in the project or `~/.agents/skills/` for the user.
+  Copy `plugins/adt-<tier>/skills/*` into that root, and copy `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/` and `plugins/adt-<tier>/LICENSES/` into the same root as `tools/`, `vendor/` and `LICENSES/`.
+  `~/.codex/skills` remains a working deprecated destination.
+  Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).
 
 Do not install the canonical `skills/` dirs directly. They are sources, not install artifacts;
 installing them directly ships broken skills (no adjacent `protocol.md`).

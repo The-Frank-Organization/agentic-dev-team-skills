@@ -105,11 +105,10 @@ CODEX_INSTALL_TEXT = """- Codex: install via the plugin route, same repository, 
 
   Codex discovers `.claude-plugin/marketplace.json` and `.claude-plugin/plugin.json` natively, so
   the Claude Code marketplace layout serves both hosts unchanged, with skill adjacency intact.
-  Fallback (air-gapped installs, or any other `.agents/skills` host): copy
-  `plugins/adt-<tier>/skills/*` into `.agents/skills/` (project) or `~/.agents/skills/` (user), and
-  `plugins/adt-<tier>/tools/` to `~/.agents/skills/tools/`; `~/.codex/skills` remains a working
-  deprecated destination. Manual copy needs no manifest (filesystem discovery:
-  https://learn.chatgpt.com/docs/build-skills).
+  Fallback (air-gapped installs, or any other `.agents/skills` host): choose one skills root, `.agents/skills/` in the project or `~/.agents/skills/` for the user.
+  Copy `plugins/adt-<tier>/skills/*` into that root, and copy `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/` and `plugins/adt-<tier>/LICENSES/` into the same root as `tools/`, `vendor/` and `LICENSES/`.
+  `~/.codex/skills` remains a working deprecated destination.
+  Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).
 """
 
 PDC_CODEX_FORWARD_POINTER = (
@@ -1463,9 +1462,11 @@ def check_protocol_linter_coherence(installations: dict[str, Path], scratch_base
         check_shipped_grant_examples(plugin, scratch, scratch_base)
         for skill in PLUGINS[plugin] & ROLE_SKILLS:
             protocol = (scratch / "skills" / skill / "protocol.md").read_text(encoding="utf-8")
+            scope = next((line for line in protocol.splitlines() if line.startswith("Role scope: ")), "")
             for role, address in VOCABULARY:
                 suffix = address.rsplit(".", 1)[1]
-                expect(role in protocol, f"{plugin} {skill} protocol lacks ROLE vocabulary {role}")
+                role_slug = role.lower().replace(" ", "-")
+                expect(f"`{role_slug}`" in scope, f"{plugin} {skill} protocol lacks ROLE vocabulary {role}")
                 expect(f"`{suffix}`" in protocol, f"{plugin} {skill} protocol lacks address vocabulary {suffix}")
         relay_root = scratch / "acceptance-relays"
         relay_root.mkdir()
