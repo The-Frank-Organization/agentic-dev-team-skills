@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -251,7 +252,9 @@ class TestKeysAndPrompts(ItermSeatsCase):
         self.assertEqual(seat.key, key)
         prompt = self.m.start_prompt(plan, seat, self.repo, [])
         self.assertIn(f"Your seat key, the only one you use: {key} ", prompt)
-        self.assertIn(f"adt connect --key {key} ", prompt)
+        self.assertIn(f"adt connect --key {shlex.quote(key)} ", prompt)
+        command = prompt.split("Connect to relay delivery first: ")[1].split(" If you have")[0]
+        self.assertEqual(shlex.split(command), ["adt", "connect", "--key", key])
 
     def test_no_key_file_is_read_and_no_folder_is_listed(self):
         seat_file = self.temp / "seats.txt"
@@ -460,6 +463,127 @@ class TestOpen(ItermSeatsCase):
             code = self.m.main(["table", str(seat_file), "--set", "1 make=vim"])
         self.assertEqual(code, 2)
         self.assertIn("refused", err.getvalue())
+
+
+class TestSeatInputs(ItermSeatsCase):
+    name = "v3-kit.implementer"
+    address = f"{name}@{PROJECT}"
+
+    def invoke(self, key, *args, table=False):
+        path = self.temp / "seats.txt"
+        path.write_text(f"project {PROJECT}\n{self.address} {key} adt-pair:pair-implementer\n", encoding="utf-8")
+        argv = ["table", str(path)] if table else ["open", str(path), "--dry-run", "--repo", self.repo]
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = self.m.main([*argv, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def check_boot(self, path):
+        code, table, error = self.invoke(path, table=True)
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn(self.name, table)
+        self.assertIn("left out: boot file, not a key", table)
+        code, layout, error = self.invoke(path)
+        self.assertEqual((code, error), (0, ""))
+        self.assertNotIn(self.name, layout)
+        self.assertNotIn("adt connect", layout)
+
+    def test_boot_path_and_missing_boot_path(self):
+        path = self.temp / "issued.boot"
+        for exists in (False, True):
+            with self.subTest(exists=exists):
+                if exists:
+                    path.write_text("unused", encoding="utf-8")
+                self.check_boot(path)
+        self.assertIn("adt connect --key /fixture.key", self.invoke("/fixture.key")[1])
+
+    def test_key_field(self):
+        self.assertIn("malformed line 2", self.invoke("/a b.key", table=True)[1])
+        self.assertNotIn("adt connect", self.invoke("/a b.key")[1])
+
+    def test_apostrophe_in_boot_and_pane(self):
+        spec = importlib.util.spec_from_file_location("provisioning_files", ROOT / "tools/relay_engine/provisioning_files.py")
+        files = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(files)
+        key = "/keys/kit's.key"
+        boot = files.boot_bytes("pair-implementer", self.address, key, "relay")
+        words = shlex.split(boot.decode().splitlines()[2])
+        self.assertEqual(words, ["adt", "connect", "--key", key])
+        code, layout, error = self.invoke(words[-1])
+        self.assertEqual((code, error), (0, ""))
+        commands = [line for line in layout.splitlines() if "adt connect" in line]
+        self.assertEqual(len(commands), 1)
+        prompt = shlex.split(commands[0])[-1]
+        connect = prompt.split("Connect to relay delivery first: ")[-1].split(" If you have")[0]
+        try:
+            actual = shlex.split(connect)
+        except ValueError as error:
+            self.fail(f"Cannot parse connect command: {error}")
+        self.assertEqual(actual, words)
+
+    def check_out(self, address):
+        code, layout, error = self.invoke("/fixture.key", "--seat", address, "--set", "1 out")
+        self.assertEqual((code, layout), (2, ""))
+        self.assertEqual(error, f"iterm-seats: refused: seat {address} is left out; put it back with 1 in first\n")
+
+    def test_excluded_seat_and_recovery(self):
+        for address in (self.name, self.address):
+            with self.subTest(address=address):
+                self.check_out(address)
+                code, layout, error = self.invoke("/fixture.key", "--seat", address, "--set", "1 out", "--set", "1 in")
+                self.assertEqual((code, error), (0, ""))
+                self.assertEqual(layout.count("adt connect --key /fixture.key"), 1)
+                self.assertEqual(layout.count("tab "), 1)
+
+    def test_launcher_controls(self):
+        parse = self.m.parse_seat_file
+        layout = self.m.layout
+
+        def accept_boot(text):
+            return parse(text.replace(".boot", ".key"))
+
+        def ignore_out(plan, repo, reads, team=None, seat=None):
+            if seat:
+                plan.choices.clear()
+            return layout(plan, repo, reads, team, seat)
+
+        with self.subTest("accept boot"), mock.patch.object(self.m, "parse_seat_file", accept_boot):
+            with self.assertRaises(AssertionError):
+                self.check_boot("/fixture.boot")
+        with self.subTest("ignore out"), mock.patch.object(self.m, "layout", ignore_out):
+            with self.assertRaises(AssertionError):
+                self.check_out(self.address)
+
+
+class TestSeatInstructions(KitTreeCase):
+    old_row = 'Each other line is `ADDRESS KEY_PATH SKILL`: the two words that `adt seat claim`, `issue`, `replace` or `replace-top` printed, then the role skill to load.'
+    old_path = 'Copy the key path exactly as that command printed it. It must be absolute.'
+    row = (
+        'Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.',
+        '`adt seat claim` and `adt seat replace-top` print the address and the key path.',
+        "`adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.",
+        'ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.',
+        'The key path must be absolute and contain no whitespace.',
+    )
+    reason = '- a line whose key path ends in `.boot`: "boot file, not a key";'
+    restore = 'A seat that a change line left out does not open with `--seat`; put it back with `N in` first.'
+
+    def check_instructions(self, text):
+        lines = text.splitlines()
+        for line in (*self.row, self.reason, self.restore):
+            self.assertEqual(lines.count(line), 1, line)
+        self.assertNotIn(self.old_row, text)
+        self.assertNotIn(self.old_path, text)
+        start = lines.index(self.row[0])
+        self.assertEqual(tuple(lines[start:start + len(self.row)]), self.row)
+        self.assertIn(self.reason, text.split("These lines give no pane")[1].split("## ")[0].splitlines())
+        self.assertIn(self.restore, text.split("## One team or one seat")[1].split("## ")[0].splitlines())
+
+    def test_seat_instructions(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        self.check_instructions(text)
+        for current, old in ((self.row[0], self.old_row), (self.row[-1], self.old_path)):
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                self.check_instructions(text.replace(current, old))
 
 
 class TestShipped(KitTreeCase):
