@@ -38,6 +38,12 @@ def tag_for(contents):
 def resolve(receipt, build, run=docker):
     source = DOCKERFILE.read_text()
     tag = tag_for(source.encode())
+    expected = {"tag": tag, "base": source.split("FROM ")[1].split()[0]}
+    for key, pattern in (("VERSION", r"[0-9]+\.[0-9]+\.[0-9]+"), ("SHA256", "[a-f0-9]{64}")):
+        values = re.findall(rf"^ENV CLAUDE_{key}=(.*)$", source, re.M)
+        if len(values) != 1 or not re.fullmatch(pattern, values[0]):
+            raise RuntimeError(f"Invalid Claude Code {key} pin")
+        expected["claude_" + key.lower()] = values[0]
     pins = run("image", "ls", "--no-trunc", "--quiet", tag).splitlines()
     if not pins:
         if not build or receipt.exists():
@@ -45,13 +51,15 @@ def resolve(receipt, build, run=docker):
         with tempfile.TemporaryDirectory(dir=receipt.parent) as temp:
             iid = Path(temp) / "id"
             log = run("build", "--iidfile", str(iid), "-t", tag, "-",
-                      input=source, timeout=1200)
-            receipt.with_suffix(".build.log").write_text(log)
+                      input=source, stderr=subprocess.STDOUT, timeout=1200)
             image = iid.read_text().strip()
-            write(receipt, dict(tag=tag, image=image, base=source.split("FROM ")[1].split()[0]))
+            built = dict(expected, image=image)
+            receipt.with_suffix(".build.log").write_text(log + "\n" + json.dumps(built) + "\n")
+            write(receipt, built)
             pins = run("image", "ls", "--no-trunc", "--quiet", tag).splitlines()
     record = json.loads(receipt.read_text())
-    if (record["tag"] != tag or pins != [record["image"]]
+    if (not isinstance(record, dict) or record != dict(expected, image=record.get("image"))
+            or not isinstance(record.get("image"), str) or pins != [record["image"]]
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", record["image"])):
         raise RuntimeError("Image differs from build receipt")
     return record

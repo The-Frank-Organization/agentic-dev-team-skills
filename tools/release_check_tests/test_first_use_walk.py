@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -288,13 +289,43 @@ class FirstUse(unittest.TestCase):
         receipt = self.root / "pin.json"
         tag = driver.tag_for(driver.DOCKERFILE.read_bytes())
         pin = "sha256:" + "1" * 64
-        driver.write(receipt, dict(tag=tag, image=pin))
+        source = driver.DOCKERFILE.read_text()
+        record = dict(tag=tag, image=pin, base=source.split("FROM ")[1].split()[0],
+                      claude_version="2.1.347",
+                      claude_sha256="4e4eea994ca6eb684ac161b897e1871aa286d900b57cd7a0a813c96cdc394fb9")
+        driver.write(receipt, record)
         fake = mock.Mock(return_value="sha256:" + "2" * 64)
         with self.assertRaises(RuntimeError):
             driver.resolve(receipt, True, fake)
         fake.assert_called_once_with("image", "ls", "--no-trunc", "--quiet", tag)
         fake.return_value = pin
         self.assertEqual(driver.resolve(receipt, False, fake)["image"], pin)
+
+    def test_claude_image_pin(self):
+        source = driver.DOCKERFILE.read_text()
+        version = "2.1.347"
+        digest = "4e4eea994ca6eb684ac161b897e1871aa286d900b57cd7a0a813c96cdc394fb9"
+        for key, value in (("VERSION", version), ("SHA256", digest)):
+            with self.subTest(pin=key):
+                self.assertEqual(re.findall(rf"^ENV CLAUDE_{key}=(.*)$", source, re.M), [value])
+        receipt = self.root / "image.json"
+        image = "sha256:" + "1" * 64
+        record = dict(tag=driver.tag_for(source.encode()), image=image,
+                      base=source.split("FROM ")[1].split()[0],
+                      claude_version=version, claude_sha256=digest)
+        for key, wrong in (("claude_version", "2.1.346"), ("claude_sha256", "0" * 64)):
+            for missing in (True, False):
+                with self.subTest(key=key, missing=missing):
+                    row = dict(record)
+                    if missing:
+                        del row[key]
+                    else:
+                        row[key] = wrong
+                    driver.write(receipt, row)
+                    fake = mock.Mock(return_value=image)
+                    with self.assertRaises(RuntimeError):
+                        driver.resolve(receipt, False, fake)
+                    fake.assert_called_once_with("image", "ls", "--no-trunc", "--quiet", record["tag"])
 
     def test_installed_files_match_candidate(self):
         repo = self.root / "repo"
