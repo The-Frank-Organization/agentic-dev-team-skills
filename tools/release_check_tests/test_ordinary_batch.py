@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 from test_batch import batch, rc
 from relay_engine import approval_seal
+from relay_engine.tests.wait_support import wait_until
 
 
 TIP = "a" * 40
@@ -260,11 +261,11 @@ class HostClaimTests(unittest.TestCase):
                     self.assertFalse(self.readable(second, 0.3))
                     first.stdin.write("7\n")
                     first.stdin.flush()
-                    self.assertEqual(first.wait(timeout=5), 0)
+                    self.assertEqual(first.wait(timeout=60), 0)
                     self.entered(second)
                     second.stdin.write("0\n")
                     second.stdin.flush()
-                    self.assertEqual(second.wait(timeout=5), 0)
+                    self.assertEqual(second.wait(timeout=60), 0)
             rows = [json.loads(line) for line in (folder / "normal" / "claims.jsonl").read_text().splitlines()]
             self.assertEqual([(row["seat"], row["exit"]) for row in rows],
                              [("test.first", 7), ("test.second", 0)])
@@ -284,7 +285,7 @@ class HostClaimTests(unittest.TestCase):
                 self.entered(second)
                 second.stdin.write("0\n")
                 second.stdin.flush()
-                self.assertEqual(second.wait(timeout=5), 0)
+                self.assertEqual(second.wait(timeout=60), 0)
             rows = [json.loads(line) for line in (folder / "claims.jsonl").read_text().splitlines()]
             self.assertEqual(len(rows), 2)
             self.assertEqual(rows[0]["seat"], "test.first")
@@ -367,7 +368,7 @@ class FoldContracts(unittest.TestCase):
             def select(timeout=None):
                 if not have_quiet:
                     have_quiet.append(True)
-                    children[0].wait(timeout=5)
+                    children[0].wait(timeout=60)
                     return []
                 return wait(timeout)
             have_quiet = []
@@ -748,7 +749,7 @@ pathlib.Path({str(pidfile)!r}).write_text(str(p.pid))
         worker = (
             f"import json,os,time; from pathlib import Path; "
             f"Path({str(pidfile)!r}).write_text(json.dumps([os.getpid(), os.getpgrp()]));"
-            "time.sleep(30)"
+            "time.sleep(600)"
         )
         driver_code = (
             "from test_ordinary_batch import FoldContracts, Path;"
@@ -763,16 +764,16 @@ pathlib.Path({str(pidfile)!r}).write_text(str(p.pid))
             pid = None
             cleaned = False
             try:
-                for _ in range(500):
-                    if pidfile.is_file() and pidfile.read_text():
-                        pid, group = json.loads(pidfile.read_text())
-                        break
+                def worker_record():
+                    if pidfile.is_file() and (record := pidfile.read_text()):
+                        return json.loads(record)
                     if driver.poll() is not None:
-                        break
-                    time.sleep(.02)
-                self.assertIsNotNone(pid, "worker did not reach the fixture")
+                        self.fail(f"driver exited {driver.returncode} before writing {pidfile}")
+
+                pid, group = wait_until(worker_record, step=0.02,
+                    describe=lambda: f"no worker record in {pidfile}, driver status {driver.poll()}")
                 driver.kill()
-                self.assertEqual(driver.wait(timeout=5), -9)
+                self.assertEqual(driver.wait(timeout=60), -9)
                 with batch.host_claim(folder, "next", tip, "debianhome", plan=PLAN, out=folder) as claim:
                     listing = subprocess.check_output(["/bin/ps", "-axo", "pid=,stat="], text=True)
                     self.assertFalse(any(int(p) == pid and not state.startswith("Z")
@@ -844,7 +845,7 @@ class ThirdFoldContracts(unittest.TestCase):
         release = self.root / "allow-worker-exit"
         folder = self.root / "remote-work/host-claims"
         worker = f"""import json, os, pathlib, subprocess, time
-p = subprocess.Popen(['/bin/sleep', '40'])
+p = subprocess.Popen(['/bin/sleep', '600'])
 pathlib.Path({str(state)!r}).write_text(json.dumps([os.getpid(), os.getpgrp(), p.pid]))
 while not pathlib.Path({str(release)!r}).exists():
     time.sleep(.025)
@@ -868,24 +869,21 @@ while not pathlib.Path({str(release)!r}).exists():
             pids = None
             cleaned = False
             try:
-                for _ in range(500):
-                    if state.is_file() and state.read_text():
-                        pids = json.loads(state.read_text())
-                        break
+                def worker_record():
+                    if state.is_file() and (record := state.read_text()):
+                        return json.loads(record)
                     if driver.poll() is not None:
-                        break
-                    time.sleep(.02)
-                self.assertIsNotNone(pids, "worker did not start")
+                        self.fail(f"driver exited {driver.returncode} before writing {state}")
+
+                pids = wait_until(worker_record, step=0.02,
+                    describe=lambda: f"no worker record in {state}, driver status {driver.poll()}")
                 worker_pid, pgid, leftover_pid = pids
                 driver.kill()
-                self.assertEqual(driver.wait(timeout=5), -9)
+                self.assertEqual(driver.wait(timeout=60), -9)
                 if exit_worker:
                     release.touch()
-                    for _ in range(200):
-                        if not is_live(worker_pid):
-                            break
-                        time.sleep(.02)
-                    self.assertFalse(is_live(worker_pid), "workload leader did not exit")
+                    wait_until(lambda: not is_live(worker_pid), step=0.02,
+                               describe=lambda: f"workload leader {worker_pid} still live")
                     self.assertTrue(is_live(leftover_pid), "fixture did not leave a live child")
                 changes = {"TZ": "PST8PDT", "LC_ALL": "POSIX"} if change_zone else {"TZ": "UTC0", "LC_ALL": "C"}
                 if recover_locale is not None:

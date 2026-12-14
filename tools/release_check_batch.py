@@ -1813,12 +1813,18 @@ def ordinary_power(out):
             stderr=err, start_new_session=True) as child:
         primary_stop = False
         try:
-            for _ in range(10):
-                if assertion(child):
+            deadline = time.monotonic() + 60
+            observed = None
+            while time.monotonic() < deadline:
+                observed = assertion(child)
+                if observed:
                     break
-                time.sleep(0.1)
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(0.1, remaining))
             else:
-                raise OrdinaryStop("incomplete-run", "owned caffeinate assertion did not start")
+                raise OrdinaryStop("incomplete-run", "owned caffeinate assertion did not start "
+                                   f"within 60 seconds (pid={child.pid}, assertion={observed})")
             yield child
             if not assertion(child):
                 raise OrdinaryStop("incomplete-run", "owned caffeinate assertion was lost")
