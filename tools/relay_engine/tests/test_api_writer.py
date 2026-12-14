@@ -1557,6 +1557,8 @@ class ProjectWriterFixture(unittest.TestCase):
                         def close(self):
                             raise OSError('injected close failure')
 
+                    # The substitute raises without touching the real handle.
+                    real_close(conn)
                     return real_close(FailedClose())
             return real_close(conn)
 
@@ -4449,6 +4451,8 @@ class HoldReleaseTests(GuardedWriterFixture):
             return restore_cancel.held(conn, Q)
 
     def test_stop_records_cutoff_hold_release_as_worker(self):
+        # Admission is complete. The writer must own the last catalogue handle.
+        self.catalogue_conn.close()
         entered, release = threading.Event(), threading.Event()
 
         def paused(conn):
@@ -4933,8 +4937,8 @@ class StoppedReadTests(GuardedWriterFixture):
             finally:
                 release.set()
             self.flush()
-            self.assertIn(P, self.writer._closing_projects)
-            self.assertIs(self.writer._connections[P], old)
+            self.assertNotIn(P, self.writer._closing_projects)
+            self.assertNotIn(P, self.writer._connections)
             self.unavailable('rollback_failed', lambda: read(self.read_set(), self.unexpected))
             self.assertFalse(handles)
 
@@ -7363,7 +7367,7 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         test_api_service.runtime_home(self)
         try:
             if kind in ('idle_catalogue', 'idle_ledger', 'publication', 'transient',
-                        'expiry', 'pinned', 'served_reader', 'raising_close'):
+                        'expiry', 'pinned', 'snapshot', 'served_reader', 'raising_close'):
                 self._close_case(base, kind)
             elif kind in (P, Q, 'control'):
                 self._multi(base, kind)
@@ -7384,12 +7388,12 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
             argv = [sys.executable, '-B', '-u', '-c', code, kind, str(Path(tmp).resolve())]
             result = subprocess.run(argv, capture_output=True, text=True, timeout=TEST_PROGRESS_S * 2)
             self._record('scenario', kind, 'exit', result.returncode, result.stderr)
-            if kind in ('expiry', 'pinned'):
+            if kind in ('expiry', 'pinned', 'snapshot'):
                 cause = 'interrupt-timeout' if kind == 'expiry' else 'wal-retained'
                 for text in ('settled False own True', 'failure record True', 'machine.sqlite3',
                              cause, 'receipt False', 'released', 'store retirement incomplete'):
                     self.assertIn(text, result.stderr)
-                if kind == 'pinned':
+                if kind in ('pinned', 'snapshot'):
                     self.assertIn('reader reaped 0', result.stderr)
                     self.assertIn("'catalogue': ['-wal', '-shm']", result.stderr)
                 if kind == 'expiry':
@@ -7692,6 +7696,9 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
     def test_retained_wal(self):
         self._run('pinned')
 
+    def test_lifecycle_snapshot_at_stop(self):
+        self._run('snapshot')
+
     def test_project_close_cleanup(self):
         for case in ('served_reader', 'raising_close'):
             with self.subTest(case=case):
@@ -7740,8 +7747,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                 return original(*args, **kwargs)
 
             setattr(writer, '_close_ledger' if case == 'idle_ledger' else '_close_catalogue', interrupted)
-        elif case == 'pinned':
-            self._pin_reader(handle)
+        elif case in ('pinned', 'snapshot'):
+            self._pin_reader(handle, snapshot=case == 'snapshot')
         elif case in ('served_reader', 'raising_close'):
             self._project_cleanup(case)
             return
@@ -7753,14 +7760,35 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         if case in ('publication', 'transient'):
             self._verify_order()
 
-    def _pin_reader(self, handle):
+    def _pin_reader(self, handle, *, snapshot=False):
         path = store_layout.catalogue_path(self.root)
         code = (
             'import sqlite3,sys; db=sqlite3.connect(sys.argv[1],uri=True); '
             'db.execute("BEGIN").close(); db.execute("SELECT * FROM catalogue_identity").fetchall(); '
             'print("ready",flush=True); sys.stdin.read(1); db.close()'
         )
-        child = subprocess.Popen([sys.executable, '-B', '-c', code, path.as_uri() + '?mode=ro'],
+        target = path.as_uri() + '?mode=ro'
+        if snapshot:
+            # Hold the real lifecycle read just before _snapshot closes its connection.
+            target = str(self.root)
+            code = '''
+import sys
+from pathlib import Path
+from relay_engine import lifecycle_cli
+
+read = lifecycle_cli._read_snapshot
+
+def hold(db, argument):
+    result = read(db, argument)
+    assert db.in_transaction and db.execute('PRAGMA query_only').fetchone()[0]
+    print('ready', flush=True)
+    sys.stdin.read(1)
+    return result
+
+lifecycle_cli._read_snapshot = hold
+lifecycle_cli._snapshot(Path(sys.argv[1]), None)
+'''
+        child = subprocess.Popen([sys.executable, '-B', '-c', code, target],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
         def release():
