@@ -7320,6 +7320,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
             raise SystemExit(adt_cli.main(command, stop_report=report))
 
     def _isolated(self, base, mode):
+        from hashlib import sha256
+        import json
         from relay_engine import owner_start
 
         frame = store_layout._encode_idle_receipt(*self._fixture(base))
@@ -7327,8 +7329,23 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                                                     initialize=False, project_name=None)
         owner_start._prepare_isolated_launch(selection, frame, retain=True)
         children = []
+        failed_stop = mode in ('release', 'blocked')
+        arm = None
 
         def launch(command, **options):
+            if children and failed_stop:
+                # Prove recovery before the new child can touch either database.
+                recovered = owner_start._read_selected_receipt(self.root, P)
+                idle, proof = store_layout._decode_idle_receipt(recovered)
+                self.assertEqual(proof.kind, 'recovery')
+                evidence = json.loads(proof.evidence)
+                original = store_layout.IncumbentGuard._parse_record(
+                    store_layout._canonical_frame(evidence['arm']))
+                self.assertEqual(original, arm)
+                self.assertEqual(proof.prior_epoch, arm.owner.epoch)
+                self.assertEqual(evidence['prior_receipt_sha256'], sha256(frame).hexdigest())
+                self.assertFalse(any(self._files((P,)).values()))
+                self._record('recovered before launch', idle.project, proof.prior_epoch)
             code = ('import sys; from relay_engine.tests.test_api_writer import TestLedgerCloseOrder as T; '
                     'T()._isolated_child(sys.argv[1], sys.argv[2:])')
             argv = [sys.executable, '-B', '-u', '-c', code, mode if not children else 'restart', *command]
@@ -7344,23 +7361,41 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                 child.stdin.write(b'1')
                 child.stdin.close()
 
-        for index in range(2):
-            try:
-                owner_start.run_isolated(self.root, P, seal_root=self.seal_path, initialize=False,
-                                         project_name=None, launch=launch, show=ready)
-            except owner_start.StartupRefused as error:
-                self._record('refused', index, error.reason, repr(error.__cause__))
-                if index:
-                    self.assertEqual(error.reason, 'receipt-unproved')
-                    self.assertNotEqual(mode, 'recover')
-                    return
-            self._record('exit', children[-1].returncode, time.monotonic())
-            files = self._files((P,))
-            if not index:
-                first_files = files[P]
-        self.assertFalse(first_files)
-        self.assertEqual(mode, 'recover')
-        self.assertEqual([child.returncode for child in children], [0, 0])
+        def start():
+            return owner_start.run_isolated(self.root, P, seal_root=self.seal_path, initialize=False,
+                                            project_name=None, launch=launch, show=ready)
+
+        if failed_stop:
+            with self.assertRaises(owner_start.StartupRefused) as refused:
+                start()
+            self.assertEqual(refused.exception.reason, 'retirement-incomplete')
+            self._record('refused', 0, refused.exception.reason, repr(refused.exception.__cause__))
+        else:
+            self.assertEqual(mode, 'recover')
+            self.assertEqual(start(), 0)
+        self._record('exit', children[0].returncode, time.monotonic())
+        self.assertEqual(children[0].returncode, 75 if failed_stop else 0)
+        files = self._files((P,))
+        if failed_stop:
+            self.assertEqual(files, {P: ['-wal', '-shm'], 'catalogue': []})
+            with store_layout.IncumbentGuard.acquire(self.root) as guard:
+                arm = guard.read()
+            self.assertEqual(arm.phase, 'armed')
+            self.assertEqual(arm.owner.purpose, 'engine')
+            self.assertEqual(owner_start._read_selected_receipt(self.root, P), frame)
+            self._record('armed before restart', arm, sha256(frame).hexdigest())
+        else:
+            self.assertFalse(any(files.values()))
+
+        self.assertEqual(start(), 0)
+        self._record('exit', children[-1].returncode, time.monotonic())
+        self.assertEqual([child.returncode for child in children], [75, 0] if failed_stop else [0, 0])
+        self.assertFalse(any(self._files((P,)).values()))
+        final = owner_start._read_selected_receipt(self.root, P)
+        idle, proof = store_layout._decode_idle_receipt(final)
+        self.assertEqual(proof.kind, 'retirement')
+        with store_layout.IncumbentGuard.acquire(self.root) as guard:
+            guard.verify_idle(idle, proof)
 
     def _child(self, kind, base):
         from relay_engine.tests import test_api_service
@@ -7430,7 +7465,9 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                 self.assertIn('store retirement incomplete', log)
                 self.assertIn('settled False own True', log)
                 self.assertIn('failed close True', log)
-                self.assertIn('refused 1 receipt-unproved', log)
+                self.assertIn('refused 0 retirement-incomplete', log)
+                self.assertIn(f'served {P} restart', log)
+                self.assertIn('settled True own True', log)
                 self.assertIn('retry True', log)
                 end = next(line for line in log.splitlines() if line.startswith('exit 75 '))
                 stop = next(line for line in log.splitlines() if line.startswith('settled '))
