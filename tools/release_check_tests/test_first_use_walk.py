@@ -138,6 +138,49 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(driver.tag_for(b"a"), driver.tag_for(b"a"))
         self.assertNotEqual(driver.tag_for(b"a"), driver.tag_for(b"b"))
 
+    def test_step4_answers_the_start_confirmation(self):
+        secret = b"test-password"
+        for scenario, answers in (("start", 1), ("wrong", 0), ("repeat", 1), ("echo", 0)):
+            with self.subTest(scenario=scenario):
+                runner = w.Runner(self.root, self.docs, self.out, secret)
+                act = (f"Initialize Store {self.root}/.adt/store and start project "
+                       f"walk-project ({runner.project_id})")
+                prompt = f"Password to confirm: {act}: ".encode()
+                if scenario == "wrong":
+                    prompt = prompt.replace(b"walk-project", b"other-project")
+                chunks = [b"private terminal text\r\n" + prompt[:12], prompt[12:]]
+                if scenario == "repeat":
+                    chunks.append(b"\r\n" + prompt)
+                state = dict(state="running", held_causes=[],
+                             projects=[dict(project_id=runner.project_id, state="served")])
+
+                def run(step, row):
+                    if step == 4:
+                        runner(step, row)
+
+                echo = w.termios.ECHO if scenario == "echo" else 0
+                with (mock.patch.dict(os.environ, HOME=str(self.root)),
+                      mock.patch.object(w, "STEPS", w.STEPS[:4]),
+                      mock.patch.object(w, "terminal", return_value=(42, 43)),
+                      mock.patch.object(w, "drain", side_effect=lambda *_: chunks.pop(0) if chunks else b""),
+                      mock.patch.object(w.termios, "tcgetattr", return_value=[0, 0, 0, echo]),
+                      mock.patch.object(os, "write", return_value=len(secret) + 1) as send,
+                      mock.patch.object(os, "waitpid", return_value=(0, 0)),
+                      mock.patch.object(runner, "status", return_value=state)):
+                    result = w.walk(self.docs, run, self.out)
+                record = self.row(4)
+                self.assertEqual(send.call_count, answers)
+                self.assertEqual(result, int(scenario != "start"))
+                self.assertEqual(record["owner"], "Platform")
+                self.assertNotIn(secret.decode(), json.dumps(record))
+                self.assertNotIn("private terminal text", json.dumps(record))
+                if answers:
+                    send.assert_called_once_with(43, secret + b"\n")
+                    action = record["commands"][0]
+                    self.assertEqual(action["act"], act)
+                    self.assertTrue(action["asked"] and action["echo_off"] and action["answered"])
+                    self.assertLessEqual(action["asked_at"], action["answered_at"])
+
     def test_execution_order(self):
         runner = w.Runner(self.root, self.docs, self.out, b"")
         runner.skills = self.root / "skills"
@@ -183,13 +226,17 @@ class FirstUse(unittest.TestCase):
             environments.append(env.copy())
             return 42, 43
 
+        start_prompt = (f"Password to confirm: Initialize Store {self.root}/.adt/store "
+                        f"and start project walk-project ({runner.project_id}): ").encode()
         runner.env = {"PATH": "/bin"}
         with (mock.patch.dict(os.environ, HOME=str(self.root)),
               mock.patch.object(runner, "install", side_effect=lambda: run("copy", "skills")),
               mock.patch.object(runner, "operator", side_effect=run),
               mock.patch.object(runner, "run", side_effect=run),
               mock.patch.object(w, "terminal", side_effect=start),
-              mock.patch.object(w, "drain", return_value=b""),
+              mock.patch.object(w, "drain", side_effect=[start_prompt, b""]),
+              mock.patch.object(w.termios, "tcgetattr", return_value=[0, 0, 0, 0]),
+              mock.patch.object(os, "write", return_value=1),
               mock.patch.object(os, "close"), mock.patch.object(os, "waitpid", return_value=(42, 0)),
               mock.patch.object(runner, "alive")):
             result = w.walk(self.docs, runner, self.out)
