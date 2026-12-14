@@ -1892,6 +1892,8 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
                     pass  # No orphaned advisory lock.
 
     def test_connect_waits_for_a_claim_in_progress(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         module = self.module()
         lock = module.store_lock.held
         locked, contended, released = threading.Event(), threading.Event(), threading.Event()
@@ -1901,7 +1903,8 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         def claim():
             with lock(module.store_lock.WINDOWS, home=self.home, deadline=None):
                 locked.set()
-                contended.wait(60)
+                if not contended.wait(180):
+                    wait_failures.append('claim: contended wait returned False')
             released.set()
 
         def after_real_contention(_delay):

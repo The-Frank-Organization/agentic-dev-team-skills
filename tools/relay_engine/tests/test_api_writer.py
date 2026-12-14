@@ -2038,15 +2038,21 @@ class StopRecordTests(ProjectWriterFixture):
         write_started, finished = threading.Event(), threading.Event()
         self.addCleanup(release.set)
 
+        job_releases = []
+        job_released = threading.Event()
+
         def run(_):
             entered.set()
-            release.wait(60)
+            job_releases.append(release.wait(240))
+            job_released.set()
             return api_writer.JobOutcome(False, None)
+
+        record_releases = []
 
         def blocked_write(_path, _record):
             write_started.set()
             try:
-                release.wait(60)
+                record_releases.append(release.wait(180))
             finally:
                 finished.set()
 
@@ -2072,6 +2078,10 @@ class StopRecordTests(ProjectWriterFixture):
             self.assertTrue(finished.wait(60))
             self.assertIs(writer.stop_report(attempt), report)
             write.assert_called_once()
+
+        self.assertTrue(job_released.wait(60), 'job did not record its release')
+        self.assertEqual(job_releases, [True], 'release during job body')
+        self.assertEqual(record_releases, [True], 'release during blocked stop record')
 
     def test_stop_record_removed_after_named_projects_serve(self):
         self.make_ledger(Q)
@@ -7197,6 +7207,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         writer.settle_service_stop = settled
 
     def _block(self, service, project, mode):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         from relay_engine import approval_seal
 
         writer = service.writer
@@ -7209,7 +7221,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         def hold():
             with seal.folder.lock(project, exclusive=True):
                 locked.set()
-                release.wait(TEST_PROGRESS_S)
+                if not release.wait(180):
+                    wait_failures.append('hold: release wait returned False')
 
         threading.Thread(target=hold, daemon=True).start()
         self.assertTrue(locked.wait(TEST_PROGRESS_S))
@@ -7495,12 +7508,15 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
 
     @contextmanager
     def block_start(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, resume = threading.Event(), threading.Event()
         drain = self.renderer._start_drain
 
         def pause(owner):
             entered.set()
-            resume.wait(TEST_PROGRESS_S)
+            if not resume.wait(180):
+                wait_failures.append('pause: resume wait returned False')
             return drain(owner)
 
         with mock.patch.object(self.renderer, '_start_drain', pause):
@@ -7632,6 +7648,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
 
 
     def _hold(self, restore):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         from relay_engine import api_authority, store_resolve
 
         start = api_service.ApiService.start
@@ -7657,7 +7675,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
         def wait(owner):
             if owner.ledger_fd is None:
                 paused.append(owner)
-                resume.wait(TEST_PROGRESS_S)
+                if not resume.wait(180):
+                    wait_failures.append('wait: resume wait returned False')
             return drain(owner)
 
         try:
@@ -7917,6 +7936,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
         self.service._stop_report = failed
 
     def _interrupt_barrier(self, case):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         writer = self.writer
         opened, selected, waiting, release = (threading.Event() for _ in range(4))
         handles, observations, calls = [], [], []
@@ -7956,7 +7977,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
             selected.set()
             # The unmodified writer never enters a pending interrupt wait.
             if observations == [1]:
-                waiting.wait(60)
+                if not waiting.wait(180):
+                    wait_failures.append('pause: waiting wait returned False')
             self._record('barrier', case, observations, waiting.is_set())
             if case == 'expiry' and waiting.is_set():
                 release.wait(TEST_PROGRESS_S)
@@ -8024,6 +8046,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
         self._verify_order = verify
 
     def _project_cleanup(self, case):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         writer = self.writer
         handle = writer._connections[P]
         original = writer._close_handle
@@ -8041,7 +8065,8 @@ lifecycle_cli._snapshot(Path(sys.argv[1]), None)
 
         def hold(conn):
             entered.set()
-            release.wait(TEST_PROGRESS_S)
+            if not release.wait(180):
+                wait_failures.append('hold: release wait returned False')
 
         with ThreadPoolExecutor(1) as pool:
             try:

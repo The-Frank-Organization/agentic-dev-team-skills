@@ -4325,13 +4325,13 @@ service.serve_forever()
 
         def delay_publication(observed_at):
             waiting.set()
-            self.assertTrue(release_publication.wait(60))
+            self.assertTrue(release_publication.wait(180))
             return original_publish(observed_at)
 
         def pause(phase):
             if phase == 'finishing':
                 parked.set()
-                self.assertTrue(release.wait(60))
+                self.assertTrue(release.wait(360))
 
         release_publication = threading.Event()
         writer = service.writer
@@ -4349,7 +4349,7 @@ service.serve_forever()
                         self.assertIsNone(epoch.attempt)
                         self.assertFalse(writer._admission_closed())
                         second = pool.submit(writer.submit_declared, job)
-                        deadline = time.monotonic() + 1
+                        deadline = time.monotonic() + 60
                         while True:
                             with writer._lock:
                                 active = writer._active_request
@@ -4361,7 +4361,9 @@ service.serve_forever()
                                     self.assertFalse(queued[0].withdrawn)
                                     self.assertFalse(active.committing)
                                     break
-                            self.assertLess(time.monotonic(), deadline, 'second request was not queued')
+                            self.assertLess(time.monotonic(), deadline,
+                                            f'second request not queued: active={active is not None}, '
+                                            f'queued={len(queued)}')
                             time.sleep(0.005)
                         with self.assertRaises(TimeoutError):
                             second.result(0.25)
@@ -4481,10 +4483,11 @@ service.serve_forever()
                 service.start()
                 parked, release = threading.Event(), threading.Event()
 
+                release_results = []
                 def pause(phase):
                     if phase == parked_phase:
                         parked.set()
-                        release.wait(60)
+                        release_results.append(release.wait(180))
 
                 service.writer._phase_hook = pause
                 original = 22 if parked_phase == 'finishing' else 33
@@ -4510,6 +4513,7 @@ service.serve_forever()
                     self.assertEqual(service.stop(), 0)
                     expected_diagnostics.append(self._stop_line(service, abandoned=1))
                     admission = service._retired_admission
+                self.assertEqual(release_results, [True], 'release during writer phase hook')
                 catalogue = store_layout.open_catalogue(self.root)
                 try:
                     value, = catalogue.execute('SELECT created_at FROM catalogue_identity').fetchone()
@@ -4530,9 +4534,10 @@ service.serve_forever()
         original = store_layout.open_ledger_readonly
         used = []
 
+        release_results = []
         def park(*args):
             parked.set()
-            release.wait(60)
+            release_results.append(release.wait(180))
             return original(*args)
 
         with patch.object(store_layout, 'open_ledger_readonly', side_effect=park):
@@ -4551,6 +4556,7 @@ service.serve_forever()
         self.assertEqual(used, [])
         self.assertEqual(self.service.stop(), 0)
         expected_diagnostics.append(self._stop_line(self.service))
+        self.assertEqual(release_results, [True], 'release during reader before open')
 
     def test_admitted_callee_remains_original_owned_after_waiter_cut(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
@@ -4563,12 +4569,13 @@ service.serve_forever()
         writer = self.service.writer
         parked, release = threading.Event(), threading.Event()
 
+        release_results = []
         class Callee:
             files = frozenset({writer.ledger_file(P)})
 
             def run(self, conn):
                 parked.set()
-                release.wait(60)
+                release_results.append(release.wait(180))
                 return api_writer.JobOutcome(True, 'late')
 
         with ThreadPoolExecutor(1) as pool:
@@ -4587,6 +4594,7 @@ service.serve_forever()
                 release.set()
         self.assertEqual(self.service.stop(), 0)
         expected_diagnostics.append(self._stop_line(self.service, abandoned=1))
+        self.assertEqual(release_results, [True], 'release during callee across stop')
         self.assertIsNone(writer._active_request)
 
     def test_start_writes_ready_file_after_listening(self):

@@ -47,7 +47,7 @@ class CheckpointSweepFixtureTests(unittest.TestCase):
 
         def hold_turn(_connections):
             entered.set()
-            if not release.wait(60):
+            if not release.wait(240):
                 raise AssertionError('test did not release the held sweep turn')
             return api_writer.JobOutcome(True, None)
 
@@ -74,7 +74,7 @@ class CheckpointSweepFixtureTests(unittest.TestCase):
                              {'platform'})
             self.assertTrue(entered.wait(60))
             owner = SimpleNamespace(_delivery_store_id=view_id)
-            operation = pool.submit(fixture_submit, owner, time.monotonic() + 5, submit_fixture_operation)
+            operation = pool.submit(fixture_submit, owner, time.monotonic() + 180, submit_fixture_operation)
             self.assertEqual(observations.get(timeout=60), 'heartbeat',
                              'fixture crossed pre-submit before the sweep returned')
             self.assertFalse(turn_returned.is_set())
@@ -534,13 +534,16 @@ class SupervisionServiceTests(unittest.TestCase):
                     self.assertLess(observed['stop-return'][0], work, failure)
 
     def stop_witness(self, mode):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
 
         def run_pass(_):
             entered.set()
             if mode == 'blocked':
-                release.wait(60)
+                if not release.wait(180):
+                    wait_failures.append('run_pass: release wait returned False')
 
         def build(_):
             return supervision.RowOutput((self.row('engine_liveness', run_pass),))

@@ -1932,16 +1932,6 @@
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
     "function": "ApiServiceTests.test_writer_admission_and_permit_while_original_timestamp_is_unpublished",
-    "call": "deadline = time.monotonic() + 1",
-    "value": 1,
-    "unit": "s",
-    "count": 1,
-    "reason": "custody, shutdown or publication scenario deadline",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_api_service.py",
-    "function": "ApiServiceTests.test_writer_admission_and_permit_while_original_timestamp_is_unpublished",
     "call": "second.result(0.25)",
     "value": 0.25,
     "unit": "s",
@@ -2170,6 +2160,16 @@
     "class": "D"
   },
   {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "TestLedgerCloseOrder._interrupt_barrier.pause",
+    "call": "release.wait(TEST_PROGRESS_S)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "The expiry case parks the interrupt until close passes the pending cutoff.",
+    "class": "D"
+  },
+  {
     "file": "tools/relay_engine/tests/test_arm_recovery.py",
     "function": "child.serving.joins",
     "call": "time.sleep(0.01)",
@@ -2334,16 +2334,6 @@
     "function": "ConcurrencyTests.test_child_holds_no_lock",
     "call": "child.wait(10)",
     "value": 10,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_checkout_cli.py",
-    "function": "CommandDeathTests.run_trace",
-    "call": "paused.wait(30)",
-    "value": 30,
     "unit": "s",
     "count": 1,
     "reason": "reap a child after forced termination",
@@ -2855,7 +2845,7 @@
     "call": "foreground.wait(timeout=30)",
     "value": 30,
     "unit": "s",
-    "count": 2,
+    "count": 1,
     "reason": "reap a child after forced termination",
     "class": "D"
   },
@@ -3142,16 +3132,6 @@
   {
     "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
     "function": "OperatorDaemonJoinTests.test_installed_foreground_owner_clean_restart.stop_round",
-    "call": "owner.communicate(timeout=8)",
-    "value": 8,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "OperatorDaemonJoinTests.test_installed_foreground_owner_clean_restart.stop_round",
     "call": "owner.communicate(timeout=3)",
     "value": 3,
     "unit": "s",
@@ -3291,36 +3271,6 @@
   },
   {
     "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "ForegroundOwnerTests.test_cut_first_birth_remedy_and_retry",
-    "call": "owner.communicate(timeout=20)",
-    "value": 20,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "ForegroundOwnerTests.test_cut_first_start_on_fresh_home_names_only_the_store",
-    "call": "owner.communicate(timeout=20)",
-    "value": 20,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "ForegroundOwnerTests.test_later_restart_cut_never_uses_first_birth_remedy",
-    "call": "owner.communicate(timeout=20)",
-    "value": 20,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
     "function": "ForegroundOwnerTests.test_owner_terminal_ctrl_c_reaps_and_retains",
     "call": "select.select([terminal], [], [], 0.1)",
     "value": 0.1,
@@ -3373,26 +3323,6 @@
     "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
     "function": "ForegroundOwnerTests.test_owner_rejects_valid_same_store_receipt_from_another_epoch_or_child",
     "call": "second.communicate(timeout=8)",
-    "value": 8,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "ForegroundOwnerTests.test_owner_refuses_retirement_with_only_witness_project_changed",
-    "call": "owner.communicate(timeout=8)",
-    "value": 8,
-    "unit": "s",
-    "count": 1,
-    "reason": "reap a child after forced termination",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
-    "function": "ForegroundOwnerTests.test_owner_retention_failure_preserves_prior_receipt",
-    "call": "owner.communicate(timeout=8)",
     "value": 8,
     "unit": "s",
     "count": 1,
@@ -4037,16 +3967,6 @@
     "unit": "s",
     "count": 1,
     "reason": "product cleanup, stop or custody budget",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_supervision_service.py",
-    "function": "CheckpointSweepFixtureTests.test_checkpoint_fixture_waits_before_writer_submission",
-    "call": "time.monotonic() + 5",
-    "value": 5,
-    "unit": "s",
-    "count": 1,
-    "reason": "fixture submission budget",
     "class": "D"
   },
   {

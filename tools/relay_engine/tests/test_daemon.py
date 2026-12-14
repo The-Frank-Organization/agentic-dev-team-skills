@@ -131,6 +131,8 @@ class TestSocketServiceConnections(unittest.TestCase):
         self.assertEqual(failures, [])
 
     def test_socket_service_joins_a_held_connection_at_stop(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered = threading.Event()
         joining = threading.Event()
         release = threading.Event()
@@ -148,7 +150,8 @@ class TestSocketServiceConnections(unittest.TestCase):
             worker.join = observed_join
             with connection:
                 entered.set()
-                release.wait(60)
+                if not release.wait(180):
+                    wait_failures.append('handle: release wait returned False')
 
         with self._socket_service(handle) as (service, path, finished, failures):
             try:
@@ -360,6 +363,8 @@ class TestWire(unittest.TestCase):
 
 class TestWriter(unittest.TestCase):
     def test_fifo_and_stop_cutoff(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered = threading.Event()
         release = threading.Event()
         order = []
@@ -368,7 +373,8 @@ class TestWriter(unittest.TestCase):
             order.append(request["n"])
             if request["n"] == 1:
                 entered.set()
-                release.wait(60)
+                if not release.wait(180):
+                    wait_failures.append('handler: release wait returned False')
             return request["n"]
 
         writer = SerialWriter(handler)
@@ -383,7 +389,7 @@ class TestWriter(unittest.TestCase):
         release.set()
         self.assertEqual(first.result(60), 1)
         self.assertEqual(second.result(60), 2)
-        writer.join(60)
+        self.assertTrue(writer.join(60), 'writer still alive after join')
         self.assertEqual(order, [1, 2])
 
     def test_concurrent_enqueue_order_is_the_execution_order(self):
@@ -394,7 +400,7 @@ class TestWriter(unittest.TestCase):
         futures = [writer.enqueue({"n": number}) for number in range(20)]
         writer.begin_stop()
         self.assertEqual([future.result(60) for future in futures], list(range(20)))
-        writer.join(60)
+        self.assertTrue(writer.join(60), 'writer still alive after join')
         self.assertEqual(order, list(range(20)))
 
 

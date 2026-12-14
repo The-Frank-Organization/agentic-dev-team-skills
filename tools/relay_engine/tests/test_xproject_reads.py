@@ -367,6 +367,8 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         self.assertEqual(calls, [Q] * 65)
 
     def test_service_stop_abandons_queued_note_and_joins_before_writer_settle(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         relay = self.make_relay()
         binding = remote_binding(self, lambda: 21000, 'foreign-note-stop')
         service = RelayReadsService(self.context)
@@ -401,7 +403,8 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         def release_in_flight():
             # Let the job enter submit after close abandons the queued job.
             with service._note_ready:
-                service._note_ready.wait_for(lambda: service._notes_closed, timeout=60)
+                if not service._note_ready.wait_for(lambda: service._notes_closed, timeout=60):
+                    wait_failures.append('release_in_flight: _notes_closed wait returned False')
             release.set()
 
         def settle_writer(actual_attempt):
@@ -431,6 +434,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
             finally:
                 release.set()
                 signal.join(60)
+            self.assertFalse(signal.is_alive(), 'release thread still alive after join')
             self.assertLess(time.monotonic(), attempt.work)
         self.assertEqual(ordering, [('submit', Q), 'supervisor-stopped', 'writer-settle'])
         self.assertEqual(len(failures), 1)

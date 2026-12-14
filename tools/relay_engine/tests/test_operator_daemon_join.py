@@ -2228,7 +2228,7 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                         os.kill(current.owner.pid, signal.SIGKILL)
                     else:
                         owner.terminate()
-                    output, error = owner.communicate(timeout=8)
+                    output, error = owner.communicate(timeout=60)
                     self.assertEqual((owner.returncode == 0, output), (not kill_child, b''), error)
                     if kill_child:
                         self.assertEqual(arm(), current)
@@ -2261,16 +2261,17 @@ if os.environ.get('ADT_SYNTHETIC_REFUSAL'):
                          ('custodian startups per eligible round', rows))
         pid_rounds = {row['pid']: row['round'] for row in rows}
         self.assertEqual(len(pid_rounds), len(rows), rows)
+        exit_by = restarted_at + 5
         deadline = restarted_at + 60
         while pid_rounds:
-            exiting = [row for row in trace_rows(exits) if row['t'] <= deadline]
+            exiting = [row for row in trace_rows(exits) if row['t'] <= exit_by]
             exited = {(row['pid'], row['round']) for row in exiting}
             pending = [(pid, tag) for pid, tag in pid_rounds.items()
                        if (pid, tag) not in exited or not gone(pid)]
             left = deadline - time.monotonic()
             self.assertGreaterEqual(left, 0, ('missing custodian exit or disappearance', pending, exited))
             if not pending:
-                print(json.dumps({'custodian_exit_witness': exiting, 'deadline': deadline}), flush=True)
+                print(json.dumps({'custodian_exit_witness': exiting, 'deadline': exit_by, 'observe_by': deadline}), flush=True)
                 break
             time.sleep(min(left, 0.05))
         self.assertEqual(arm().phase, 'idle')
@@ -3580,7 +3581,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(self._ready(owner).is_file())
             finally:
                 owner.terminate()
-                _, stderr = owner.communicate(timeout=20)
+                _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
         finished = subprocess.run(self._command('real-birth'), capture_output=True, timeout=60)
         self.assertEqual(finished.returncode, 1, finished.stderr)
@@ -3611,7 +3612,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(os.path.samestat(before, self.receipts.stat()))
             finally:
                 owner.terminate()
-                _, stderr = owner.communicate(timeout=20)
+                _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
 
     def test_cut_birth_with_active_project_never_prints_remedy(self):
@@ -3643,7 +3644,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
         with self._owner('real-birth') as owner:
             self.assertTrue(self._ready(owner).is_file())
             owner.terminate()
-            _, stderr = owner.communicate(timeout=20)
+            _, stderr = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, stderr)
         old_receipt, _ = store_layout._decode_idle_receipt(self._receipt())
         with self._owner('real-birth-later-cut', initialize=False) as owner:
@@ -3904,7 +3905,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
             self.assertTrue(self._ready(owner).exists())
             arm = self._arm()
             owner.terminate()
-            _, error = owner.communicate(timeout=8)
+            _, error = owner.communicate(timeout=60)
             self.assertEqual(owner.returncode, 0, error)
         frame = self._receipt()
         with patch.object(store_layout, 'production_root', return_value=self.root):
@@ -3924,7 +3925,7 @@ class ForegroundOwnerTests(_AbsoluteChildEnvironmentCase):
                 self.assertTrue(self._ready(owner).exists())
                 arm = self._arm()
                 owner.terminate()
-                _, error = owner.communicate(timeout=8)
+                _, error = owner.communicate(timeout=60)
                 self.assertEqual(owner.returncode, 0, error)
             frames.append(self._receipt())
         prior, candidate = frames

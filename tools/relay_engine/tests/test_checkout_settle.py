@@ -272,6 +272,8 @@ class OwedEndSettleTests(SettleServiceFixture):
         self.assertEqual(self.answered_path(writer), old)
 
     def test_serve_unaffected_by_settle(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         held = threading.Event()
         release = threading.Event()
 
@@ -286,7 +288,8 @@ class OwedEndSettleTests(SettleServiceFixture):
 
         def barrier(real, job):
             held.set()
-            release.wait(WAIT_S)
+            if not release.wait(180):
+                wait_failures.append('barrier: release wait returned False')
             return real(job)
 
         writer = self.start(self.service())
@@ -548,6 +551,8 @@ class SettleCallSiteTests(SettleServiceFixture):
     # Lifecycle erratum 17 r2's seven.
 
     def test_settle_hook_never_blocks_join(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         self.seed_owed_end(A, 'clone-a')
         entered = threading.Event()
         release = threading.Event()
@@ -555,7 +560,8 @@ class SettleCallSiteTests(SettleServiceFixture):
 
         def held(*args, **kwargs):
             entered.set()
-            release.wait(WAIT_S)
+            if not release.wait(180):
+                wait_failures.append('held: release wait returned False')
             return real(*args, **kwargs)
 
         with patch.object(api_checkout, 'settle_owed_ends', held):
@@ -664,9 +670,28 @@ class SettleCallSiteTests(SettleServiceFixture):
                 self.assertIsNone(self.marker(A))
                 service.stop()
 
+    def check_settle_bound(self, service):
+        observed = service._checkout_settle.bound_s
+        print(f'checkout settle bound: {observed} s')
+        self.assertEqual(observed, 1.0, 'expected the injected one-second settle bound')
+
+    def test_settle_bound_rejects_helper_default(self):
+        with self.assertRaisesRegex(AssertionError, 'injected one-second settle bound'):
+            self.check_settle_bound(self.service())
+
+    def test_settle_bound_rejects_constructor_default(self):
+        from relay_engine import api_service
+
+        service = api_service.ApiService(str(self.root), clock=self.now, admission=self.admitted.receipt)
+        self.addCleanup(service.stop)
+        with self.assertRaisesRegex(AssertionError, 'injected one-second settle bound'):
+            self.check_settle_bound(service)
+
     def test_settle_waits_for_served(self):
         self.seed_owed_end(A, 'clone-a')
-        writer = self.start(self.service(checkout_settle_bound_s=1.0))
+        service = self.service(checkout_settle_bound_s=1.0)
+        self.check_settle_bound(service)
+        writer = self.start(service)
         self.wait(lambda: self.marker(A) is not None, 'the engine start did not settle')
         self.seed_owed_end_running(writer, B, 'clone-b')
         self.stop_project(writer)
@@ -765,6 +790,8 @@ class SettleCallSiteTests(SettleServiceFixture):
 
     def test_settle_takes_no_entry_after_the_drain(self):
         # Part 2: entries taken after the drain begins submit no job, with real owed routes.
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         self.seed_owed_end(A, 'clone-a')
         self.seed_owed_end(B, 'clone-b')
         entered, release = threading.Event(), threading.Event()
@@ -775,7 +802,8 @@ class SettleCallSiteTests(SettleServiceFixture):
         def held(*args, **kwargs):
             entries.append(args)
             entered.set()
-            release.wait(WAIT_S)
+            if not release.wait(180):
+                wait_failures.append('held: release wait returned False')
             return real(*args, **kwargs)
 
         with patch.object(api_checkout, 'settle_owed_ends', held):

@@ -1438,7 +1438,9 @@ class ConcurrencyTests(CheckoutActFixture):
         self.assertNotIn('second', answers)
         release.set()
         first.join(60)
+        self.assertFalse(first.is_alive(), 'first still alive after join')
         second.join(60)
+        self.assertFalse(second.is_alive(), 'second still alive after join')
         self.assertEqual((answers['first'].code, answers['second'].code), ('registered', 'already_registered'))
 
         # Control: a lock that does not exclude (as one shared descriptor) lets the second act proceed.
@@ -1456,9 +1458,13 @@ class ConcurrencyTests(CheckoutActFixture):
             second = threading.Thread(target=lambda: mutant.setdefault('second', self.register(
                 c2, w2, ctx=self.ctx(stand_in_hooks()))))
             second.start()
-            second.join(60)
-            release.set()
-            first.join(60)
+            try:
+                second.join(60)
+                self.assertFalse(second.is_alive(), 'second still alive after join')
+            finally:
+                release.set()
+                first.join(60)
+            self.assertFalse(first.is_alive(), 'first still alive after join')
         self.assert_control_fails(lambda: self.assertNotIn('second', mutant))
 
     def test_created_at_monotonic(self):

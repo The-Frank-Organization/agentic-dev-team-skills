@@ -1134,7 +1134,8 @@ class GateSink:
 
     def write(self, data):
         self.entered.set()
-        self.release.wait(60.0)
+        if not self.release.wait(60.0):
+            raise AssertionError('GateSink.write: release.wait returned False')
         self.buf += data
         return len(data)
 

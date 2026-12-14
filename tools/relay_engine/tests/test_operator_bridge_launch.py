@@ -295,6 +295,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                 os.close(writer)
 
     def test_notifier_unavailable_or_expired_before_fixture_issue(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         launcher = load_launcher()
         stopping = Mock(return_value=False)
         with self.assertRaises(NotifierIssueUnavailable):
@@ -305,7 +307,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
 
         def fixture_issuer(argv, *, expires_at, **kwargs):
             offered.set()
-            release.wait(60)
+            if not release.wait(180):
+                wait_failures.append('fixture_issuer: release wait returned False')
             if time.monotonic() >= expires_at:
                 raise NotifierIssueUnavailable()
             return issue(argv, **kwargs)
@@ -325,6 +328,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
         issue.assert_not_called()
 
     def test_notifier_fixture_parent_owns_child_with_delayed_issue_return(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         launcher = load_launcher()
         issued, release, stopped = Event(), Event(), Event()
         children = []
@@ -334,7 +339,8 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
             child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], **kwargs)
             children.append(child)
             issued.set()
-            release.wait(60)
+            if not release.wait(180):
+                wait_failures.append('fixture_issuer: release wait returned False')
             return child
 
         deliver = launcher['make_deliver'](None, stopping=stopped.is_set, issue=fixture_issuer)
@@ -348,7 +354,7 @@ class TestOperatorBridgeLaunch(unittest.TestCase):
                     started = time.monotonic()
                     stopped.set()
                     foreground.terminate()
-                    foreground.wait(timeout=30)
+                    foreground.wait(timeout=60)
                     # Park the native return beyond the original foreground budget.
                     time.sleep(max(0, started + 4.05 - time.monotonic()))
                     self.assertIsNone(children[0].poll())

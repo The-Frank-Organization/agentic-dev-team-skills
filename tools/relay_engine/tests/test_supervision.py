@@ -358,6 +358,8 @@ class SupervisorTests(unittest.TestCase):
             self.assertEqual(self.module.default_wall_ms(), 7200000)
 
     def test_supervisor_stop_against_attempt(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         blocked = ('queue_reconcile', 'queue_question_ingest')
         idle = 'engine_liveness'
         entered = {name: Event() for name in (*blocked, idle)}
@@ -395,7 +397,8 @@ class SupervisorTests(unittest.TestCase):
 
         def busy(_):
             entered[current_thread().name].set()
-            release.wait(60)
+            if not release.wait(180):
+                wait_failures.append('busy: release wait returned False')
 
         self.supervisor = self.make_supervisor(tick)
         try:

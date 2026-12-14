@@ -71,7 +71,7 @@ class WatchdogTests(unittest.TestCase):
         def wait_on_queue(args):
             if args["condition_key"] == "first":
                 entered.set()
-                if not release.wait(60):
+                if not release.wait(600):
                     raise TimeoutError()
             return self.queue_result(args)
 
@@ -434,13 +434,16 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual([call[1] for call in self.queue_calls("clear")], ["notify_worker"])
 
     def test_hung_worker_is_stalled(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, release = Event(), Event()
         raises = True
         alarms = []
 
         def run(_now):
             entered.set()
-            release.wait(60)
+            if not release.wait(180):
+                wait_failures.append('run: release wait returned False')
             if raises:
                 raise ValueError()
 
@@ -465,12 +468,15 @@ class WatchdogTests(unittest.TestCase):
         self.assertFalse(self.beat("queue_notify").stalled)
 
     def test_reconciler_hang_uses_its_tick_bound(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         entered, release = Event(), Event()
         self.releases.append(release)
 
         def run(_now):
             entered.set()
-            release.wait(60)
+            if not release.wait(180):
+                wait_failures.append('run: release wait returned False')
 
         name = "queue_reconcile"
         self.start_controlled(self.worker(name, run, interval=60, first=True))

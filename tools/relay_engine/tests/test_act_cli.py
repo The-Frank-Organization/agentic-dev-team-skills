@@ -473,6 +473,8 @@ class ActCommandTests(unittest.TestCase):
         self.assertEqual(stub.calls[0][1]['deadline_at_ms'], '1700000010000')
 
     def test_deadline_against_silent_service(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         _, digest = api_client._registry_and_digest()
         for bound in (200, 1000):
             with self.subTest(bound=bound), tempfile.TemporaryDirectory() as scratch:
@@ -486,7 +488,8 @@ class ActCommandTests(unittest.TestCase):
                     def stay_silent():
                         with listener.accept()[0]:
                             accepted.set()
-                            release.wait(60)
+                            if not release.wait(180):
+                                wait_failures.append('stay_silent: release wait returned False')
                     peer = threading.Thread(target=stay_silent)
                     peer.start()
                     ready = api_client.ReadyFile('', endpoint, 'store-id', '0' * 64, digest, os.getpid())

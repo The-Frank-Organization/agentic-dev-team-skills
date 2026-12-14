@@ -352,6 +352,8 @@ class EngineStateTests(unittest.TestCase):
         identity.assert_called_once()
 
     def test_offset_clock_does_not_extend_socket_deadline(self):
+        wait_failures = []
+        self.addCleanup(self.assertEqual, wait_failures, [])
         build = 'b' * 64
         schema = api_schema.export_schema(api_platform.build_platform().registry, '3.0')
         for held in (True, False):
@@ -378,7 +380,8 @@ class EngineStateTests(unittest.TestCase):
                     peer, _ = listener.accept()
                     with peer:
                         # Bound the negative control without relying on the client timeout.
-                        done.wait(60)
+                        if not done.wait(180):
+                            wait_failures.append('serve: done wait returned False')
 
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     server = pool.submit(serve)

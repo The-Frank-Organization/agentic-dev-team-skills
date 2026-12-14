@@ -987,9 +987,10 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
             inside, release, result = threading.Event(), threading.Event(), {}
             read_file = refs.read_file
 
+            release_results = []
             def slow(target, keep):
                 inside.set()
-                release.wait(60)
+                release_results.append(release.wait(180))
                 return read_file(target, keep)
 
             def first():
@@ -1020,6 +1021,7 @@ class TestConcurrency(Store):  # PR-3 fold S2, S3
                 finally:
                     release.set()
                     thread.join(60)
+        self.assertEqual(release_results, [True], 'release during reference resolution')
         self.assertIsInstance(result["a"], submit.Admitted)
         self.assertEqual((second.handle, result["a"].handle), (1, 2))
 

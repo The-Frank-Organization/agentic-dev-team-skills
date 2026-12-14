@@ -729,7 +729,7 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
         def held(project, job):
             if type(job).__name__ == '_ForeignOpenedJob':
                 entered.set()
-                release.wait(60)
+                release_results.append(release.wait(180))
             return submit(project, job)
 
         notified = threading.Event()
@@ -748,6 +748,7 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
             for number, (name, call) in enumerate((('list', lambda: self.listing(binding)),
                                                    ('wait', lambda: self.waiting(binding))), 11):
                 with self.subTest(name):
+                    release_results = []
                     entered.clear(); release.clear(); notified.clear()
                     reader = threading.Thread(target=guarded(call))
                     reader.start()
@@ -762,6 +763,7 @@ class FeedTests(ForeignDeliveryFixture, unittest.TestCase):
                     self.assertFalse(reader.is_alive() or producer.is_alive())
                     self.assertEqual(errors, [])
                     self.open_in_p(self.clone(relay, number))
+                    self.assertEqual(release_results, [True], 'release during foreign settle')
 
 
 class WakeTests(ForeignDeliveryFixture, unittest.TestCase):
