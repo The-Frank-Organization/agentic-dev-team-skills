@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -1489,6 +1490,41 @@ class StepsAndResults(unittest.TestCase):
             self.assertEqual(seen[0]["env"][key], seen[1]["env"][key], key)
         self.assertNotEqual(seen[0]["env"]["ADT_RELEASE_STEP"], seen[1]["env"]["ADT_RELEASE_STEP"])
 
+    def test_leg_records_open_file_limits(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.commit()
+        with mock.patch.object(resource, "getrlimit", return_value=(1024, 4096)) as limits:
+            code, err = repo.run()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(repo.results()["open_files"], {"soft": 1024, "hard": 4096})
+        limits.assert_called_once_with(resource.RLIMIT_NOFILE)
+
+    def test_open_file_limit_unlimited(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.commit()
+        with mock.patch.object(resource, "getrlimit", return_value=(256, resource.RLIM_INFINITY)):
+            code, err = repo.run()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(repo.results()["open_files"], {"soft": 256, "hard": "unlimited"})
+
+    def test_both_legs_record_open_file_limits(self):
+        repo = FixtureRepo(self)
+        repo.passing("test_a_ok")
+        repo.tool("AGENTS.md", "fixture")
+        with mock.patch.object(rc, "_run_linux_host", side_effect=local_transport_for(repo.commit())), \
+             mock.patch.object(resource, "getrlimit", wraps=resource.getrlimit) as limits:
+            code, err = repo.run("--leg", "both", "--workers", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(limits.call_args_list, [mock.call(resource.RLIMIT_NOFILE)] * 2)
+        for leg in ("mac", "linux"):
+            with self.subTest(leg=leg):
+                results = json.loads((repo.out / leg / "results.json").read_text())
+                self.assertEqual(set(results["open_files"]), {"soft", "hard"})
+                for value in results["open_files"].values():
+                    self.assertTrue(type(value) is int or value == "unlimited", value)
+
     def test_results_file_fields(self):
         repo = FixtureRepo(self)
         repo.passing("test_a_ok")
@@ -1498,9 +1534,9 @@ class StepsAndResults(unittest.TestCase):
         code, err = repo.run(exclusions=[exclusion])
         self.assertEqual(code, 0, err)
         results = repo.results()
-        for field in ("leg", "commit", "os", "python", "workers", "load", "claude_bin",
-                      "claude_version", "cap_seconds", "started", "finished", "exclusions",
-                      "steps", "exit", "unattributed", "error"):
+        for field in ("leg", "commit", "os", "python", "workers", "load", "open_files",
+                      "claude_bin", "claude_version", "cap_seconds", "started", "finished",
+                      "exclusions", "steps", "exit", "unattributed", "error"):
             self.assertIn(field, results)
         self.assertEqual(results["leg"], "mac")
         self.assertEqual(results["commit"], commit)

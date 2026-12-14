@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import re
+import resource
 import shutil
 import signal
 import statistics
@@ -1034,6 +1035,14 @@ def run_leg(leg, steps, workers, cap_seconds, out, *, repo=REPO, environ=None, e
         raise
 
 
+def _open_file_limits():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    return {
+        "soft": "unlimited" if soft == resource.RLIM_INFINITY else soft,
+        "hard": "unlimited" if hard == resource.RLIM_INFINITY else hard,
+    }
+
+
 def _run_leg(leg, steps, workers, cap_seconds, leg_out, repo, environ, exclusions,
              exact_exclusions, finish_seal):
     environ = dict(os.environ if environ is None else environ)
@@ -1062,6 +1071,7 @@ def _run_leg(leg, steps, workers, cap_seconds, leg_out, repo, environ, exclusion
         "leg": leg, "commit": _commit(repo), "os": platform.platform(),
         "python": {"path": sys.executable, "version": platform.python_version()},
         "workers": workers, "load": {"start": list(os.getloadavg()), "end": None},
+        "open_files": _open_file_limits(),
         "claude_bin": claude_bin, "claude_version": claude_version, "cap_seconds": cap_seconds,
         "machine": platform.machine(), "image": environ.get("ADT_IMAGE_ID"), "interrupted": False,
         "unattributed": [], "error": None,
