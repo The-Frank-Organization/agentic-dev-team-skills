@@ -433,7 +433,7 @@ class SheetRoute(unittest.TestCase):
             for correct in (True, False):
                 r = self.runner()
                 target = str(Path.home() / ".adt/bin/adt") if correct else "/other"
-                run.side_effect = [self.result(probe)] + [self.result()] * (probe == 1) + [self.result(0, target+"\n")]
+                run.side_effect = [self.completed_process(probe)] + [self.completed_process()] * (probe == 1) + [self.completed_process(0, target+"\n")]
                 if probe == 2 or not correct:
                     with self.assertRaises(w.Failure):
                         r.link()
@@ -444,17 +444,17 @@ class SheetRoute(unittest.TestCase):
                 if probe == 1:
                     self.assertEqual(r.row["commands"][0]["decision"], "expected negative probe")
 
-    def result(self, code=0, out="", err=""):
+    def completed_process(self, code=0, out="", err=""):
         return subprocess.CompletedProcess([], code, out, err)
 
     @mock.patch.object(subprocess, "run")
     def test_lines(self, run):
         r = self.runner()
-        run.side_effect = [self.result(1), self.result()]
+        run.side_effect = [self.completed_process(1), self.completed_process()]
         with self.assertRaises(w.Failure):
             r.block(1, 1)
         self.assertEqual([c["exit"] for c in r.row["commands"]], [1])
-        run.side_effect = [self.result(), self.result(0, '{"relay_id":"sample-id"}'), self.result()]
+        run.side_effect = [self.completed_process(), self.completed_process(0, '{"relay_id":"sample-id"}'), self.completed_process()]
         r.block(6, 3)
         lines = [call.args[0][-1] for call in run.call_args_list]
         self.assertEqual(sum(line.startswith("adt submit ") for line in lines), 1)
@@ -465,11 +465,11 @@ class SheetRoute(unittest.TestCase):
     def test_connect(self, run):
         refusal = "adt connect: this Claude Code gives no session id (CLAUDE_CODE_SESSION_ID); connect is not possible from it\n"
         for code, out, err in [(0, "", refusal), (1, "text", refusal), (1, "", refusal+"more"), (2, "", refusal)]:
-            run.return_value = self.result(code, out, err)
+            run.return_value = self.completed_process(code, out, err)
             with self.assertRaises(w.Failure):
                 self.runner().connect("planner", 'adt connect --key "/key"')
         r = self.runner()
-        run.side_effect = [self.result(1, "", refusal), self.result(0, '{"session_id":"test"}')]
+        run.side_effect = [self.completed_process(1, "", refusal), self.completed_process(0, '{"session_id":"test"}')]
         r.connect("planner", 'adt connect --key "/key"')
         self.assertEqual(r.row["commands"][-1]["argv"][1], "sign-in")
         self.assertEqual(r.row["commands"][-2]["exit"], 1)
@@ -492,8 +492,8 @@ class SheetRoute(unittest.TestCase):
     def test_plugin_diff(self, run):
         r = self.runner()
         r.values.update(SRC="/src", KIT="/kit")
-        for result in (self.result(1), self.result(0, "Only in source")):
-            run.side_effect = [self.result(), self.result(), result]
+        for result in (self.completed_process(1), self.completed_process(0, "Only in source")):
+            run.side_effect = [self.completed_process(), self.completed_process(), result]
             with self.assertRaises(w.Failure):
                 r.block(3, 4)
 
