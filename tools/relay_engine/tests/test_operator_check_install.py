@@ -67,6 +67,38 @@ key.with_suffix(".pub").write_text("test public")
 
         return root, files, invoke
 
+    def test_install_macos_includedir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _, invoke = self.fixture(directory)
+            (root / 'private').mkdir()
+            (root / 'etc').rename(root / 'private/etc')
+            (root / 'etc').symlink_to('private/etc', target_is_directory=True)
+            (root / 'etc/sudoers').write_text('#includedir /private/etc/sudoers.d\n')
+            result = invoke('install')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((root / 'private/etc/sudoers.d/adt-operator-check').read_bytes(), install.SUDOERS)
+
+    def test_install_ignores_unresolved_includedir_before_debian_directive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _, invoke = self.fixture(directory)
+            (root / 'etc/sudoers').write_text('#includedir /unavailable\n@includedir /etc/sudoers.d/\n')
+            result = invoke('install')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_install_requires_matching_includedir(self):
+        for line in ('#includedir /private/etc/sudoers.d', '', '# includedir /etc/sudoers.d',
+                     '@includedir /unavailable', '@includedir etc/sudoers.d', '@includedir\n/etc/sudoers.d'):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as directory:
+                root, _, invoke = self.fixture(directory)
+                (root / 'private/etc/sudoers.d').mkdir(parents=True)
+                (root / 'etc/sudoers').write_text(line + '\n')
+                initial = set(root.rglob('*'))
+                result = invoke('install')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout), {
+                    'outcome': 'operator_check_unsafe_path', 'paths': ['/etc/sudoers'], 'remaining': []})
+                self.assertEqual(set(root.rglob('*')), initial)
+
     def test_install_replaces_staging_and_uninstall_preserves_the_parents(self):
         with tempfile.TemporaryDirectory() as directory:
             root, files, invoke = self.fixture(directory)

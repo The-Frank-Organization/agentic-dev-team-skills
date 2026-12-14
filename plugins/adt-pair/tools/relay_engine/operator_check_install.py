@@ -280,7 +280,14 @@ def install(root, uid, operator, interpreter, members):
         for member in (path, *path.parents):
             checked(member, uid, member != path)
     sudoers = rooted(root, '/etc/sudoers').read_text()
-    if not re.search(r'^\s*(?:#|@)includedir\s+/etc/sudoers\.d/?(?:\s|$)', sudoers, re.MULTILINE):
+    expected = rooted(root, '/etc/sudoers.d').resolve(strict=True)
+    for match in re.finditer(r'^[ \t]*[#@]includedir[ \t]+(/\S*)', sudoers, re.MULTILINE):
+        try:
+            if rooted(root, match[1]).resolve(strict=True) == expected:
+                break
+        except (OSError, RuntimeError, ValueError):
+            continue
+    else:
         raise Refused('operator_check_unsafe_path', ['/etc/sudoers'])
     inventory(root, uid)
     if HELPER in START:
