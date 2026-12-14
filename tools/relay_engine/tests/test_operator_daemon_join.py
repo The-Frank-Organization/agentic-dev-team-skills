@@ -1051,6 +1051,7 @@ time.sleep(15)
         parked, release = arm / 'parked', arm / 'release'
         issued, reaped = arm / 'issued', arm / 'reaped'
         custodian_reaped = arm / 'custodian-reaped'
+        custodian_ready = arm / 'custodian_ready'
         retiring, claimed, eof = arm / 'retiring', arm / 'claimed', arm / 'eof'
         after_exit = arm / 'after-exit'
         early = phase in {'pre_ready', 'before_final'}
@@ -1210,6 +1211,8 @@ def park(value):
     outcome = wait_for(release)
     if early:
         release_text = release.read_text() if outcome == 'release' else None
+        if phase == 'pre_ready' and release_text == 'after-marker' and not marker.exists():
+            raise AssertionError('foreground released before stop marker')
         atomic_write(parked_exit, json.dumps(dict(exit=outcome, release_text=release_text)))
 def native(argv, **kwargs):
     if phase == 'late_invocation':
@@ -1233,6 +1236,15 @@ original_popen = subprocess.Popen
 if len(sys.argv) == 6 and sys.argv[1] == '--private-notifier-custodian':
     if early:
         record_identity(custodian_identity, os.getpid())
+    if phase == 'pre_ready':
+        channel = int(sys.argv[4])
+        sendall = socket.socket.sendall
+        def observe_ready(sock, data, *args, **kwargs):
+            result = sendall(sock, data, *args, **kwargs)
+            if sock.fileno() == channel and json.loads(data).get('kind') == 'ready':
+                atomic_write(pathlib.Path({str(custodian_ready)!r}), 'sent')
+            return result
+        socket.socket.sendall = observe_ready
     if phase in ('late_invocation', 'late_return'):
         subprocess.Popen = native
     elif phase in ('before_final', 'overlap', 'first_read'):
@@ -1285,6 +1297,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     atomic_write(marker, json.dumps(dict(admission_closed=epoch.admission_closed,
                                                          attempt=epoch.attempt is not None)))
                     marker_written = True
+                    # Release here so the test's marker poll cannot delay the stop.
+                    atomic_write(release, 'after-marker')
         enter_stop = _ForegroundEpoch.enter_stop
         def observe_stop(self):
             result = enter_stop(self)
@@ -1375,6 +1389,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                 else:
                     self.wait_until(observed_park)
                 if phase == 'pre_ready':
+                    # The foreground is still inside Popen while the custodian starts.
+                    self.wait_for_host_progress(custodian_ready.exists, 'custodian ready send')
                     custodian = int(parked.read_text())
                     parked_entry_pid = custodian
                     self.assertFalse(ready.exists())
@@ -1420,7 +1436,8 @@ elif len(sys.argv) > 2 and sys.argv[1:3] == ['engine', 'serve']:
                     self.assertTrue(observed_stop['marker'], f'missing stop marker; {json.dumps(observed_stop)}')
                     if phase == 'pre_ready':
                         self.assertEqual(json.loads(marker.read_text()), {'admission_closed': True, 'attempt': True})
-                    atomic_write(release, 'after-marker')
+                    else:
+                        atomic_write(release, 'after-marker')
                 if phase == 'overlap':
                     self.wait_until(retiring.exists)
                     release.touch()
