@@ -2388,8 +2388,9 @@ class StoreWriter:
                 failure, cause = error, 'close-failed'
             else:
                 failure.add_note(f'close: {error!r}')
-        if self._closing_files and failure is None:
-            # Only the shutdown path has waited for independent readers.
+        if self._closing_files and self._store_arm is not None and failure is None:
+            # Retirement and recovery checkpoints require sidecar-free files.
+            # A private writer can share the catalogue with an offline reader.
             cause = 'wal-retained'
             try:
                 for suffix in ('-wal', '-shm', '-journal'):

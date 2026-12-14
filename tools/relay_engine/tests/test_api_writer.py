@@ -7144,14 +7144,15 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
             self.root, P, project_name='service', seed=seed, seal_root=self.seal_path)
         return admission.receipt
 
-    def _start(self, receipt):
+    def _start(self, receipt, *, foreground=True):
         from relay_engine import approval_seal, store_join
 
         self.service = api_service.ApiService(
             str(self.root), clock=lambda: time.time_ns() // 1_000_000,
             admission=receipt, seal_root=self.seal_path, project_join=store_join.project_join,
             stop_report=lambda *args: self._record('failure', *args))
-        self.service.arm_foreground()
+        if foreground:
+            self.service.arm_foreground()
         self.service.start()
         self.writer = self.service.writer
         self.seal = approval_seal._installed()
@@ -7369,6 +7370,8 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
             if kind in ('idle_catalogue', 'idle_ledger', 'publication', 'transient',
                         'expiry', 'pinned', 'snapshot', 'served_reader', 'raising_close'):
                 self._close_case(base, kind)
+            elif kind == 'embedded':
+                self._embedded_reader(base)
             elif kind in (P, Q, 'control'):
                 self._multi(base, kind)
             elif kind in ('recover', 'release', 'blocked'):
@@ -7695,6 +7698,55 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
 
     def test_retained_wal(self):
         self._run('pinned')
+
+    def test_private_catalogue_reader(self):
+        with tempfile.TemporaryDirectory() as root:
+            with closing(store_layout.open_catalogue(root, kind='isolated')):
+                pass
+            writer = api_writer.StoreWriter(root, runtime_instance_id='private-read')
+            writer.start()
+            try:
+                self.assertIsNone(writer._store_arm)
+                with closing(store_layout.open_catalogue_readonly(root)) as reader:
+                    reader.execute('BEGIN').close()
+                    reader.execute('SELECT * FROM catalogue_identity').fetchall()
+                    self.assertTrue(writer.settle_private_io(time.monotonic() + 2))
+                    self.assertTrue(Path(str(store_layout.catalogue_path(root)) + '-wal').exists())
+                    self.assertFalse(writer._failed_closes)
+            finally:
+                writer.close()
+
+    def test_embedded_catalogue_reader(self):
+        self._run('embedded')
+
+    def _embedded_reader(self, base):
+        from relay_engine.tests import test_api_service
+
+        self._start(self._fixture(base), foreground=False)
+        test_api_service.wait_for_served(self.service, P)
+        writer = self.writer
+        self.assertIsNone(writer._epoch)
+        self.assertIsNotNone(writer._store_arm)
+        handle = writer._catalogue
+        settle = writer.settle_private_io
+        results = []
+
+        def observed(deadline):
+            result = settle(deadline)
+            results.append((deadline, result))
+            return result
+
+        writer.settle_private_io = observed
+        with closing(store_layout.open_catalogue_readonly(self.root)) as reader:
+            reader.execute('BEGIN').close()
+            reader.execute('SELECT * FROM catalogue_identity').fetchall()
+            with self.assertRaisesRegex(OSError, 'store retirement incomplete'):
+                self.service.stop()
+            self.assertEqual(results, [(None, False)])
+            self.assertEqual(writer._failed_close_causes[id(handle)],
+                             (str(store_layout.catalogue_path(self.root)), 'wal-retained'))
+            self.assertIsNone(self.service._retired_admission)
+            self.assertIsNotNone(self.service._owned_arm)
 
     def test_lifecycle_snapshot_at_stop(self):
         self._run('snapshot')
