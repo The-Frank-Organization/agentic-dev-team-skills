@@ -433,6 +433,9 @@ def run_list(args, environ, *, open_client, home, clock=time):
                     advanced = True
             if not advanced or (int(page["more"]) == 0 and not _foreign_more(page)):
                 break
+        if not advanced and _foreign_more(page):
+            print("adt connect: The list may be incomplete. Some relays from other projects are unavailable. "
+                  "Run adt connect --list again later.", file=sys.stderr)
         share = min(2.0, end - 0.5 - clock.monotonic())
         if share > 0:
             pending_ends.drain_share(ready_path=ready.path, home=home, share_s=share, clock=clock,

@@ -50,6 +50,9 @@ W3_SWITCH = {
 
 
 class ConnectTests(unittest.TestCase):
+    INCOMPLETE_LIST = ("adt connect: The list may be incomplete. Some relays from other projects are unavailable. "
+                       "Run adt connect --list again later.\n")
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -202,13 +205,20 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual([args["holder_id"] for op, args, _ in trace if op == "delivery.list"], [holder, holder])
         self.assertEqual([args["relay_id"] for op, args, _ in trace if op == "delivery.acknowledge"], ["a", "b"])
 
+    def test_connect_list_reports_incomplete_when_nothing_advances(self):
+        page = {"rows": [], "more": "0", "foreign_more": "true"}
+        rc, out, err, trace, _ = self._run_list([], pages=[page])
+        self.assertEqual((rc, out), (0, ""))
+        self.assertEqual(err, self.INCOMPLETE_LIST)
+        self.assertEqual([event[0] for event in trace], ["session.resume", "delivery.list", "replay", "closed"])
+
     def test_connect_list_stops_when_nothing_advances_despite_foreign_more(self):
         rows = [{"relay_id": "a", "sender": None, "subject": "Review", "source_project": "alpha"}]
         pages = [{"rows": rows, "more": "0", "foreign_more": "true"},
                  {"rows": rows, "more": "0", "foreign_more": "true"}]
         refusal = api_client.ApiErrorValue("E_API_CONFLICT", "conflict", {"kind": "claim_not_held"}, "retry")
         rc, out, err, trace, _ = self._run_list(rows, pages=pages, acks=(refusal,))
-        self.assertEqual((rc, err, len(out.splitlines())), (0, "", 1))
+        self.assertEqual((rc, err, len(out.splitlines())), (0, self.INCOMPLETE_LIST, 1))
         self.assertEqual(sum(op == "delivery.list" for op, _, _ in trace), 1)
 
     def test_connect_list_refuses_unconnected_without_wire_calls(self):
