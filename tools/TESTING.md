@@ -1,5 +1,9 @@
 # Testing practice
 
+Use `wait_until` to wait for a test event, with a ceiling of at least 60 seconds.
+Report the last observed state if the wait expires.
+List each wait that must stay short in `tools/release_check_tests/wait_ceilings.json` with its class and reason.
+
 This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other documents point here instead of restating it.
 
 ## Everyday

@@ -1,0 +1,5292 @@
+[
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.setUp.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_git_deadline_includes_launcher_imports.<script>.Delay.find_spec",
+    "call": "time.sleep(3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_git_deadline_includes_launcher_imports",
+    "call": "self.assertLess(int(argv[argv.index('--deadline-ms') + 1]), 9000)",
+    "value": 9000,
+    "unit": "ms",
+    "count": 1,
+    "reason": "hook deadline argument contract",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_reftx_reachability_shares_the_engine_budget.<script>",
+    "call": "if [ \"$1\" = rev-list ]; then sleep 0.2; exit 128; fi",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_one_deadline_git",
+    "call": "self.assertLess(time.monotonic() - started, 13)",
+    "value": 13,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook deadline argument contract",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_slow_saved_hook.<script>",
+    "call": "time.sleep(13)",
+    "value": 13,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_slow_saved_hook",
+    "call": "self.assertLessEqual(int(argv[argv.index('--deadline-ms') + 1]), 10000)",
+    "value": 10000,
+    "unit": "ms",
+    "count": 1,
+    "reason": "hook deadline argument contract",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_authority_hooks.py",
+    "function": "GitHookTests.test_slow_saved_hook",
+    "call": "self.assertLess(time.monotonic() - end, 13)",
+    "value": 13,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook deadline argument contract",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_connect.py",
+    "function": "ConnectTests._seat_transitions",
+    "call": "service.call('session.resume', {'key_id': 'id-a', 'session_id': first.session_id}, deadline=time.monotonic() + 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit call budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.assert_deadline.<script>",
+    "call": "exec /bin/sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.assert_deadline",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.assert_deadline",
+    "call": "self.assertLess(elapsed, 13.0)",
+    "value": 13.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.test_replaced_clone_hooks_untouched.<script>",
+    "call": "while [ ! -e DYNAMIC_VALUE ]; do /bin/sleep .02; done",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hooks_cli.py",
+    "function": "HooksCliTests.test_lock_orders_remove_and_register",
+    "call": "lock.hold(str(self.common), timeout_ns=0)",
+    "value": 0,
+    "unit": "ns",
+    "count": 1,
+    "reason": "lock contention fixture with recorded product timeout",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hooks_cli.py",
+    "function": "HooksCliTests.test_lock_orders_remove_and_register.read_with_registered_contender",
+    "call": "lock.hold(path, timeout_ns=0)",
+    "value": 0,
+    "unit": "ns",
+    "count": 1,
+    "reason": "lock contention fixture with recorded product timeout",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hostlogs.py",
+    "function": "HostLogTestCase.staged",
+    "call": "time.sleep(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "pace file creation to distinguish timestamps",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_pending_end_senders.py",
+    "function": "PendingEndSendersTests.test_call_bounded_on_a_hung_transport",
+    "call": "self.assertLess(time.monotonic() - start, 0.65)",
+    "value": 0.65,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_pending_end_senders.py",
+    "function": "PendingEndSendersTests.test_call_bounded_on_a_hung_transport",
+    "call": "finished.wait(0.65)",
+    "value": 0.65,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_pending_ends.py",
+    "function": "PendingEndTests.record",
+    "call": "0",
+    "value": 0,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_pending_ends.py",
+    "function": "PendingEndTests.test_status_pending_count_unknown_when_budget_ends",
+    "call": "m._scan(home=home, deadline=1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _scan budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_pre_tool_use.py",
+    "function": "Fixture.write_launcher.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 2,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_pre_tool_use.py",
+    "function": "HostTests.test_one_deadline_pretooluse.<script>.cold_context",
+    "call": "time.sleep(1.25)",
+    "value": 1.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ns",
+    "call": "dict(host='auto', session=None, plugin_root=None, anchor=None, manual=False, root=None, deadline=5.0, since=None, notifier='none', after=None, limit=50, token=None)",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "NoteStoreTests.test_observer_reports_one_event_per_acquisition",
+    "call": "store.state_lock(timeout=0.15)",
+    "value": 0.15,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "NoteStoreTests.test_state_lock_is_bounded",
+    "call": "other.state_lock(timeout=0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "NoteStoreTests.test_state_lock_is_bounded",
+    "call": "self.assertLess(time.monotonic() - t0, 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "WindowLockTests._followup_darwin_liveness",
+    "call": "rm.process_liveness(record, timeout=0.25)",
+    "value": 0.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "SinkTests.test_fd_sink_is_nonblocking_and_waits_bounded",
+    "call": "self.assertLess(time.monotonic() - t0, 0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "StallingSink.wait_writable",
+    "call": "time.sleep(min(timeout, 0.01))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "hold_owner_lock.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn",
+    "call": "p.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn_api_follower.<script>.Client.call",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn_api_follower",
+    "call": "proc.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.read_lines",
+    "call": "select.select([fd], [], [], 0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "WindowDoorbellTests.other_window.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "WindowDoorbellTests.test_lock_released_on_exit_admits_next",
+    "call": "first.wait(timeout=10.0)",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "WindowDoorbellTests.test_doorbell_started_during_a_probe_keeps_running",
+    "call": "started[0].wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.setUp.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_returns_within_two_seconds_on_wedged_engine",
+    "call": "self.assertLess(elapsed, 2.0, proc.stdout)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_session_start_is_bounded_too",
+    "call": "self.assertLess(elapsed, 2.0, proc.stdout)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_bounded_when_engine_status_hangs.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_bounded_when_engine_status_hangs",
+    "call": "self.assertLess(elapsed, 2.0, proc.stdout)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_bounded_while_state_lock_held",
+    "call": "self.assertLess(elapsed, 2.0, proc.stdout + proc.stderr)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_combined_worst_case_fits_status_budget",
+    "call": "self.assertLessEqual(record['elapsed'], 1.33, 'elapsed_bound')",
+    "value": 1.33,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_root_reads_stay_inside_the_status_deadline",
+    "call": "self.assertLessEqual(record['elapsed'], 1.33, 'elapsed_bound')",
+    "value": 1.33,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_session_start_bounded_while_state_lock_held",
+    "call": "self.assertLess(elapsed, 2.0, proc.stdout + proc.stderr)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_bounded_with_hung_ps.<script>",
+    "call": "sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_status_bounded_with_hung_ps",
+    "call": "self.assertLess(time.monotonic() - start, 2.0, proc.stdout + proc.stderr)",
+    "value": 2.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_no_answer_when_no_time_is_left.spends_the_share",
+    "call": "10.0",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook share, drain budget or process shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedStatusTests.test_no_answer_when_no_time_is_left.spends_the_share",
+    "call": "time.sleep(timeout)",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DoorbellExitTests.sleeper.<script>",
+    "call": "time.sleep(120)",
+    "value": 120,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DoorbellExitTests.test_unconnected_window_never_rings_even_with_legacy_env_and_index",
+    "call": "select.select([proc.stdout], [], [], 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DoorbellExitTests.test_stop_then_start_survives_a_slow_shutdown",
+    "call": "time.sleep(3.0)",
+    "value": 3.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DoorbellExitTests.test_stop_then_start_hands_the_window_over",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced signal or restart scenario, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DoorbellExitTests.test_stop_then_start_hands_the_window_over",
+    "call": "time.sleep(3.0)",
+    "value": 3.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests.test_connected_follower_stays_armed_after_first_empty_wait",
+    "call": "select.select([proc.stdout], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests.test_unconnected_window_rings_nothing_and_says_so",
+    "call": "select.select([proc.stdout], [], [], 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests.test_unconnected_window_rings_nothing_and_says_so",
+    "call": "proc.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests.test_retry_reasons_are_visible_and_clear_on_good_answer",
+    "call": "end = time.monotonic() + 1.5",
+    "value": 1.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "short observer window for follow output",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests.test_retry_reasons_are_visible_and_clear_on_good_answer",
+    "call": "proc.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ApiFollowerProcessTests._replacement_after_stop",
+    "call": "second.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DrainTests._stop_claim",
+    "call": "self.run_drain(self.codex_stop(), deadline=8.0, env={'CODEX_THREAD_ID': 'sess', 'ADT_CODEX_FORK': '1'})",
+    "value": 8.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook share, drain budget or process shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DrainTests.run_drain",
+    "call": "5.0",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook share, drain budget or process shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DrainTests.run_drain",
+    "call": "ns(deadline=deadline)",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook share, drain budget or process shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "StatusTests.test_identity_engine_check_stall_is_bounded.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.5)",
+    "value": 1.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_stalled_call_reports_and_starts_one_worker.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.25)",
+    "value": 1.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_stalled_call_reports_and_starts_one_worker.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests._accounting_probe.<script>.Completion.wait",
+    "call": "self.done.wait(0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_cap_bounds_the_deadline.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 0.45)",
+    "value": 0.45,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_scoped_budget_is_shared_across_calls.<script>",
+    "call": "threading.Event().wait(0.6)",
+    "value": 0.6,
+    "unit": "s",
+    "count": 1,
+    "reason": "simulated stall",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_scoped_budget_is_shared_across_calls.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 0.55)",
+    "value": 0.55,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_nested_scope_reuses_outer_budget.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 0.25)",
+    "value": 0.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_use_budget_reactivates_a_retained_budget.<script>",
+    "call": "threading.Event().wait(0.3)",
+    "value": 0.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "simulated stall",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "BoundedRootCallTests.test_no_scope_gives_one_call_budget.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.25)",
+    "value": 1.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ExitRecordTests.test_recorded_exit_is_shown_and_cleared",
+    "call": "q.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "ExitRecordTests.test_signal_killed_follower_still_not_started",
+    "call": "p.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FifoCallersTests.test_each_unreadable_form_is_a_snapshot_error.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FifoCallersTests.test_symlink_to_fifo_or_directory_is_refused.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FifoCallersTests.test_stalled_read_is_root_stalled.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.25)",
+    "value": 1.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FifoCallersTests.test_fifo_index_never_blocks_any_caller.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.25)",
+    "value": 1.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FifoCallersTests.test_operator_releases_a_stalled_read_before_next_scan.<script>",
+    "call": "t.assertLess(time.monotonic() - start, 1.3)",
+    "value": 1.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests._entrypoint_window_fixture.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "child must stay alive beyond the observation window per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests._entrypoint_window_fixture",
+    "call": "self.addCleanup(other.wait, timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests.test_shipped_entrypoint_ignores_obsolete_window_inputs_before_window_gone_close",
+    "call": "proc.wait(timeout=10.0)",
+    "value": 10.0,
+    "unit": "s",
+    "count": 2,
+    "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests.test_shipped_entrypoint_ignores_obsolete_window_inputs_before_window_gone_close",
+    "call": "other.wait(timeout=10.0)",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests.test_shipped_entrypoint_ignores_obsolete_window_inputs_before_window_gone_close",
+    "call": "proc.wait(timeout=0.6)",
+    "value": 0.6,
+    "unit": "s",
+    "count": 1,
+    "reason": "hook share, drain budget or process shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests.test_drop_within_sessionstart_budget",
+    "call": "self.assertLess(elapsed, 1.3)",
+    "value": 1.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "DropTests.test_drop_bounded_while_write_blocked",
+    "call": "self.assertLess(time.monotonic() - start, 1.3)",
+    "value": 1.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "LandedWindowBindingTests.test_cc_relay_never_rings",
+    "call": "select.select([follower.stdout], [], [], 0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "LandedWindowBindingTests.test_cc_relay_never_rings",
+    "call": "follower.communicate(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_seat_record.py",
+    "function": "SeatRecordTests.child.cleanup",
+    "call": "p.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_seat_record.py",
+    "function": "SeatRecordTests.test_transaction_serialises",
+    "call": "select.select([p.stdout], [], [], 0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/adapters/tests/test_seat_record.py",
+    "function": "SeatRecordTests.test_transaction_busy_after_wait",
+    "call": "p.communicate(timeout=0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "busy response must arrive inside the asserted half-second limit",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_seat_record.py",
+    "function": "SeatRecordTests.test_transaction_busy_after_wait",
+    "call": "self.assertLess(time.monotonic() - started, 0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_seat_record.py",
+    "function": "SeatRecordTests.test_death_releases_the_lock.<script>",
+    "call": "time.sleep(20)",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": ".<script>",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "store lock contention deadline under test",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": "StoreLocksTests.claim",
+    "call": "4",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "store lock contention deadline under test",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": "StoreLocksTests.claim",
+    "call": "time.monotonic() + budget",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "store lock contention deadline under test",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": "StoreLocksTests.attempt",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "store lock contention deadline under test",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": "StoreLocksTests.test_busy_acquire_preserves_existing_directory_mode",
+    "call": "store_lock.held(store, home=self.home, deadline=time.monotonic() + 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "store lock contention deadline under test",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_store_locks.py",
+    "function": "StoreLocksTests.test_lock_expiry_outcomes",
+    "call": "self.assertLess(time.monotonic() - start, 0.38)",
+    "value": 0.38,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/adapters/tests/test_window.py",
+    "function": "ExitWatchTests.sleeper.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window.py",
+    "function": "ExitWatchTests.sleeper",
+    "call": "p.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window.py",
+    "function": "ExitWatchTests.test_exit_is_seen",
+    "call": "p.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window.py",
+    "function": "ProcessStartTests.test_start_time_from_the_kernel_starts_no_process.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window.py",
+    "function": "ProcessStartTests.test_start_time_from_the_kernel_starts_no_process",
+    "call": "p.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window_key_upgrade.py",
+    "function": "OwnershipTests.test_two_starting_different_windows_in_one_session_admit_one_owner.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window_key_upgrade.py",
+    "function": "OwnershipTests.test_two_starting_different_windows_in_one_session_admit_one_owner",
+    "call": "self.addCleanup(target.wait, timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window_key_upgrade.py",
+    "function": "OwnershipTests.test_two_starting_different_windows_in_one_session_admit_one_owner.<script>.<script>",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_window_key_upgrade.py",
+    "function": "OwnershipTests.test_two_starting_different_windows_in_one_session_admit_one_owner",
+    "call": "self.addCleanup(p.wait, timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/check-generate-plugins.py",
+    "function": "check_monitors_declaration.<script>",
+    "call": "DYNAMIC_VALUE PreToolUse must declare timeout=15",
+    "value": 15.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "PreToolUse product budget assertion text",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/console_page_fixture.py",
+    "function": "",
+    "call": "time.sleep(0.025)",
+    "value": 0.025,
+    "unit": "s",
+    "count": 1,
+    "reason": "persistent fixture service until signal",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/seal_standins.py",
+    "function": "event_row",
+    "call": "40",
+    "value": 40,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_act_cli.py",
+    "function": "run_args",
+    "call": "10000",
+    "value": 10000,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests._start_with_retirement_channel",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests._run_open_file_limit_child",
+    "call": "proc.communicate(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_notifier_ack_wait_past_fd_setsize.<script>",
+    "call": "select.select([high], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_notifier_ack_wait_past_fd_setsize.<script>",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "acknowledgement input to custody",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_custodian_watches_a_high_gate.<script>",
+    "call": "select.select([gate], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_custodian_watches_a_high_gate.<script>",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_serve_command_prints_ready_path.finish",
+    "call": "proc.communicate(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_cli.py",
+    "function": "AdtTests.test_production_child_checks_expiry_under_original_lock",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_adt_reads_cli.py",
+    "function": "ForeignCliTests.serve",
+    "call": "listener.settimeout(0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "accept poll interval while waiting for stop",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientTests.test_discover_returns_validated_reply",
+    "call": "self.c.ApiClient(peer, registry, digest)._discover(ready, deadline=time.monotonic() + 3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _discover budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.recording_client",
+    "call": "peer.settimeout(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "socket restoration or deliberately set product deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.bounded",
+    "call": "worker.join(1.2)",
+    "value": 1.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.bounded",
+    "call": "worker.join(0.4)",
+    "value": 0.4,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_open_deadline_bounds_silent_discovery",
+    "call": "listener.settimeout(0.8)",
+    "value": 0.8,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_open_deadline_bounds_silent_discovery.silence",
+    "call": "release.wait(1.5)",
+    "value": 1.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_open_deadline_bounds_silent_discovery",
+    "call": "self.assertLess(time.monotonic() - start, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_call_deadline_bounds_silent_reply",
+    "call": "sock.settimeout(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "socket restoration or deliberately set product deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_call_deadline_bounds_silent_reply",
+    "call": "self.assertLess(time.monotonic() - start, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_call_deadline_bounds_silent_reply",
+    "call": "peer.settimeout(0.15)",
+    "value": 0.15,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_call_without_deadline_restores_default_timeout",
+    "call": "client._call('queue.list', {}, deadline=time.monotonic() + 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "socket restoration or deliberately set product deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_expired_deadline_refuses_before_lock",
+    "call": "self.assertLess(time.monotonic() - start, 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_lock_wait_bounded_without_closing",
+    "call": "self.assertLess(time.monotonic() - start, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_client.py",
+    "function": "ClientDeadlineTests.test_identify_and_sign_in_forward_deadline",
+    "call": "deadline = time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "bound the silent peer or the client deadline probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_delivery.py",
+    "function": "TestDelivery.test_first_page_upper_bound.advance",
+    "call": "self.assertLessEqual(elapsed, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_lifecycle_page.py",
+    "function": "LifecyclePageTests.test_probe_connects_then_reads_engine_status",
+    "call": "lifecycle_state.probe_ready_status(ready, deadline=time.monotonic() + 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_stop_ends_acknowledgement_with_a_silent_peer.ack",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_stop_ends_acknowledgement_with_a_silent_peer",
+    "call": "self.assertLess(time.monotonic() - then, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_stop_ends_acknowledgement_with_a_silent_peer",
+    "call": "peer.settimeout(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "custodian acknowledgement probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop.acknowledge",
+    "call": "acknowledge_deadline = time.monotonic() + 4",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "acknowledgement window per r2",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "observed.wait(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "partial-frame poll observation under the four-second acknowledgement budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll-count measurement per r2",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "self.assertLess(then + 1, acknowledge_deadline, 'acknowledge deadline must outlast the stop response window')",
+    "value": 0.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "bounded stop response per r2",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "worker.join(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "partial-frame poll observation under the four-second acknowledgement budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "self.assertLess(time.monotonic() - then, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "bounded stop response per r2",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_partial_frame_makes_progress_and_honours_stop",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "acknowledgement window per r2",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_fragmented_ready_and_frame_limit.send",
+    "call": "time.sleep(0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 2,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_fragmented_ready_and_frame_limit",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._check_ready_after_boundary",
+    "call": "select.select([peer], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._real_ack_custodian",
+    "call": "custody._process.wait(timeout=2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_slow_custodian_start_within_window_enables_notices.<script>",
+    "call": "time.sleep(3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_silent_custodian_disables_at_spawn_plus_thirty_seconds",
+    "call": "select.select([peer], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline.late_observation",
+    "call": "limit = time.monotonic() + 0.25",
+    "value": 0.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline",
+    "call": "custody._process.wait(timeout=2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_failed_acknowledgement_stays_disabled",
+    "call": "select.select([peer], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._exercise_notify_admission",
+    "call": "stop_done.wait(0.85)",
+    "value": 0.85,
+    "unit": "s",
+    "count": 1,
+    "reason": "bounded stop latency, Tests 022530",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._exercise_notify_admission",
+    "call": "retired.wait(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "observe that retirement has not preceded release",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._check_incomplete_startup_stop",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._check_incomplete_startup_stop",
+    "call": "self.assertLess(time.monotonic() - started, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_stop_while_receipt_intake_parked",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_stop_while_receipt_intake_parked",
+    "call": "self.assertLess(time.monotonic() - started, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_connection_wait_past_fd_setsize.<script>",
+    "call": "select.select([new], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_connection_wait_past_fd_setsize.<script>",
+    "call": "api_service._read_idle_receipt(new, deadline=time.monotonic() + 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _read_idle_receipt budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_connection_wait_past_fd_setsize.<script>",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._stop_report_child.<script>",
+    "call": "old_read_deadline = read_clock + 55.0 + 5.0",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_abandoning_stop_exits_at_once",
+    "call": "self.assertLess(time.monotonic() - float(origin), 3.5)",
+    "value": 3.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_clean_sigterm_exits_promptly",
+    "call": "self.assertLess(time.monotonic() - float(origin), 3.5)",
+    "value": 3.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_start_continues_past_read_watchdog.check",
+    "call": "self.assertLess(time.monotonic() - float(stop_origin), 4.0)",
+    "value": 4.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_watchdog_child",
+    "call": "self.assertLess(time.monotonic() - sent, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_process_owner_reader.<script>.hold",
+    "call": "time.sleep(0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_process_owner_reader.<script>",
+    "call": "epoch._stopped.wait(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "fork_signal must leave the parent unstopped for one second",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner.<script>.deliver_signal",
+    "call": "time.sleep(0.005)",
+    "value": 0.005,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner",
+    "call": "deadline = time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner",
+    "call": "deadline = started + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner",
+    "call": "self.assertLess(elapsed, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner",
+    "call": "peer.settimeout(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_hard_stop_with_parked_owner",
+    "call": "child.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint.<script>",
+    "call": "time.sleep(4)",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "child must stay alive beyond the observation window per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._stop_diagnostic_child",
+    "call": "self.assertLess(elapsed, 5, result.stderr)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._check_stop_after_gate_eof.<script>.close_then_park",
+    "call": "time.sleep(park_seconds)",
+    "value": 0.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._check_stop_after_gate_eof.<script>.witness",
+    "call": "time.monotonic() - started >= park_seconds",
+    "value": 0.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_gate_close_failure_leaves_failed",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_published_clock_reaps_foreground_with_gate_retirement_parked",
+    "call": "self.assertLess(time.monotonic() - began, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_published_clock_reaps_foreground_with_gate_retirement_parked",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll under elapsed check, caller deadline or external clock",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_published_clock_reaps_foreground_with_gate_retirement_parked",
+    "call": "self.assertLess(elapsed, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_published_clock_reaps_foreground_with_gate_retirement_parked",
+    "call": "child.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_writer_admission_and_permit_while_original_timestamp_is_unpublished",
+    "call": "deadline = time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_writer_admission_and_permit_while_original_timestamp_is_unpublished",
+    "call": "second.result(0.25)",
+    "value": 0.25,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected timeout before release",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.check_late_receipt_permit_uses_original_a",
+    "call": "deadline = origin[0] + 1.55",
+    "value": 1.55,
+    "unit": "s",
+    "count": 1,
+    "reason": "custody, shutdown or publication scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_unix_client_sign_in_waits_for_published_project_join",
+    "call": "answer.result(0.15)",
+    "value": 0.15,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_wait_ends_before_blocked_hook",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "WriterTests.test_job_runs_inside_begin_immediate",
+    "call": "acquired.wait(0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "CommandLifecycleTests.test_record_lifecycle_act_stuck_worker_exits.run_until_exit",
+    "call": "exit_deadline = ready + 5",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StartHookCustodyTests.test_settle_private_io_waits_start_hook",
+    "call": "time.monotonic() + 0.1",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StartHookCustodyTests.test_settle_private_io_waits_start_hook",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StartHookCustodyTests.test_close_joins_start_hook",
+    "call": "closed.result(0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected timeout before release",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StartHookCustodyTests.test_no_start_hook_outside_service_mode",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "JoinTests.test_takeover_without_stop_not_incomplete",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "JoinTests.test_writer_settle_false_with_join_blocked_at_work",
+    "call": "attempt.work = time.monotonic() + 0.03",
+    "value": 0.03,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "JoinRetryTests.test_clear_between_decision_and_cleanup",
+    "call": "entered.wait(2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_declared_begin_step_answers_stop_unwritten",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_declared_begin_step_failed_cleanup_answers_rollback_failed",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_worker_begin_step_answers_stop_unwritten",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_transfer_begin_step_answers_stop_unwritten",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_interrupt_after_commit_permit_keeps_commit_unknown",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "StopInterruptTests.test_other_error_under_stop_stays_raw",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "HoldReleaseStopInterruptTests.check_before_the_release_pass",
+    "call": "time.monotonic() + 10",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "ServiceReleaseFixture.held_service",
+    "call": "service._join_tickets[P].wait(0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "TestLedgerCloseOrder.test_private_catalogue_reader",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixed deadline supplied to the writer scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_writer.py",
+    "function": "TestLedgerCloseOrder._interrupt_barrier.cleanup",
+    "call": "thread.join(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_arm_recovery.py",
+    "function": "child.serving.joins",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_arm_recovery.py",
+    "function": "CustodyAfterDeath.exercise.<script>.display",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_arm_recovery.py",
+    "function": "CustodyAfterDeath.exercise.<script>.observed.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_arm_recovery.py",
+    "function": "CustodyAfterDeath.exercise.<script>",
+    "call": "time.sleep(90)",
+    "value": 90,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_arm_recovery.py",
+    "function": "StartupNotifier.test_epoch_checked_before_ack.read",
+    "call": "owner.read_child_epoch(None, None, deadline=time.monotonic() + 5, bridge_port=port, terminal_notifier=program)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_authority_row.py",
+    "function": "RowTests.test_row_builds_one_worker",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_authority_row.py",
+    "function": "RowTests.test_pass_other_error_propagates",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_authority_row.py",
+    "function": "ServiceTests.test_running_service_raises_go_ahead.DrivenSupervisor.tick",
+    "call": "advance.acquire(timeout=0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_authority_row.py",
+    "function": "ServiceTests._served_doorbell_arm.DrivenSupervisor.tick",
+    "call": "advance.acquire(timeout=0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "PrecheckTests.test_register_folder_unreadable_at_step_b",
+    "call": "checkout_lock.hold(str(inner), timeout_ns=100000000)",
+    "value": 100000000,
+    "unit": "ns",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_two_acts_one_directory_serialize",
+    "call": "time.sleep(0.3)",
+    "value": 0.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock.<script>",
+    "call": "exec sleep 600",
+    "value": 600.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child must stay alive beyond the observation window per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock",
+    "call": "checkout_lock.hold(common, timeout_ns=1000000000)",
+    "value": 1000000000,
+    "unit": "ns",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock",
+    "call": "service.wait(10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock",
+    "call": "['sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock",
+    "call": "checkout_lock.hold(common, timeout_ns=200000000)",
+    "value": 200000000,
+    "unit": "ns",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_acts.py",
+    "function": "ConcurrencyTests.test_child_holds_no_lock",
+    "call": "child.wait(10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_cli.py",
+    "function": "CommandDeathTests.run_trace",
+    "call": "paused.wait(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_lock.py",
+    "function": "TestCheckoutLock.test_two_acts_one_directory_serialize.measure",
+    "call": "entered.wait(0.3)",
+    "value": 0.3,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_lock.py",
+    "function": "TestCheckoutLock.test_lock_released_on_death",
+    "call": "self.lock.hold(str(self.directory), timeout_ns=0)",
+    "value": 0,
+    "unit": "ns",
+    "count": 2,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_lock.py",
+    "function": "TestCheckoutLock.test_lock_released_on_death",
+    "call": "child.wait(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 2,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_settle.py",
+    "function": "SettleCallSiteTests.test_settle_waits_for_proved_start",
+    "call": "time.sleep(0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "assert absence after rejected start",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_checkout_settle.py",
+    "function": "SettleCallSiteTests.test_seal_hook_raise_skips_settle",
+    "call": "time.sleep(0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "assert absence after rejected start",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_console_page_fixture.py",
+    "function": "ConsolePageFixtureTests.slow_getfqdn",
+    "call": "time.sleep(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_console_page_fixture.py",
+    "function": "ConsolePageFixtureTests.test_fixture_start_with_slow_resolver",
+    "call": "self.assertLess(time.monotonic() - start, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_daemon.py",
+    "function": "TestSocketServiceConnections.test_thread_stop_budget_waits_for_a_slow_thread.slow_stop.serve",
+    "call": "threading.Event().wait(4)",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "simulated stall",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_daemon.py",
+    "function": "TestSocketServiceConnections.test_socket_service_joins_a_held_connection_at_stop",
+    "call": "finished.wait(0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_daemon.py",
+    "function": "TestOwnership.test_log_mode_flags_and_hostile_fifo_refusal",
+    "call": "self.assertLess(time.monotonic() - started, 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_daemon.py",
+    "function": "TestRuntime.test_paused_owner_cannot_be_taken_over_and_killed_owner_can",
+    "call": "daemon.launch(root_name, socket_override=socket_name, timeout=1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit launch budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_e2e_chain.py",
+    "function": "run_chain",
+    "call": "time.sleep(0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll under elapsed check, caller deadline or external clock",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_engine_liveness_row.py",
+    "function": "ServiceTests.test_running_service_raises_with_only_doorbell_enabled_in_fixture.DrivenSupervisor.tick",
+    "call": "advance.acquire(timeout=0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_foreign_delivery.py",
+    "function": "WakeTests.test_foreign_arrival_wakes_a_parked_wait",
+    "call": "self.assertLess(elapsed, 4, 'the wait returned on its timeout, not on the wake')",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_foreign_delivery.py",
+    "function": "DoorbellTests.doorbell",
+    "call": "1000",
+    "value": 1000,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_foreign_delivery.py",
+    "function": "ReadServiceSettleTests.service_read",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_header.py",
+    "function": "TestReviewFocus.test_size_checked_before_parse",
+    "call": "self.assertLess(time.perf_counter() - started, 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_identity_matrix.py",
+    "function": "TestRequestDeadline._run_request",
+    "call": "client.request('/unused-test-root', 'status', {}, timeout=1, cid={})",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit request budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judge_memory.py",
+    "function": "replay",
+    "call": "judging.judge_candidate(judging.Corpus(tuple(rows[:i]), known, top), path, envelope, raw, artifact_root=root, deadline=time.monotonic() + 5.0)",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judge_memory.py",
+    "function": "TestJudgeMemory.test_history_header_scan_does_not_fill_the_scope",
+    "call": "judging.judge_candidate(corpus, 'candidate.md', parse_draft(raw.decode()), raw, artifact_root=Path('.'), deadline=time.monotonic() + 30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judge_memory.py",
+    "function": "TestJudgeMemory.test_decorated_entrypoints_isolate_overlapping_scopes.judge",
+    "call": "judging.judge_candidate(judging.Corpus(()), 'candidate.md', envelope, raw, artifact_root=Path('.'), deadline=time.monotonic() + 30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judging.py",
+    "function": "TestJudging.judge",
+    "call": "time.monotonic() + JUDGE_DEADLINE_S",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judging.py",
+    "function": "TestJudging.test_later_relay_never_changes_candidate_findings.judge",
+    "call": "judging.judge_candidate(judging.corpus_before(connection, before_seq), self.subject, envelope(raw), raw, artifact_root=self.root, deadline=time.monotonic() + JUDGE_DEADLINE_S)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judging_agreement.py",
+    "function": "TestJudgingAgreement.candidate",
+    "call": "judging.judge_candidate(corpus, row['path'], envelope(row['text'].encode()), row['text'].encode(), artifact_root=root, deadline=time.monotonic() + JUDGE_DEADLINE_S)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_judging_agreement.py",
+    "function": "defect_observations",
+    "call": "judging.judge_candidate(corpus, subject, envelope(texts[path].encode()), texts[path].encode(), artifact_root=root, deadline=time.monotonic() + JUDGE_DEADLINE_S)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "product judge budget used for the corpus fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_cli.py",
+    "function": "LifecycleTransferReplayTests.test_engine_project_stop_then_transfer_across_restart.boot.reap",
+    "call": "process.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_cli.py",
+    "function": "ServeStopInterruptTests.test_engine_stop_inside_question_ingest_exits_zero.reap",
+    "call": "process.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_cli.py",
+    "function": "ServeStopInsideSagaCalleeTests.test_engine_stop_inside_saga_callee_exits_zero.reap",
+    "call": "process.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_state.py",
+    "function": "EngineStateTests.test_stale_ready_socket_refusal_reads_down",
+    "call": "state.probe_ready_status(ready, deadline=time.monotonic() + 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_state.py",
+    "function": "EngineStateTests.test_probe_connects_then_reads_engine_status",
+    "call": "probe(ready, deadline=time.monotonic() + 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit probe budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_state.py",
+    "function": "EngineStateTests.test_stale_busy_pointer_invalidation_spends_only_remaining_budget",
+    "call": "state.engine_state(self.root, probe=normal, lock=busy, clock=lambda: 1000.0, deadline=10.5)",
+    "value": 10.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit engine_state budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lifecycle_state.py",
+    "function": "EngineStateTests.test_offset_clock_does_not_extend_socket_deadline",
+    "call": "self.assertLess(elapsed, 1.5)",
+    "value": 1.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "_StubDaemon._serve",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "_StubDaemon._serve",
+    "call": "time.sleep(self.chunk_delay)",
+    "value": null,
+    "unit": "s",
+    "count": 2,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "TestLintContextHostilePages._assert_total_abort",
+    "call": "CLIENT_DEADLINE_S",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "TestLintContextHostilePages._assert_total_abort",
+    "call": "client.lint_context(root_name, timeout=timeout, cid=dict(DID, install='/context-client'))",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "TestLintContextHostilePages.test_terminal_page_after_overall_deadline_aborts",
+    "call": "client.lint_context('/unused', timeout=0.01, cid=dict(DID, install='/context-client'))",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "TestLintContextHostilePages.test_framed_response_read_consumes_absolute_remaining_deadline",
+    "call": "self._assert_total_abort([{'snapshot': '1', 'entries': [_entry('a', judgment='none')]}], timeout=0.08, chunk_delay=0.05)",
+    "value": 0.08,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_lint_context.py",
+    "function": "TestLintContextHostilePages.test_timeout_aborts_without_partial_context",
+    "call": "self._assert_total_abort([{'snapshot': '2', 'entries': [_entry('a', judgment='none')], 'cursor': '2:1'}, {'snapshot': '2', 'entries': [_entry('b', judgment='none')]}], timeout=0.05, delay_at=1)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "total client deadline across paginated responses",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_merges.py",
+    "function": "TestMergeClaims.test_merge_claim_busy_at_begin_never_checks_session_or_writes",
+    "call": "sqlite3.connect(path, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_no_bridge_runtime.py",
+    "function": "NoBridgeRuntimeTests.serve_child.reap",
+    "call": "process.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_bridge_start_with_slow_resolver.slow_lookup",
+    "call": "time.sleep(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_bridge_start_with_slow_resolver",
+    "call": "self.assertLess(time.monotonic() - started, 4, 'bridge startup waited for DNS')",
+    "value": 4,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_claimed_worker_keeps_one_late_invocation_and_does_not_renew_grace.delayed_popen",
+    "call": "resume.wait(7)",
+    "value": 7,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_claimed_worker_keeps_one_late_invocation_and_does_not_renew_grace",
+    "call": "paused.wait(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_claimed_worker_keeps_one_late_invocation_and_does_not_renew_grace",
+    "call": "time.sleep(4.05)",
+    "value": 4.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_claimed_worker_keeps_one_late_invocation_and_does_not_renew_grace",
+    "call": "result.result(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_claimed_worker_keeps_one_late_invocation_and_does_not_renew_grace",
+    "call": "unittest.mock.call(timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit call budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_notifier_unavailable_or_expired_before_fixture_issue",
+    "call": "time.sleep(3.05)",
+    "value": 3.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_notifier_fixture_parent_owns_child_with_delayed_issue_return.fixture_issuer.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "child must stay alive beyond the observation window per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_notifier_fixture_parent_owns_child_with_delayed_issue_return",
+    "call": "foreground.wait(timeout=30)",
+    "value": 30,
+    "unit": "s",
+    "count": 2,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_notifier_fixture_parent_owns_child_with_delayed_issue_return",
+    "call": "time.sleep(max(0, started + 4.05 - time.monotonic()))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_notifier_fixture_parent_owns_child_with_delayed_issue_return",
+    "call": "child.wait(timeout=2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_bridge_launch.py",
+    "function": "TestOperatorBridgeLaunch.test_console_open_ready_endpoint_refusals",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "",
+    "call": "ADMISSION_CEILING_SECONDS = 20",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "_submit_checkpoint_fixture_operation",
+    "call": "time.sleep(min(0.01, remaining))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll under elapsed check, caller deadline or external clock",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.admitted_request",
+    "call": "deadline = started + ADMISSION_CEILING_SECONDS",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.wait_for_host_progress",
+    "call": "time.sleep(0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll under elapsed check, caller deadline or external clock",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests._note_marker_timeout",
+    "call": "deadline = started + 30",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests._note_marker_timeout.snapshot",
+    "call": "subprocess.run(['ps', '-axww', '-o', 'pid=,ppid=,stat=,command='], capture_output=True, text=True, errors='replace', timeout=1, check=True)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "ps probe inside the 30-second post-failure diagnostic window",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests._note_marker_timeout",
+    "call": "select.select([daemon.stderr], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_cli_bridge_publishes_and_retires_on_term",
+    "call": "self.assertLess(time.monotonic() - started, 3, f'daemon stderr={stderr!r}')",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_cli_bridge_publishes_and_retires_on_term",
+    "call": "daemon.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_notifier_arm.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "notifier must outlive the retirement observation per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_notifier_arm",
+    "call": "time.sleep(1.2)",
+    "value": 1.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_notifier_arm",
+    "call": "self.assertLess(elapsed, 2 if expected_status == 0 else 5, f'daemon stderr={stderr!r}')",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_notifier_arm",
+    "call": "daemon.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_custody_discriminator.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "notifier must outlive the retirement observation per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_custody_discriminator",
+    "call": "daemon.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_custody_discriminator",
+    "call": "self.assertLess(elapsed, 3 if early else 5, f'daemon stderr={stderr!r}')",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_custody_discriminator",
+    "call": "self.wait_until(lambda: reaped.exists() and reaped.stat().st_size, seconds=6)",
+    "value": 6,
+    "unit": "s",
+    "count": 1,
+    "reason": "notifier reaping grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_custodian_marker_timeouts_name_the_park_phase.force_timeout.expire",
+    "call": "wait_until(lambda: False, seconds=0, **kwargs)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberate expiry control",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_durable_state_timeout_keeps_the_generic_line",
+    "call": "self.wait_until(lambda: False, seconds=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberate expiry control",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.start_installed_store",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.clean_admitted_round",
+    "call": "api_service._read_idle_receipt(received, deadline=time.monotonic() + 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _read_idle_receipt budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_acknowledgement_does_not_block_start_or_serving.<script>.main.record_ack",
+    "call": "time.monotonic() + 30",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_acknowledgement_does_not_block_start_or_serving",
+    "call": "select.select([terminal], [], [], 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_acknowledgement_does_not_block_start_or_serving",
+    "call": "api_client.ApiClient.open(api_client.read_ready_file(ready[0]), deadline=time.monotonic() + 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_foreground_owner_clean_restart",
+    "call": "select.select([terminal], [], [], 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_foreground_owner_clean_restart.stop_round",
+    "call": "owner.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.test_installed_foreground_owner_clean_restart.stop_round",
+    "call": "owner.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_unproved_admission_stop",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_unproved_admission_stop",
+    "call": "self.assertLess(elapsed, 5, f'daemon stderr={diagnostic!r}')",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_recovery.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "notifier must outlive the retirement observation per 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_recovery.<script>.witnessed",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission, acknowledgement or diagnostic probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_recovery",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "OperatorDaemonJoinTests.check_installed_recovery",
+    "call": "self.wait_until(helper_reaped, seconds=6)",
+    "value": 6,
+    "unit": "s",
+    "count": 1,
+    "reason": "notifier reaping grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "IsolatedParentTests.reap",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "IsolatedParentTests._g12_client",
+    "call": "client._discover(ready, instance=expected_instance, deadline=time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _discover budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "IsolatedParentTests._g12_cleanup",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "IsolatedParentTests.test_early_signal_and_failed_stop_controls.early_launch.<script>",
+    "call": "time.sleep(20)",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "IsolatedParentTests.test_bounded_failure_keeps_evidence",
+    "call": "self.assertLess(time.monotonic() - start, 15)",
+    "value": 15,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests._owner",
+    "call": "child.communicate(timeout=3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests._no_ready.snapshot",
+    "call": "select.select([process.stderr], [], [], 0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_cut_first_birth_remedy_and_retry",
+    "call": "owner.communicate(timeout=20)",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_cut_first_start_on_fresh_home_names_only_the_store",
+    "call": "owner.communicate(timeout=20)",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_later_restart_cut_never_uses_first_birth_remedy",
+    "call": "owner.communicate(timeout=20)",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_terminal_ctrl_c_reaps_and_retains",
+    "call": "select.select([terminal], [], [], 0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_abnormal_loss_recovers_without_checkpoint",
+    "call": "successor.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_clean_restart_requires_retained_exact_receipt",
+    "call": "first.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_clean_restart_requires_retained_exact_receipt",
+    "call": "second.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_rejects_valid_same_store_receipt_from_another_epoch_or_child",
+    "call": "first.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_rejects_valid_same_store_receipt_from_another_epoch_or_child",
+    "call": "second.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_refuses_retirement_with_only_witness_project_changed",
+    "call": "owner.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_operator_daemon_join.py",
+    "function": "ForegroundOwnerTests.test_owner_retention_failure_preserves_prior_receipt",
+    "call": "owner.communicate(timeout=8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "child_main",
+    "call": "startup.verify_child_start(channel, selection, deadline=time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests._reused_project_birth_entry.capture",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests.test_isolated_runner_real_child_ignores_caller_python_paths",
+    "call": "client._discover(ready, deadline=time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _discover budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests.test_isolated_runner_real_child_ignores_caller_python_paths",
+    "call": "parent.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests.exchange",
+    "call": "self.startup.offer_child_start(listener, child, attempt, deadline=time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit product probe or lock scenario",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests.exchange",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests._slow_healthy_start.<script>",
+    "call": "time.sleep(int(delay))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "OwnerStartTests._slow_healthy_start.serve_and_stop",
+    "call": "client._discover(ready, deadline=time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit _discover budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "IsolatedBridgeStartTests.serving",
+    "call": "parent.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_owner_start.py",
+    "function": "IsolatedBridgeStartTests.admitted",
+    "call": "deadline = time.monotonic() + self.ADMISSION_S",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "admission scenario deadline",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queries.py",
+    "function": "TestRecords.test_sign_in_serializes_occupant_replacement",
+    "call": "sqlite3.connect(path, timeout=0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queries.py",
+    "function": "TestRecords.test_overlapping_sign_ins_keep_generations.second_sign_in",
+    "call": "sqlite3.connect(path, timeout=2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queries.py",
+    "function": "TestSessionSteps.test_session_step_serializes_in_deferred_transaction",
+    "call": "sqlite3.connect(path, timeout=0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_liveness.py",
+    "function": "TestQueueLiveness.flags",
+    "call": "1",
+    "value": 1,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_records.py",
+    "function": "FileJobPort.run",
+    "call": "sqlite3.connect(path, isolation_level=None, timeout=0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_records.py",
+    "function": "FileJobPort.run",
+    "call": "sqlite3.connect(self.ledger.as_uri() + '?mode=ro', uri=True, isolation_level=None, timeout=0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_saga.py",
+    "function": "ApplyPort.read_ledger",
+    "call": "sqlite3.connect(self.f.path, isolation_level=None, timeout=0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_saga.py",
+    "function": "ApplyPort.callee_ledger",
+    "call": "sqlite3.connect(self.f.path, isolation_level=None, timeout=0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_queue_saga.py",
+    "function": "TestQueueApply.test_refused_admission_is_final",
+    "call": "sqlite3.connect(self.f.path, timeout=0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_reconcile.py",
+    "function": "TestShowBody.test_show_body_byte_exact",
+    "call": "argparse.Namespace(root=root, target='1', body=True, timeout=1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_records_commit.py",
+    "function": "RecordsCommitTests.test_paused_reserver_blocks_void",
+    "call": "sqlite3.connect(path, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_refs.py",
+    "function": "stop.send",
+    "call": "cancel.wait(0.001)",
+    "value": 0.001,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_renderer.py",
+    "function": "SealRendererTests.test_raising_close_keeps_stop_false",
+    "call": "monotonic() + 5",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_renderer.py",
+    "function": "SealRendererTests.test_key_seq_race_two_processes.cleanup_spawn",
+    "call": "process.join(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "ExclusionTests.test_runner_launches_tmutil_only",
+    "call": "launch.return_value.communicate.assert_called_once_with(timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_stop_in_flight",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 2,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_stop_between_calls",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_stop_between_calls_fencer_delayed",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_close_waits_for_launch.close",
+    "call": "time.monotonic() + 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_close_waits_for_launch",
+    "call": "returned.wait(0.04)",
+    "value": 0.04,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_late_handle_killed",
+    "call": "time.monotonic() + 0.04",
+    "value": 0.04,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_unreaped_by_deadline",
+    "call": "time.monotonic() + 0.04",
+    "value": 0.04,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_wiring.py",
+    "function": "CustodyTests.test_tmutil_custody_unreaped_by_deadline",
+    "call": "time.monotonic() + 1",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_seal_worker.py",
+    "function": "TestSealWorker.test_raising_close_keeps_stop_false",
+    "call": "monotonic() + 5",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_backup.py",
+    "function": "TestRestore.test_restore_claim_edge",
+    "call": "stack.callback(holder.communicate, timeout=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "explicit callback budget passed to the product or cleanup",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create.py",
+    "function": "TestCreateProject.test_configure_waits_for_a_write_holder.pause",
+    "call": "time.sleep(seconds)",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create.py",
+    "function": "TestCreateProject.test_configure_budget_covers_sqlites_wait",
+    "call": "self.assertLess(state['elapsed'], 1.5)",
+    "value": 1.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create.py",
+    "function": "TestCreateProject.test_two_finishes_wait_out_a_held_switch.pause",
+    "call": "time.sleep(seconds)",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create_request.py",
+    "function": "CreateRequestTests._kill_during_ledger_open.<script>.park",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create_request.py",
+    "function": "CreateRequestTests._kill_during_ledger_open",
+    "call": "process.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_create_request.py",
+    "function": "CreateRequestTests._kill_during_ledger_open",
+    "call": "process.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_evidence.py",
+    "function": "TestEvidenceUploads.test_file_effects_follow_the_write_lock",
+    "call": "sqlite3.connect(store_layout.ledger_path(self.root, PROJECT), timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_evidence.py",
+    "function": "TestEvidenceUploads.test_finalize_lock_time_flat",
+    "call": "self.assertLess(duration, 1.0)",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestStoreLayout.test_open_ledger_never_reads_catalogue.write_bound",
+    "call": "self.assertLess(time.monotonic() - started, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.connect",
+    "call": "2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "SQLite lock contention timeout passed to connections",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.connect",
+    "call": "sqlite3.connect(path, timeout=timeout)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.connections",
+    "call": "2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "SQLite lock contention timeout passed to connections",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_begin_declared_refuses_another_file",
+    "call": "self.connect(name, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_begin_declared_refuses_one_file_under_two_labels",
+    "call": "self.connect(P, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_declared_sets_wait_out_a_slow_holder.hold",
+    "call": "time.sleep(3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_read_lock_holds_binding_stable",
+    "call": "finished.wait(0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_mixed_order_control_deadlocks_only_when_mixed.mixed",
+    "call": "self.connect(name, timeout=0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestDeclaredLocks.test_unfinished_cursor_snapshot_failure_rolls_back_set",
+    "call": "self.assertLess(time.monotonic() - started, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestReadonlyOpeners.writer_waits_reader_returns",
+    "call": "connect(path, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_layout.py",
+    "function": "TestReadonlyOpeners.writer_waits_reader_returns",
+    "call": "self.assertLess(time.monotonic() - started, 0.4)",
+    "value": 0.4,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_store_lifecycle.py",
+    "function": "TestIncumbentOwnerTransitions.test_spawn_cleanup_stops_resource_tracker",
+    "call": "process.join(10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestConcurrency.test_busy_store_answers_store_busy",
+    "call": "sqlite3.connect(path, timeout=0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestConcurrency.test_busy_refusal_row_answers_store_busy",
+    "call": "sqlite3.connect(path, timeout=0.05)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestConcurrency.test_two_processes_admit_every_draft.cleanup_spawn",
+    "call": "process.join(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 2,
+    "reason": "cleanup or grace scenario for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestConcurrency.test_reference_resolution_holds_no_write_lock",
+    "call": "sqlite3.connect(path, timeout=0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestSenderCheck.test_sender_check_once_per_path",
+    "call": "sqlite3.connect(path, timeout=0, isolation_level=None)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit.py",
+    "function": "TestRepositoryField.test_repo_lookup_under_write_lock",
+    "call": "sqlite3.connect(path, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_submit_e2e.py",
+    "function": "TestSubmitE2E.tearDown",
+    "call": "self.thread.join(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture shutdown grace",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_supervision_service.py",
+    "function": "CheckpointSweepFixtureTests.test_checkpoint_fixture_waits_before_writer_submission",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_supervision_service.py",
+    "function": "CheckpointSweepFixtureTests.test_checkpoint_fixture_waits_before_writer_submission",
+    "call": "time.monotonic() + 5",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture submission budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_supervision_service.py",
+    "function": "SupervisionServiceTests.stop_witness.join",
+    "call": "time.sleep(remaining)",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_supervision_service.py",
+    "function": "SupervisionServiceTests.stop_witness.stop",
+    "call": "time.sleep(max(0, attempt.work - time.monotonic()))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_supervision_watchdog.py",
+    "function": "WatchdogTests.tick",
+    "call": "request.wait(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_system_review_filer.py",
+    "function": "TestSystemReviewFiler._check_busy",
+    "call": "sqlite3.connect(path, timeout=0)",
+    "value": 0,
+    "unit": "s",
+    "count": 2,
+    "reason": "connection or busy-timeout fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_xproject_reads.py",
+    "function": "ForeignReadTests.test_service_foreign_read_checks_receiver_and_opens_once",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_xproject_reads.py",
+    "function": "ForeignReadTests.test_service_rechecks_stopped_source_in_transfer",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_xproject_reads.py",
+    "function": "ForeignReadTests.test_service_notes_after_commit_and_keeps_serving_after_failure",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_xproject_reads.py",
+    "function": "ForeignReadTests.test_service_drops_note_when_queue_is_full",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 2,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_xproject_reads.py",
+    "function": "ForeignReadTests.test_service_stop_abandons_queued_note_and_joins_before_writer_settle",
+    "call": "time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "product cleanup, stop or custody budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "KILL_GRACE_SECONDS = 10.0",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner budget, not changed",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "POLL_SECONDS = 0.05",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll cadence",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "SAMPLER_INTERVAL = 0.01",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll cadence",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "DOCKER_STOP_MARGIN_SECONDS = 20",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner budget, not changed",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "PROBE_SECONDS = 5",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner budget, not changed",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "FINAL_POLL_LEAD_SECONDS = 0.01",
+    "value": 0.01,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll cadence",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "WINDOW_SECONDS = 15",
+    "value": 15,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner budget, not changed",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "",
+    "call": "PROBE_INTERVAL_SECONDS = 0.5",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll cadence",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_bounded_child",
+    "call": "child.wait(timeout=POLL_SECONDS)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_bounded_child",
+    "call": "child.wait(timeout=KILL_GRACE_SECONDS)",
+    "value": 10.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner cap, grace, sampler or probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_schedule",
+    "call": "time.sleep(POLL_SECONDS)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_stop_all",
+    "call": "time.sleep(POLL_SECONDS)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_docker_child",
+    "call": "STOP.wait(POLL_SECONDS)",
+    "value": 0.05,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_docker_child",
+    "call": "proc.wait(timeout=1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner cap, grace, sampler or probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "native_platform",
+    "call": "time.monotonic() + PROBE_SECONDS",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner cap, grace, sampler or probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "resolve_image",
+    "call": "wake_deadline = start + PROBE_SECONDS",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner cap, grace, sampler or probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "resolve_image",
+    "call": "probe_deadline = started + PROBE_SECONDS",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner cap, grace, sampler or probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_stop_container",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_run_linux_host",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence under the leg, probe or cleanup budget",
+    "class": "B"
+  },
+  {
+    "file": "tools/release-check.py",
+    "function": "_run_host",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "signal-responsive poll under the Linux cap, Tests 022530",
+    "class": "B"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "terminate",
+    "call": "20",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner termination, cleanup or snapshot probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "Runner.run",
+    "call": "20",
+    "value": 20,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner termination, cleanup or snapshot probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "Runner.run",
+    "call": "proc.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner termination, cleanup or snapshot probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "_ordinary_group_members",
+    "call": "subprocess.check_output(['/bin/ps', '-axww', '-o', 'pid=,pgid=,stat=,lstart=,command='], timeout=2, env=dict(os.environ, LC_ALL='C', TZ='UTC0'))",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner termination, cleanup or snapshot probe",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "run_ordinary_step",
+    "call": "child.wait(timeout=0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence during supervision or shutdown",
+    "class": "B"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "run_ordinary_step",
+    "call": "selector.select(timeout=0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "runner poll cadence during supervision or shutdown",
+    "class": "B"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "run_ordinary_step",
+    "call": "time.monotonic() - last_guard >= 2",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "periodic guard check, no timing assertion",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "ordinary_power.assertion",
+    "call": "subprocess.check_output(['/usr/bin/pmset', '-g', 'assertions'], timeout=15, text=True)",
+    "value": 15,
+    "unit": "s",
+    "count": 1,
+    "reason": "pmset command budget preserved by erratum 1",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "ordinary_power",
+    "call": "subprocess.check_output(['/usr/bin/pmset', '-g', 'log'], timeout=30, text=True)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "pmset command budget preserved by erratum 1",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_batch.py",
+    "function": "host_claim",
+    "call": "time.sleep(0.2)",
+    "value": 0.2,
+    "unit": "s",
+    "count": 1,
+    "reason": "host-lock wait, unbounded by design, ends on lock or interrupt",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_sampler_tests/test_sampler.py",
+    "function": "SamplerTests._real_child_result.<script>.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_sampler_tests/test_sampler.py",
+    "function": "SamplerTests._real_child_result.<script>",
+    "call": "time.sleep(0.45)",
+    "value": 0.45,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_operator_acts.py",
+    "function": "OperatorActsTests.test_unmark_observer_displays_the_line_before_stub_exits.<script>",
+    "call": "time.sleep(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_operator_acts.py",
+    "function": "OperatorActsTests.test_timeout_reaps_the_foreground_act_and_its_grandchild",
+    "call": "time.sleep(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll under elapsed check, caller deadline or external clock",
+    "class": "B"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "HostClaimTests.child",
+    "call": "child.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "HostClaimTests.test_killed_holder_releases_lock_and_next_claim_records_missing_end",
+    "call": "first.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "FoldContracts.test_leftover_step_group_is_gone_before_guard.<script>",
+    "call": "echo \"$$\"; sleep 4 & exit 0",
+    "value": 4.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_leftover_receipt_names_killed_member_and_stage_passes.<script>",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_leftover_receipt_names_killed_member_and_stage_passes.<script>",
+    "call": "/bin/sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_ps_timeout_is_secondary_to_verified_red.<script>",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_permission_denied_does_not_hide_live_group.<script>",
+    "call": "4321 4321 S Mon Dec  7 10:00:00 2026 /bin/sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_kill_escalation_after_term_ignored.<script>",
+    "call": "time.sleep(8)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_open_stderr_outside_group_never_passes.<script>.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_next_claim_stops_owned_work_after_driver_dies.<script>",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "lifetime must exceed all waits before recovery under 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "SecondFoldContracts.test_fold2_next_claim_stops_owned_work_after_driver_dies",
+    "call": "driver.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "ThirdFoldContracts.recovered_after_driver_kill.<script>",
+    "call": "['/bin/sleep', '600']",
+    "value": 600.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "lifetime must exceed all waits before recovery under 025137",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "ThirdFoldContracts.recovered_after_driver_kill.<script>",
+    "call": "time.sleep(0.025)",
+    "value": 0.025,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "ThirdFoldContracts.recovered_after_driver_kill",
+    "call": "driver.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "reap a child after forced termination",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_ordinary_batch.py",
+    "function": "ThirdFoldContracts.test_fold3_held_stderr_is_secondary_to_verified_red.<script>.<script>",
+    "call": "time.sleep(30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "<script>.daemonize",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "<script>.daemonize",
+    "call": "time.sleep(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "SealGuard.check_guarded_child_signal.<script>.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "SealGuard.check_guarded_child_signal",
+    "call": "proc.wait(timeout=0.5)",
+    "value": 0.5,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "SealGuard.check_guarded_child_signal",
+    "call": "proc.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or Docker probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "CapAndDescendants.test_cap_marks_running_and_pending_unfinished.<script>.T.test_slow",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "CapAndDescendants.test_cap_control_passes_when_steps_finish.<script>.T.test_quick",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_platform_binary_orphan_is_reported_not_killed.<script>.T.test_detach.<script>",
+    "call": "while :; do sleep 1; done",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_platform_binary_orphan_is_reported_not_killed.<script>.T.test_detach.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_platform_binary_orphan_is_reported_not_killed.<script>.T.test_detach",
+    "call": "['/bin/sleep', '60']",
+    "value": 60.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_non_utf8_environment_does_not_crash.<script>",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_internal_error_still_stops_and_writes.<script>.T.test_quick",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_internal_error_still_stops_and_writes.<script>.T.test_slow",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_forking_leftover_is_fully_stopped.<script>.T.test_fork",
+    "call": "time.sleep(600)",
+    "value": 600,
+    "unit": "s",
+    "count": 1,
+    "reason": "raised so that only the cleanup can end the grandchildren",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Sweep.test_forking_leftover_is_fully_stopped.<script>.T.test_fork",
+    "call": "time.sleep(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 2,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": ".<script>",
+    "call": "time.sleep(120)",
+    "value": 120.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "MainSignals.check_hangup",
+    "call": "child.communicate(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or Docker probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Interrupts.interrupted_run.<script>.T.test_slow",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "Interrupts.test_second_interrupt_during_grace",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced signal or restart scenario, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.stub",
+    "call": "0",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "fixture timing input",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.stub.<script>",
+    "call": "time.sleep(0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.stub.<script>",
+    "call": "time.sleep(delay)",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.warm_stub",
+    "call": "subprocess.run([str(docker), 'version'], capture_output=True, timeout=30)",
+    "value": 30,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or Docker probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.stop_on.stop",
+    "call": "deadline = time.monotonic() + 3",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "cleanup or Docker probe budget",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.stop_on.stop",
+    "call": "finished.wait(0.02)",
+    "value": 0.02,
+    "unit": "s",
+    "count": 1,
+    "reason": "poll step, check enclosing bound",
+    "class": "B"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.test_resolution_stops_on_interrupt",
+    "call": "self.assertLess(time.monotonic() - start, 1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "ImageResolution.test_final_poll_lands_before_the_deadline.run",
+    "call": "1.0",
+    "value": 1.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "fake clock deadline for final poll simulation",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "LinuxLeg.<script>.T.test_orphan_reaped",
+    "call": "time.sleep(60)",
+    "value": 60,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "LinuxLeg.<script>",
+    "call": "time.sleep(120)",
+    "value": 120.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "child scenario, held gate or simulated delay for owner review",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "LinuxLeg.test_interrupt_kills_the_container",
+    "call": "[docker_binary(), 'run', '-d', '--rm', '--pull=never', '--label', f'{rc.RUN_LABEL}=bystander-{os.getpid()}', self.image, 'sleep', '300']",
+    "value": 300.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "paced sequence, fake delay or held event, C/D owner read",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "LinuxLeg.test_interrupt_during_docker_setup.<script>",
+    "call": "sleep 3",
+    "value": 3.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/release_check_tests/test_release_check.py",
+    "function": "LinuxLeg.test_interrupt_during_docker_setup",
+    "call": "time.sleep(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "absence or survival window",
+    "class": "E"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_wait_until_refuses_short_ceiling",
+    "call": "wait_support.wait_until(self.fail, describe=self.fail, ceiling=59.9)",
+    "value": 59.9,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "event.wait(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "event.wait(60 if ready else 3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "wait_for(ready, seconds=10)",
+    "value": 10,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "ticket.wait(time.monotonic() + 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "thread.join(CAP)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "child.communicate(timeout=CAP * 4)",
+    "value": 8,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>.<script>",
+    "call": "ready.wait(3)",
+    "value": 3,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "future.result(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "future.result(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "future.exception(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "concurrent.futures.wait(tasks, timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "concurrent.futures.as_completed(tasks, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "condition.wait_for(ready, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "lock.acquire(True, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "semaphore.acquire(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "queue.get(True, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "queue.put(item, True, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "barrier.wait(timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "asyncio.wait_for(task, 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "asyncio.wait(tasks, timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "select.select([pipe], [], [], 5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "sock.settimeout(5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "subprocess.run(argv, timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>.Worker.run",
+    "call": "ready.wait(self.DELAY)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "time.sleep(0.1)",
+    "value": 0.1,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>.<script>",
+    "call": "['/bin/sleep', '40']",
+    "value": 40.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_flags_each_form.<script>",
+    "call": "while [ \"$i\" -lt 100 ]; do",
+    "value": 5.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_counts_identical_sites.<script>",
+    "call": "event.wait(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_poll_loops.<script>",
+    "call": "time.sleep(0.01)",
+    "value": 0.01,
+    "unit": "s",
+    "count": 2,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_inner_outer.<script>",
+    "call": "deadline = time.monotonic() + 5",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_inner_outer.<script>",
+    "call": "subprocess.run(['python', '-c', 'time.sleep(1)'], timeout=5)",
+    "value": 5,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_guard_inner_outer.<script>.<script>",
+    "call": "time.sleep(1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/test_wait_ceilings.py",
+    "function": "WaitCeilings.test_listed_entries_exist.<script>",
+    "call": "event.wait(2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "deliberately short guard control or expiry fixture",
+    "class": "D"
+  }
+]
