@@ -913,6 +913,183 @@ async function registerFields(page) {
   return () => Promise.all(inputs.map(input => input.inputValue()));
 }
 
+const namesWarning = 'v3 could not read the project names. It tries again while Projects is visible.';
+const statusRoute = '**/api/read/engine.status';
+const listRoute = '**/api/read/checkout.list';
+const noListing = { status: 503, json: { error: { code: 'unavailable', message: 'List unavailable.' } } };
+const namesAnswer = (...names) => ({ json: { result: {
+  projects: names.map(name => ({ project_id: name + '-id', name })),
+} } });
+
+async function fixedQueue(page) {
+  page.setDefaultTimeout(5000);
+  await page.clock.install({ time: new Date('2026-11-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-11-01T00:00:01Z'));
+  // Observe a task after response handling, even if the expected result is no DOM change.
+  await page.addInitScript(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await json.call(this);
+      const path = new URL(this.url).pathname;
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        port2.close();
+        console.debug('handled ' + path);
+      };
+      port2.postMessage(null);
+      return body;
+    };
+  });
+  await page.goto(launchUrl());
+  await page.getByText('No pending items.', { exact: true }).waitFor();
+}
+
+async function handledRead(page, op) {
+  try {
+    await page.waitForEvent('console', {
+      predicate: message => message.text() === 'handled /api/read/' + op,
+      timeout: 10000,
+    });
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    assert.fail('The page did not handle the expected ' + op + ' response.');
+  }
+}
+
+async function checkNames(page, names, failed = false) {
+  const options = page.locator('#folder-project option');
+  assert.deepEqual(await options.allTextContents(), ['', ...names]);
+  assert.equal(await page.getByText(namesWarning, { exact: true }).count(), Number(failed));
+}
+
+async function backToQueue(page, requests) {
+  const before = readOperations(requests, 'queue.list').length;
+  assert.ok(await folderBack(page).isEnabled(), 'Back must allow return during loading or loss');
+  await Promise.all([handledRead(page, 'queue.list'), folderBack(page).click()]);
+  assert.equal(readOperations(requests, 'queue.list').length, before + 1);
+  await checkQueue(page);
+}
+
+async function checkQueue(page) {
+  assert.ok(await button(page, 'Projects').isEnabled());
+  assert.equal(await page.locator('#console > div:first-child').textContent(), '');
+}
+
+async function openWithStatus(page, requests) {
+  const before = readOperations(requests, 'engine.status').length;
+  await Promise.all([
+    handledRead(page, 'engine.status'),
+    projectsView(page).then(() => {
+      assert.equal(readOperations(requests, 'engine.status').length, before + 1, 'Opening Projects must read status again');
+    }),
+  ]);
+}
+
+const folderRecovery = {
+  async folders_names_recover(page, requests) {
+    let failed = true;
+    const unavailable = { status: 503, json: { error: { code: 'unavailable' } } };
+    await page.route(statusRoute, route => route.fulfill(failed ? unavailable : namesAnswer('one', 'two')));
+    await Promise.all([handledRead(page, 'engine.status'), fixedQueue(page)]);
+    const count = () => readOperations(requests, 'engine.status').length;
+    await openWithStatus(page, requests);
+    await checkNames(page, [], true);
+    failed = false;
+    await Promise.all([handledRead(page, 'engine.status'), page.clock.runFor(5000)]);
+    assert.equal(count(), 3);
+    await checkNames(page, ['one', 'two']);
+  },
+
+  async folders_names_on_open(page, requests) {
+    const held = Promise.withResolvers();
+    let names = ['one'];
+    await page.route(statusRoute, route => route.fulfill(namesAnswer(...names)));
+    await Promise.all([handledRead(page, 'engine.status'), fixedQueue(page)]);
+    const openWith = async expected => {
+      names = expected;
+      await openWithStatus(page, requests);
+      await checkNames(page, expected);
+    };
+    await openWith(['one', 'two']);
+    await Promise.all([handledRead(page, 'engine.status'), backToQueue(page, requests)]);
+    await openWith([]);
+    await page.route(statusRoute, async route => {
+      await held.promise;
+      await route.fulfill(namesAnswer('one'));
+    }, { times: 1 });
+    try {
+      await backToQueue(page, requests);
+      await openWith(['one', 'two']);
+      const late = handledRead(page, 'engine.status');
+      held.resolve();
+      await late;
+      await checkNames(page, ['one', 'two']);
+    } finally {
+      held.resolve();
+    }
+  },
+
+  async folders_list_error_back(page, requests) {
+    await fixedQueue(page);
+    const fail = route => route.fulfill(noListing);
+    await page.route(listRoute, fail);
+    await button(page, 'Projects').click();
+    const error = page.getByText('unavailable · List unavailable.', { exact: true });
+    await error.waitFor();
+    for (const field of ['project', 'repository', 'folder']) {
+      assert.ok(await page.locator('#folder-' + field).isDisabled());
+    }
+    assert.ok(await button(page, 'Register this folder').isDisabled());
+    await backToQueue(page, requests);
+    await page.unroute(listRoute, fail);
+
+    await projectsView(page);
+    const rows = folderRows(page);
+    assert.equal(await rows.count(), 2);
+    const controls = rows.getByRole('button');
+    assert.equal(await controls.count(), 4);
+    const held = Promise.withResolvers();
+    await page.route('**/api/op/checkout.unregister', async route => {
+      await held.promise;
+      await route.continue();
+    });
+    try {
+      await Promise.all([page.waitForRequest('**/api/op/checkout.unregister'),
+        button(rows.nth(1), 'Unregister').click()]);
+      assert.ok(await folderBack(page).isDisabled());
+      held.resolve();
+      await error.waitFor();
+      assert.equal(await rows.count(), 2);
+      assert.deepEqual(await controls.evaluateAll(nodes => nodes.map(b => b.disabled)), [true, true, true, true]);
+      await backToQueue(page, requests);
+    } finally {
+      held.resolve();
+    }
+  },
+
+  async folders_late_list_answer(page, requests) {
+    await fixedQueue(page);
+    const held = Promise.withResolvers();
+    await page.route(listRoute, async route => {
+      await held.promise;
+      await route.fulfill({ status: 403, json: { error: 'refused' } });
+    });
+    try {
+      await Promise.all([page.waitForRequest(listRoute), button(page, 'Projects').click()]);
+      const before = sessions(requests).length;
+      await backToQueue(page, requests);
+      const late = handledRead(page, 'checkout.list');
+      held.resolve();
+      await late;
+      await checkQueue(page);
+      assert.equal(sessions(requests).length, before);
+    } finally {
+      held.resolve();
+    }
+  },
+};
+
 const task9 = {
   async projects_view_folders_only(page, requests) {
     await startFolders(page);
@@ -1077,6 +1254,7 @@ const walks = new Map(Object.entries({
     await heldQuestion(page, launchUrl(), snapshots, states, true);
   },
   ...task9,
+  ...folderRecovery,
   ...permissionWalks,
   ...task4,
   ...testAndFix,

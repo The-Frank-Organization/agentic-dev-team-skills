@@ -29,6 +29,8 @@ let noticeKey = '';
 let activeRead = null;
 let projectNamesCsrf = null;
 let projectOptions = [];
+let statusSequence = 0;
+let appliedStatus = 0;
 let folders = null;
 
 function element(tag, text, className) {
@@ -93,13 +95,14 @@ function clearProjectNames() {
   if (state.snapshot?.projectNames) state.snapshot = { ...state.snapshot, projectNames: null };
 }
 
-async function session(launch) {
+async function session(launch, owner = null) {
   const options = launch ? {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ launch }),
   } : undefined;
   const result = await request('/api/session', options);
+  if (owner && owner !== folders) return;
   if (typeof result?.csrf_token !== 'string' || !result.csrf_token) throw { kind: 'network' };
   if (projectNamesCsrf !== result.csrf_token) clearProjectNames();
   state.csrf = result.csrf_token;
@@ -125,14 +128,15 @@ function signOut() {
   render();
 }
 
-async function recheckSession() {
+async function recheckSession(owner = null) {
   if (state.sessionRechecked) return false;
   state.sessionRechecked = true;
   state.csrf = null;
   try {
-    await session();
+    await session(undefined, owner);
     return true;
   } catch (failure) {
+    if (owner && owner !== folders) return false;
     if (failure.kind === 'refused' || failure.kind === 'typed') signOut();
     return false;
   }
@@ -1029,17 +1033,53 @@ function showFolders() {
   }, 'back');
   const heading = element('h1', 'Projects');
   heading.tabIndex = -1;
-  folders = { form, project, list: element('div'), confirm: element('div'), answer: element('div') };
+  const warning = element('p', undefined, 'status warning');
+  warning.setAttribute('role', 'status');
+  warning.hidden = true;
+  project.after(warning);
+  folders = { form, project, warning, back, list: element('div'), confirm: element('div'), answer: element('div') };
   section.append(back, heading, folders.list, form, folders.confirm, folders.answer);
   state.message = '';
   view.replaceChildren(section);
   heading.focus();
   updateFolderProjects();
+  void refreshProjectNames();
   void refreshFolders();
+}
+
+// Queue labels and the Projects selector share a source, but their reads can finish out of order.
+async function readProjectStatus() {
+  const order = ++statusSequence;
+  const result = await api.read('engine.status').catch(() => null);
+  const entries = Array.isArray(result?.projects) ? result.projects
+    .filter(project => typeof project?.project_id === 'string'
+      && typeof project.name === 'string' && project.name.length > 0)
+    .map(project => [project.project_id, project.name]) : [];
+  return { order, result, entries };
+}
+
+function applyProjectOptions({ order, result, entries }) {
+  if (order < appliedStatus) return;
+  appliedStatus = order;
+  projectOptions = entries.map(([, name]) => name);
+  if (!folders) return;
+  updateFolderProjects();
+  folders.warning.hidden = Boolean(result);
+  folders.warning.textContent = result ? '' :
+    'v3 could not read the project names. It tries again while Projects is visible.';
+}
+
+async function refreshProjectNames() {
+  const current = folders;
+  const csrf = state.csrf;
+  const status = await readProjectStatus();
+  if (folders === current && state.csrf === csrf && !state.signedOut) applyProjectOptions(status);
 }
 
 function updateFolderProjects() {
   const select = folders.project;
+  if (select.options.length === projectOptions.length + 1 &&
+      projectOptions.every((name, i) => select.options[i + 1].value === name)) return;
   const selected = select.value;
   select.replaceChildren(element('option', ''));
   for (const name of projectOptions) {
@@ -1047,7 +1087,7 @@ function updateFolderProjects() {
     option.value = name;
     select.append(option);
   }
-  select.value = selected;
+  select.value = projectOptions.includes(selected) ? selected : '';
 }
 
 async function refreshFolders() {
@@ -1061,14 +1101,17 @@ async function refreshFolders() {
     state.lost = false;
     state.sessionRechecked = false;
   } catch (failure) {
+    if (current !== folders) return;
     state.lost = true;
     if (failure.kind === 'refused') {
       if (state.sessionRechecked) signOut();
-      else await recheckSession();
+      else await recheckSession(current);
     } else if (failure.kind === 'typed') state.message = errorText(failure.error);
   } finally {
-    state.loading = false;
-    render();
+    if (current === folders) {
+      state.loading = false;
+      render();
+    }
   }
 }
 
@@ -1110,7 +1153,9 @@ function render() {
   allowsPanel.hidden = Boolean(folders);
   if (folders) {
     renderNotice();
-    for (const control of view.querySelectorAll('button, select, input')) control.disabled = !canAct();
+    for (const control of view.querySelectorAll('button, select, input')) {
+      control.disabled = control === folders.back ? state.sending : !canAct();
+    }
     return;
   }
   renderNotice();
@@ -1183,6 +1228,7 @@ async function checkAllowWatch(id, watch, requestId, openId, openItem) {
 async function refresh() {
   if (state.signedOut || state.sending) return;
   if (folders) {
+    void refreshProjectNames();
     if (state.lost) await refreshFolders();
     return;
   }
@@ -1193,7 +1239,7 @@ async function refresh() {
     if (!state.csrf) await session();
     const csrf = state.csrf;
     // Status supplies labels and the current terminal question context. It must not delay or fail the queue read.
-    const namesRead = api.read('engine.status').catch(() => null);
+    const namesRead = readProjectStatus();
     const list = await pages('queue.list', { scope, state: 'pending', page_size: '100' },
       'continuation', 'items');
     const items = list.values.filter(item => item.state === 'pending')
@@ -1220,15 +1266,11 @@ async function refresh() {
     state.sessionRechecked = false;
     state.lost = false;
     void refreshAllows();
-    void namesRead.then(result => {
+    void namesRead.then(status => {
       if (requestId !== state.request || state.scope !== scope || state.itemId !== itemId
           || state.signedOut || state.csrf !== csrf || state.snapshot !== next) return;
-      const entries = Array.isArray(result?.projects) ? result.projects
-        .filter(project => typeof project?.project_id === 'string'
-          && typeof project.name === 'string' && project.name.length > 0)
-        .map(project => [project.project_id, project.name]) : [];
-      projectOptions = entries.map(([, name]) => name);
-      if (folders) updateFolderProjects();
+      applyProjectOptions(status);
+      const { result, entries } = status;
       // Stable key order keeps an unchanged mapping from rebuilding the view.
       entries.sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1);
       projectNamesCsrf = entries.length ? csrf : null;
