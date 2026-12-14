@@ -481,6 +481,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-master/tools/adapters/launcher_install.py",
+    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "source": "tools/adapters/launcher_install.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/pending_ends.py",
     "sha256": "2bc78db032996e5a15e4a44fe96a362fa6c0d0ee02bbac596937450523d2d839",
     "source": "tools/adapters/pending_ends.py"
@@ -554,7 +560,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adt",
-    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
+    "sha256": "f0a56a1b5c31bb29bae74e10f5cc53ba09902c13d72b7655c292976df2fd9857",
     "source": "tools/adt"
   },
   {
@@ -1777,6 +1783,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-orchestrator/tools/adapters/launcher_install.py",
+    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "source": "tools/adapters/launcher_install.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/pending_ends.py",
     "sha256": "2bc78db032996e5a15e4a44fe96a362fa6c0d0ee02bbac596937450523d2d839",
     "source": "tools/adapters/pending_ends.py"
@@ -1850,7 +1862,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adt",
-    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
+    "sha256": "f0a56a1b5c31bb29bae74e10f5cc53ba09902c13d72b7655c292976df2fd9857",
     "source": "tools/adt"
   },
   {
@@ -2977,6 +2989,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-pair/tools/adapters/launcher_install.py",
+    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "source": "tools/adapters/launcher_install.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/pending_ends.py",
     "sha256": "2bc78db032996e5a15e4a44fe96a362fa6c0d0ee02bbac596937450523d2d839",
     "source": "tools/adapters/pending_ends.py"
@@ -3050,7 +3068,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adt",
-    "sha256": "4baa0dfe23b9aa43118712b57fe1c7da22c208dd1d965efdd0381b8aaf6edb48",
+    "sha256": "f0a56a1b5c31bb29bae74e10f5cc53ba09902c13d72b7655c292976df2fd9857",
     "source": "tools/adt"
   },
   {
