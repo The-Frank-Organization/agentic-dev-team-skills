@@ -194,6 +194,13 @@ def open_ledger(root, project_id: str, *, create: bool = False, _check_admission
     if create:
         for directory in [Path(root), Path(root) / 'projects', path.parent]:
             directory.mkdir(mode=0o700, exist_ok=True)
+        from relay_engine import store_steps
+
+        try:
+            store_steps.create_private(path).close()
+        except FileExistsError:
+            # Birth reserves an empty ledger and restore can reopen a staged one.
+            pass
         conn = submit.open_store(path)
     else:
         if _check_admission is not None:

@@ -1565,14 +1565,46 @@ def _idle_tuple(record):
     return record.root, record.lock, record.store, record.project
 
 
-def _require_selected_route(conn, project):
+def _check_declared(project, declared, initialize):
+    seen = {project}
+    for other in declared:
+        try:
+            store_layout._canonical_id(other)
+        except ValueError as error:
+            raise StartupRefused('startup_project_routes') from error
+        if initialize or other in seen:
+            raise StartupRefused('startup_project_routes')
+        seen.add(other)
+
+
+def _require_selected_route(conn, project, declared):
     active = tuple(route.project_id for route in store_layout.project_routes(conn)
                    if route.state == 'active')
-    if active != (project,):
-        raise StartupRefused('startup_project_routes', detail={'active_projects': active})
+    if set(active) != {project, *declared}:
+        raise StartupRefused('startup_project_routes', detail={'active_projects': active, 'declared': declared})
 
 
-def _prepare_isolated_launch(selection, frame, *, retain):
+def _check_declared_ledgers(guard, store, declared):
+    # The idle receipt covers only the anchor. Check each additional ledger while stopped.
+    def refusal(project, cause):
+        return StartupRefused('startup_project_routes',
+                              detail={'declared_project': project, 'store_cause': cause})
+
+    for project in declared:
+        try:
+            members = guard._member_identities(project)
+            guard._protected_read(store, project, members)
+            if guard._member_identities(project) != members:
+                raise refusal(project, 'member-changed')
+        except store_layout.LayoutFault as error:
+            raise refusal(project, error.cause) from error
+        except OSError as error:
+            raise refusal(project, 'os-error') from error
+        except sqlite3.Error as error:
+            raise refusal(project, 'sqlite-error') from error
+
+
+def _prepare_isolated_launch(selection, frame, *, retain, declared=()):
     from relay_engine import catalogue, errors
 
     idle, proof = store_layout._decode_idle_receipt(frame)
@@ -1585,9 +1617,10 @@ def _prepare_isolated_launch(selection, frame, *, retain):
             path = store_layout.catalogue_path(selection.root)
             with closing(store_layout._immutable_incumbent_read(path)) as conn:
                 catalogue._require_matching(conn)
-                _require_selected_route(conn, idle.project)
+                _require_selected_route(conn, idle.project, declared)
         except (sqlite3.Error, errors.EngineError) as error:
             raise StartupRefused('startup_project_routes') from error
+        _check_declared_ledgers(guard, idle.store, declared)
         guard._current(idle)
         if guard._member_identities(idle.project) != before:
             raise StartupRefused('startup_project_routes')
@@ -1700,7 +1733,7 @@ def _observe_isolated(child, native, idle, path, deadline, selection):
         if recorded != store_layout._IncumbentOwner(
                 str(epoch), *native, str(folder), recorded.notifier, 'engine', lifecycle_paths.native_view()):
             raise StartupRefused('startup_witness')
-        return IsolatedWitness(_idle_tuple(idle), recorded)
+        return IsolatedWitness(_idle_tuple(idle), recorded), ready
     finally:
         os.close(fd)
 
@@ -1744,7 +1777,25 @@ def _isolated_failure(child, retirement, data, error, stop, observations):
     return StartupRefused(reason, detail=detail)
 
 
-def _run_isolated_child(selection, frame, idle, launch, show, stop):
+def _require_declared_served(ready, declared, deadline, stop):
+    from relay_engine import lifecycle_state
+
+    # The ready file can appear before the writer finishes its startup joins.
+    while time.monotonic() < deadline:
+        stop.require_running()
+        result = lifecycle_state.probe_ready_status(ready, deadline=deadline)
+        if result.outcome != 'answered' or time.monotonic() >= deadline:
+            break
+        states = {row['project_id']: row['state'] for row in result.status['projects']}
+        if all(states.get(project) == 'served' for project in declared):
+            return
+        if any(states.get(project) not in ('served', 'not_served_yet') for project in declared):
+            break
+        time.sleep(max(0, min(0.05, deadline - time.monotonic())))
+    raise StartupRefused('startup_project_routes')
+
+
+def _run_isolated_child(selection, frame, idle, launch, show, stop, declared):
     from relay_engine import api_client, api_service, errors
 
     with ExitStack() as pipes:
@@ -1788,10 +1839,12 @@ def _run_isolated_child(selection, frame, idle, launch, show, stop):
                 idle_output.close()
             path = _isolated_ready_path(ready_read, child, stop, deadline)
             observations['ready_path'] = str(path)
-            witness = _observe_isolated(child, native, idle, path, deadline, selection)
+            witness, ready = _observe_isolated(child, native, idle, path, deadline, selection)
             observations['witness'] = witness
             with closing(store_layout.open_catalogue_readonly(selection.root)) as conn:
-                _require_selected_route(conn, idle.project)
+                _require_selected_route(conn, idle.project, declared)
+            if declared:
+                _require_declared_served(ready, declared, deadline, stop)
             stop.require_running()
             show(str(path))
             returned = _read_retirement(child, retire_read, stop, data)
@@ -1802,7 +1855,10 @@ def _run_isolated_child(selection, frame, idle, launch, show, stop):
             raise _isolated_failure(child, retire_read, data, error, stop, observations) from error
 
 
-def run_isolated(root, project, *, seal_root, initialize, project_name, launch, show, bridge_port=None):
+def run_isolated(root, project, *, seal_root, initialize, project_name, launch, show,
+                 bridge_port=None, declared=()):
+    declared = tuple(declared)
+    _check_declared(project, declared, initialize)
     if not initialize and store_layout.resolve_root(root) == store_layout.resolve_root(_production_root()):
         raise StartupRefused('wrong-kind')
     selection = isolated_selection(root, project, seal_root=seal_root, initialize=initialize,
@@ -1820,7 +1876,7 @@ def run_isolated(root, project, *, seal_root, initialize, project_name, launch, 
                 return 1
         else:
             frame, _ = _isolated_restart(selection, stop)
-        idle = _prepare_isolated_launch(selection, frame, retain=initialize)
-        _run_isolated_child(selection, frame, idle, launch, show, stop)
+        idle = _prepare_isolated_launch(selection, frame, retain=initialize, declared=declared)
+        _run_isolated_child(selection, frame, idle, launch, show, stop, declared)
         show('The Store stopped cleanly and its verified restart receipt was retained.')
         return 0

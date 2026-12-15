@@ -4,7 +4,7 @@ import shutil
 import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 import sqlite3
@@ -26,6 +26,62 @@ from relay_engine.tests.test_store_lifecycle import (
 
 Q = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 K = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+
+@contextmanager
+def creation_mask(mask):
+    old = os.umask(mask)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def runtime_owner():
+    return store_layout._IncumbentOwner(
+        str(uuid.uuid4()), os.getpid(), _incumbent_birth(os.getpid()), _incumbent_boot(),
+        'fixture-runtime', 'off')
+
+
+def private_store(root):
+    from relay_engine import approval_seal
+    from relay_engine.tests.test_store_migrate import offline_cutover_fixture
+
+    guard, proof = store_layout.IncumbentGuard._create_new(root, _INCUMBENT_STORE_ID, P)
+    with guard, offline_cutover_fixture():
+        idle, _ = guard.enroll_new(proof)
+        arm = guard.arm(idle, runtime_owner())
+        seal = root.parent / 'seal'
+        seal.mkdir(mode=0o700)
+        with approval_seal.install_for_root(seal, clock_ms=lambda: 12, report=lambda _: None):
+            guard._materialize_birth(arm, project_name='anchor', now_ms=12)
+        receipt = guard._retirement_proof(arm, b'fixture closed')
+        guard.retire(arm, receipt)
+        return receipt
+
+
+@contextmanager
+def observe_creations(root):
+    """Record modes before writes, including the original copyfile and Path.open paths."""
+    import builtins
+    import io
+    records = {}
+
+    def watch(opener):
+        def opened(path, *args, **kwargs):
+            result = opener(path, *args, **kwargs)
+            if isinstance(path, (str, Path)) and Path(path).is_relative_to(root):
+                fd = result if isinstance(result, int) else result.fileno()
+                info = os.fstat(fd)
+                if stat.S_ISREG(info.st_mode) and not info.st_size:
+                    records.setdefault(Path(path), stat.S_IMODE(info.st_mode))
+            return result
+        return opened
+
+    with (mock.patch.object(os, 'open', watch(os.open)),
+          mock.patch.object(io, 'open', watch(io.open)),
+          mock.patch.object(builtins, 'open', watch(builtins.open))):
+        yield records
 
 
 class TestStoreLayout(unittest.TestCase):
@@ -196,6 +252,45 @@ class TestStoreLayout(unittest.TestCase):
                 store_layout.open_ledger(self.root, P).close()
         self.assertEqual(caught.exception.cause, 'missing')
         self.assertFalse(path.exists())
+
+    def test_open_ledger_fresh_create_is_owner_only(self):
+        from relay_engine import store_create, store_steps
+        from relay_engine.tests import records_seal
+
+        records_seal._binding(self)
+        with creation_mask(0o022):
+            store_layout.open_catalogue(self.root).close()
+            project = store_create.create_project(
+                store_steps.DirectTurns(self.root), 'fresh', now_ms=1700000000000).project_id
+            path = store_layout.ledger_path(self.root, project)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            path.chmod(0o640)
+            store_layout.open_ledger(self.root, project, create=True).close()
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o640)
+
+    def test_moved_project_is_served_by_a_bound_writer(self):
+        from relay_engine import api_writer, approval_seal, store_join
+        from relay_engine.tests.test_store_cli import TestMigrationCommands
+        from relay_engine.tests.test_store_migrate import offline_cutover_fixture
+
+        case = TestMigrationCommands()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        with creation_mask(0o022):
+            root, project, _, _, receipt = case.checked_move('join')
+            with store_layout.IncumbentGuard.acquire(root) as guard, offline_cutover_fixture():
+                arm = guard.arm(guard.verify_idle(guard.read(), receipt), runtime_owner())
+                with approval_seal.install_for_root(
+                        root.parent / 'seal', clock_ms=lambda: 1790000005000, report=lambda _: None):
+                    writer = api_writer.StoreWriter(root, runtime_instance_id='fixture-runtime')
+                    with closing(writer):
+                        writer.bind_store_arm(guard, arm, lambda: False, guard._admit_members(arm))
+                        writer.start(mode='service', project_join=store_join.project_join)
+                        self.assertEqual(writer.wait_started().state, 'serving')
+                        ticket = writer.join_project(project)
+                        outcome = ticket.wait(time.monotonic() + 60)
+                        self.assertEqual((outcome, ticket._refused_open),
+                                         (api_writer.JoinOutcome('served'), False))
 
     def test_wrong_project_refused_with_create(self):
         conn = self.opened()

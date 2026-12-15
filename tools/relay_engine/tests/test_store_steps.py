@@ -786,30 +786,35 @@ os._exit(0)
         import os
         self.journal.checkpoint('wal-witness', True)
         wal = (self.job_path / 'job.sqlite3-wal').resolve()
-        copy = shutil.copyfile
+        copy = shutil.copyfileobj
+        fired = []
 
         def stop_before_wal(src, dst, *args, **kwargs):
-            if Path(src) == wal:
+            if Path(src.name) == wal:
+                fired.append('before-wal')
                 raise RuntimeError('between input members')
             return copy(src, dst, *args, **kwargs)
 
-        with mock.patch.object(shutil, 'copyfile', side_effect=stop_before_wal):
+        with mock.patch.object(shutil, 'copyfileobj', side_effect=stop_before_wal):
             with self.assertRaisesRegex(RuntimeError, 'between input members'):
                 snapshot_source(self.job_path, unmark)
+        self.assertEqual(fired, ['before-wal'])
         self.assertTrue((unmark / 'source.partial').exists())
         self.assertFalse((unmark / 'source-inputs').exists())
         db = (self.job_path / 'job.sqlite3').resolve()
 
         def drift(src, dst, *args, **kwargs):
             out = copy(src, dst, *args, **kwargs)
-            if Path(src) == db:
+            if Path(src.name) == db:
+                fired.append('after-main')
                 current = db.stat()
                 os.utime(db, ns=(current.st_atime_ns, current.st_mtime_ns + 10000000))
             return out
 
-        with mock.patch.object(shutil, 'copyfile', side_effect=drift):
+        with mock.patch.object(shutil, 'copyfileobj', side_effect=drift):
             with self.assertRaises(store_steps.StepStateUnknown):
                 snapshot_source(self.job_path, unmark)
+        self.assertEqual(fired, ['before-wal', 'after-main'])
         self.assertFalse((unmark / 'source-inputs').exists())
         captured = snapshot_source(self.job_path, unmark)
         published = unmark / 'source-inputs' / db.name

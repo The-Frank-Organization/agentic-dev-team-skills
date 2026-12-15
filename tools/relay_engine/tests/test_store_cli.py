@@ -267,6 +267,120 @@ class TestMigrationCommands(unittest.TestCase):
                                     stdin=source, stdout=out)
         return result, out.getvalue()
 
+    def checked_move(self, label):
+        from unittest.mock import patch
+        from relay_engine.tests.test_store_layout import private_store
+        from relay_engine.tests.test_store_migrate import NOW_MS, QuietClock
+
+        _, _, legacy = self.fixtures.fixture(label)
+        root = legacy.parent / 'private'
+        receipt = private_store(root)
+        with patch('time.time_ns', return_value=NOW_MS * 1_000_000):
+            status, out = self.command(root, 'start', 'fixture', str(legacy))
+        self.assertEqual(status, 0, out)
+        folder, = (root / 'migrations').iterdir()
+        self.fixtures.file_final_notice(legacy)
+        (legacy / '.engine/ledger.db').chmod(0o644)
+        clock = QuietClock()
+        modes = []
+
+        class Answers(io.StringIO):
+            def readline(stream):
+                answer = super().readline()
+                if answer == 'yes\n':
+                    modes.append((folder / 'staging/ledger.sqlite3').stat().st_mode & 0o777)
+                return answer
+
+        with (patch('time.sleep', clock.sleep), patch('time.monotonic', clock.monotonic),
+              patch('time.time_ns', return_value=(NOW_MS + 2000) * 1_000_000)):
+            status, out = self.command(root, 'continue', folder.name, answers=Answers('f\nyes\n'))
+        self.assertEqual(status, 0, out)
+        phase, data = self.fixtures.checkpoint(root, folder.name)
+        self.assertEqual(phase, 'cutover')
+        return root, data['project_id'], folder.name, modes, receipt
+
+    def test_checked_move_writes_owner_only_files(self):
+        for mask in (0o022, 0o077):
+            with self.subTest(mask=oct(mask)):
+                self.check_move_modes(mask)
+
+    def check_move_modes(self, mask=0o077):
+        import json
+        import stat
+        from unittest.mock import patch
+        from relay_engine import strings
+        from relay_engine.tests.test_store_layout import creation_mask, observe_creations
+
+        def inventory(base):
+            rows = []
+            for path in (base, *base.rglob('*')):
+                row = dict(path=path.relative_to(base).as_posix(), mode=stat.S_IMODE(path.stat().st_mode),
+                           kind='directory' if path.is_dir() else 'file')
+                if path.is_file():
+                    data = path.read_bytes()
+                    row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+                rows.append(row)
+            return sorted(rows, key=lambda entry: entry['path'])
+
+        captures = {}
+        original = store_steps.capture_preimage
+
+        def capture(source, destination):
+            expected = inventory(Path(source) / '.engine')
+            with observe_creations(destination.parent) as modes:
+                result = original(source, destination)
+            initial = {Path(*p.relative_to(destination.parent).parts[2:]).as_posix(): mode
+                       for p, mode in modes.items() if p.relative_to(destination.parent).parts[1:2] == ('payload',)}
+            captures[destination] = expected, initial
+            return result
+
+        with creation_mask(mask), patch.object(store_steps, 'capture_preimage', capture):
+            root, project, job, staged, _ = self.checked_move(str(mask))
+            before = inventory(root)
+            out = io.StringIO()
+            self.assertEqual(self.unmark_command(root, job, out), 1, out.getvalue())
+            self.assertIn(strings.render('store-unmark-no-offer', job=job), out.getvalue())
+            self.assertEqual(inventory(root), before)
+            self.assertEqual(staged, [0o600])
+            self.assertEqual(store_layout.ledger_path(root, project).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(set(captures), {root / 'migrations' / job / 'originals' / '0'})
+            inherited = {}
+            for destination, (expected, initial) in captures.items():
+                parent = destination
+                while parent.is_relative_to(root):
+                    self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o700, parent)
+                    parent = parent.parent
+                manifest = destination / 'manifest.json'
+                self.assertEqual(stat.S_IMODE(manifest.stat().st_mode), 0o600)
+                self.assertEqual(json.loads(manifest.read_bytes()), {'entries': expected})
+                payload = destination / 'payload'
+                self.assertEqual(inventory(payload), expected)
+                self.assertEqual(initial, {row['path']: 0o600 for row in expected if row['kind'] == 'file'})
+                inherited.update({(payload / row['path']).relative_to(root).as_posix(): row['mode']
+                                  for row in expected if row['mode'] & 0o077})
+            self.assertIn(0o644, inherited.values())
+            wide = {row['path']: row['mode'] for row in before if row['mode'] & 0o077}
+            self.assertEqual(wide, inherited)
+
+    def test_unmark_copies_created_owner_only(self):
+        from relay_engine.tests.test_store_layout import creation_mask, observe_creations
+
+        with creation_mask(0o022):
+            _, root, _, bound, *_ = self.fixtures._unmark_fixture('unmark-modes')
+            out = io.StringIO()
+            with observe_creations(root) as modes:
+                self.assertEqual(self.unmark_command(root, bound.job_id, out), 0, out.getvalue())
+            for prefix in ('source.partial', 'source-work-'):
+                copies = {p: mode for p, mode in modes.items() if p.parent.name.startswith(prefix)}
+                self.assertTrue(copies, prefix)
+                for path, mode in copies.items():
+                    self.assertEqual(mode, 0o600, path)
+                    if prefix == 'source.partial':
+                        final = path.parent.parent / 'source-inputs' / path.name
+                        self.assertEqual(final.stat().st_mode & 0o777, 0o400)
+                    else:
+                        self.assertFalse(path.parent.exists())
+
     def test_start_prints_job_and_notices(self):
         root, _, legacy = self.fixtures.fixture('start')
         status, out = self.command(root, 'start', 'fixture', str(legacy))

@@ -2930,11 +2930,11 @@ class IsolatedParentTests(_AbsoluteChildEnvironmentCase):
         self.ready.append(ready)
         self.children[-1].send_signal(signal.SIGTERM)
 
-    def run_parent(self, *, initialize=True, launch=None, show=None):
+    def run_parent(self, *, initialize=True, launch=None, show=None, declared=()):
         return self.parent.run_isolated(
             self.root, P, seal_root=self.seal_root, initialize=initialize, project_name='selected' if initialize else None,
             launch=self.launch if launch is None else launch,
-            show=self.stop_when_ready if show is None else show)
+            show=self.stop_when_ready if show is None else show, declared=declared)
 
     def receipt_path(self):
         return self.receipts / self.parent._receipt_name(self.root, P)
@@ -3045,7 +3045,7 @@ sys.exit(owner_start.run_isolated(Path(root), project, seal_root=Path(root).with
 
         def witnessed(*args, **kwargs):
             witness = observe(*args, **kwargs)
-            sightings.append(witness)
+            sightings.append(witness[0])
             return witness
 
         def exercise(line):
@@ -3294,6 +3294,209 @@ finally:
                 self.assertEqual(len(self.ready), ready_count)
                 self.assertEqual(path.read_bytes(), before)
                 self.assertTrue(os.path.samestat(path.stat(), identity))
+
+    def add_project(self, *, seal=None):
+        from relay_engine import approval_seal, store_create, store_steps
+
+        with approval_seal.install_for_root(seal or self.seal_root, clock_ms=lambda: 1, report=lambda *_: None):
+            other = store_create.create_project(store_steps.DirectTurns(self.root), 'other', now_ms=2).project_id
+        return other
+
+    def test_declared_route_after_real_import_restarts(self):
+        from relay_engine.tests.test_store_cli import TestMigrationCommands
+        from relay_engine.tests.test_store_migrate import NOW_MS, QuietClock
+
+        self.assertEqual(self.run_parent(), 0)
+        # An earlier test can leave tempfile pointing at a deleted workspace.
+        self.enterContext(patch.object(tempfile, 'tempdir', str(self.base)))
+        move = TestMigrationCommands()
+        self.addCleanup(move.doCleanups)
+        move.setUp()
+        _, _, legacy = move.fixtures.fixture('declared')
+        previous = os.umask(0o022)
+        try:
+            with patch('time.time_ns', return_value=NOW_MS * 1_000_000):
+                status, out = move.command(self.root, 'start', 'fixture', str(legacy))
+            self.assertEqual(status, 0, out)
+            job, = (self.root / 'migrations').iterdir()
+            move.fixtures.file_final_notice(legacy)
+            clock = QuietClock()
+            with (patch('time.sleep', clock.sleep), patch('time.monotonic', clock.monotonic),
+                  patch('time.time_ns', return_value=(NOW_MS + 2000) * 1_000_000)):
+                status, out = move.command(self.root, 'continue', job.name, '--seal-root',
+                                           str(self.seal_root), answers='f\nyes\n')
+            self.assertEqual(status, 0, out)
+        finally:
+            os.umask(previous)
+        phase, data = move.fixtures.checkpoint(self.root, job.name)
+        self.assertEqual(phase, 'cutover')
+        other = data['project_id']
+        launches = len(self.children)
+        with self.observe_project(other) as states:
+            try:
+                self.assertEqual(self.run_parent(initialize=False, declared=(other,)), 0)
+            except self.parent.StartupRefused as error:
+                # Distinguish the original migration fault from a failure after launch.
+                self.assertEqual(len(self.children), launches)
+                self.assertEqual(error.reason, 'startup_project_routes')
+                self.assertIsInstance(error.__cause__, store_layout.LayoutFault)
+                self.assertEqual(error.__cause__.cause, 'incumbent-invalid')
+                self.assertEqual(stat.S_IMODE(store_layout.ledger_path(self.root, other).stat().st_mode), 0o644)
+                raise
+        self.assertEqual(len(self.ready), 2)
+        self.assertEqual(states[-1], 'served')
+        self.assertEqual(self.children[-1].returncode, 0, self._child_stderr())
+        idle, proof = store_layout._decode_idle_receipt(self.receipt_path().read_bytes())
+        self.assertEqual((idle.project, proof.kind), (P, 'retirement'))
+
+    def test_declared_route_restarts(self):
+        self.assertEqual(self.run_parent(), 0)
+        other = self.add_project()
+        with self.observe_project(other) as states:
+            self.assertEqual(self.run_parent(initialize=False, declared=(other,)), 0)
+        self.assertEqual(states[-1], 'served')
+        self.assertEqual(len(self.ready), 2)
+        idle, proof = store_layout._decode_idle_receipt(self.receipt_path().read_bytes())
+        self.assertEqual((idle.project, proof.kind), (P, 'retirement'))
+
+    def assert_prelaunch_refusal(self, *projects, initialize=False):
+        launches = len(self.children)
+        with self.assertRaisesRegex(self.parent.StartupRefused, '^startup_project_routes$') as failure:
+            self.run_parent(initialize=initialize, declared=projects)
+        self.assertEqual(len(self.children), launches)
+        return failure.exception
+
+    def test_declared_route_not_active_refuses(self):
+        self.run_parent()
+        missing = str(uuid4())
+        error = self.assert_prelaunch_refusal(missing)
+        self.assertEqual(error.detail, {'active_projects': (P,), 'declared': (missing,)})
+
+    def test_declared_route_invalid_refuses(self):
+        self.assert_prelaunch_refusal(str(uuid4()), initialize=True)
+        self.assertFalse(self.root.exists())
+        self.run_parent()
+        other = self.add_project()
+        for projects in ((other, P), (other, other), (other, 'invalid')):
+            with self.subTest(projects=projects):
+                self.assert_prelaunch_refusal(*projects)
+
+    def test_declared_ledger_wrong_project_refuses(self):
+        self.run_parent()
+        other = self.add_project()
+        shutil.copyfile(store_layout.ledger_path(self.root, P), store_layout.ledger_path(self.root, other))
+        error = self.assert_prelaunch_refusal(other)
+        self.assertIsInstance(error.__cause__, store_layout.LayoutFault)
+        self.assertEqual(error.detail, {'declared_project': other, 'store_cause': 'member-unproved'})
+
+    def test_declared_members_change_refuses(self):
+        self.run_parent()
+        other = self.add_project()
+        ledger = store_layout.ledger_path(self.root, other)
+        original = store_layout.IncumbentGuard._protected_read
+        changed = []
+
+        def replace_after_read(guard, store, project, *args, **kwargs):
+            value = original(guard, store, project, *args, **kwargs)
+            if project == other:
+                shutil.copy2(ledger, self.base / 'replacement')
+                os.replace(self.base / 'replacement', ledger)
+                changed.append(project)
+            return value
+
+        with patch.object(store_layout.IncumbentGuard, '_protected_read', replace_after_read):
+            error = self.assert_prelaunch_refusal(other)
+        self.assertEqual(error.detail, {'declared_project': other, 'store_cause': 'member-changed'})
+        self.assertEqual(changed, [other])
+
+    def assert_live_refusal(self, other):
+        with self.assertRaises(self.parent.StartupRefused) as failure:
+            self.run_parent(initialize=False, declared=(other,))
+        self.assertIn(failure.exception.reason, ('retirement-unproved', 'retirement-incomplete'))
+        self.assertEqual(failure.exception.detail['inner_reason'], 'startup_project_routes')
+        self.assertIn('witness', failure.exception.detail)
+        self.assertEqual(len(self.ready), 1)
+
+    def test_declared_after_ready_route_refuses(self):
+        self.run_parent()
+        other = self.add_project()
+        routes = store_layout.project_routes
+
+        def extra_after_launch(conn):
+            rows = routes(conn)
+            if len(self.children) == 2:
+                extra = str(uuid4())
+                rows.append(store_layout.ProjectRoute(extra, 'extra', 'active',
+                                                      store_layout.ledger_path(self.root, extra)))
+            return rows
+
+        with patch.object(store_layout, 'project_routes', extra_after_launch):
+            self.assert_live_refusal(other)
+
+    @contextmanager
+    def observe_project(self, other, release=None):
+        from relay_engine import lifecycle_state
+
+        states = []
+        probe = lifecycle_state.probe_ready_status
+
+        def record(*args, **kwargs):
+            result = probe(*args, **kwargs)
+            self.assertEqual(result.outcome, 'answered')
+            states.append(next(row['state'] for row in result.status['projects'] if row['project_id'] == other))
+            if release is not None and len(states) == 1:
+                os.write(release, b'1')
+            return result
+
+        with patch.object(lifecycle_state, 'probe_ready_status', record):
+            yield states
+
+    def test_declared_stopped_refuses(self):
+        self.run_parent()
+        other = self.add_project()
+        with closing(store_layout.open_catalogue(self.root)) as conn, conn:
+            store_layout.record_stop(conn, 'project', other, 'operator')
+        with self.observe_project(other) as states:
+            self.assert_live_refusal(other)
+        self.assertEqual(states, ['stopped'])
+
+    def test_declared_held_refuses(self):
+        self.run_parent()
+        # Bind only this project to a different seal root. The child has no pointer for it.
+        other = self.add_project(seal=self.base / 'other-seal')
+        with self.observe_project(other) as states:
+            self.assert_live_refusal(other)
+        self.assertEqual(states[-1], 'held')
+        self.assertNotIn('held', states[:-1])
+
+    def test_declared_served_after_delayed_join(self):
+        self.run_parent()
+        other = self.add_project()
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, writer)
+        # Release the real writer join only after the first status answer.
+        script = """
+import os, runpy, sys
+from relay_engine.api_writer import StoreWriter
+original = StoreWriter._run_join
+def delayed(self, slot):
+    if slot.project_id == OTHER:
+        os.read(READER, 1)
+    return original(self, slot)
+StoreWriter._run_join = delayed
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        def launch(argv, **kwargs):
+            kwargs['pass_fds'] += (reader,)
+            tool = Path(api_client.__file__).resolve().parents[1] / 'adt'
+            program = f'OTHER = {other!r}; READER = {reader}\n' + script
+            return self._launch_captured([sys.executable, '-c', program, str(tool), *argv], **kwargs)
+
+        with self.observe_project(other, writer) as states:
+            self.assertEqual(self.run_parent(initialize=False, declared=(other,), launch=launch), 0)
+        self.assertEqual((states[0], states[-1]), ('not_served_yet', 'served'))
 
     def test_other_active_route_refuses_before_launch(self):
         from contextlib import closing

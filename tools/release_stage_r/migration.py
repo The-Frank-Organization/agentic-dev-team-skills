@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 from .rows import StepRecord
@@ -268,6 +269,57 @@ class _FailedStep(Exception):
     pass
 
 
+def _isolated_ready(path, runtime, expected_store=None):
+    from relay_engine import api_client
+
+    def inside(target):
+        return (target.is_absolute() and target.is_relative_to(runtime)
+                and target.resolve(strict=True).is_relative_to(runtime))
+
+    try:
+        if runtime.resolve(strict=True) != runtime or not inside(path):
+            return None
+        ready = api_client.read_ready_file(str(path))
+        if not inside(Path(ready.socket)):
+            return None
+        if expected_store is not None and ready.store_id != expected_store:
+            return None
+        return ready
+    except (api_client.LocalRefusal, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _served(anchor, declared, seen):
+    projects = seen.get('projects', {})
+    return (seen.get('outcome') == 'answered' and set(projects) == {anchor, *declared}
+            and all(projects[key]['state'] == 'served' for key in declared))
+
+
+def _observe_projects(ready, anchor, declared, deadline, seen):
+    from relay_engine import lifecycle_state
+
+    while (now := time.monotonic()) < deadline:
+        result = lifecycle_state.probe_ready_status(ready, deadline=min(deadline, now + 2))
+        seen['outcome'] = result.outcome
+        if result.outcome == 'answered':
+            rows = result.status['projects']
+            projects = {row['project_id']: {'state': row['state'], 'hold': row.get('hold')}
+                        for row in rows}
+            seen['projects'] = projects
+            if len(rows) != len(projects):
+                seen['outcome'] = 'duplicate project'
+            if _served(anchor, declared, seen):
+                if time.monotonic() >= deadline:
+                    seen['outcome'] = 'timeout'
+                return
+        time.sleep(max(0, min(0.25, deadline - time.monotonic())))
+
+
+def _cycle_passed(seen, anchor, declared):
+    return (seen['ready under scratch'] and seen['retirement receipt'] and seen['exit'] == 0
+            and (not declared or _served(anchor, declared, seen)))
+
+
 class MigrationRun:
     """Drive product commands only. Record evidence from stopped Store files."""
 
@@ -275,6 +327,7 @@ class MigrationRun:
         self.session = session
         self.out = out
         self.head = head
+        self._initialized_store = None
         self.repo = session.repo.resolve()
         self.steps = []
         self.scope = None
@@ -389,7 +442,7 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
                 self._run('stop synthetic fixture producer after refusal',
                           (*command, 'daemon', 'stop', *args), area, socket=socket)
 
-    def _service_cycle(self, area, store, anchor, *, seal_root, initialize=False):
+    def _service_cycle(self, area, store, anchor, *, seal_root, initialize=False, declared=()):
         self.scope.check_target('isolated Store workspace', area)
         self.scope.check_target('isolated Store root', store)
         self.scope.check_target('isolated seal root', seal_root)
@@ -399,19 +452,33 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
                 '--project', anchor, '--head', self.head)
         if initialize:
             argv += ('--initialize', '--project-name', 'r10-anchor')
+            self._initialized_store = None
+        for project in declared:
+            argv += ('--declared-project', project)
+        seen = {}
         transcript = area / ('service-initialize.log' if initialize else 'service-restart.log')
         ready = False
         with os.fdopen(os.open(transcript, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as log:
             with permit_r10_child('service', argv, area):
+                deadline = time.monotonic() + 35
                 child = subprocess.Popen(argv, cwd=area, env=_fixtures_env(area), stdin=subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=log, start_new_session=True)
             with child as parent:
                 try:
                     with selectors.DefaultSelector() as selector:
                         selector.register(parent.stdout, selectors.EVENT_READ)
-                        if selector.select(35):
+                        if selector.select(max(0, deadline - time.monotonic())):
                             line = parent.stdout.readline().rstrip(b'\n')
-                            ready = bool(line and Path(os.fsdecode(line)).is_relative_to(area))
+                            path = Path(os.fsdecode(line))
+                            ready = bool(line and path.is_relative_to(area))
+                            if ready and (initialize or declared):
+                                record = _isolated_ready(path, area / '.adt-runtime', self._initialized_store)
+                                if initialize and record:
+                                    self._initialized_store = record.store_id
+                                if declared:
+                                    ready = bool(record and self._initialized_store)
+                                    if ready:
+                                        _observe_projects(record, anchor, declared, deadline, seen)
                 finally:
                     if parent.poll() is None:
                         parent.send_signal(signal.SIGTERM)
@@ -421,10 +488,11 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
                         parent.kill()
                         stopped, _ = parent.communicate(timeout=5)
         retired = b'The Store stopped cleanly and its verified restart receipt was retained.' in stopped.splitlines()
-        seen = {'ready under scratch': ready, 'retirement receipt': retired, 'exit': parent.returncode}
+        seen.update({'ready under scratch': ready, 'retirement receipt': retired, 'exit': parent.returncode})
+        expected = ('G12 validates ready, declared projects served and retirement' if declared else
+                    'G12 validates ready and retirement; next Store act runs stopped')
         self.add(StepRecord('initialize isolated Store' if initialize else 'restart and stop isolated Store',
-                            argv, int(not (ready and retired and parent.returncode == 0)), seen,
-                            'G12 validates ready and retirement; next Store act runs stopped'))
+                            argv, int(not _cycle_passed(seen, anchor, declared)), seen, expected))
 
     def _act(self, store, *args):
         step = self._checked_act(store, *args)
@@ -508,7 +576,7 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
         self._service_cycle(area, store, anchor, seal_root=seal_root, initialize=True)
         with self._legacy(area, 'r10fixture') as (work, notice):
             job, data, source = self._move(store, work, 'r10-fixture', seal_root=seal_root, notice=notice)
-        self._service_cycle(area, store, anchor, seal_root=seal_root)
+        self._service_cycle(area, store, anchor, seal_root=seal_root, declared=(data['project_id'],))
         retained = self._retain(area, store, work, job, data, source)
         self._unmark(store, work, retained, job)
         with self._legacy(area, 'r10undo') as (undo_root, notice):
@@ -615,7 +683,7 @@ FINAL_GIT_STATUS_SHORT: None. This is a synthetic root.
                 self._real_report(area, store, job, data, reference, paths, pin)
 
             job, data, _ = self._move(store, work, 'r10-real-root', seal_root=seal_root, on_refusal=refused)
-            self._service_cycle(area, store, anchor, seal_root=seal_root)
+            self._service_cycle(area, store, anchor, seal_root=seal_root, declared=(data['project_id'],))
             retained = self._retain(area, store, work, job, data, reference, private_copy=True)
             self._real_report(area, store, job, data, reference, paths, pin)
             self._unmark(store, work, retained, job)

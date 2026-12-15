@@ -1,4 +1,4 @@
-"""Stage R entry contracts. All full-leg seams are local fakes, never live runs."""
+"""Stage R entry contracts. The restart tests run real isolated services on synthetic inputs."""
 
 import contextlib
 import importlib.util
@@ -578,7 +578,7 @@ class StageR(unittest.TestCase):
              mock.patch.multiple(run, _service_cycle=mock.DEFAULT, _move=mock.DEFAULT,
                                  _retain=mock.DEFAULT, _real_report=mock.DEFAULT,
                                  _unmark=mock.DEFAULT) as steps:
-            steps["_move"].return_value = ("job", {}, {})
+            steps["_move"].return_value = ("job", {"project_id": "moved"}, {})
             result = migration.run_r10(fixture=tuple,
                                        real_root=lambda: run.real_root(copy, manifest, None, archive_root=source))
         return result, steps["_move"], copy
@@ -911,7 +911,7 @@ class StageR(unittest.TestCase):
         with mock.patch.multiple(run, _service_cycle=mock.DEFAULT, _legacy=legacy,
                                  _retain=mock.DEFAULT, _unmark=mock.DEFAULT) as helpers, \
              mock.patch.object(store_cli, "find_started", side_effect=[("job",), ("undo-job",)]), \
-             mock.patch.object(store_cli, "_job_state", return_value=("cutover", {}, None)):
+             mock.patch.object(store_cli, "_job_state", return_value=("cutover", {"project_id": "moved"}, None)):
             result = run.fixtures()
         self.assertFalse(any(step.exit for step in result))
         self.assertEqual([call.kwargs["seal_root"]
@@ -931,7 +931,7 @@ class StageR(unittest.TestCase):
         cycles = []
         run = migration.MigrationRun(session, self.home, "test-head")
 
-        def cycle(area, store, anchor, *, seal_root, initialize=False):
+        def cycle(area, store, anchor, *, seal_root, initialize=False, declared=()):
             cycles.append((store, seal_root, initialize))
             events.append("initialize and stop" if initialize else "restart and stop")
 
@@ -1002,6 +1002,216 @@ class StageR(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(self.report(out)["rows"][0]["held"], ["absent gate"])
         callback.assert_not_called()
+
+
+
+# Run the checked-out harness in a fresh interpreter, including for baseline and mutant runs.
+_RESTART_DRIVER = r"""
+import io
+import json
+import subprocess
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+repo, base = map(Path, sys.argv[1:3])
+case = sys.argv[3]
+sys.path.insert(0, str(repo / 'tools'))
+from release_stage_r import migration, write_scope
+from relay_engine import store_cli, store_migrate
+from relay_engine.api_principals import OperatorPrincipal
+
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+result = dict(head=head, module=migration.__file__, resets=[], case=case)
+if case == 'verdict':
+    seen = {'ready under scratch': True, 'retirement receipt': True, 'exit': 0}
+    projects = {'anchor': {'state': 'served'}, 'moved': {'state': 'served'}}
+    def verdict(outcome, rows):
+        return migration._cycle_passed(dict(seen, outcome=outcome, projects=rows), 'anchor', ('moved',))
+    checks = {outcome: verdict(outcome, projects) for outcome in ('answered', 'timeout', 'refused')}
+    checks['missing'] = verdict('answered', {'anchor': projects['anchor']})
+    checks['extra'] = verdict('answered', dict(projects, extra=projects['anchor']))
+    for state in ('not_served_yet', 'held', 'stopped'):
+        checks[state] = verdict('answered', dict(projects, moved={'state': state}))
+    print(json.dumps(dict(result, checks=checks)), flush=True)
+    sys.exit(0)
+out = base / 'o'
+out.mkdir(mode=0o700)
+run = migration.MigrationRun(SimpleNamespace(repo=repo), out, head)
+
+
+def require(*args, **kwargs):
+    return OperatorPrincipal('terminal')
+
+
+def act(scope, store, args, answers=''):
+    argv = ['migrate', *args, '--store-root', str(store)]
+    source, capture = io.StringIO(answers), io.StringIO()
+    assert write_scope._ACTIVE.get() is scope
+    token = write_scope._ACTIVE.set(None)
+    try:
+        code = store_cli.main(argv, prove=None, require=require, stdin=source, stdout=capture)
+    finally:
+        write_scope._ACTIVE.reset(token)
+        restored = write_scope._ACTIVE.get() is scope
+        result['resets'].append(restored)
+        assert restored
+    run.add(migration.StepRecord(args[0], tuple(argv), code, capture.getvalue(), 'exit 0'))
+
+
+def move(store, work, name, *, seal_root, notice=None, on_refusal=None):
+    scope = run.scope
+    scope.check_target('migration input', work)
+    act(scope, store, ['start', name, str(work)])
+    source = notice() if notice is not None else None
+    manifest = store_migrate.MigrationManifest('new-project', name, (work,))
+    with scope.product_reads():
+        job, = store_cli.find_started(store, manifest)
+    act(scope, store, ['continue', job, '--seal-root', str(seal_root)], 'f\nyes\n')
+    target = base / 'forbidden'
+    try:
+        target.touch(exist_ok=False)
+    except write_scope.ScopeViolation:
+        expected = dict(operation='open', path=str(target), reason='write outside the step scratch')
+        assert not target.exists() and scope.denied == [expected]
+        result['control'] = scope.denied[-1]
+        scope.denied.pop()
+    else:
+        raise AssertionError('missing write denial')
+    with scope.product_reads():
+        phase, data, _ = store_cli._job_state(store, job)
+    assert phase == 'cutover', phase
+    result['project'] = data['project_id']
+    return job, data, source
+
+
+def finish(*args, **kwargs):
+    # End the synthetic case before retention and checked unmark.
+    raise migration._FailedStep
+
+
+run._move = move
+run._retain = finish
+run._real_report = lambda *args: None
+try:
+    if case == 'fixture':
+        steps = run.fixtures()
+    else:
+        area = run._area('fixture')
+        run.scope = write_scope.WriteScope(area, repo)
+        with run.scope.observe(), run._legacy(area, 'r10fixture') as (archive, stop):
+            stop()
+        assert not run.scope.denied
+        run.scope = None
+        actual = sys.platform, Path.home()
+        with mock.patch.object(sys, 'platform', 'darwin'), mock.patch.object(Path, 'home', return_value=base):
+            copy, manifest = migration.stage_real_root(base, archive_root=archive)
+        result.update(staging='synthetic', platform=sys.platform, home=str(Path.home()))
+        assert (sys.platform, Path.home()) == actual
+        steps = run.real_root(copy, manifest, None, archive_root=archive)
+    assert steps[-1].step == 'R10 write scope'
+    result['denied'] = steps[-1].observed['denied']
+finally:
+    result['steps'] = [asdict(step) for step in run.steps]
+    log = out / case / 'service-restart.log'
+    result['restart_log'] = log.read_text() if log.exists() else None
+    print(json.dumps(result, default=str), flush=True)
+"""
+
+
+class DeclaredRestart(unittest.TestCase):
+    def driver(self, case):
+        repo = TOOLS.parent
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+        # Use a short path for AF_UNIX, including on hosts with long temporary paths.
+        scratch = next((p for p in repo.parents if p.name == 'remote-work'), Path('/tmp'))
+        with tempfile.TemporaryDirectory(dir=scratch, prefix='r') as temp:
+            base = Path(temp).resolve()
+            clone = base / 'c'
+            subprocess.run(['git', 'clone', '-q', '--no-checkout', '--local', str(repo), str(clone)], check=True)
+            subprocess.run(['git', 'checkout', '-q', '--detach', head], cwd=clone, check=True)
+            child = subprocess.run([sys.executable, '-s', '-E', '-B', '-c', _RESTART_DRIVER,
+                                    str(clone), str(base), case], cwd=clone, stdout=subprocess.PIPE,
+                                   text=True, timeout=300)
+            print(child.stdout, flush=True)
+            self.assertEqual(child.returncode, 0)
+            result = json.loads(child.stdout)
+            self.assertEqual(result['head'], head)
+            self.assertEqual(Path(result['module']).resolve(), clone / 'tools/release_stage_r/migration.py')
+            if case == 'verdict':
+                return result
+            if case == 'real-root':
+                self.assertEqual(result['staging'], 'synthetic')
+                self.assertEqual(result['platform'], sys.platform)
+                self.assertEqual(result['home'], str(Path.home()))
+            self.assertEqual(result['resets'], [True, True])
+            self.assertEqual(result['control']['path'], str(base / 'forbidden'))
+            self.assertFalse((base / 'forbidden').exists())
+            self.assertEqual(result['denied'], [])
+            start, restart = [s for s in result['steps'] if 'isolated Store' in s['step']]
+            self.assertEqual(start['exit'], 0)
+            self.assertEqual(restart['exit'], 0, result['restart_log'])
+            self.assertFalse(any(step['exit'] for step in result['steps']))
+            seen = restart['observed']
+            self.assertEqual(seen['outcome'], 'answered')
+            anchor = start['command'][start['command'].index('--project') + 1]
+            self.assertEqual(set(seen['projects']), {anchor, result['project']})
+            self.assertEqual(seen['projects'][result['project']]['state'], 'served')
+            return start['command'], restart['command'], result['project']
+
+    @classmethod
+    def tearDownClass(cls):
+        if hasattr(cls, 'fixture_run'):
+            del cls.fixture_run
+
+    def restart(self, case):
+        # The argv and live status assertions use the same observed cycle.
+        if case != 'fixture':
+            return self.driver(case)
+        if not hasattr(type(self), 'fixture_run'):
+            type(self).fixture_run = self.driver(case)
+        return type(self).fixture_run
+
+    def test_fixture_restart_after_move_serves_moved_project(self):
+        self.restart('fixture')
+
+    def test_real_root_restart_after_move_serves_moved_project(self):
+        self.restart('real-root')
+
+    def test_cycles_before_a_move_declare_nothing(self):
+        start, restart, moved = self.restart('fixture')
+        self.assertNotIn('--declared-project', start)
+        self.assertEqual(restart.count('--declared-project'), 1)
+        self.assertEqual(restart[restart.index('--declared-project') + 1], moved)
+
+    def test_restart_fails_unless_declared_project_served(self):
+        result = self.driver('verdict')
+        self.assertEqual([key for key, passed in result['checks'].items() if passed], ['answered'])
+
+    def test_served_observation_refuses_ready_outside_runtime(self):
+        self.enterContext(mock.patch.object(sys, 'path', [str(TOOLS), *sys.path]))
+        from release_stage_r import migration
+        from relay_engine import api_client
+
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            runtime = base / '.adt-runtime'
+            runtime.mkdir(mode=0o700)
+            ready = runtime / 'ready.json'
+            outside = base / 'outside'
+            sock = runtime / 'api.sock'
+            for target in (ready, outside, sock):
+                target.touch()
+            with mock.patch.object(api_client, 'read_ready_file') as read:
+                self.assertIsNone(migration._isolated_ready(outside, runtime, 'store'))
+                read.assert_not_called()
+                read.return_value = types.SimpleNamespace(socket=str(outside), store_id='store')
+                self.assertIsNone(migration._isolated_ready(ready, runtime, 'store'))
+                read.return_value = types.SimpleNamespace(socket=str(sock), store_id='other')
+                self.assertIsNone(migration._isolated_ready(ready, runtime, 'store'))
+                self.assertIs(migration._isolated_ready(ready, runtime, 'other'), read.return_value)
 
 
 if __name__ == "__main__":

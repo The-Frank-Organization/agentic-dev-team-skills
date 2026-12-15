@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 import stat
 import tempfile
-from typing import Literal, Protocol, TypeVar
+from typing import BinaryIO, Literal, Protocol, TypeVar
 import uuid
 
 from relay_engine import approval_seal, approvals, store_layout
@@ -238,10 +238,18 @@ class Journal:
             cursor.close()
 
 
+def create_private(path: Path) -> BinaryIO:
+    """Create a new owner-only file before any SQLite or copy operation."""
+    return open(path, 'xb', opener=lambda name, flags: os.open(
+        name, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+
+
 def open_journal(job_path: Path, *, create: bool = False) -> Journal:
     path = Path(job_path) / 'job.sqlite3'
     if create:
         _mkdir(path.parent)
+        if not path.exists():
+            create_private(path).close()
     conn = sqlite3.connect(path.absolute().as_uri() + ('?mode=rwc' if create else '?mode=rw'),
                            uri=True, isolation_level=None)
     try:
@@ -324,6 +332,11 @@ def _assert_source_rows(expected, observed):
         raise ValueError('snapshot member set changed: job.sqlite3-wal')
 
 
+def _source_reader(path):
+    return open(path, 'rb', opener=lambda name, flags: os.open(
+        name, flags | os.O_NOFOLLOW | os.O_NONBLOCK))
+
+
 def snapshot_source(job_dir: str | Path, unmark_dir: str | Path) -> SourceSnapshot:
     """Publish a byte-bound main/WAL pair without opening the orphaned journal."""
     try:
@@ -336,7 +349,8 @@ def snapshot_source(job_dir: str | Path, unmark_dir: str | Path) -> SourceSnapsh
         inputs = []
         for name, dev, ino, size, _, digest in sources:
             member = partial / name
-            shutil.copyfile(job / name, member, follow_symlinks=False)
+            with _source_reader(job / name) as source, create_private(member) as target:
+                shutil.copyfileobj(source, target)
             copied = _source_file(member)
             if copied[1:3] == (dev, ino) or (copied[3], copied[5]) != (size, digest):
                 raise ValueError(f'snapshot copy differs or aliases source: {name}')
@@ -384,7 +398,8 @@ def open_source(snapshot: SourceSnapshot, unmark_dir: str | Path) -> Journal:
         work.mkdir(mode=0o700)
         for name, source_record in input_records.items():
             file = work / name
-            shutil.copyfile(published / name, file, follow_symlinks=False)
+            with _source_reader(published / name) as source, create_private(file) as target:
+                shutil.copyfileobj(source, target)
             read = _source_file(file)
             if (read[1:3] in known_ids or (read[3], read[5]) != (source_record[3], source_record[5])
                     or _source_file(published / name) != source_record):
@@ -544,7 +559,7 @@ def _copy_preimage_entry(parent, name, target, relative, entries):
         else:
             digest = hashlib.sha256()
             copied = 0
-            with target.open('xb') as output:
+            with create_private(target) as output:
                 while chunk := os.read(descriptor, 1024 * 1024):
                     digest.update(chunk)
                     copied += output.write(chunk)
@@ -579,8 +594,8 @@ def capture_preimage(root_path: str | Path, dest_dir: str | Path) -> PreimageMan
             _copy_preimage_entry(source, '.engine', staging / 'payload', Path('.'), entries)
         manifest = PreimageManifest(tuple(sorted(entries, key=lambda entry: entry['path'])))
         manifest_path = staging / 'manifest.json'
-        with manifest_path.open('x', encoding='utf-8') as output:
-            output.write(_json({'entries': manifest.entries}) + '\n')
+        with create_private(manifest_path) as output:
+            output.write((_json({'entries': manifest.entries}) + '\n').encode('utf-8'))
             _sync_file(output)
         _sync_dir(staging)
         if destination.exists() or destination.is_symlink():
