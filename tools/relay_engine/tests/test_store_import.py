@@ -268,6 +268,64 @@ class TestMapping(unittest.TestCase):
         self.assertEqual({i.name for i in ids.instances},{'m-3'})
         self.assertEqual(si.Report(p,ids).unresolved(),[])
 
+    def _top_report(self, source, decisions):
+        return si.Report(si.plan_relays([source]), si.plan_identities([source], decisions))
+
+    def test_recorded_top_seat_is_history_when_no_team_open(self):
+        # Break: a historical seat prevents the operator from finishing the last team.
+        source = self.source([{}], top='m-3.planner')
+        report = self._top_report(source, {'m-3': 'finished'})
+        plan = report.identities
+        planner, = plan.seats
+        self.assertEqual(planner.role, 'planner')
+        self.assertIsNone(plan.top_seat_id)
+        self.assertEqual(plan.crosschecks, ((source.root_uuid, 'm-3.planner', planner.id),))
+        self.assertEqual(report.unresolved(), [])
+        history = 'recorded top seat disagrees: m-3.planner'
+        self.assertIn(history, report.shown())
+        self.assertIn(history, report.lines())
+
+    def test_recorded_top_seat_matches_open_team(self):
+        # Break: a matching current seat is shown as a disagreement.
+        source = self.source([{}], top='m-3.planner')
+        report = self._top_report(source, {'m-3': 'running'})
+        planner, = report.identities.seats
+        self.assertEqual(report.identities.top_seat_id, planner.id)
+        self.assertEqual(report.identities.crosschecks, ((source.root_uuid, 'm-3.planner', planner.id),))
+        self.assertEqual(report.unresolved(), [])
+        self.assertEqual(report.shown(), [])
+
+    def test_recorded_top_seat_disagrees_with_derived(self):
+        # Break: a mapped implementer overrides the planner of an open team.
+        source = self.source([{'to': ['m-3.implementer']}], top='m-3.implementer')
+        report = self._top_report(source, {'m-3': 'running'})
+        plan = report.identities
+        ids = {seat.role: seat.id for seat in plan.seats}
+        self.assertEqual(set(ids), {'planner', 'implementer'})
+        self.assertNotEqual(ids['planner'], ids['implementer'])
+        self.assertEqual(plan.top_seat_id, ids['planner'])
+        self.assertEqual(plan.crosschecks, ((source.root_uuid, 'm-3.implementer', ids['implementer']),))
+        self.assertEqual(report.unresolved(), ['recorded top seat disagrees: m-3.implementer'])
+
+    def test_unmapped_recorded_top_seat_blocks_when_no_team_open(self):
+        # Break: closing the last team hides a record with no matching seat.
+        source = self.source([{}], top='other.planner')
+        report = self._top_report(source, {'m-3': 'finished'})
+        self.assertIsNone(report.identities.top_seat_id)
+        self.assertEqual(report.identities.crosschecks, ((source.root_uuid, 'other.planner', None),))
+        self.assertEqual(report.unresolved(), ['recorded top seat disagrees: other.planner'])
+
+    def test_failed_top_seat_selection_keeps_cross_check_blocking(self):
+        # Break: treating a selection failure as a successful choice of no seat.
+        source = self.source([{'sender': 'a.planner'}, {'sender': 'b.planner'}], run='a', top='a.planner')
+        report = self._top_report(source, {'a': 'running', 'b': 'running'})
+        plan = report.identities
+        self.assertIsNone(plan.top_seat_id)
+        mapped = plan.seat_map[source.root_uuid, 'a', 'planner']
+        self.assertEqual(plan.crosschecks, ((source.root_uuid, 'a.planner', mapped),))
+        self.assertIn('top_seat_unresolved: None', report.unresolved())
+        self.assertIn('recorded top seat disagrees: a.planner', report.unresolved())
+
     def test_identities_and_top_seat(self):
         # Break: selecting our own top seat or ignoring running/finished choices.
         src=self.source([{'sender':'master.master-planner'}, {'sender':'m-3.planner'}],run='master')
