@@ -5,7 +5,13 @@ import json
 import math
 from pathlib import Path
 import re
+import runpy
 import uuid
+
+TOOLS = Path(__file__).resolve().parents[1]
+LAYOUT = runpy.run_path(str(TOOLS / "relay_engine" / "account_layout.py"))
+LAUNCHER = LAYOUT["LAUNCHER"]
+LAUNCHER_DIR = Path(LAUNCHER).parent
 
 PLAN = "adt-first-team.planner@adt-first"
 IMPL = "adt-first-team.implementer@adt-first"
@@ -123,7 +129,7 @@ def check(f, shapes, commit, verdict, tally, extra):
     probe = required("link probe", find("before", "probe"), 1)
     link = required("link", find("before", "link"))
     record("link order", probe["end"] < link["at"] if link and probe else None)
-    compare("link target", value("readlink"), home+"/.adt/bin/adt")
+    compare("link target", value("readlink"), f"{home}/{LAUNCHER}")
     project = f["uuid"]
     compare("project ID", value("uuid"), project)
     try:
@@ -153,14 +159,14 @@ def check(f, shapes, commit, verdict, tally, extra):
         target, output = poll("target"), poll("install.out")
         record("plugin target", all(r["plugin_target"] for r in find("before", "target")))
         compare("installer receipt", output, f["final"]["install.out"])
-        prefix = f"Installed {home}/.adt/bin/adt for Kit {info['expected_plugin']} with "
+        prefix = f"Installed {home}/{LAUNCHER} for Kit {info['expected_plugin']} with "
         valid = None
         if target and output and "withheld" not in (target, output):
             lines = output.splitlines()
             valid = (lines[0].startswith(prefix) and recent(lines[0][len(prefix):])
                      and lines[0].endswith(f"It runs {target}.")
                      and (len(lines) == 1 or len(lines) == 2 and lines[1].startswith("Add ")
-                          and lines[1].endswith("/.adt/bin to PATH before you run adt.")))
+                          and lines[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt.")))
         record("launcher report", valid)
     sources = f.get("chat_sources")
     uv = find("before", "uv")

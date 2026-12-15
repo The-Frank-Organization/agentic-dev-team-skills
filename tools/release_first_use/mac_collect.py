@@ -7,9 +7,14 @@ import json
 import os
 import platform
 import re
+import runpy
 import shlex
 import subprocess
 from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+LAYOUT = runpy.run_path(str(TOOLS / "relay_engine" / "account_layout.py"))
+LAUNCHER = LAYOUT["LAUNCHER"]
 
 PLAN = "adt-first-team.planner@adt-first"
 IMPL = "adt-first-team.implementer@adt-first"
@@ -52,7 +57,7 @@ def local_state(home, src):
     kit = home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / (expected or "missing")
     installed = read(kit / "tools/relay_engine/version.py") or ""
     actual = re.search(r'^KIT_VERSION = "([\w.-]+)"', installed, re.M)
-    status = json.loads(execute(str(home / ".adt/bin/adt"), "engine", "status", "--json") or "{}")
+    status = json.loads(execute(str(home / LAUNCHER), "engine", "status", "--json") or "{}")
     return dict(host=platform.node(), account=home.name, os=platform.mac_ver()[0],
                 version=(execute("claude", "--version") or "").split(" ")[0],
                 commit=execute("git", "-C", str(src), "rev-parse", "HEAD"),
@@ -238,7 +243,7 @@ def project(event, seat, home, src, run, keys, kit):
         return dict(event, seat=seat)
     raw, text = event["raw"], event["text"]
     args = words(raw, home)
-    if args and args[0] == str(home / ".adt/bin/adt"):
+    if args and args[0] == str(home / LAUNCHER):
         args[0] = "adt"
     data = dict(seat=seat, at=event["at"], pos=event["pos"], end=event["end"],
                 exit=event["exit"], exit_source=event["exit_source"])
@@ -309,7 +314,7 @@ def project(event, seat, home, src, run, keys, kit):
                                  confirmation=body.startswith((ref[1] if ref else "")+" arrived before I read it.")))
     if raw == 'test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"':
         return fact("probe", True)
-    if raw == 'ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"':
+    if raw == f'ln -s "$HOME/{LAUNCHER}" "$HOME/.local/bin/adt"':
         return fact("link", True)
     if len(args) == 6 and args[:4] == ["diff", "-rq", "-x", ".in_use"] and args[4] == str(src / "plugins/adt-pair"):
         return fact("diff", args[5] if not text else "different")

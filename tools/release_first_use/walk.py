@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import runpy
 import select
 import shlex
 import signal
@@ -14,6 +15,12 @@ import sys
 import termios
 import time
 import uuid
+
+# The container mounts this script at /walk.py and the checkout at /candidate.
+TOOLS = Path("/candidate/tools") if Path(__file__) == Path("/walk.py") else Path(__file__).resolve().parents[1]
+LAYOUT = runpy.run_path(str(TOOLS / "relay_engine" / "account_layout.py"))
+LAUNCHER = LAYOUT["LAUNCHER"]
+LAUNCHER_DIR = Path(LAUNCHER).parent
 
 INSTALL = "Install"
 ENGINE = "Running the engine"
@@ -497,16 +504,16 @@ TABLE = {
     (3, 3): ('git -C "<SRC>" remote get-url origin\ngit -C "<SRC>" status --porcelain\ngit -C "<SRC>" rev-parse HEAD\ngit -C "<SRC>" ls-remote origin "refs/tags/TAG" "refs/tags/TAG^{}"\n', 'release only'),
     (3, 4): ('claude plugin marketplace add "<SRC>"\nclaude plugin install adt-pair@agentic-dev-team-skills\ndiff -rq -x .in_use "<SRC>/plugins/adt-pair" "<KIT>"\n', 'run'),
     (3, 5): ('test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"\n', 'run'),
-    (3, 6): ('ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"\n', 'run'),
+    (3, 6): (f'ln -s "$HOME/{LAUNCHER}" "$HOME/.local/bin/adt"\n', 'run'),
     (3, 7): ('readlink "$HOME/.local/bin/adt"\n', 'run'),
     (4, 1): ('"<PY>" -c \'import uuid; print(uuid.uuid4())\' > "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
     (4, 2): ('test -f "$HOME/.local/state/adt-setup/project-id"\n"<PY>" -c \'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)\' "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
-    (4, 3): ('"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/.adt/bin/adt operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/.adt/bin/adt engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME>; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
+    (4, 3): (f'"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/{LAUNCHER} operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/{LAUNCHER} engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME>; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
     (4, 4): ('ls "<RUN>"\n', 'run'),
     (4, 5): ('"<PY>" -c \'import os, sys; print(os.path.realpath(sys.argv[1]))\' "<KIT>/tools/adt"\n', 'run'),
-    (4, 6): ('~/.adt/bin/adt engine status --json\n', 'run'),
+    (4, 6): (f'~/{LAUNCHER} engine status --json\n', 'run'),
     (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
-    (5, 2): ('command -v python3\npython3 --version\ncommand -v adt\ntest -x "$HOME/.adt/bin/adt"\n', 'run'),
+    (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\ntest -x "$HOME/{LAUNCHER}"\n', 'run'),
     (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
     (6, 2): ('adt connect --key "<KEY>"\n', 'run'),
     (6, 3): ('adt lint "<RUN>/r0.md"\nadt submit "<RUN>/r0.md"\nadt seat issue <IMPLEMENTER> --skill adt-pair:pair-implementer --boot <R0>\n', 'run'),
@@ -514,8 +521,8 @@ TABLE = {
     (7, 2): ('adt read <R1>\n', 'run'),
     (7, 3): ('adt lint "<RUN>/r2.md"\nadt submit "<RUN>/r2.md"\n', 'run'),
     (7, 4): ('adt read <R3>\n', 'run'),
-    (8, 1): ('~/.adt/bin/adt engine stop\n', 'run'),
-    (8, 2): ('ls "<RUN>"\n~/.adt/bin/adt engine status --json\n', 'run'),
+    (8, 1): (f'~/{LAUNCHER} engine stop\n', 'run'),
+    (8, 2): (f'ls "<RUN>"\n~/{LAUNCHER} engine status --json\n', 'run'),
 }
 CONDITIONS = {
     (1, 2): "bin already exists",
@@ -612,7 +619,7 @@ class SheetRunner(Runner):
         self.state = Path.home() / ".local/state/adt-setup"
         self.values = dict(SRC=str(repo), BIN=str(Path.home() / ".local/bin"),
                            FOLDER=str(self.folder), NAME=self.folder.name,
-                           STORE=str(Path.home() / ".adt/store"),
+                           STORE=str(LAYOUT["store_root"](Path.home())),
                            PLANNER="adt-first-team.planner@adt-first",
                            IMPLEMENTER="adt-first-team.implementer@adt-first")
 
@@ -695,7 +702,7 @@ class SheetRunner(Runner):
             self.block(3, 6)
         else:
             self.lines(3, 6, CONDITIONS[3, 6])
-        require(self.block(3, 7) == [str(Path.home() / ".adt/bin/adt")], "Wrong link")
+        require(self.block(3, 7) == [str(Path.home() / LAUNCHER)], "Wrong link")
 
     def plugin(self):
         commit = self.block(3, 1)[1]
@@ -749,12 +756,12 @@ class SheetRunner(Runner):
             check_exits(states, False)
             target, = self.block(4, 5, max(0.01, deadline - time.monotonic()))
             report = (self.run_dir / "install.out").read_text().splitlines()
-            expected = f"Installed {Path.home()}/.adt/bin/adt for Kit {self.values['VERSION']} with Python "
+            expected = f"Installed {Path.home()}/{LAUNCHER} for Kit {self.values['VERSION']} with Python "
             version = re.search(r"with Python (\d+)\.(\d+)", report[0])
             require(report[0].startswith(expected) and report[0].endswith(f"It runs {target}.")
                     and version and tuple(map(int, version.groups())) >= (3, 11), "Wrong launcher report")
             require(len(report) == 1 or len(report) == 2 and report[1].startswith("Add ")
-                    and report[1].endswith("/.adt/bin to PATH before you run adt."), "Unexpected install output")
+                    and report[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt."), "Unexpected install output")
             self.row["install"] = report
             result = self.command(self.lines(4, 6)[0], range(256), max(0.01, deadline-time.monotonic()))
             if not result.returncode:
