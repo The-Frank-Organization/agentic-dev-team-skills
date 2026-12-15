@@ -67,6 +67,7 @@ def _arguments(argv):
     parser.add_argument('--seal-root', required=True, metavar='PATH')
     parser.add_argument('--head', required=True)
     parser.add_argument('--project', required=True)
+    parser.add_argument('--declared-project', action='append', default=[], metavar='ID')
     parser.add_argument('--initialize', action='store_true')
     parser.add_argument('--project-name')
     # Checked in main, so a bad value refuses with the runner's one JSON line before any start.
@@ -146,7 +147,7 @@ def main(argv=None):
                                     stdin=subprocess.DEVNULL, start_new_session=start_new_session)
 
         return owner_start.run_isolated(root, args.project, seal_root=args.seal_root,
-                                       initialize=args.initialize,
+                                       initialize=args.initialize, declared=tuple(args.declared_project),
                                        project_name=args.project_name, launch=launch,
                                        show=lambda line: print(line, flush=True), bridge_port=bridge_port)
     except (ValueError, OSError, store_layout.LayoutFault, subprocess.SubprocessError) as error:

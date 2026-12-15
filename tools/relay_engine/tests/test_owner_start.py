@@ -1280,6 +1280,24 @@ with (owner_home.selected(Path(root).parent),
                       stdout + stderr)
         self._follow_reused_project_remedy(root, invoke, stdout + stderr)
 
+    def test_isolated_start_declared_argument(self):
+        repo = Path(__file__).resolve().parents[3]
+        runner = runpy.run_path(str(repo / 'tools' / 'isolated-start.py'))
+        for declared in ((), (str(uuid4()), str(uuid4()))):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory(dir=self.base) as temporary:
+                workspace = Path(temporary).resolve()
+                (workspace / 'isolated').mkdir(mode=0o700)
+                argv = ['--candidate', str(repo), '--head', 'a' * 40, '--interpreter', sys.executable,
+                        '--workspace', str(workspace), '--root', str(workspace / 'isolated'),
+                        '--seal-root', str(workspace / 'seal'), '--project', PROJECT]
+                for project in declared:
+                    argv.extend(['--declared-project', project])
+                with (patch.object(self.startup, 'run_isolated', return_value=0) as start,
+                      patch.object(subprocess, 'check_output', side_effect=['a' * 40 + chr(10), b'']),
+                      redirect_stderr(io.StringIO())):
+                    self.assertEqual(runner['main'](argv), 0)
+                self.assertEqual(start.call_args.kwargs['declared'], declared)
+
     def test_isolated_runner_scrubs_environment(self):
         repo = Path(__file__).resolve().parents[3]
         runner = runpy.run_path(str(repo / 'tools' / 'isolated-start.py'))
