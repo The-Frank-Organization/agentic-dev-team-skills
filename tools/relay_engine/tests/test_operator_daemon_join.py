@@ -3300,8 +3300,54 @@ finally:
 
         with approval_seal.install_for_root(seal or self.seal_root, clock_ms=lambda: 1, report=lambda *_: None):
             other = store_create.create_project(store_steps.DirectTurns(self.root), 'other', now_ms=2).project_id
-        store_layout.ledger_path(self.root, other).chmod(0o600)
         return other
+
+    def test_declared_route_after_real_import_restarts(self):
+        from relay_engine.tests.test_store_cli import TestMigrationCommands
+        from relay_engine.tests.test_store_migrate import NOW_MS, QuietClock
+
+        self.assertEqual(self.run_parent(), 0)
+        # An earlier test can leave tempfile pointing at a deleted workspace.
+        self.enterContext(patch.object(tempfile, 'tempdir', str(self.base)))
+        move = TestMigrationCommands()
+        self.addCleanup(move.doCleanups)
+        move.setUp()
+        _, _, legacy = move.fixtures.fixture('declared')
+        previous = os.umask(0o022)
+        try:
+            with patch('time.time_ns', return_value=NOW_MS * 1_000_000):
+                status, out = move.command(self.root, 'start', 'fixture', str(legacy))
+            self.assertEqual(status, 0, out)
+            job, = (self.root / 'migrations').iterdir()
+            move.fixtures.file_final_notice(legacy)
+            clock = QuietClock()
+            with (patch('time.sleep', clock.sleep), patch('time.monotonic', clock.monotonic),
+                  patch('time.time_ns', return_value=(NOW_MS + 2000) * 1_000_000)):
+                status, out = move.command(self.root, 'continue', job.name, '--seal-root',
+                                           str(self.seal_root), answers='f\nyes\n')
+            self.assertEqual(status, 0, out)
+        finally:
+            os.umask(previous)
+        phase, data = move.fixtures.checkpoint(self.root, job.name)
+        self.assertEqual(phase, 'cutover')
+        other = data['project_id']
+        launches = len(self.children)
+        with self.observe_project(other) as states:
+            try:
+                self.assertEqual(self.run_parent(initialize=False, declared=(other,)), 0)
+            except self.parent.StartupRefused as error:
+                # Distinguish the original migration fault from a failure after launch.
+                self.assertEqual(len(self.children), launches)
+                self.assertEqual(error.reason, 'startup_project_routes')
+                self.assertIsInstance(error.__cause__, store_layout.LayoutFault)
+                self.assertEqual(error.__cause__.cause, 'incumbent-invalid')
+                self.assertEqual(stat.S_IMODE(store_layout.ledger_path(self.root, other).stat().st_mode), 0o644)
+                raise
+        self.assertEqual(len(self.ready), 2)
+        self.assertEqual(states[-1], 'served')
+        self.assertEqual(self.children[-1].returncode, 0, self._child_stderr())
+        idle, proof = store_layout._decode_idle_receipt(self.receipt_path().read_bytes())
+        self.assertEqual((idle.project, proof.kind), (P, 'retirement'))
 
     def test_declared_route_restarts(self):
         self.assertEqual(self.run_parent(), 0)
@@ -3341,6 +3387,7 @@ finally:
         shutil.copyfile(store_layout.ledger_path(self.root, P), store_layout.ledger_path(self.root, other))
         error = self.assert_prelaunch_refusal(other)
         self.assertIsInstance(error.__cause__, store_layout.LayoutFault)
+        self.assertEqual(error.detail, {'declared_project': other, 'store_cause': 'member-unproved'})
 
     def test_declared_members_change_refuses(self):
         self.run_parent()
@@ -3358,7 +3405,8 @@ finally:
             return value
 
         with patch.object(store_layout.IncumbentGuard, '_protected_read', replace_after_read):
-            self.assert_prelaunch_refusal(other)
+            error = self.assert_prelaunch_refusal(other)
+        self.assertEqual(error.detail, {'declared_project': other, 'store_cause': 'member-changed'})
         self.assertEqual(changed, [other])
 
     def assert_live_refusal(self, other):

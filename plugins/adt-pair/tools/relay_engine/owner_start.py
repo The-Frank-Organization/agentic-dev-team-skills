@@ -1586,14 +1586,22 @@ def _require_selected_route(conn, project, declared):
 
 def _check_declared_ledgers(guard, store, declared):
     # The idle receipt covers only the anchor. Check each additional ledger while stopped.
-    try:
-        for project in declared:
+    def refusal(project, cause):
+        return StartupRefused('startup_project_routes',
+                              detail={'declared_project': project, 'store_cause': cause})
+
+    for project in declared:
+        try:
             members = guard._member_identities(project)
             guard._protected_read(store, project, members)
             if guard._member_identities(project) != members:
-                raise StartupRefused('startup_project_routes')
-    except (store_layout.LayoutFault, OSError, sqlite3.Error) as error:
-        raise StartupRefused('startup_project_routes') from error
+                raise refusal(project, 'member-changed')
+        except store_layout.LayoutFault as error:
+            raise refusal(project, error.cause) from error
+        except OSError as error:
+            raise refusal(project, 'os-error') from error
+        except sqlite3.Error as error:
+            raise refusal(project, 'sqlite-error') from error
 
 
 def _prepare_isolated_launch(selection, frame, *, retain, declared=()):

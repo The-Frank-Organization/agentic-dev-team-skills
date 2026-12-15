@@ -157,7 +157,7 @@ def main(argv=None):
             return 1
         detail = getattr(error, 'detail', None) or {}
         status = {'reason': getattr(error, 'reason', getattr(error, 'cause', str(error)))}
-        for key in ('child_exit_status', 'inner_reason', 'branch', 'ready_path'):
+        for key in ('child_exit_status', 'inner_reason', 'branch', 'ready_path', 'declared_project', 'store_cause'):
             if key in detail:
                 status[key] = detail[key]
         print(json.dumps(status, sort_keys=True), file=sys.stderr, flush=True)

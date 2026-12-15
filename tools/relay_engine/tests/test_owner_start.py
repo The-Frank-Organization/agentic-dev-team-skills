@@ -1280,6 +1280,26 @@ with (owner_home.selected(Path(root).parent),
                       stdout + stderr)
         self._follow_reused_project_remedy(root, invoke, stdout + stderr)
 
+    def test_isolated_start_declared_refusal_line(self):
+        repo = Path(__file__).resolve().parents[3]
+        runner = runpy.run_path(str(repo / 'tools' / 'isolated-start.py'))
+        other = str(uuid4())
+        detail = {'declared_project': other, 'store_cause': 'member-unproved'}
+        refusal = self.startup.StartupRefused('startup_project_routes', detail=detail)
+        with tempfile.TemporaryDirectory(dir=self.base) as temporary:
+            workspace = Path(temporary).resolve()
+            (workspace / 'isolated').mkdir(mode=0o700)
+            argv = ['--candidate', str(repo), '--head', 'a' * 40, '--interpreter', sys.executable,
+                    '--workspace', str(workspace), '--root', str(workspace / 'isolated'),
+                    '--seal-root', str(workspace / 'seal'), '--project', PROJECT, '--declared-project', other]
+            with (patch.object(self.startup, 'run_isolated', side_effect=refusal),
+                  patch.object(subprocess, 'check_output', side_effect=['a' * 40 + chr(10), b'']),
+                  redirect_stderr(io.StringIO()) as errors):
+                self.assertEqual(runner['main'](argv), 1)
+            setup, refusal_line = errors.getvalue().splitlines()
+            self.assertEqual(json.loads(setup)['project'], PROJECT)
+            self.assertEqual(json.loads(refusal_line), {'reason': 'startup_project_routes', **detail})
+
     def test_isolated_start_declared_argument(self):
         repo = Path(__file__).resolve().parents[3]
         runner = runpy.run_path(str(repo / 'tools' / 'isolated-start.py'))
