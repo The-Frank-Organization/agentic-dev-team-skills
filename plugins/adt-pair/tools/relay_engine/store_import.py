@@ -630,11 +630,14 @@ def plan_identities(sources, decisions) -> IdentityPlan:
             seats.append(seat)
             for source in sources:
                 seat_map[source.root_uuid, name, role] = seat.id
-    top = None
     try:
         top = identity_import.derive_top_seat(instances, seats)
     except identity_import.IdentityImportRefused as exc:
+        top = None
+        no_open_team = False
         listed.append(Listed(exc.reason, str(exc.item)))
+    else:
+        no_open_team = top is None
     canonical_seats = {instance.name + '.' + seat.role: seat.id
                        for instance in instances for seat in seats if seat.team_instance_id == instance.id}
     crosschecks = []
@@ -644,7 +647,9 @@ def plan_identities(sources, decisions) -> IdentityPlan:
             matched = canonical_seats.get(_party(recorded))
             crosschecks.append((source.root_uuid, recorded, matched))
             if matched is None or matched != top:
-                listed.append(Listed('recorded top seat disagrees', recorded))
+                # A mapped seat is only history between sprints.
+                historical = no_open_team and matched is not None
+                listed.append(Listed('recorded top seat disagrees', recorded, blocking=not historical))
     return IdentityPlan(tuple(instances), tuple(seats), top, dict(aliases), tuple(display),
                         tuple(listed), dict(decisions), seat_map, tuple(crosschecks))
 
