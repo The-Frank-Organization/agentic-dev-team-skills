@@ -65,6 +65,22 @@ See [tools/TESTING.md](tools/TESTING.md) for the checks and their fixture matric
 Current stable release: v2.9.7.
 This tree is Kit 3.0.0-alpha.1, an alpha; each plugin's `.claude-plugin/plugin.json` and `tools/relay_engine/version.py` report `3.0.0-alpha.1`.
 
+## Set up with an agent
+
+Open a terminal and run:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"; mkdir -p ~/adt-first && cd ~/adt-first && claude
+```
+
+Answer the folder-trust question, then give Claude Code this instruction:
+
+```text
+Set up ADT by following https://raw.githubusercontent.com/iwnlcern/agentic-dev-team-skills/TAG/llms-install.md
+```
+
+You type your password only in your own terminal, at the kit's prompts.
+
 ## Install
 
 The generated trees under `plugins/` are the only install artifact. Add the repository as a Claude

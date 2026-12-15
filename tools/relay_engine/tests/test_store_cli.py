@@ -595,6 +595,7 @@ class TestMigrationCommands(unittest.TestCase):
         from unittest.mock import patch
 
         migrate, root, turns, legacy, job = self.fixtures._check_fixture('unresolved')
+        migrate.import_staging(root, turns, job, self.fixtures.import_time)
         migrate.decide(root, turns, job, {})
         # Recreate an unresolved validation independently of whether a team was answered.
         decide = migrate.decide
@@ -614,6 +615,26 @@ class TestMigrationCommands(unittest.TestCase):
         self.assertEqual(status, 1, out)
         self.assertIn('Type yes to move fixture into v3:', out)
         self.assertEqual(self.fixtures.checkpoint(root, job)[0], 'check')
+
+    def test_continue_final_notice_after_start(self):
+        from unittest.mock import patch
+        from relay_engine.tests.test_store_migrate import NOW_MS, QuietClock
+
+        root, turns, legacy = self.fixtures.fixture('notice-after-start')
+        with patch('time.time_ns', return_value=NOW_MS * 1_000_000):
+            status, out = self.command(root, 'start', 'fixture', str(legacy))
+        self.assertEqual(status, 0, out)
+        folder, = (root / 'migrations').iterdir()
+        self.fixtures.file_final_notice(legacy)
+        clock = QuietClock()
+        with (patch('time.sleep', clock.sleep), patch('time.monotonic', clock.monotonic),
+              patch('time.time_ns', return_value=(NOW_MS + 2000) * 1_000_000)):
+            status, out = self.command(root, 'continue', folder.name, answers='f\nyes\n')
+        self.assertEqual(status, 0, out)
+        self.assertIn('Project fixture will be served once the engine starts.', out)
+        phase, data = self.fixtures.checkpoint(root, folder.name)
+        self.assertEqual(phase, 'cutover')
+        self.assertEqual(self.fixtures._cutover_route(turns, data['project_id']), 'active')
 
     def test_continue_one_run(self):
         from unittest.mock import patch
@@ -695,7 +716,7 @@ class TestMigrationCommands(unittest.TestCase):
             ('first', 'aa.planner', 'aa.implementer', ('operator',), ()),
             ('second', 'zz.planner', 'zz.implementer', ('operator',), ()),
         ))
-        migrate.import_staging(root, turns, job)
+        migrate.import_staging(root, turns, job, self.fixtures.import_time)
         journal = root / 'migrations' / job / 'job.sqlite3'
         before = journal.read_bytes()
         with patch.object(migrate, 'decide') as decide, patch.object(migrate, 'cutover') as cutover:

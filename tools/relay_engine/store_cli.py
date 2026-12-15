@@ -522,7 +522,7 @@ def _resume(root, job, turns, check, stdin, stdout, *, seal_root):
 
     already_validated = phase == 'check'
     if phase in ('copy', 'import'):
-        report = store_migrate.import_staging(root, turns, job)
+        report = store_migrate.import_staging(root, turns, job, time.time_ns() // 1_000_000)
         _show_report(report.lines(), stdout)
         choices = dict(data.get('decisions', {}))
         decisions = {'f': 'finished', 'r': 'running'}
@@ -554,7 +554,7 @@ def _resume(root, job, turns, check, stdin, stdout, *, seal_root):
             report_path = folder / 'report' / 'migration.txt'
             digest = _report_digest(report_path, root)
             if already_validated:
-                report = store_migrate.import_staging(root, turns, job)
+                report = store_migrate.import_staging(root, turns, job, time.time_ns() // 1_000_000)
                 lines = report.lines()
                 rendered = '\n'.join(lines) + '\n'
                 if report.unresolved() or hashlib.sha256(rendered.encode('utf-8')).hexdigest() != digest:

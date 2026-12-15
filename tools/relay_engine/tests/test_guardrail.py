@@ -635,6 +635,42 @@ class TestRulesR22(unittest.TestCase):
                 self.assertEqual(self.classify(text), g.Match('operator-only'))
         self.assertIsNone(self.classify('adt engine restart'))
 
+    def test_python_form_operator_rows(self):
+        commands = g.table()['operator_commands']
+        for key in ('stop', 'start', 'update', 'install', 'checkout_register',
+                    'checkout_unregister', 'unseat'):
+            for program, *args in commands[key]:
+                self.assertEqual(program, 'adt')
+                for invocation in ('python3 PATH/tools/adt', 'python3.13 /abs/kit/tools/adt',
+                                   '"/home/u/.local/bin/python3" "/home/u/kit/tools/adt"',
+                                   'python3 -B tools/adt', 'python3 -I -W ignore tools/adt'):
+                    command = ' '.join([invocation, *args])
+                    with self.subTest(command=command):
+                        self.assertEqual(self.classify(command), g.Match('operator-only'))
+
+    def test_python_form_other_adt_rows(self):
+        for command, effect, context in (
+                ('seat claim planner --project p --team t', 'top-seat-init', None),
+                ('hooks remove', 'hook-disable', self.context(hooks_dir='/r/.git/hooks')),
+                ('console open --print', 'operator-endpoint', None)):
+            with self.subTest(command=command):
+                self.assertEqual(self.classify('python3 tools/adt ' + command, context), g.Match(effect))
+
+    def test_python_options_before_relay(self):
+        for command in ('python3 -B tools/relay --root /r engine off',
+                        'python3 -u tools/relay --root /r team open'):
+            with self.subTest(command=command):
+                self.assertEqual(self.classify(command), g.Match('operator-only'))
+
+    def test_python_form_controls(self):
+        for args in ('tools/adt engine restart', 'tools/adt engine status', 'tools/adtx engine stop',
+                     'tools/adt.py engine stop', '-c "print(1)"', '-m unittest -v x', '-W', '-B', '-X'):
+            with self.subTest(args=args):
+                self.assertIsNone(self.classify('python3 ' + args))
+        for form in ('tools/relay', '-m relay_engine'):
+            with self.subTest(form=form):
+                self.assertEqual(self.classify(f'python3 {form} --root /r engine off'), g.Match('operator-only'))
+
     def test_instructed_operator_only_rows_denied(self):
         for text in ('adt engine stop', 'adt engine stop --project p', 'adt engine start --project p',
                      'adt checkout register', 'adt checkout unregister', 'adt seat unseat s'):

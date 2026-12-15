@@ -38,6 +38,12 @@ def tag_for(contents):
 def resolve(receipt, build, run=docker):
     source = DOCKERFILE.read_text()
     tag = tag_for(source.encode())
+    expected = {"tag": tag, "base": source.split("FROM ")[1].split()[0]}
+    for key, pattern in (("VERSION", r"[0-9]+\.[0-9]+\.[0-9]+"), ("SHA256", "[a-f0-9]{64}")):
+        values = re.findall(rf"^ENV CLAUDE_{key}=(.*)$", source, re.M)
+        if len(values) != 1 or not re.fullmatch(pattern, values[0]):
+            raise RuntimeError(f"Invalid Claude Code {key} pin")
+        expected["claude_" + key.lower()] = values[0]
     pins = run("image", "ls", "--no-trunc", "--quiet", tag).splitlines()
     if not pins:
         if not build or receipt.exists():
@@ -45,13 +51,15 @@ def resolve(receipt, build, run=docker):
         with tempfile.TemporaryDirectory(dir=receipt.parent) as temp:
             iid = Path(temp) / "id"
             log = run("build", "--iidfile", str(iid), "-t", tag, "-",
-                      input=source, timeout=1200)
-            receipt.with_suffix(".build.log").write_text(log)
+                      input=source, stderr=subprocess.STDOUT, timeout=1200)
             image = iid.read_text().strip()
-            write(receipt, dict(tag=tag, image=image, base=source.split("FROM ")[1].split()[0]))
+            built = dict(expected, image=image)
+            receipt.with_suffix(".build.log").write_text(log + "\n" + json.dumps(built) + "\n")
+            write(receipt, built)
             pins = run("image", "ls", "--no-trunc", "--quiet", tag).splitlines()
     record = json.loads(receipt.read_text())
-    if (record["tag"] != tag or pins != [record["image"]]
+    if (not isinstance(record, dict) or record != dict(expected, image=record.get("image"))
+            or not isinstance(record.get("image"), str) or pins != [record["image"]]
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", record["image"])):
         raise RuntimeError("Image differs from build receipt")
     return record
@@ -70,14 +78,22 @@ def checkout(bundle, commit, clone):
     return candidate
 
 
-def launch(candidate, out, image, run=docker):
+def launch(candidate, out, image, run=docker, *, commit=None, tag=None):
     name = "adt-first-use-" + uuid.uuid4().hex
     args = ["run", "--rm", "--network", "none", "--pull", "never", "--name", name, "-i"]
+    if commit:
+        args.extend(["-e", "WALK_COMMIT=" + commit])
+        if tag:
+            args.extend(["-e", "WALK_TAG=" + tag])
     for source, target, mode in ((candidate, "/candidate", "ro"), (HERE / "walk.py", "/walk.py", "ro"),
                                  (out, "/walk-out", "rw")):
         args.extend(["-v", f"{source}:{target}:{mode}"])
     report = dict(name=name, started=time.time(), image=image, removed=False,
                   networks_created=[], volumes_created=[], exit=None)
+    if commit:
+        report.update(host=os.uname().nodename, candidate=commit, tag=tag,
+                      scope="Offline CLI plugin, launcher, operator check, engine start and stop, "
+                            "and adt retrieval without Claude sign-in or live arrival")
     try:
         run(*args, image["image"], input=secrets.token_hex(32) + "\n",
             stderr=subprocess.DEVNULL, timeout=1200)
@@ -122,7 +138,11 @@ def main():
     parser.add_argument("receipt", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--build", action="store_true", help="Allow one initial build")
+    parser.add_argument("--sheet", action="store_true", help="Follow llms-install.md offline")
+    parser.add_argument("--tag", help="Root-approved replacement for the sheet TAG positions")
     args = parser.parse_args()
+    if args.tag and not args.sheet:
+        parser.error("--tag requires --sheet")
     if not re.fullmatch("[0-9a-f]{40}", args.commit):
         parser.error("Use the full candidate commit")
     if os.getuid() == 0:
@@ -131,7 +151,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.out.parent) as temp:
         candidate = checkout(args.bundle.resolve(), args.commit, Path(temp).resolve())
         image = resolve(args.receipt, args.build)
-        return launch(candidate, args.out.resolve(), image)
+        return launch(candidate, args.out.resolve(), image,
+                      commit=args.commit if args.sheet else None, tag=args.tag)
 
 
 def interrupt(signum, frame):

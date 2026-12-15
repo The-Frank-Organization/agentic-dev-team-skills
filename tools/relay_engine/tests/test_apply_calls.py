@@ -25,17 +25,43 @@ class TestApplyCensus(unittest.TestCase):
         names = {'operator_go_ahead', 'operator_go_ahead_without_review', 'apply_waiver'}
         tree = Path(merges.__file__).parent
         queue = 'operator_queue/saga.py'
+        saga = ast.parse((tree / queue).read_text(encoding='utf-8'))
+        functions = {node.name: node for node in saga.body
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+        def own_body(function):
+            pending = list(function.body)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                    continue
+                yield node
+                pending.extend(ast.iter_child_nodes(node))
+
+        def private_calls(nodes):
+            for node in nodes:
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    if node.func.id.startswith('_') and node.func.id in functions:
+                        yield node.func
+
+        # Keep the exact call nodes so even a second call in the same body fails.
+        apply_nodes = list(own_body(functions['apply_authority']))
+        allowed_nodes = set(apply_nodes)
+        helper_calls = {}
+        for call in private_calls(apply_nodes):
+            self.assertNotIn(call.id, helper_calls, (queue, call.lineno, call.id))
+            helper_calls[call.id] = call
+            body = list(own_body(functions[call.id]))
+            for nested in private_calls(body):
+                self.fail((queue, nested.lineno, nested.id))
+            allowed_nodes.update(body)
+
         references = set()
         for path in sorted(tree.rglob('*.py')):
             relative = path.relative_to(tree)
             if relative.parts[0] in {'tests', 'generated'}:
                 continue
-            parsed = ast.parse(path.read_text(encoding='utf-8'))
-            allowed_nodes = set()
-            if relative.as_posix() == queue:
-                apply_step, = [node for node in parsed.body if isinstance(node, ast.FunctionDef)
-                               and node.name == 'apply_authority']
-                allowed_nodes.update(ast.walk(apply_step))
+            parsed = saga if relative.as_posix() == queue else ast.parse(path.read_text(encoding='utf-8'))
             for node in ast.walk(parsed):
                 if isinstance(node, ast.Attribute):
                     name = node.attr
@@ -49,8 +75,12 @@ class TestApplyCensus(unittest.TestCase):
                     name = node.args[1].value
                 else:
                     continue
-                if isinstance(name, str) and name in names:
-                    self.assertIn(node, allowed_nodes, (relative.as_posix(), node.lineno, name))
+                if not isinstance(name, str):
+                    continue
+                if name in helper_calls:
+                    self.assertIs(node, helper_calls[name], (relative.as_posix(), node.lineno, name))
+                if name in names:
+                    self.assertTrue(node in allowed_nodes, (relative.as_posix(), node.lineno, name))
                     references.add(name)
         self.assertTrue({'operator_go_ahead', 'apply_waiver'} <= references)
 
@@ -1347,7 +1377,7 @@ def load_tests(loader, tests, pattern):
     from relay_engine.operator_queue.kinds import ENABLED_TAGS
     # Authority's apply tests run on Task 9. The raiser integration needs the
     # actual PR2 enablement, never an injected enablement set.
-    classes = [TestMergeApply, TestWaiverApply, TestApplyContract, TestRaiserBinding]
+    classes = [TestApplyCensus, TestMergeApply, TestWaiverApply, TestApplyContract, TestRaiserBinding]
     if 'pr2' in ENABLED_TAGS:
         classes.extend((TestMergeRaisers, TestVerificationRaisers))
     return unittest.TestSuite(

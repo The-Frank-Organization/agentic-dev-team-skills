@@ -510,6 +510,15 @@ class HostTests(Fixture):
                 self.assert_refusal(self.hook(command), "authority.operator-only")
             self.assertEqual(self.calls(), [])
 
+    def test_python_form_operator_only_refused(self):
+        for seated in (False, True):
+            if seated:
+                self.record(address="fixture.orchestrator-planner")
+            for command in ("python3 KIT/tools/adt engine stop", "python3 -B KIT/tools/adt engine install"):
+                with self.subTest(seated=seated, command=command):
+                    self.assert_refusal(self.hook(command), "authority.operator-only")
+                    self.assertEqual(self.calls(), [])
+
     def test_hook_disable_kinds(self):
         settings = self.write(".claude/settings.json", "{}")
         codex_conf = self.write("config.toml", "", root=self.codex)

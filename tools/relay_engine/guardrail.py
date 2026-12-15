@@ -815,7 +815,21 @@ def _command(words: list[str], paths: Sequence[str], depth: int,
                     r"repos/[^/\s]+/[^/\s]+/(?:pulls/[0-9]+/merge|git/refs?(?:/|$)|contents(?:/|$)|merges$|merge-upstream$)", endpoint)):
                 return Match("api-ref-write", repository=repository)
     if program.startswith("python") and args:
-        if os.path.basename(args[0]) in ("relay", "relay.py"):
+        # Consume only known interpreter options. Leave -m for the module check.
+        index = 0
+        while index < len(args):
+            option = args[index]
+            if option in {"-b", "-bb", "-B", "-d", "-E", "-I", "-O", "-OO",
+                          "-P", "-q", "-R", "-s", "-S", "-u", "-v"}:
+                index += 1
+            elif option in ("-W", "-X"):
+                index += 2
+            else:
+                break
+        args = args[index:]
+        if args and os.path.basename(args[0]) == "adt":
+            return _command(["adt", *args[1:]], paths, depth + 1, configuration, cwd, context, home, runtime_bases, folder_rules)
+        if args and os.path.basename(args[0]) in ("relay", "relay.py"):
             return _command(args, paths, depth + 1, configuration, cwd, context, home, runtime_bases, folder_rules)
         if args[:2] == ["-m", "relay_engine"]:
             return _command(["relay", *args[2:]], paths, depth + 1, configuration, cwd, context, home, runtime_bases, folder_rules)
