@@ -109,6 +109,29 @@ class TestBackups(unittest.TestCase):
         self.assertEqual(after, before)
         self.assertEqual(self.read(result, f'projects/{P}/ledger.sqlite3', 'SELECT id FROM projects'), [(P,)])
 
+    def private_backup(self):
+        from relay_engine.tests.test_store_layout import private_store, P as anchor
+
+        root = Path(self.tmp.name).resolve() / 'private'
+        private_store(root)
+        turns = store_steps.DirectTurns(root)
+        capture = store_evidence.Capture('host-capture', 'host-observed', None, 'operator', None)
+        sha = turns.run(store_steps.Declared(None, {anchor: 'written'}), lambda c:
+            store_evidence.LedgerEvidence(c[anchor], root, anchor, capture).put(b'pinned evidence'))
+        source = next((root / 'projects' / anchor / 'evidence' / 'objects').rglob(sha + '.*'))
+        backup = store_backup.backup(turns, root, 'daily', NOW)
+        self.assertTrue(source.samefile(backup.path / source.relative_to(root)))
+        return root, backup
+
+    def test_backup_files_owner_only(self):
+        from relay_engine.tests.test_store_layout import creation_mask
+
+        with creation_mask(0o022):
+            _, backup = self.private_backup()
+            for name in (*backup.files, 'manifest.sha256', 'manifest.json'):
+                with self.subTest(name=name):
+                    self.assertEqual(stat.S_IMODE((backup.path / name).stat().st_mode), 0o600)
+
     def test_evidence_pinned(self):
         # Break: copying after release, omitting objects or losing encoded bytes.
         self.reserve(); self.create()

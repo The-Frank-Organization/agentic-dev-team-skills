@@ -126,7 +126,7 @@ def _file_record(path):
 
 
 def _write_synced(path, data):
-    with path.open('xb') as file:
+    with store_steps.create_private(path) as file:
         file.write(data)
         store_evidence._sync_file(file)
     store_evidence._sync_dir(path.parent)
@@ -134,6 +134,7 @@ def _write_synced(path, data):
 
 def _copy(source, destination):
     # Only this auxiliary read connection performs the online backup.
+    store_steps.create_private(destination).close()
     dest = sqlite3.connect(destination)
     try:
         source.backup(dest)

@@ -966,6 +966,7 @@ def _import_staging(job, journal, turns, phase, data, sources, now_ms):
     _discard_staging(staging)
     staging.mkdir(mode=0o700)
     try:
+        store_steps.create_private(ledger).close()
         with closing(submit.open_store(ledger)) as conn:
             store_layout._configure(conn)
             if store_layout._row(conn, 'PRAGMA foreign_keys') != (1,):
@@ -1298,6 +1299,32 @@ def _cutover_pointer(root, job, journal, data, seal_root, ledger, now_ms):
         journal.receipt(intent.id, chain)
 
 
+def _private_cutover_ledger(path, prepared):
+    """Repair only the prepared file of a still-creating migration."""
+    try:
+        fd = os.open(path, _READ)
+    except OSError as error:
+        raise store_steps.FenceBreach(prepared, prepared, str(error)) from error
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or info.st_size != prepared.size):
+            raise store_steps.FenceBreach(prepared, prepared, info)
+        checksum = hashlib.sha256()
+        while chunk := os.read(fd, _CHUNK_SIZE):
+            checksum.update(chunk)
+        digest = checksum.hexdigest()
+        if (digest != prepared.sha256 or _signature(info) != _signature(os.fstat(fd))
+                or _signature(info) != _signature(path.lstat())):
+            raise store_steps.FenceBreach(prepared, prepared, digest)
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+            _sync_dir(path.parent)
+    finally:
+        os.close(fd)
+
+
 def cutover(root, turns: store_steps.TurnRunner, job_id: str, now_ms: int, *, seal_root) -> None:
     """Back up, reserve, move, mark, activate and release a validated migration."""
     root = store_layout.resolve_root(root)
@@ -1454,20 +1481,29 @@ def cutover(root, turns: store_steps.TurnRunner, job_id: str, now_ms: int, *, se
                     finish_refused(refused, True)
                 journal.receipt(reserve.id, reserve.after)
 
+            prepared = store_steps.Prepared(**data['prepared'])
+            already_renamed = moved
             if not moved:
                 turn('read', lambda cat: route_is(cat, creating))
                 staging = job / 'staging' / 'ledger.sqlite3'
-                prepared = store_steps.Prepared(**data['prepared'])
                 if move is None:
+                    _private_cutover_ledger(staging, prepared)
                     store_steps.move_database(journal, prepared, staging, ledger)
                 else:
                     before, after = store_steps._states(prepared)
                     if (move.target, move.before, move.after) != (
                             {'src': str(staging), 'dst': str(ledger)}, before, after):
                         raise store_steps.StepStateUnknown(before, after, move)
-                    store_steps.resume_move(journal, move)
+                    if store_steps._observed(staging, ledger) == before:
+                        _private_cutover_ledger(staging, prepared)
+                    already_renamed = store_steps.resume_move(journal, move) == 'receipt'
 
             activate, activated = _cutover_log(journal, 'cutover-activate')
+            # An older job can have renamed the file with or without a move receipt.
+            # Activation can also have committed before its receipt.
+            if (already_renamed and not activated
+                    and turn('read', lambda cat: _cutover_route(cat, name)) == creating):
+                _private_cutover_ledger(ledger, prepared)
             if activate is None:
                 for index, (item, expected) in enumerate(
                         zip(data['roots'], data['fingerprints'], strict=True)):

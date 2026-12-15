@@ -1801,6 +1801,59 @@ class StoreMigrationCopyTests(unittest.TestCase):
                 return None
             return approval_seal.current_chain(project)
 
+    def test_cutover_repairs_a_wide_ledger_before_activation(self):
+        cases = ('fresh', 'pending', 'renamed', 'receipted', 'linked', 'changed', 'active')
+        for case in cases:
+            with self.subTest(case=case):
+                fixture = self._cutover_fixture(case)
+                migrate, root, turns, _, job = fixture
+                ledger, staged, _ = self._cancel_lanes(fixture)
+                prepared = self.checkpoint(root, job)[1]['prepared']
+                if case == 'pending':
+                    self._cancel_cut_at(fixture, 'move', 'intent', after=True)
+                elif case in ('renamed', 'receipted'):
+                    self._cancel_cut_at(fixture, 'move', 'receipt', after=case == 'receipted')
+                elif case == 'active':
+                    self._cancel_cut_at(fixture, 'cutover-activate', 'receipt')
+                path = ledger if case in ('renamed', 'receipted', 'active') else staged
+                path.chmod(0o644)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                if case == 'linked':
+                    os.link(staged, root.parent / 'alias')
+                if case == 'changed':
+                    with staged.open('r+b') as stream:
+                        stream.write(b'!')
+
+                def resume():
+                    run_cutover(migrate, root, turns, job, NOW_MS + 2)
+
+                modes = []
+                rename, activate = os.rename, store_layout.activate_project
+
+                def observe_rename(src, dst, **kwargs):
+                    if src == staged:
+                        modes.append(staged.stat().st_mode & 0o777)
+                    return rename(src, dst, **kwargs)
+
+                def observe_activate(conn, project):
+                    modes.append(ledger.stat().st_mode & 0o777)
+                    return activate(conn, project)
+
+                if case in ('linked', 'changed'):
+                    with self.assertRaises(store_steps.FenceBreach):
+                        resume()
+                    self.assertFalse(ledger.exists())
+                    self.assertEqual(staged.stat().st_mode & 0o777, 0o644)
+                elif case == 'active':
+                    resume()
+                    self.assertEqual(ledger.stat().st_mode & 0o777, 0o644)
+                else:
+                    with (mock.patch.object(os, 'rename', observe_rename),
+                          mock.patch.object(store_layout, 'activate_project', observe_activate)):
+                        resume()
+                    self.assertEqual(modes, [0o600, 0o600] if path == staged else [0o600])
+                self.assertEqual(self.checkpoint(root, job)[1]['prepared'], prepared)
+
     def test_cutover_sets_first_pointer_before_activation(self):
         fixture, seal, data = self._first_pointer_fixture('pointer-before-active')
         migrate, root, turns, _, job = fixture
