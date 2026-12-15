@@ -704,7 +704,7 @@ def _restore_observation(root, job_path):
         source = root / name
         target = partial / name
         if index < 2:
-            with source.open('rb') as input_file, target.open('xb') as output:
+            with source.open('rb') as input_file, store_steps.create_private(target) as output:
                 shutil.copyfileobj(input_file, output)
                 os.fchmod(output.fileno(), 0o400)
                 store_evidence._sync_file(output)
@@ -730,8 +730,8 @@ def _restore_observation(root, job_path):
         try:
             for row in copies:
                 target = work / row['name']
-                shutil.copyfile(observed / row['name'], target)
-                target.chmod(0o600)
+                with (observed / row['name']).open('rb') as source, store_steps.create_private(target) as copy:
+                    shutil.copyfileobj(source, copy)
         except BaseException:
             shutil.rmtree(work)
             raise
@@ -1000,7 +1000,7 @@ def _restore_stage(directory, staged, manifest, store_id, now_ms):
         relative = _restore_member(name)
         destination = staged / relative
         store_evidence._mkdir(destination.parent)
-        with (directory / relative).open('rb') as source, destination.open('xb') as target:
+        with (directory / relative).open('rb') as source, store_steps.create_private(destination) as target:
             shutil.copyfileobj(source, target)
             store_evidence._sync_file(target)
         store_evidence._sync_dir(destination.parent)

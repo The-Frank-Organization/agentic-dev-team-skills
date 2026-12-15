@@ -132,6 +132,52 @@ class TestBackups(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual(stat.S_IMODE((backup.path / name).stat().st_mode), 0o600)
 
+    def test_restore_writes_owner_only_files(self):
+        from relay_engine.tests.test_store_layout import creation_mask, observe_creations
+
+        with creation_mask(0o022):
+            root, backup = self.private_backup()
+            job = root / 'recovery' / JOB
+            staged = job / 'store'
+            checked = {}
+            checkpoint = store_steps.Journal.checkpoint
+
+            def record(journal, phase, data):
+                checkpoint(journal, phase, data)
+                if phase == 'restore-staged':
+                    for name in backup.files:
+                        path = staged / name
+                        checked[path] = stat.S_IMODE(path.stat().st_mode)
+
+            with (observe_creations(job) as created,
+                  mock.patch.object(store_steps.Journal, 'checkpoint', record)):
+                store_backup.restore(root, backup.path, JOB, serving_stopped=True, confirm=True,
+                                     await_confirmation=True, now_ms=NOW + 100)
+            expected = {staged / name: 0o600 for name in backup.files}
+            observed = list((job / 'observed').iterdir())
+            self.assertTrue(observed)
+            work = {p for p in created if p.parent.name.startswith('observe-work-')}
+            self.assertTrue(work)
+            self.assertFalse(list(job.glob('observe-work-*')))
+            self.assertEqual(stat.S_IMODE((job / 'report.txt').stat().st_mode), 0o600)
+            with self.subTest(stage='checkpoint'):
+                self.assertEqual(checked, expected)
+            for path in observed:
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
+                expected[job / 'observed.partial' / path.name] = 0o600
+            for folder in {p.parent for p in work}:
+                for path in observed:
+                    expected[folder / path.name] = 0o600
+            for path, mode in expected.items():
+                with self.subTest(created=path.relative_to(job)):
+                    self.assertEqual(created.get(path), mode)
+            self.assertEqual([p for p in (root, *root.rglob('*')) if p.stat().st_mode & 0o077], [])
+            ledgers = list((root / 'projects').glob('*/ledger.sqlite3'))
+            self.assertTrue(ledgers)
+            with store_layout.IncumbentGuard.acquire(root) as guard:
+                for path in ledgers:
+                    guard._member_identities(path.parent.name)
+
     def test_evidence_pinned(self):
         # Break: copying after release, omitting objects or losing encoded bytes.
         self.reserve(); self.create()
@@ -726,6 +772,27 @@ class TestRestore(unittest.TestCase):
     def digest(self, project, root=None):
         path = store_layout.ledger_path(root or self.root, project)
         return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_restore_existing_creating_ledger_classes_creating_no_row(self):
+        from relay_engine.tests.test_store_layout import creation_mask
+
+        with creation_mask(0o022):
+            self.reserve(P)
+            backup = self.snapshot()
+            # A live backup refuses unfinished creation. Supply a schema-only member
+            # to exercise the existing-file compatibility path in restore.
+            relative = store_layout.ledger_path(backup.path, P).relative_to(backup.path)
+            self.seal(backup, relative.as_posix(), lambda _: store_layout.open_ledger(
+                backup.path, P, create=True).close())
+            _, manifest = store_backup._verified_backup(backup.path)
+            staged = self.root / 'recovery' / JOB / 'store'
+            store_backup._restore_stage(backup.path, staged, manifest, Q, NOW + 1)
+            path = staged / relative
+            before = path.stat()
+            self.assertEqual(store_backup._restore_classes(staged), [[P, 'creating-no-row']])
+            after = path.stat()
+            self.assertTrue(os.path.samestat(before, after))
+            self.assertEqual(before.st_mode, after.st_mode)
 
     def fixture_migration(self):
         from relay_engine.tests import test_store_migrate as fixtures
