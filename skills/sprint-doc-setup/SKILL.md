@@ -105,7 +105,7 @@ Do not assume `.relays/` is shared across worktrees or sessions. If a receiver c
 For a managed standalone pair, open a fresh session with `adt-pair:pair-planner` and give it the project and team names.
 The Planner provisions its Implementer as described below.
 For a hand-authored pair (2.9.7 only), the operator can open both sessions directly with their role skills.
-For the v3 delivery contract, connect with `adt connect --key <key-path> [--switch]` (DD-v3-adapter § 4.1–4.2).
+For the v3 delivery contract, connect with `adt connect --key <key-path>` (DD-v3-adapter § 4.1–4.2).
 Only `TO` rings; carry the handoff pointer to seats using the fallback.
 
 ### Standalone relay tree and root modes — 2.9.7 only

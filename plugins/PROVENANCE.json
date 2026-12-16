@@ -56,7 +56,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -68,7 +68,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -86,7 +86,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-reviewer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -98,7 +98,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-reviewer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -134,7 +134,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -146,7 +146,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -164,7 +164,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-reviewer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -176,7 +176,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-reviewer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -200,7 +200,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/SKILL.md",
-    "sha256": "127c59ce2b67ad7fdec2b2017f044b2cc495d9ae610fb7b2a74bba21aaa2bbf7",
+    "sha256": "bf0365fa1580438322dae375753fde147875fdd39c7c041405fd0d20223b1137",
     "source": "skills/orchestrator-planner/SKILL.md"
   },
   {
@@ -218,7 +218,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -230,7 +230,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -266,13 +266,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-reviewer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-reviewer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -296,19 +296,19 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/SKILL.md",
-    "sha256": "e085dee4afd2093de80324ebfce597f45c5f3378ddfc4e5b90092b34e1598429",
+    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -320,7 +320,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/SKILL.md",
-    "sha256": "b800e46dd79da710096f8e89a98b7218a76918f7731aaacc1c118ea8a66f9cf3",
+    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -332,13 +332,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -362,7 +362,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/sprint-doc-setup/SKILL.md",
-    "sha256": "1c3ae004eee1a5d54f06c39fb005db40e8c9bdcc842f43558387040f8b29334b",
+    "sha256": "7436cdcaa527202ee4397499f58e279227821751dbb6d9d78246b6a7bc2356ae",
     "source": "skills/sprint-doc-setup/SKILL.md"
   },
   {
@@ -1502,7 +1502,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/SKILL.md",
-    "sha256": "127c59ce2b67ad7fdec2b2017f044b2cc495d9ae610fb7b2a74bba21aaa2bbf7",
+    "sha256": "bf0365fa1580438322dae375753fde147875fdd39c7c041405fd0d20223b1137",
     "source": "skills/orchestrator-planner/SKILL.md"
   },
   {
@@ -1520,7 +1520,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
@@ -1532,7 +1532,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -1568,13 +1568,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-reviewer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-reviewer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -1598,19 +1598,19 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/SKILL.md",
-    "sha256": "e085dee4afd2093de80324ebfce597f45c5f3378ddfc4e5b90092b34e1598429",
+    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -1622,7 +1622,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/SKILL.md",
-    "sha256": "b800e46dd79da710096f8e89a98b7218a76918f7731aaacc1c118ea8a66f9cf3",
+    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -1634,13 +1634,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -1664,7 +1664,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/sprint-doc-setup/SKILL.md",
-    "sha256": "1c3ae004eee1a5d54f06c39fb005db40e8c9bdcc842f43558387040f8b29334b",
+    "sha256": "7436cdcaa527202ee4397499f58e279227821751dbb6d9d78246b6a7bc2356ae",
     "source": "skills/sprint-doc-setup/SKILL.md"
   },
   {
@@ -2804,19 +2804,19 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/SKILL.md",
-    "sha256": "2f55c3c540c20e58463c52dfd9b1a1c3d908169763c3673db03fb20edc3a1b57",
+    "sha256": "cf4e98fe4413615984aaa9f3a2f6535c010f20f31c4dcd60915cd2ca78fc3057",
     "source": "skills/pair-implementer/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -2828,7 +2828,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/SKILL.md",
-    "sha256": "fa3a980a4a39740b671761f1f0c66a3b22c20c9d3d92504e036f69d8b077ec7a",
+    "sha256": "9abd11956a692940a38c639b7cf2e0cb7b669216fdc99a454d5dd10d5ee5a969",
     "source": "skills/pair-planner/SKILL.md"
   },
   {
@@ -2840,13 +2840,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/harness-codex.md",
-    "sha256": "25b815bd0bb915e16323c10ca5f5635f68dd7d740ed4a2c096cb298d4bd54743",
+    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/protocol.md",
-    "sha256": "fe17b0834bf367269c660df39c4b1a800fa8df414d4061b3c024545fc45dbac9",
+    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
     "source": "shared/protocol.md"
   },
   {
@@ -2870,7 +2870,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/sprint-doc-setup/SKILL.md",
-    "sha256": "1c3ae004eee1a5d54f06c39fb005db40e8c9bdcc842f43558387040f8b29334b",
+    "sha256": "7436cdcaa527202ee4397499f58e279227821751dbb6d9d78246b6a7bc2356ae",
     "source": "skills/sprint-doc-setup/SKILL.md"
   },
   {

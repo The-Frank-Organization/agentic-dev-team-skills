@@ -233,7 +233,7 @@ If a seat you issued loses its key, file a new boot relay to that seat, then run
 If your window closes, reclaim the top seat from a fresh session when the seat is free.
 If its old occupancy still blocks the claim, ask the operator to unseat it or to run `adt seat replace-top SEAT_ADDRESS`.
 
-For an existing occupancy, connect with `adt connect --key <key-path> [--switch]` using the current key.
+For an existing occupancy, connect with `adt connect --key <key-path>` using the current key.
 
 ## Planner audit deliverable
 

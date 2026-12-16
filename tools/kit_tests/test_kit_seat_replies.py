@@ -95,7 +95,7 @@ REPLY_ANCHORS: dict[str, tuple[str, str | None]] = {
         OTHER_HEADING,
     ),
     'orchestrator-planner': (
-        'For v3 delivery, connect with `adt connect --key <key-path> [--switch]` (DD-v3-adapter § 4.1–4.2).',
+        'For v3 delivery, connect with `adt connect --key <key-path>` (DD-v3-adapter § 4.1–4.2).',
         OTHER_LEAD + XPROJECT_LINES[0],
     ),
     'orchestrator-reviewer': (

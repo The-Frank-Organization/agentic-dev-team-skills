@@ -369,7 +369,7 @@ class SheetRoute(unittest.TestCase):
 
     def test_block_set(self):
         sheet = w.Sheet(self.text)
-        self.assertEqual(len(sheet.blocks), 34)
+        self.assertEqual(len(sheet.blocks), 36)
         self.assertEqual(set(sheet.blocks), set(w.TABLE))
         for key, (code, reason) in w.TABLE.items():
             self.assertEqual(sheet.blocks[key], code)

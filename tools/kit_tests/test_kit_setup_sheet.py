@@ -21,10 +21,11 @@ SIGN_IN = "adt sign-in --host claude-code --host-session-id ID --key {}"
 ROOT = Path(__file__).resolve().parents[2]
 SHEET = "llms-install.md"
 ENTRY = "## Set up with an agent"
-GROUPS = {"engine": 1, "operator": 1, "seat": 1}
+GROUPS = {"console": 1, "engine": 1, "operator": 1, "seat": 1}
 INVOKERS = ('"<PY>" "<KIT>/tools/adt"', '"<KIT>/tools/adt"', "~/.adt/bin/adt", "adt")
 PROGRAMS = [shlex.split(form) for form in INVOKERS]
 COMMANDS = {
+    ("console", "open"),
     ("engine", "install"), ("engine", "run"), ("engine", "status"), ("engine", "stop"),
     ("operator", "install-check"), ("seat", "claim"), ("seat", "issue"),
     ("connect",), ("lint",), ("submit",), ("read",),
@@ -207,14 +208,20 @@ class TestSheetHook(unittest.TestCase):
         expected = [
             ("1", "xcode-select --install"),
             ("4", '"<PY>" "<KIT>/tools/adt" engine install'),
+            ("4", "~/.adt/bin/adt console open --print"),
             ("5", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue'),
             ("7", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md'),
             ("8", "~/.adt/bin/adt engine stop"),
         ]
-        self.assertEqual([s for s, user, _ in shell_blocks(self.sheet) if user], [s for s, _ in expected])
-        for block, (_, prefix) in zip(sheet_user_blocks(self.sheet), expected, strict=True):
-            self.assertTrue(block.startswith(prefix), block)
-            self.assertEqual(len(block.splitlines()), 1)
+        blocks = sheet_user_blocks(self.sheet)
+        with self.subTest(pin="user blocks"):
+            sections = [s for s, user, _ in shell_blocks(self.sheet) if user]
+            self.assertEqual(sections, [s for s, _ in expected])
+            for block, (_, prefix) in zip(blocks, expected, strict=True):
+                self.assertTrue(block.startswith(prefix), block)
+                self.assertEqual(len(block.splitlines()), 1)
+        with self.subTest(pin="engine bridge"):
+            self.assertIn("--project-name <NAME> --bridge-port 0;", blocks[1])
 
     def test_extraction_finds_binding_steps(self):
         self.assertIn(CLAIM, self.commands)
