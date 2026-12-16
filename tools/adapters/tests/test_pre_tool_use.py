@@ -933,6 +933,37 @@ class KeyFolderTests(Fixture):
         return self.hook(tool=tool, inputs=inputs, fields=fields, script=self.account_entry(),
                          env={**self.env, "CLAUDE_CODE_SESSION_ID": SESSION})
 
+    def assert_assignment_refused(self, key):
+        for command in (
+            f'ADT_KEY_FILE="{key}" adt submit d',
+            f'ADT_KEY_FILE="{key}" ADT_SESSION_ID=x adt submit d',
+            f'K="{key}"; cat "$K"',
+            f'env ADT_KEY_FILE="{key}" adt submit d',
+            f'export ADT_KEY_FILE="{key}"',
+        ):
+            with self.subTest(command=command):
+                self.assert_refusal(self.claude_hook(command), self.code)
+
+    def test_assignment_key_refused_unseated(self):
+        self.assert_assignment_refused(self.key_path(self.seat))
+
+    def test_assignment_key_refused_seated(self):
+        self.key_record(host="claude-code")
+        for seat in (self.seat, self.other):
+            self.assert_assignment_refused(self.key_path(seat))
+
+    def test_assignment_controls_pass(self):
+        key = self.key_path(self.seat)
+        for seated in (False, True):
+            if seated:
+                self.key_record(host="claude-code")
+            with self.subTest(seated=seated):
+                for command in ('FOO=bar adt submit d', 'K=/tmp/x; cat "$K"',
+                                'ADT_SESSION_ID=x adt submit d', f'adt connect --key "{key}"'):
+                    with self.subTest(command=command):
+                        self.assert_pass(self.claude_hook(command))
+                self.assert_pass(self.claude_hook(tool="Read", file_path=str(key.with_suffix(".boot"))))
+
     def test_sheet_connect_passes(self):
         self.assert_pass(self.claude_hook(f'adt connect --key "{self.key_path(self.seat)}"'))
         self.assertEqual(self.calls(), [])

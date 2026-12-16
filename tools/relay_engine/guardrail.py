@@ -1151,9 +1151,17 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
                 matches.append(Match('key-file-read', path=key))
             else:
                 exempt = folder_rules.handoff_indices(segment, home, segment_cwd, context) if key_handoff else ()
-                folder = next((found for i, item in enumerate(segment[1:], 1)
-                               if i not in exempt and
-                               (found := folder_rules.match_word(item, home=home, cwd=segment_cwd))), None)
+                folder = None
+                for i, item in enumerate(segment):
+                    assignment = _ASSIGN.match(item)
+                    if assignment:
+                        # An assignment can outlive the command. No seat exception applies.
+                        folder = _FolderRules(folder_rules.folders).match(
+                            item[assignment.end():].removeprefix("@"), home=home, cwd=segment_cwd)
+                    elif i and i not in exempt:
+                        folder = folder_rules.match_word(item, home=home, cwd=segment_cwd)
+                    if folder:
+                        break
                 if folder or match:
                     matches.append(folder or match)
             piped = None

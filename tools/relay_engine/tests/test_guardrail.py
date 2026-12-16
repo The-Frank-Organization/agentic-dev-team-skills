@@ -21,6 +21,28 @@ REFUSED = ("/keys/operator.key", "/keys/prompt.key", "/seats/other.key")
 
 
 class TestGuardrail(unittest.TestCase):
+    def test_assignment_word_forms(self):
+        folders = ("/seal", "/store/operator", "/store/projects/*/keys")
+        root = "/store/projects/a1234567-89ab-4def-8123-456789abcdef/keys"
+        own = f"{root}/b1234567-89ab-4def-8123-456789abcdef"
+        other = f"{root}/c1234567-89ab-4def-8123-456789abcdef"
+
+        def classify(command, enabled):
+            return g.classify_tool("Bash", {"command": command}, (), home="/home/user",
+                                   refused_folders=folders, refused_folder_exceptions=(own,),
+                                   key_handoff=enabled)
+
+        for enabled in (False, True):
+            self.assertIsNone(classify("A=/tmp/x adt x", enabled))
+            for folder in (own, other):
+                key = f"{folder}/d1234567-89ab-4def-8123-456789abcdef.key"
+                for form in ('A="{}" adt x', 'A="{}"', 'export A="{}"', 'env A="{}" adt x'):
+                    command = form.format(key)
+                    with self.subTest(command=command, enabled=enabled):
+                        result = classify(command, enabled)
+                        self.assertIsNotNone(result)
+                        self.assertEqual(result.effect, "key-file-read")
+
     def test_key_handoff_forms(self):
         self.assertIn("key_handoff", inspect.signature(g.classify_tool).parameters)
         folders = ("/seal", "/store/operator", "/store/projects/*/keys")
