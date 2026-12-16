@@ -367,6 +367,99 @@ class SheetRoute(unittest.TestCase):
                         IMPLEMENTER="a.implementer@a")
         return r
 
+    def console_start(self, receipt, engine_exit=False):
+        r = self.runner()
+        r.state = r.run_dir = self.root
+        r.values.update(KIT="/kit", VERSION="fixture", STORE=str(self.root / "store"))
+        for name in ("install.exit", "install-check.exit"):
+            (self.root / name).write_text("0\n")
+        (self.root / "install.out").write_text(
+            f"Installed {Path.home()}/{w.LAUNCHER} for Kit fixture with Python 3.13.5. It runs /kit/tools/adt.\n")
+        now = [0]
+        printed = []
+        real_run = subprocess.run
+        launcher = self.root / w.LAUNCHER
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text('#!/bin/sh\necho "$MARKER"\necho "$MARKER" >&2\nexit "$RESULT"\n')
+        launcher.chmod(0o700)
+        r.env.update(HOME=str(self.root), MARKER="private-console-sentinel", RESULT=str(receipt or 0))
+
+        def command(argv, **kwargs):
+            line = argv[-1]
+            if "console open --print" in line:
+                result = real_run(argv, **kwargs)
+                printed.append((r.row.get("served"), result.stdout, result.stderr))
+                if receipt is None:
+                    (self.root / "console.exit").unlink()
+                return result
+            if "engine status" in line:
+                return self.completed_process(out=json.dumps(dict(
+                    state="running", held_causes=[], projects=[dict(project_id="pid", state="served")])))
+            if "realpath" in line:
+                return self.completed_process(out="/kit/tools/adt")
+            if "uuid.UUID" in line:
+                return self.completed_process(out="pid")
+            if line.startswith("ls "):
+                return real_run(argv, **kwargs)
+            return self.completed_process()
+
+        def step(index, row):
+            if index == 4:
+                r(index, row)
+
+        def alive():
+            if engine_exit and printed:
+                raise w.Failure("Step 4 engine exited before stop", "Platform")
+
+        def answer(data):
+            r.engine["answered"] = True
+
+        clock = mock.Mock(wraps=w.time)
+        clock.monotonic = lambda: now[0]
+        clock.sleep = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        with mock.patch.object(w, "STEPS", w.STEPS[:4]), mock.patch.object(w, "terminal", return_value=(1, 2)), \
+                mock.patch.object(w, "drain", return_value=b"prompt"), mock.patch.object(r, "start_prompt", answer), \
+                mock.patch.object(r, "alive", alive), mock.patch.object(subprocess, "run", command), \
+                mock.patch.object(w, "time", clock):
+            w.walk(r.instructions, step, self.root)
+        return json.loads((self.root / "4.json").read_text()), printed, now[0]
+
+    def test_start_visits_console_blocks(self):
+        row, printed, _ = self.console_start(0)
+        self.assertTrue(row["passed"], row.get("reason"))
+        self.assertEqual([item["visits"] for item in row["blocks"][-2:]], [1, 1])
+        self.assertEqual([entry[0] for entry in printed], ["pid"])
+        self.assertEqual(row["console_exit"], 0)
+        self.assertEqual(row["receipts"], [0, 0, "missing"])
+
+    def test_console_check_failure_fails_start(self):
+        for code in (1, None):
+            with self.subTest(code=code):
+                row, _, elapsed = self.console_start(code)
+                self.assertEqual(row.get("reason"), "Console check failed")
+                self.assertEqual(row["owner"], "Kit")
+                self.assertEqual(next(c["exit"] for c in row["commands"]
+                                      if "console open --print" in c["argv"][-1]), 0)
+                if code is None:
+                    self.assertEqual(elapsed, 120)
+                else:
+                    self.assertEqual(row["console_exit"], 1)
+
+    def test_engine_exit_during_console_check_keeps_owner(self):
+        row, _, _ = self.console_start(0, engine_exit=True)
+        self.assertFalse(row["passed"])
+        self.assertEqual(row["reason"], "Step 4 engine exited before stop")
+        self.assertEqual(row["owner"], "Platform")
+
+    def test_console_output_not_retained(self):
+        row, printed, _ = self.console_start(0)
+        marker = b"private-console-sentinel\n"
+        self.assertEqual(printed, [("pid", marker, marker)])
+        self.assertTrue(row["passed"])
+        for path in self.root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(marker.strip(), path.read_bytes())
+
     def test_block_set(self):
         sheet = w.Sheet(self.text)
         self.assertEqual(len(sheet.blocks), 36)

@@ -773,9 +773,29 @@ class SheetRunner(Runner):
                     require(state["state"] == "running" and not state["held_causes"], "Unhealthy service")
                     require(time.monotonic() < deadline, "Late service")
                     self.row["served"] = self.project_id
+                    self.console_check()
                     return
             time.sleep(min(5, max(0, deadline - time.monotonic())))
         raise TimeoutError
+
+    def console_check(self):
+        line, = self.lines(4, 7)
+        deadline = time.monotonic() + 120
+        try:
+            self.run("bash", "-c", fill(line, self.values), private=True, timeout=120)
+            while (remaining := deadline - time.monotonic()) > 0:
+                self.alive()
+                listing, = self.block(4, 8, remaining)
+                if "console.exit" in listing.splitlines():
+                    value = (self.run_dir / "console.exit").read_text().strip()
+                    self.row["console_exit"] = int(value) if re.fullmatch(r"[0-9]{1,3}", value) else "other"
+                    if value == "0" and time.monotonic() <= deadline:
+                        return
+                    break
+                time.sleep(min(5, max(0, deadline - time.monotonic())))
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            raise Failure("Console check failed", "Kit") from None
+        raise Failure("Console check failed", "Kit")
 
     def resolution(self, results):
         py, version, adt = results[:3]
