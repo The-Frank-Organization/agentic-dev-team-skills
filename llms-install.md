@@ -8,9 +8,13 @@ Do not do its steps yourself.
 ## Rules
 
 - Run each line of a command block as its own command.
-  Each command must exit 0, unless the step says that a failure is expected.
-- When a check fails, stop and tell the user what failed.
+- Each command must exit 0 unless the step gives instructions for a different exit status.
+- If the step specifies an output check, apply that check before the next command.
+- If the step gives instructions for the result, follow them.
+- Otherwise, if the command or check fails, stop and tell the user what failed.
   Do not continue.
+- When a step says to run commands every few seconds, run them yourself each time, as separate commands, with `sleep` between the polls.
+  Do not write a loop, a background job or a script for the polls.
 - Do not run sudo or any command that asks for a password.
   The user runs those in the user's own terminal.
 - Do not ask for a password in the chat.
@@ -42,13 +46,13 @@ Run:
 
 ```sh
 uname -s
-id -Gn
+id -Gn | tr ' ' '\n' | grep -x -e admin -e sudo || echo NONE
 command -v claude
 ```
 
 Continue only on `Darwin` or `Linux`.
-On Darwin, `id -Gn` must list `admin`.
-On Linux, it must list `sudo`.
+On Darwin, the second command must print a line `admin`.
+On Linux, it must print a line `sudo`.
 Only if `$HOME/.local/bin` does not exist, run:
 
 ```sh
@@ -58,10 +62,10 @@ mkdir -p -m 755 "$HOME/.local/bin"
 Then run:
 
 ```sh
-test -d "$HOME/.local/bin"
-test -O "$HOME/.local/bin"
-test ! -L "$HOME/.local/bin"
+if test -d "$HOME/.local/bin" && test -O "$HOME/.local/bin" && test ! -L "$HOME/.local/bin"; then echo PASS; else echo FAIL; fi
 ```
+
+It must print `PASS`.
 
 Only on Darwin, run:
 
@@ -81,19 +85,23 @@ After the user says done, run `xcode-select -p` again.
 
 ## 2. Get Python 3.11 or newer
 
-Run:
+Run the first command below.
+If it prints nothing, a nonzero exit is expected.
+Skip the second command.
+Run the second command only if the first succeeds and prints a path.
 
 ```sh
 command -v python3
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+python3 -c 'import sys; print("PASS" if sys.version_info >= (3, 11) else "FAIL")'
 ```
 
-If both succeed, `<PY>` is the path that `command -v python3` printed.
+If `command -v python3` prints a path and the check prints `PASS`, `<PY>` is that path.
 Tell the user that Python is ready and that you skip the uv step.
 Go to the last step of this section.
-If the first command fails, `python3` is missing.
+If `command -v python3` prints nothing, `python3` is missing.
 Do not run the second command.
 Treat it as too old.
+If the check prints `FAIL`, `python3` is too old.
 On Linux, if `python3` is missing or too old, stop.
 Tell the user to install Python 3.11 or newer as `python3`, and to give you the instruction again.
 Only on Darwin, if `python3` is missing or too old: show the user these two commands, say that they download uv and Python from astral.sh and change no shell file, and wait for "yes":
@@ -107,9 +115,10 @@ After the yes, run them.
 Then run:
 
 ```sh
-"$HOME/.local/bin/python3" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+"$HOME/.local/bin/python3" -c 'import sys; print("PASS" if sys.version_info >= (3, 11) else "FAIL")'
 ```
 
+It must print `PASS`.
 Then `<PY>` is `<BIN>/python3`.
 Last step: make this attempt's result folder.
 Run:
@@ -180,12 +189,12 @@ Now check `<BIN>/adt`.
 Run:
 
 ```sh
-test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"
+if test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"; then echo PRESENT; else echo ABSENT; fi
 ```
 
-This command fails when nothing exists at `<BIN>/adt`.
-That failure is expected.
-Only in that case, run:
+It prints `PRESENT` or `ABSENT`.
+If it prints anything else, stop and show the user.
+Only if it prints `ABSENT`, run:
 
 ```sh
 ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"
@@ -200,7 +209,7 @@ readlink "$HOME/.local/bin/adt"
 It must print exactly the value of `$HOME/.adt/bin/adt`.
 The target can be missing until section 4.
 That is expected.
-If `readlink` fails or prints anything else, stop and ask the user.
+If `readlink` prints nothing or anything else, stop and ask the user.
 Do not change or remove that entry.
 
 ## 4. Start the engine (the user's terminal)
@@ -218,10 +227,13 @@ If it does not exist, run:
 Then run:
 
 ```sh
-test -f "$HOME/.local/state/adt-setup/project-id"
-"<PY>" -c 'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)' "$HOME/.local/state/adt-setup/project-id"
+if test -f "$HOME/.local/state/adt-setup/project-id"; then echo PASS; else echo FAIL; fi
+"<PY>" -c 'import re, sys; t = open(sys.argv[1]).read().strip(); ok = re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", t); print(t + "\nPASS" if ok else "FAIL")' "$HOME/.local/state/adt-setup/project-id"
 ```
 
+The first command must print `PASS`.
+The second must print the ID and then `PASS`.
+If either prints anything else, such as an error, stop and show the user.
 `<ID>` is the printed ID.
 `<STORE>` is the value of `$HOME/.adt/store`.
 Tell the user: "Open a new terminal window.
@@ -263,13 +275,17 @@ It is expected.
 Only after `install.exit` holds `0` and `install.out` matches, also run in each poll:
 
 ```sh
-~/.adt/bin/adt engine status --json
+~/.adt/bin/adt engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"
+"<PY>" -c 'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ps = d.get("projects"); ok = d.get("state") == "running" and d.get("held_causes") == [] and isinstance(ps, list) and any(isinstance(p, dict) and p.get("project_id") == sys.argv[2] and p.get("state") == "served" for p in ps); print(json.dumps(d)); print("FAILED" if r != "0" else "READY" if ok else "WAIT")' "<RUN>" <ID>
 ```
 
 The status command can fail until the engine serves.
 That is expected.
+While the status command fails, the status check prints `FAILED`.
+Each poll repeats every step from `ls` to the status check, in this order, the last poll included.
+If the status check's last line is not `READY`, `WAIT` or `FAILED`, stop and show the user.
 Stop and show the user the output if `install.exit` or `install-check.exit` holds a value other than `0`, if `engine.exit` exists, if `install.out` does not match, or after 15 minutes.
-Continue when `install.exit` and `install-check.exit` hold `0`, `install.out` matches, `engine.exit` does not exist, and the status shows `"state": "running"`, `"held_causes": []`, and project `<ID>` with `"state": "served"`.
+Continue when `install.exit` and `install-check.exit` hold `0`, `install.out` matches, `engine.exit` does not exist, and the status check prints `READY`.
 
 Tell the user: "Open a new terminal window.
 Paste this line and press Return.
@@ -306,10 +322,11 @@ After the restart, run:
 command -v python3
 python3 --version
 command -v adt
-test -x "$HOME/.adt/bin/adt"
+if test -x "$HOME/.adt/bin/adt"; then echo PASS; else echo FAIL; fi
 ```
 
 `command -v python3` must print `<PY>` (recorded in `<RUN>/python`), the version must be 3.11 or newer, and `command -v adt` must print `<BIN>/adt`.
+The last command must print `PASS`.
 
 ## 6. Start the team (you are the planner)
 
@@ -423,12 +440,14 @@ Then, every 2 seconds for up to 10 minutes, run:
 
 ```sh
 ls "<RUN>"
-~/.adt/bin/adt engine status --json
+~/.adt/bin/adt engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"
+"<PY>" -c 'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ok = d.get("state") == "stopped" and bool(d.get("stopped_at")) and bool(d.get("stopped_by")); print(json.dumps(d)); print("FAILED" if r != "0" else "STOPPED" if ok else "WAIT")' "<RUN>"
 ```
 
 Read `<RUN>/engine.exit` only when `ls` shows it.
 If it holds a value other than `0`, stop and show the user.
-Finish when the status shows the stopped state with a nonempty `stopped_at` and a nonempty `stopped_by`, and `engine.exit` holds `0`.
+Finish when the status check prints `STOPPED` and `engine.exit` holds `0`.
+If the status check's last line is not `STOPPED` or `WAIT`, stop and show the user.
 If that does not happen in 10 minutes, show the user the output and stop.
 This is the end of your steps.
 Do not do section 9.

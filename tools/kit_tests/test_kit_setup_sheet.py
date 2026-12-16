@@ -164,6 +164,22 @@ def sheet_agent_commands(text: str, values: dict[str, str]) -> list[str]:
     return [re.sub(r"<([A-Z0-9]+)>", lambda m: values[m[1]], line) for line in commands]
 
 
+def check_visible_results(text: str) -> None:
+    # Preserve placeholders so diagnostics point to the original sheet lines.
+    names = {name: f"<{name}>" for name in re.findall(r"<([A-Z0-9]+)>", text)}
+    silent = {line for line in sheet_agent_commands(text, names)
+              if line.split(maxsplit=1)[:1] == ["test"] or "sys.exit(" in line}
+    problems = []
+    fenced = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("```"):
+            fenced = not fenced
+        elif (fenced and line in silent) or (not fenced and re.search(r'"[^"]+": ', line)):
+            problems.append(f"{number}: {line}")
+    if problems:
+        raise AssertionError("Checks need visible results:\n" + "\n".join(problems))
+
+
 def boot_commands(boot: bytes) -> list[str]:
     return boot.decode().splitlines()[2:4]
 
@@ -262,6 +278,16 @@ class TestSetupSheet(unittest.TestCase):
         path = ROOT / SHEET
         self.assertTrue(path.is_file(), "llms-install.md is missing")
         return path.read_text(encoding="utf-8")
+
+    def test_sheet_checks_print_result(self):
+        for fixture in (
+            "```sh\ntest -d x\n```",
+            "```sh\npython3 -c 'import sys; sys.exit(1)'\n```",
+            'Wait for `"state": "running"`.',
+        ):
+            with self.subTest(fixture=fixture), self.assertRaises(AssertionError):
+                check_visible_results(fixture)
+        check_visible_results(self.sheet())
 
     def test_sheet_commands_exist(self):
         commands = adt_commands(sheet_blocks(self.sheet()))
