@@ -511,11 +511,11 @@ TABLE = {
     (4, 3): (f'"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/{LAUNCHER} operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/{LAUNCHER} engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME> --bridge-port 0; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
     (4, 4): ('ls "<RUN>"\n', 'run'),
     (4, 5): ('"<PY>" -c \'import os, sys; print(os.path.realpath(sys.argv[1]))\' "<KIT>/tools/adt"\n', 'run'),
-    (4, 6): ('~/.adt/bin/adt engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ps = d.get("projects"); ok = d.get("state") == "running" and d.get("held_causes") == [] and isinstance(ps, list) and any(isinstance(p, dict) and p.get("project_id") == sys.argv[2] and p.get("state") == "served" for p in ps); print(json.dumps(d)); print("FAILED" if r != "0" else "READY" if ok else "WAIT")\' "<RUN>" <ID>\n', 'run'),
+    (4, 6): (f'~/{LAUNCHER} engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n' '"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ps = d.get("projects"); ok = d.get("state") == "running" and d.get("held_causes") == [] and isinstance(ps, list) and any(isinstance(p, dict) and p.get("project_id") == sys.argv[2] and p.get("state") == "served" for p in ps); print(json.dumps(d)); print("FAILED" if r != "0" else "READY" if ok else "WAIT")\' "<RUN>" <ID>\n', 'run'),
     (4, 7): (f'~/{LAUNCHER} console open --print; echo $? > "<RUN>/console.exit"\n', 'run'),
     (4, 8): ('ls "<RUN>"\n', 'run'),
     (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
-    (5, 2): ('command -v python3\npython3 --version\ncommand -v adt\nif test -x "$HOME/.adt/bin/adt"; then echo PASS; else echo FAIL; fi\n', 'run'),
+    (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\nif test -x "$HOME/{LAUNCHER}"; then echo PASS; else echo FAIL; fi\n', 'run'),
     (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
     (6, 2): ('adt connect --key "<KEY>"\n', 'run'),
     (6, 3): ('adt lint "<RUN>/r0.md"\nadt submit "<RUN>/r0.md"\nadt seat issue <IMPLEMENTER> --skill adt-pair:pair-implementer --boot <R0>\n', 'run'),
@@ -524,7 +524,7 @@ TABLE = {
     (7, 3): ('adt lint "<RUN>/r2.md"\nadt submit "<RUN>/r2.md"\n', 'run'),
     (7, 4): ('adt read <R3>\n', 'run'),
     (8, 1): (f'~/{LAUNCHER} engine stop\n', 'run'),
-    (8, 2): ('ls "<RUN>"\n~/.adt/bin/adt engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ok = d.get("state") == "stopped" and bool(d.get("stopped_at")) and bool(d.get("stopped_by")); print(json.dumps(d)); print("FAILED" if r != "0" else "STOPPED" if ok else "WAIT")\' "<RUN>"\n', 'run'),
+    (8, 2): (f'ls "<RUN>"\n~/{LAUNCHER} engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n' '"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ok = d.get("state") == "stopped" and bool(d.get("stopped_at")) and bool(d.get("stopped_by")); print(json.dumps(d)); print("FAILED" if r != "0" else "STOPPED" if ok else "WAIT")\' "<RUN>"\n', 'run'),
 }
 CONDITIONS = {
     (1, 2): "bin already exists",
