@@ -508,10 +508,12 @@ TABLE = {
     (3, 7): ('readlink "$HOME/.local/bin/adt"\n', 'run'),
     (4, 1): ('"<PY>" -c \'import uuid; print(uuid.uuid4())\' > "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
     (4, 2): ('test -f "$HOME/.local/state/adt-setup/project-id"\n"<PY>" -c \'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)\' "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
-    (4, 3): (f'"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/{LAUNCHER} operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/{LAUNCHER} engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME>; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
+    (4, 3): (f'"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/{LAUNCHER} operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/{LAUNCHER} engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME> --bridge-port 0; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
     (4, 4): ('ls "<RUN>"\n', 'run'),
     (4, 5): ('"<PY>" -c \'import os, sys; print(os.path.realpath(sys.argv[1]))\' "<KIT>/tools/adt"\n', 'run'),
     (4, 6): (f'~/{LAUNCHER} engine status --json\n', 'run'),
+    (4, 7): (f'~/{LAUNCHER} console open --print; echo $? > "<RUN>/console.exit"\n', 'run'),
+    (4, 8): ('ls "<RUN>"\n', 'run'),
     (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
     (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\ntest -x "$HOME/{LAUNCHER}"\n', 'run'),
     (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
@@ -771,9 +773,29 @@ class SheetRunner(Runner):
                     require(state["state"] == "running" and not state["held_causes"], "Unhealthy service")
                     require(time.monotonic() < deadline, "Late service")
                     self.row["served"] = self.project_id
+                    self.console_check()
                     return
             time.sleep(min(5, max(0, deadline - time.monotonic())))
         raise TimeoutError
+
+    def console_check(self):
+        line, = self.lines(4, 7)
+        deadline = time.monotonic() + 120
+        try:
+            self.run("bash", "-c", fill(line, self.values), private=True, timeout=120)
+            while (remaining := deadline - time.monotonic()) > 0:
+                self.alive()
+                listing, = self.block(4, 8, remaining)
+                if "console.exit" in listing.splitlines():
+                    value = (self.run_dir / "console.exit").read_text().strip()
+                    self.row["console_exit"] = int(value) if re.fullmatch(r"[0-9]{1,3}", value) else "other"
+                    if value == "0" and time.monotonic() <= deadline:
+                        return
+                    break
+                time.sleep(min(5, max(0, deadline - time.monotonic())))
+        except (OSError, UnicodeError, subprocess.TimeoutExpired):
+            raise Failure("Console check failed", "Kit") from None
+        raise Failure("Console check failed", "Kit")
 
     def resolution(self, results):
         py, version, adt = results[:3]

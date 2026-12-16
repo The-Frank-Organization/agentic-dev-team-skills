@@ -144,7 +144,7 @@ Apply the operation-level controls in `orchestration-moves.md` § Sequencing and
 
 ## Relay transport
 
-For v3 delivery, connect with `adt connect --key <key-path> [--switch]` (DD-v3-adapter § 4.1–4.2).
+For v3 delivery, connect with `adt connect --key <key-path>` (DD-v3-adapter § 4.1–4.2).
 An arrival line reads `relay: <relay_id> from <sender>: <subject> — read it with adt read <relay_id>`.
 Read the relay with `adt read <relay_id>` before acting.
 After a restart, use `adt inbox SEAT_ADDRESS` to find unanswered relays.

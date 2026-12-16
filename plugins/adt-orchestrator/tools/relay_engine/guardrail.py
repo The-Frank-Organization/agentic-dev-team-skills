@@ -47,6 +47,7 @@ _BRIDGE_ADDRESS = re.compile(
     rf"(?:{re.escape(BRIDGE_OPERATION_PREFIX)}|/{re.escape(LAUNCH_FRAGMENT)})"
 )
 _RUNTIME_ID = re.compile(r"[0-9a-f]{16}")
+_STORE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _HOME_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)")
 _CONSOLE_PRINT_OPTIONS = frozenset(("--p", "--pr", "--pri", "--prin", "--print"))
 _CONSOLE_VALUE_OPTIONS = frozenset(
@@ -505,6 +506,67 @@ class _FolderRules:
     folders: tuple[tuple[str, tuple[str, ...]], ...] = ()
     exceptions: tuple[tuple[str, ...], ...] = ()
 
+    def handoff_path(self, value: str, suffix: str, home: str | None, cwd: str | None,
+                     context: ClassifierContext | None) -> bool:
+        """Accept only a literal provisioned filename under a supplied project key root."""
+        if (not value or value.startswith("@") or any(c in value for c in "*?[]$`\x00")
+                or "__adt_substitution__" in value or ".." in value.split("/")):
+            return False
+        path = _expand_home(value, home)
+        if not os.path.isabs(path):
+            if not cwd:
+                return False
+            path = os.path.join(cwd, path)
+        path = os.path.normpath(path)
+        parts = _components(path)
+        if len(parts) < 5 or parts[-5] != "projects" or parts[-3] != "keys":
+            return False
+        pattern = (*parts[:-4], "*", "keys")
+        if not any(folder == pattern for _, folder in self.folders):
+            return False
+        project, _, seat, leaf = parts[-4:]
+        if not (_STORE_ID.fullmatch(project) and _STORE_ID.fullmatch(seat)):
+            return False
+        if not leaf.endswith(suffix) or not _STORE_ID.fullmatch(leaf.removesuffix(suffix)):
+            return False
+        try:
+            return context is None or context.resolve(path) == path
+        except (OSError, ValueError):
+            return False
+
+    def handoff_indices(self, words: list[str], home: str | None, cwd: str | None,
+                        context: ClassifierContext | None) -> tuple[int, ...]:
+        """Exempt only the argument positions belonging to the setup operation."""
+        if not words or any(w.startswith(("<", ">")) for w in words):
+            return ()
+        program = os.path.basename(words[0])
+        if program in ("cat", "head", "tail"):
+            counts = {} if program == "cat" else {"-n": "lines", "-c": "bytes",
+                                                  "--lines": "lines", "--bytes": "bytes"}
+            _, paths = _arguments(words[1:], counts)
+            if len(paths) != 1 or not all(self.handoff_path(p, ".boot", home, cwd, context) for p in paths):
+                return ()
+            return tuple(i for i, word in enumerate(words[1:], 1) if word in paths and words.count(word) == 1)
+
+        start = _python_script_index(words[1:]) + 1 if program.startswith("python") else 0
+        if (start + 1 >= len(words) or os.path.basename(words[start]) != "adt"
+                or words[start + 1] not in ("connect", "sign-in")):
+            return ()
+        options = [i for i in range(start + 2, len(words)) if words[i].partition("=")[0] == "--key"]
+        if len(options) != 1:
+            return ()
+        index = options[0]
+        if "--" in words[:index]:
+            return ()
+        if words[index] == "--key":
+            index += 1
+            if index == len(words):
+                return ()
+        value = words[index].removeprefix("--key=")
+        if self.handoff_path(value, ".key", home, cwd, context):
+            return (index,)
+        return ()
+
     def match(self, value: str, *, home: str | None, cwd: str | None,
               content_reader: bool = False, resolve: Callable[[str], str] | None = None) -> Match | None:
         if not self.folders or not value or "\x00" in value:
@@ -684,6 +746,21 @@ def _unwrap(words: list[str], depth: int) -> tuple[list[str], list[str], int]:
     return words, assignments, depth
 
 
+def _python_script_index(args: list[str]) -> int:
+    # Consume only known interpreter options. Leave -m for the module check.
+    index = 0
+    while index < len(args):
+        option = args[index]
+        if option in {"-b", "-bb", "-B", "-d", "-E", "-I", "-O", "-OO",
+                      "-P", "-q", "-R", "-s", "-S", "-u", "-v"}:
+            index += 1
+        elif option in ("-W", "-X"):
+            index += 2
+        else:
+            break
+    return index
+
+
 def _command(words: list[str], paths: Sequence[str], depth: int,
              inherited: Sequence[str], cwd: str | None = None,
              context: ClassifierContext | None = None, home: str | None = None,
@@ -815,18 +892,7 @@ def _command(words: list[str], paths: Sequence[str], depth: int,
                     r"repos/[^/\s]+/[^/\s]+/(?:pulls/[0-9]+/merge|git/refs?(?:/|$)|contents(?:/|$)|merges$|merge-upstream$)", endpoint)):
                 return Match("api-ref-write", repository=repository)
     if program.startswith("python") and args:
-        # Consume only known interpreter options. Leave -m for the module check.
-        index = 0
-        while index < len(args):
-            option = args[index]
-            if option in {"-b", "-bb", "-B", "-d", "-E", "-I", "-O", "-OO",
-                          "-P", "-q", "-R", "-s", "-S", "-u", "-v"}:
-                index += 1
-            elif option in ("-W", "-X"):
-                index += 2
-            else:
-                break
-        args = args[index:]
+        args = args[_python_script_index(args):]
         if args and os.path.basename(args[0]) == "adt":
             return _command(["adt", *args[1:]], paths, depth + 1, configuration, cwd, context, home, runtime_bases, folder_rules)
         if args and os.path.basename(args[0]) in ("relay", "relay.py"):
@@ -1013,7 +1079,7 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
            inherited: Sequence[str] = (), cwd: str | None = None,
            context: ClassifierContext | None = None, home: str | None = None,
            runtime_bases: Sequence[str] = (),
-           folder_rules: _FolderRules = _FolderRules()) -> Match | None:
+           folder_rules: _FolderRules = _FolderRules(), *, key_handoff: bool = False) -> Match | None:
     if depth > 10:
         return _unparsed(text, paths)
     try:
@@ -1084,8 +1150,18 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
             if key:
                 matches.append(Match('key-file-read', path=key))
             else:
-                folder = next((found for item in segment[1:]
-                               if (found := folder_rules.match_word(item, home=home, cwd=segment_cwd))), None)
+                exempt = folder_rules.handoff_indices(segment, home, segment_cwd, context) if key_handoff else ()
+                folder = None
+                for i, item in enumerate(segment):
+                    assignment = _ASSIGN.match(item)
+                    if assignment:
+                        # An assignment can outlive the command. No seat exception applies.
+                        folder = _FolderRules(folder_rules.folders).match(
+                            item[assignment.end():].removeprefix("@"), home=home, cwd=segment_cwd)
+                    elif i and i not in exempt:
+                        folder = folder_rules.match_word(item, home=home, cwd=segment_cwd)
+                    if folder:
+                        break
                 if folder or match:
                     matches.append(folder or match)
             piped = None
@@ -1148,7 +1224,8 @@ def classify_tool(tool_name: str, tool_input: Mapping[str, object], refused_path
                   context: ClassifierContext | None = None,
                   runtime_bases: Sequence[str] = (), *,
                   refused_folders: Sequence[str] = (),
-                  refused_folder_exceptions: Sequence[str] = ()) -> Match | None:
+                  refused_folder_exceptions: Sequence[str] = (),
+                  key_handoff: bool = False) -> Match | None:
     """Classify with hook-supplied context only; do not read environment or files."""
     name = tool_name.lower().split("__")[-1]
     url = tool_input.get("url")
@@ -1159,6 +1236,10 @@ def classify_tool(tool_name: str, tool_input: Mapping[str, object], refused_path
 
     def folder_for(field, value, content_reader):
         if field in ("command", "cmd") or name in ("glob", "list_directory"):
+            return None
+        if (key_handoff and tool_name.lower() == "read" and field == "file_path"
+                and isinstance(tool_input[field], str)
+                and folder_rules.handoff_path(value, ".boot", home, cwd, context)):
             return None
         return folder_rules.match(value, home=home, cwd=cwd, content_reader=content_reader,
                                   resolve=context.resolve if context is not None else None)
@@ -1199,7 +1280,9 @@ def classify_tool(tool_name: str, tool_input: Mapping[str, object], refused_path
                  for value in (command, url))
     if isinstance(command, str):
         match = _shell(_expand_home(command, home), refused_paths, cwd=cwd, context=context,
-                       home=home, runtime_bases=runtime_bases, folder_rules=folder_rules)
+                       home=home, runtime_bases=runtime_bases, folder_rules=folder_rules,
+                       key_handoff=key_handoff and tool_name.lower() in ("bash", "exec_command")
+                       and "$HOME" not in command and "${HOME}" not in command)
     if bridge and (match is None or table()["effects"][match.effect]["no_seat"] == "pass"):
         return Match("operator-endpoint")
     return match

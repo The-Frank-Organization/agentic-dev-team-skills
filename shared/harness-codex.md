@@ -38,10 +38,12 @@ See `protocol.md` § Authority for v3 acts for the binding points and guide.
 
 The v3 connection contract is DD-v3-adapter § 4.1–4.2; these steps describe that contract for the v3 release.
 
-- Connect using `adt connect --key <key-path> [--switch]` with your existing seat key; do not register or replace a resumed seat.
+- Connect using `adt connect --key <key-path>` with your existing seat key; do not register or replace a resumed seat.
 - A window with no connection says `not connected — ask for your seat name and key` and rings for nothing.
 - Connecting another window as the same seat moves delivery; the old window reports `relay: replaced by another window`.
-  Changing seats in an already connected window requires `--switch`; the previous seat keeps its engine delivery position.
+  Only the operator changes seats in a connected window, with `--switch`.
+  The hooks refuse it when an agent runs it.
+  The previous seat keeps its engine delivery position.
 - Every ring prints at most 20 `TO` relays, oldest first.
   Use `adt connect --list` for the rest.
   CC supplies visibility and never rings.

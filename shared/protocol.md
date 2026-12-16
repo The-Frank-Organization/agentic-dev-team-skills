@@ -93,7 +93,7 @@ Only an addressed grant authorizes action; visibility and notifications do not.
 For apparently misrouted work, ask its sender rather than acting.
 Copy only seats whose next decision depends on the relay.
 In the body, state whether the next transition needs a fresh operator decision. Include the question or the reason no decision is needed.
-Use `adt connect --key <key-path> [--switch]` (DD-v3-adapter § 4.1–4.2); every ring prints at most 20 TO relays, `adt connect --list` lists more, and CC never rings.
+Use `adt connect --key <key-path>` (DD-v3-adapter § 4.1–4.2); every ring prints at most 20 TO relays, `adt connect --list` lists more, and CC never rings.
 If a relay cannot be read, report unavailable-file and do not act on it.
 An arrival is E0; read it with `adt read` before interpreting authority (`read_command` in `tools/relay_engine/adt_cli.py`).
 

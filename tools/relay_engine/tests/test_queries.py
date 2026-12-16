@@ -2774,13 +2774,15 @@ class TestProjectSettings(Store):
         # Breaks M1: a missing or different default, or a reader clamping it.
         outcome = self.setting_outcome(lambda: queries.project_settings(
             self.conn, PROJECT).values['delivery_interval_seconds'])
-        self.assertEqual(outcome, ('ok', 300))
+        self.assertEqual(outcome, ('ok', 0))
         self.assertIs(type(outcome[1]), int)
         self.assertEqual(self.setting_rows(), ([], []))
 
     def test_delivery_interval_values(self):
         # Breaks M2/M9: a widened range or the old three-key DDL.
         self.conn.execute('BEGIN')
+        self.conn.execute("INSERT INTO project_settings (project_id, key, value) VALUES (?, ?, ?)",
+                          (PROJECT, "delivery_interval_seconds", "300"))
         for revision, value in enumerate((0, 600, 120), 1):
             outcome = self.setting_outcome(lambda: queries.set_project_setting_step(
                 self.conn, PROJECT, 'delivery_interval_seconds', value,
@@ -2862,11 +2864,13 @@ class TestProjectSettings(Store):
         self.assertEqual(self.setting_rows(), before)
         settings = queries.project_settings(self.conn, PROJECT)
         self.assertEqual((settings.values['doorbell_off_minutes'], settings.values[
-            'delivery_interval_seconds'], settings.revision), (6, 300, 1))
+            'delivery_interval_seconds'], settings.revision), (6, 0, 1))
 
     def test_delivery_interval_equal_and_isolated(self):
         # Breaks M6: checking only after the equal-value return accepts an invalid pair.
         self.conn.execute('BEGIN')
+        self.conn.execute("INSERT INTO project_settings (project_id, key, value) VALUES (?, ?, ?)",
+                          (PROJECT, "delivery_interval_seconds", "300"))
         before = self.setting_rows()
         outcome = self.setting_outcome(lambda: queries.set_project_setting_step(
             self.conn, PROJECT, 'delivery_interval_seconds', 300, principal='operator', now_ms=100))
@@ -2929,7 +2933,7 @@ class TestProjectSettings(Store):
     def test_settings_defaults(self):
         settings = queries.project_settings(self.conn, PLANNER.project_id)
         self.assertEqual(settings.values, {"doorbell_off_minutes": 15,
-                                           "delivery_interval_seconds": 300})
+                                           "delivery_interval_seconds": 0})
         self.assertIs(type(settings.values["delivery_interval_seconds"]), int)
         self.assertIs(type(settings.values["doorbell_off_minutes"]), int)
         self.assertEqual(settings.revision, 0)
@@ -2953,7 +2957,7 @@ class TestProjectSettings(Store):
         self.assertEqual(rows, ([(PLANNER.project_id, "doorbell_off_minutes", "30")],
             [(PLANNER.project_id, 1, "doorbell_off_minutes", None, "30", "operator", 100)]))
         self.assertEqual(change("doorbell_off_minutes", 30, 101), ("ok", 1))
-        self.assertEqual(change("delivery_interval_seconds", 300, 102), ("ok", 1))
+        self.assertEqual(change("delivery_interval_seconds", 0, 102), ("ok", 1))
         self.assertEqual(self.setting_rows(), rows)
         self.assertEqual(change("delivery_interval_seconds", 360, 103), ("ok", 2))
         self.assertEqual(change("doorbell_off_minutes", 31, 104), ("ok", 3))

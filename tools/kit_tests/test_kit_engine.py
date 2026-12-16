@@ -42,7 +42,8 @@ FIRST_USE = (
         'Then run `python3 KIT/tools/adt engine install` from the new copy, as in Install, and make the same checks.',
     )),
     ('Usage', 'For explicit host sign-in, use `adt sign-in --host HOST --host-session-id ID --key PATH`.', (
-        "After an explicit sign-in, a shell that runs other `adt` commands for that seat sets `ADT_KEY_FILE` to the seat's key path and `ADT_SESSION_ID` to the `session_id` in the sign-in's output; set both or neither.",
+        "After an explicit sign-in, only the operator sets `ADT_KEY_FILE` to the seat's key path and `ADT_SESSION_ID` to the `session_id` in the sign-in's output, in the shell that runs other `adt` commands for that seat.",
+        "The operator sets both or neither.",
     )),
     ('Start your first project', '2. The top Planner runs `adt seat claim ROLE --project NAME --team TEAM [--parent TEAM]` before running `adt connect --key PATH` with the printed key path.', (
         'Use `planner` for `ROLE` in a pair team, and `orchestrator-planner` in an orchestrator team.',

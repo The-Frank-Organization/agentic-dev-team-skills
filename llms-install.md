@@ -228,7 +228,7 @@ Tell the user: "Open a new terminal window.
 Paste this line and press Return."
 
 ```sh
-"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/.adt/bin/adt operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/.adt/bin/adt engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME>; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi
+"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/.adt/bin/adt operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/.adt/bin/adt engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME> --bridge-port 0; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi
 ```
 
 Then tell the user:
@@ -270,6 +270,25 @@ The status command can fail until the engine serves.
 That is expected.
 Stop and show the user the output if `install.exit` or `install-check.exit` holds a value other than `0`, if `engine.exit` exists, if `install.out` does not match, or after 15 minutes.
 Continue when `install.exit` and `install-check.exit` hold `0`, `install.out` matches, `engine.exit` does not exist, and the status shows `"state": "running"`, `"held_causes": []`, and project `<ID>` with `"state": "served"`.
+
+Tell the user: "Open a new terminal window.
+Paste this line and press Return.
+It prints the address of your operator page.
+Leave the engine window open."
+
+```sh
+~/.adt/bin/adt console open --print; echo $? > "<RUN>/console.exit"
+```
+
+Then, every 5 seconds for up to 2 minutes, run:
+
+```sh
+ls "<RUN>"
+```
+
+Read `<RUN>/console.exit` only when `ls` shows it.
+If it holds a value other than `0`, or if it does not appear in 2 minutes, stop and show the user.
+Continue when it holds `0`.
 
 ## 5. Restart this session
 

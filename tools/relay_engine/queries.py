@@ -1923,7 +1923,7 @@ class SettingSpec:
 
 SETTINGS: Mapping[str, SettingSpec] = MappingProxyType({
     "doorbell_off_minutes": SettingSpec(int, 15, 1, 1440),
-    "delivery_interval_seconds": SettingSpec(int, 300, 0, 600),
+    "delivery_interval_seconds": SettingSpec(int, 0, 0, 600),
 })
 
 

@@ -131,14 +131,14 @@ class SettingsTests(unittest.TestCase):
         write_path = '/api/op/' + SET
         update = {'project_id': P, 'expected_revision': '0', THRESHOLD: '16'}
 
-        for path, payload, expected in ((read_path, None, (15, 300, 0)),
-                                        (write_path, update, (16, 300, 1))):
+        for path, payload, expected in ((read_path, None, (15, 0, 0)),
+                                        (write_path, update, (16, 0, 1))):
             with self.subTest(path=path):
                 status, _, body = request(path, payload=payload, headers=signed)
                 self.assertEqual(status, 200, (body, bridge.status()))
                 self.record(api_wire.strict_json_loads(body), *expected)
         self.assertEqual(seen, [(GET, None), (SET, OperatorPrincipal('page'))])
-        self.record(self.get(), 16, 300, 1)
+        self.record(self.get(), 16, 0, 1)
 
         for path, payload in ((read_path, None), (write_path, update)):
             with self.subTest(unsigned=path):
@@ -168,7 +168,7 @@ class SettingsTests(unittest.TestCase):
             return real(project, checked)
 
         with patch.object(self.writer, 'read', side_effect=read):
-            self.record(self.get(), 15, 300, 0)
+            self.record(self.get(), 15, 0, 0)
         self.assertEqual(changes, [0])
         self.assertEqual(seen, [])
         self.assertEqual(self.history(), [])
@@ -191,8 +191,8 @@ class SettingsTests(unittest.TestCase):
                 return self.conn.execute(query, *args)
 
         for old, writes, new in (
-                ((15, 300, 0), ((THRESHOLD, 16),), (16, 300, 1)),
-                ((16, 300, 1), ((THRESHOLD, 17), (INTERVAL, 360)), (17, 360, 3))):
+                ((15, 0, 0), ((THRESHOLD, 16),), (16, 0, 1)),
+                ((16, 0, 1), ((THRESHOLD, 17), (INTERVAL, 360)), (17, 360, 3))):
             with self.subTest(writes=writes):
                 snapshots = []
 
@@ -209,7 +209,7 @@ class SettingsTests(unittest.TestCase):
                 self.record(self.get(), *new)
 
     def test_set_one_key(self):
-        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 300, 1)
+        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 0, 1)
         self.assertEqual([(r.key, r.new, r.by_principal) for r in self.history()],
                          [(THRESHOLD, 16, 'operator')])
         self.record(self.set_values(1, principal=OperatorPrincipal('terminal'), **{INTERVAL: 310}),
@@ -238,14 +238,14 @@ class SettingsTests(unittest.TestCase):
     def test_set_all_or_nothing(self):
         self.refused(self.set_values(0, **{THRESHOLD: 0, INTERVAL: 240}), 'command',
                      'E_API_ADMISSION', 'E-SETTING-VALUE')
-        self.record(self.get(), 15, 300, 0)
+        self.record(self.get(), 15, 0, 0)
         self.assertEqual(self.history(), [])
 
     def test_set_equal_values(self):
         self.engine_write(((THRESHOLD, 16),))
         history = self.history()
-        for values in ({THRESHOLD: 16}, {THRESHOLD: 16, INTERVAL: 300}):
-            self.record(self.set_values(0, **values), 16, 300, 1)
+        for values in ({THRESHOLD: 16}, {THRESHOLD: 16, INTERVAL: 0}):
+            self.record(self.set_values(0, **values), 16, 0, 1)
         self.assertEqual(self.history(), history)
 
     def test_set_stale_revision(self):
@@ -266,11 +266,11 @@ class SettingsTests(unittest.TestCase):
 
         with patch.object(self.writer, 'submit', side_effect=lose_answer):
             self.refused(self.set_values(0, **{THRESHOLD: 16}), 'handler_fault', 'E_API_INTERNAL')
-        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 300, 1)
+        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 0, 1)
         self.assertEqual(len(self.history()), 1)
         with patch.object(self.writer, 'submit', side_effect=lose_answer):
             self.refused(self.set_values(1, **{THRESHOLD: 17}), 'handler_fault', 'E_API_INTERNAL')
-        self.record(self.set_values(2, **{THRESHOLD: 18}), 18, 300, 3)
+        self.record(self.set_values(2, **{THRESHOLD: 18}), 18, 0, 3)
         history = self.history()
         self.refused(self.set_values(1, **{THRESHOLD: 17}), 'settings_revision_stale',
                      'E_API_CONFLICT')
@@ -330,8 +330,8 @@ class SettingsTests(unittest.TestCase):
                      'runtime_not_ready', 'E_API_UNAVAILABLE')
 
     def test_settings_through_platform_component(self):
-        self.record(self.get(), 15, 300, 0)
-        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 300, 1)
+        self.record(self.get(), 15, 0, 0)
+        self.record(self.set_values(0, **{THRESHOLD: 16}), 16, 0, 1)
         self.assertEqual(self.writer.read(P, lambda conn: queries.project_settings(conn, P)).values[
             THRESHOLD], 16)
         self.test_unknown_project()

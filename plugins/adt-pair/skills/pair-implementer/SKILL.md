@@ -47,7 +47,7 @@ Urgency does not grant implementation authority.
 Out-of-phase implementation artifacts are not accepted by this workflow unless the operator explicitly reassigns/rebases the run after dispatch.
 For hook limits, see `protocol.md` § Authority for v3 acts.
 
-**Delivery.** For v3, connect with `adt connect --key <key-path> [--switch]` using your existing key (DD-v3-adapter § 4.1–4.2).
+**Delivery.** For v3, connect with `adt connect --key <key-path>` using your existing key (DD-v3-adapter § 4.1–4.2).
 Every ring prints at most 20 `TO` relays, with the rest in `adt connect --list` and no CC rings.
 When you see `relay: <relay_id> from <sender>: <subject> — read it with adt read <relay_id>`, read the relay with `adt read <relay_id>` before acting; follow `protocol.md` § Work in progress and § Addressing and delivery.
 Keep the terminal handoff pointer as the delivery fallback and use `adt inbox SEAT_ADDRESS` after a restart (exit 3 for unanswered relays, 0 for none).
