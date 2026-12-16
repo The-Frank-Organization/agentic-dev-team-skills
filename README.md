@@ -219,10 +219,12 @@ A typical run:
    dispatch → implementation → adversarial review → merge gate.
    Start each handoff with a lint-clean relay draft.
 4. Connect with `adt connect --key PATH` before you submit.
-   Add `--switch` to change seats in a connected window.
+   Only the operator changes seats in a connected window, with `--switch`.
+   The hooks refuse it when an agent runs it.
    Use `adt connect --key PATH --without-monitor-tool` for Codex without the monitor tool.
    For explicit host sign-in, use `adt sign-in --host HOST --host-session-id ID --key PATH`.
-   After an explicit sign-in, a shell that runs other `adt` commands for that seat sets `ADT_KEY_FILE` to the seat's key path and `ADT_SESSION_ID` to the `session_id` in the sign-in's output; set both or neither.
+   After an explicit sign-in, only the operator sets `ADT_KEY_FILE` to the seat's key path and `ADT_SESSION_ID` to the `session_id` in the sign-in's output, in the shell that runs other `adt` commands for that seat.
+   The operator sets both or neither.
    Lint the draft, then submit it separately.
 
    ```sh

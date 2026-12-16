@@ -1,5 +1,6 @@
 """Check setup instructions as data. Only the CLI help probes execute."""
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -7,7 +8,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import UUID
+
+from adapters import pre_tool_use
+from relay_engine import account_layout, account_paths, guardrail, lifecycle_paths, provisioning_files, store_layout
+
+CLAIM = "adt seat claim planner --project demo --team demo-team"
+SIGN_IN = "adt sign-in --host claude-code --host-session-id ID --key {}"
 
 ROOT = Path(__file__).resolve().parents[2]
 SHEET = "llms-install.md"
@@ -115,6 +124,130 @@ def check_readme_entry(readme: str, root: Path) -> None:
     start, end = sections[0]
     if not URL.search(readme[start.end():end.start()]) or not (root / SHEET).is_file():
         raise AssertionError("Missing setup sheet or incorrect instruction URL")
+
+
+def shell_blocks(text):
+    """Keep the instructions before each shell block with its section."""
+    heading = ""
+    for match in re.finditer(r"^## (\d+)\.|^```(\w+)\n(.*?)\n```$", text, re.M | re.S):
+        if match[1]:
+            heading = match[1]
+        elif match[2] == "sh":
+            paragraph = text[:match.start()].rstrip().split("\n\n")[-1].lower()
+            user = "tell the user" in paragraph and "paste this line" in paragraph
+            yield heading, user, match[3]
+
+
+def sheet_user_blocks(text: str) -> list[str]:
+    return [block for _, user, block in shell_blocks(text) if user]
+
+
+def sheet_agent_commands(text: str, values: dict[str, str]) -> list[str]:
+    blocks = list(shell_blocks(text))
+    # Fail if the instruction parser misses any shell fence.
+    if [block.splitlines() for _, _, block in blocks] != [
+            lines for _, info, lines in sheet_blocks(text) if info == "sh"]:
+        raise AssertionError("Shell block extraction differs from the sheet fences")
+    commands = [line for _, user, block in blocks if not user for line in block.splitlines()]
+    for heading, info, lines in sheet_blocks(text):
+        if info == "text" and heading.startswith("## 9."):
+            # Each Run: instruction ends at the first prose line or blank.
+            running = False
+            for line in lines:
+                if line.endswith(("Run:", "Then run:")):
+                    running = True
+                elif not line.strip() or line.startswith(("   python3 must be ", "   with R2 replaced ")):
+                    running = False
+                elif running:
+                    commands.append(line.strip().replace(" R2", " <R2>"))
+    return [re.sub(r"<([A-Z0-9]+)>", lambda m: values[m[1]], line) for line in commands]
+
+
+def boot_commands(boot: bytes) -> list[str]:
+    return boot.decode().splitlines()[2:4]
+
+
+class TestSheetHook(unittest.TestCase):
+    """Use only synthetic IDs and command strings. No key or boot file is opened."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.cwd = str(Path(scratch.name).resolve())
+        self.home = Path(account_paths.account_home())
+        env = {"HOME": str(self.home), "PATH": os.defpath, "CLAUDE_CONFIG_DIR": self.cwd}
+        self.context = pre_tool_use.classifier_context("claude-code", self.cwd, env, home=self.home)
+        self.bases = lifecycle_paths.runtime_bases(platform=sys.platform, environ=env, home=str(self.home))
+        store = account_layout.store_root(self.home)
+        project, seat, key_id, other = (str(UUID(int=i)) for i in range(1, 5))
+        self.seated = SimpleNamespace(project_id=project, seat_id=seat)
+        self.key = str(store_layout.key_path(store, project, seat, key_id))
+        self.other_key = str(store_layout.key_path(store, project, other, key_id))
+        self.boot = str(store_layout.boot_path(store, project, seat, key_id))
+        self.sheet = (ROOT / SHEET).read_text(encoding="utf-8")
+        values = {name: f"{self.cwd}/{name}" for name in ("RUN", "SRC", "KIT", "PY", "BIN", "PYDIR", "FOLDER")}
+        values.update(KEY=self.key, BOOT=self.boot, STORE=str(store), NAME="demo", ID=project,
+                      IMPLEMENTER="demo.implementer", PLANNER="demo.planner")
+        values.update({f"R{i}": str(UUID(int=10+i)) for i in range(4)})
+        self.commands = sheet_agent_commands(self.sheet, values)
+        self.boot_lines = boot_commands(provisioning_files.boot_bytes(
+            "adt-pair:pair-implementer", values["IMPLEMENTER"], self.key, values["R0"]))
+
+    def hook_row(self, tool, inputs, record):
+        folders, exceptions = pre_tool_use._key_folders(record, self.home)
+        return guardrail.classify_tool(
+            tool, inputs, (), home=str(self.home), cwd=self.cwd,
+            protected_refs={"*": guardrail.table()["protected_refs"]},
+            context=self.context, runtime_bases=self.bases,
+            refused_folders=folders, refused_folder_exceptions=exceptions,
+            key_handoff=(record is None),
+        )
+
+    def test_user_blocks_pinned(self):
+        expected = [
+            ("1", "xcode-select --install"),
+            ("4", '"<PY>" "<KIT>/tools/adt" engine install'),
+            ("5", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue'),
+            ("7", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md'),
+            ("8", "~/.adt/bin/adt engine stop"),
+        ]
+        self.assertEqual([s for s, user, _ in shell_blocks(self.sheet) if user], [s for s, _ in expected])
+        for block, (_, prefix) in zip(sheet_user_blocks(self.sheet), expected, strict=True):
+            self.assertTrue(block.startswith(prefix), block)
+            self.assertEqual(len(block.splitlines()), 1)
+
+    def test_extraction_finds_binding_steps(self):
+        self.assertIn(CLAIM, self.commands)
+        self.assertIn(f'adt connect --key "{self.key}"', self.commands)
+        self.assertEqual(shlex.split(self.boot_lines[0]), ["adt", "connect", "--key", self.key])
+        self.assertEqual(len(self.boot_lines), 2)
+        self.assertIn(f'adt submit "{self.cwd}/RUN/r3.md"', self.commands)
+
+    def test_sheet_commands_pass_hook(self):
+        for index, line in enumerate([*self.commands, *self.boot_lines, SIGN_IN.format(shlex.quote(self.key))]):
+            with self.subTest(index=index, command=line):
+                row = self.hook_row("Bash", {"command": line}, None)
+                if line == CLAIM:
+                    self.assertEqual(row.effect, "top-seat-init")
+                    self.assertEqual(guardrail.table()["effects"][row.effect]["no_seat"], "pass")
+                else:
+                    self.assertIsNone(row)
+
+    def test_boot_read_passes_hook(self):
+        self.assertIsNone(self.hook_row("Read", {"file_path": self.boot}, None))
+
+    def test_key_controls(self):
+        key = shlex.quote(self.key)
+        for tool, inputs, record in [
+            ("Bash", {"command": "cat " + key}, None),
+            ("Read", {"file_path": self.key}, None),
+            ("Bash", {"command": "adt connect --switch --key " + shlex.quote(self.other_key)}, self.seated),
+            ("Bash", {"command": "export ADT_KEY_FILE=" + key}, None),
+        ]:
+            with self.subTest(tool=tool, inputs=inputs):
+                row = self.hook_row(tool, inputs, record)
+                self.assertIsNotNone(row)
+                self.assertEqual(row.effect, "key-file-read")
 
 
 class TestSetupSheet(unittest.TestCase):
