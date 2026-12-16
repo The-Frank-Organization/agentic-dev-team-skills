@@ -497,8 +497,7 @@ class TestDelivery(unittest.TestCase):
 
     def hold_start(self, *, acknowledge=True, seconds=300):
         self.hold_time(0)
-        if seconds != 300:
-            self.hold_setting(seconds)
+        self.hold_setting(seconds)
         self.success(self.report("armed"))
         first = self.admit(0)
         self.hold_rows(self.wait(), [first])
@@ -540,6 +539,36 @@ class TestDelivery(unittest.TestCase):
         if kind is not None:
             args.update(claim="true", holder_id="list-holder", holder_kind=kind)
         return self.invoke("delivery.list", args, connection="list-connection")
+
+    def second_ordinary_arrival(self):
+        self.hold_time(0)
+        self.success(self.report("armed"))
+        first = self.admit(0)
+        self.hold_rows(self.wait(), [first])
+        self.hold_ack([first])
+        self.hold_time(1)
+        return self.admit(1)
+
+    def test_new_project_rings_each_arrival_without_hold(self):
+        with closing(store_layout.open_ledger(self.root, admission.P)) as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT value FROM project_settings WHERE project_id=? AND key=?",
+                (admission.P, "delivery_interval_seconds")).fetchone())
+        later = self.second_ordinary_arrival()
+        self.hold_rows(self.wait(), [later])
+
+    def test_set_interval_still_holds(self):
+        # An equal write at the old default would leave the setting absent.
+        with closing(store_layout.open_ledger(self.root, admission.P)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE").close()
+            conn.execute("INSERT INTO project_settings (project_id, key, value) VALUES (?, ?, ?)",
+                         (admission.P, "delivery_interval_seconds", "300")).close()
+        later = self.second_ordinary_arrival()
+        self.hold_empty()
+        self.hold_time(299_999)
+        self.hold_empty()
+        self.hold_time(300_000)
+        self.hold_rows(self.wait(), [later])
 
     def test_interval_holds_after_a_ring(self):
         start = self.hold_start(acknowledge=False)
