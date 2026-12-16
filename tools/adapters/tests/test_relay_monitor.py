@@ -711,6 +711,19 @@ class WindowLockTests(TmpEnv):
                           start_id="linux:1085065a-8cfd-4cb7-8527-38e8fa759cfd:12345")
             self.assertEqual(rm.process_liveness(record), "alive")
 
+    def test_darwin_unparseable_start_keeps_probe(self):
+        rm = self.rm
+        record = dict(pid=23, start_id="darwin:1700000000.000000", start_time="unknown")
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(rm, "process_probe", return_value=rm.PROC_ALIVE),
+            mock.patch.object(rm.window, "process_start_id", return_value=None),
+            mock.patch.object(rm.window, "ps_process_table",
+                              return_value=(1, "claude", "Tue Nov 14 22:13:20 2023")) as ps,
+        ):
+            self.assertEqual(rm.process_liveness(record), rm.PROC_ALIVE)
+            ps.assert_called_once()
+
     def test_dead_pid_probe_wins_even_with_equal_start_identity(self):
         rm = self.rm
         pid = os.getpid()
@@ -1506,6 +1519,14 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         return out
 
 
+def host_proc_start(pid):
+    """Use field 22 from Linux procfs, or the UTC lstart string on macOS."""
+    if sys.platform.startswith("linux"):
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[19]
+    return utc_lstart(pid)
+
+
 def utc_lstart(pid):
     """A live process's start time in `ps`'s TZ=UTC lstart format (the window test seam's format), read the
     way the doorbell reads it: from the kernel, so the tests run where no `ps` is installed (G-A1 linux leg)."""
@@ -1628,7 +1649,7 @@ class WindowDoorbellTests(FollowProcessMixin, TmpEnv):
         home = self.base / "home"
         sessions = home / ".claude" / "sessions"
         sessions.mkdir(parents=True)
-        start = utc_lstart(os.getpid())
+        start = host_proc_start(os.getpid())
         (sessions / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "procStart": start}))
         write_index(self.index, row(1, to="b.implementer"))
         self.spawn(extra_env={"HOME": str(home)})
@@ -4985,7 +5006,7 @@ class DropTests(TmpEnv):
         sessions = self.home / ".claude" / "sessions"
         sessions.mkdir(parents=True, exist_ok=True)
         (sessions / f"{own_pid}.json").write_text(
-            json.dumps({"pid": own_pid, "procStart": own.proc_start_utc}),
+            json.dumps({"pid": own_pid, "procStart": host_proc_start(own_pid)}),
         )
         other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
         self.addCleanup(other.wait, timeout=5)

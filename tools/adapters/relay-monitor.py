@@ -369,7 +369,8 @@ def process_liveness(record: dict | None, timeout: float = 5.0) -> str:
             recorded = record.get("start_time")
             if recorded:
                 row = window.ps_process_table(pid, timeout)
-                if row is not None and not window._within_a_second(recorded, row[2]):
+                # An unknown start leaves the process probe as the only liveness evidence.
+                if row is not None and window._within_a_second(recorded, row[2]) is False:
                     return PROC_DEAD
         return probe
     recorded = record.get("start_time")

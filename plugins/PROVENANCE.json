@@ -512,7 +512,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "78e5efc49a27ab833477ed5216206cf2e953fd30e2966bb945691abb561a7cad",
+    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -548,7 +548,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/window.py",
-    "sha256": "03a9501054df2f3d59683501d1c708235615bd6b68a5135d4dcd659359a61384",
+    "sha256": "bdb98e7422cd4345fdd391a864d2a34db3dc8f3215b38f387934a994df749162",
     "source": "tools/adapters/window.py"
   },
   {
@@ -1814,7 +1814,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "78e5efc49a27ab833477ed5216206cf2e953fd30e2966bb945691abb561a7cad",
+    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1850,7 +1850,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/window.py",
-    "sha256": "03a9501054df2f3d59683501d1c708235615bd6b68a5135d4dcd659359a61384",
+    "sha256": "bdb98e7422cd4345fdd391a864d2a34db3dc8f3215b38f387934a994df749162",
     "source": "tools/adapters/window.py"
   },
   {
@@ -3020,7 +3020,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "78e5efc49a27ab833477ed5216206cf2e953fd30e2966bb945691abb561a7cad",
+    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -3056,7 +3056,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/window.py",
-    "sha256": "03a9501054df2f3d59683501d1c708235615bd6b68a5135d4dcd659359a61384",
+    "sha256": "bdb98e7422cd4345fdd391a864d2a34db3dc8f3215b38f387934a994df749162",
     "source": "tools/adapters/window.py"
   },
   {
