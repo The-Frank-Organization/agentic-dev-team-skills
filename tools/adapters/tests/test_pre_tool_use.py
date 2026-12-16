@@ -917,9 +917,73 @@ class KeyFolderTests(Fixture):
     def read_key(self, path, entry, **kwargs):
         return self.hook(tool="Read", inputs={"file_path": str(path)}, script=entry, **kwargs)
 
-    def key_record(self, *, project=None, seat=None, home=None):
-        seat_record.write("codex", SESSION, seat or self.seat, "fixture.implementer",
+    def key_record(self, *, project=None, seat=None, home=None, host="codex"):
+        seat_record.write(host, SESSION, seat or self.seat, "fixture.implementer",
                           project or self.project, home=home or self.home)
+
+    def key_path(self, seat):
+        return self.store_key(seat).with_name("d1234567-89ab-4def-8123-456789abcdef.key")
+
+    def claude_hook(self, command=None, *, tool="Bash", **inputs):
+        if command is not None:
+            inputs = {"command": command, "description": "Run setup step"}
+        fields = {"transcript_path": str(self.scratch / "session.jsonl"),
+                  "permission_mode": "default", "hook_event_name": "PreToolUse",
+                  "tool_use_id": "toolu_fixture"}
+        return self.hook(tool=tool, inputs=inputs, fields=fields, script=self.account_entry(),
+                         env={**self.env, "CLAUDE_CODE_SESSION_ID": SESSION})
+
+    def test_sheet_connect_passes(self):
+        self.assert_pass(self.claude_hook(f'adt connect --key "{self.key_path(self.seat)}"'))
+        self.assertEqual(self.calls(), [])
+
+    def test_boot_line_connect_passes(self):
+        from relay_engine.provisioning_files import boot_bytes
+
+        boot = boot_bytes("pair-implementer", "fixture.implementer", str(self.key_path(self.seat)), "r0")
+        self.assert_pass(self.claude_hook(boot.decode().splitlines()[2]))
+
+    def test_readme_sign_in_passes(self):
+        self.assert_pass(self.claude_hook(
+            f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{self.key_path(self.seat)}"'))
+
+    def test_boot_read_passes(self):
+        boot = str(self.key_path(self.seat).with_suffix(".boot"))
+        for reader in ("Read", "cat", "head", "tail", "head -n 1", "tail -n 2"):
+            with self.subTest(reader=reader):
+                result = (self.claude_hook(tool="Read", file_path=boot) if reader == "Read"
+                          else self.claude_hook(f'{reader} "{boot}"'))
+                self.assert_pass(result)
+
+    def test_unseated_controls(self):
+        key, other = self.key_path(self.seat), self.key_path(self.other)
+        boot = key.with_suffix(".boot")
+        for command in (
+            f'cat "{key}"', f'head "{key}"', f'ls "{key.parent}"',
+            f'cat "{boot}" "{other.with_suffix(".boot")}"',
+            f'cat "{key.parent.parent}"/*/*.boot',
+            f'adt connect --key "{key}"; cat "{key}"',
+            f'adt connect --key "{key}" --key "{other}"',
+            f'adt connect --key "{key.parent}/notes.key"', f'adt connect --key "{boot}"',
+            f'export ADT_KEY_FILE="{key}"', f'cp "{boot}" x',
+        ):
+            with self.subTest(command=command):
+                self.assert_refusal(self.claude_hook(command), self.code)
+        self.assert_refusal(self.claude_hook(tool="Read", file_path=str(key)), self.code)
+        self.assert_refusal(self.claude_hook(tool="Write", file_path=str(boot), content="x"), self.code)
+
+    def test_seated_answers_unchanged(self):
+        self.key_record(host="claude-code")
+        own, other = self.key_path(self.seat), self.key_path(self.other)
+        self.assert_pass(self.claude_hook(f'adt connect --key "{own}"'))
+        self.assert_pass(self.claude_hook(tool="Read", file_path=str(own.with_suffix(".boot"))))
+        for command in (
+            f'adt connect --key "{other}"', f'adt connect --switch --key "{other}"',
+            f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{other}"',
+        ):
+            with self.subTest(command=command):
+                self.assert_refusal(self.claude_hook(command), self.code)
+        self.assert_refusal(self.claude_hook(tool="Read", file_path=str(other.with_suffix(".boot"))), self.code)
 
     def test_own_key_uses_account_home_with_nested_store(self):
         from adapters import pre_tool_use

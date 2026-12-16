@@ -294,7 +294,8 @@ def _run(host, payload, environ, deadline):
     refused, exceptions = _key_folders(record, home)
     row = guardrail.classify_tool(tool, inputs, (), home=str(home) if home else None, cwd=cwd or None,
                                   protected_refs={"*": table["protected_refs"]}, context=context, runtime_bases=bases,
-                                  refused_folders=refused, refused_folder_exceptions=exceptions)
+                                  refused_folders=refused, refused_folder_exceptions=exceptions,
+                                  key_handoff=record is None)
     if row is None:
         return 0, ""
     if row.effect == "protected-push":

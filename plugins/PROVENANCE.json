@@ -506,7 +506,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/pre_tool_use.py",
-    "sha256": "79707cd5a579e3f7ed2ee0b9f7e722f108a644d9514430cd7387899a7d878da3",
+    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -992,7 +992,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/guardrail.py",
-    "sha256": "832f241db983ce2c439dcc994d321d894cabe802deed58947f73d39a1fd17470",
+    "sha256": "7c8f9c6336d9a235262c0ea2007eb9c57c4faab9819cb87875d648adb31aeed5",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -1808,7 +1808,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/pre_tool_use.py",
-    "sha256": "79707cd5a579e3f7ed2ee0b9f7e722f108a644d9514430cd7387899a7d878da3",
+    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -2294,7 +2294,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/guardrail.py",
-    "sha256": "832f241db983ce2c439dcc994d321d894cabe802deed58947f73d39a1fd17470",
+    "sha256": "7c8f9c6336d9a235262c0ea2007eb9c57c4faab9819cb87875d648adb31aeed5",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -3014,7 +3014,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/pre_tool_use.py",
-    "sha256": "79707cd5a579e3f7ed2ee0b9f7e722f108a644d9514430cd7387899a7d878da3",
+    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -3500,7 +3500,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/guardrail.py",
-    "sha256": "832f241db983ce2c439dcc994d321d894cabe802deed58947f73d39a1fd17470",
+    "sha256": "7c8f9c6336d9a235262c0ea2007eb9c57c4faab9819cb87875d648adb31aeed5",
     "source": "tools/relay_engine/guardrail.py"
   },
   {

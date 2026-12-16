@@ -21,6 +21,27 @@ REFUSED = ("/keys/operator.key", "/keys/prompt.key", "/seats/other.key")
 
 
 class TestGuardrail(unittest.TestCase):
+    def test_key_handoff_forms(self):
+        self.assertIn("key_handoff", inspect.signature(g.classify_tool).parameters)
+        folders = ("/seal", "/store/operator", "/store/projects/*/keys")
+        project = "a1234567-89ab-4def-8123-456789abcdef"
+        seat = "b1234567-89ab-4def-8123-456789abcdef"
+        folder = f"/store/projects/{project}/keys/{seat}"
+        key_id = "d1234567-89ab-4def-8123-456789abcdef"
+        for form in ("adt connect --key={}", "~/.adt/bin/adt connect --key {}",
+                     "python3 /src/tools/adt connect --key {}", "adt connect --without-monitor-tool --key {}",
+                     "adt sign-in --host claude-code --host-session-id X --key={}"):
+            for leaf in (key_id + ".key", key_id + ".boot", "notes.key"):
+                for enabled in (False, True):
+                    with self.subTest(form=form, leaf=leaf, enabled=enabled):
+                        command = form.format(f"{folder}/{leaf}")
+                        result = g.classify_tool("Bash", {"command": command}, (), home="/home/user",
+                                                 refused_folders=folders, key_handoff=enabled)
+                        if enabled and leaf == key_id + ".key":
+                            self.assertIsNone(result)
+                        else:
+                            self.assertEqual(result.effect, "key-file-read")
+
     def command(self, command):
         return g.classify_tool("Bash", {"command": command}, REFUSED)
 
