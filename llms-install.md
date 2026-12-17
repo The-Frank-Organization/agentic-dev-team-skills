@@ -15,6 +15,9 @@ Do not do its steps yourself.
   Do not continue.
 - When a step says to run commands every few seconds, run them yourself each time, as separate commands, with `sleep` between the polls.
   Do not write a loop, a background job or a script for the polls.
+- When a step says to end your turn after a message, show that whole message first, with the complete command and every value filled in.
+  Continue the step only after the user's reply.
+  If the reply is not 'done', stop and ask the user what the new terminal window shows.
 - Do not run sudo or any command that asks for a password.
   The user runs those in the user's own terminal.
 - Do not ask for a password in the chat.
@@ -74,13 +77,14 @@ xcode-select -p
 ```
 
 If it fails, tell the user: "Paste this line in a terminal and press Return.
-Finish the dialog that opens.
-Then tell me 'done'."
+Finish the dialog that opens."
 
 ```sh
 xcode-select --install
 ```
 
+Show the instructions and the complete command, with every value filled in, in one message.
+End the message with "Then tell me 'done'." and end your turn.
 After the user says done, run `xcode-select -p` again.
 
 ## 2. Get Python 3.11 or newer
@@ -256,10 +260,9 @@ Type your password.
 If a prompt shows other values, or asks again, press Control-C and tell me.
 Leave this window open.
 The engine serves while it is open."
-Show the instructions and the complete command before the first poll.
-Start polling in this turn.
-Do not wait for a user reply.
-Then, every 5 seconds for up to 15 minutes, run:
+Show the instructions and the complete command, with every value filled in, in one message.
+End the message with "Then tell me 'done'." and end your turn.
+After the user says done, every 5 seconds for up to 15 minutes, run:
 
 ```sh
 ls "<RUN>"
@@ -299,10 +302,9 @@ Leave the engine window open."
 ~/.adt/bin/adt console open --print; echo $? > "<RUN>/console.exit"
 ```
 
-Show the instructions and the complete command before the first poll.
-Start polling in this turn.
-Do not wait for a user reply.
-Then, every 5 seconds for up to 2 minutes, run:
+Show the instructions and the complete command, with every value filled in, in one message.
+End the message with "Then tell me 'done'." and end your turn.
+After the user says done, every 5 seconds for up to 2 minutes, run:
 
 ```sh
 ls "<RUN>"
@@ -385,9 +387,11 @@ Answer the folder-trust question with yes if it asks."
 export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md and follow it."
 ```
 
-Show the instructions and the complete command before you start to wait for `Connected`.
-Wait for the relay without asking the user to reply.
-Then wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`.
+Show the instructions and the complete command, with every value filled in, in one message.
+End the message with "Then tell me 'done'." and end your turn.
+After the user says done, wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`.
+The 15 minutes start at the reply.
+A `Connected` relay that arrived before the reply counts.
 Do not read it before its arrival shows.
 If it does not arrive in 15 minutes, stop and tell the user.
 When it arrives, `<R1>` is its ID.
@@ -444,10 +448,9 @@ Type your password."
 ~/.adt/bin/adt engine stop
 ```
 
-Show the instructions and the complete command before the first poll.
-Start polling in this turn.
-Do not wait for a user reply.
-Then, every 2 seconds for up to 10 minutes, run:
+Show the instructions and the complete command, with every value filled in, in one message.
+End the message with "Then tell me 'done'." and end your turn.
+After the user says done, every 2 seconds for up to 10 minutes, run:
 
 ```sh
 ls "<RUN>"

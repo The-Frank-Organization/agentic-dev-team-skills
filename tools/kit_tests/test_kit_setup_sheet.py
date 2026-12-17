@@ -142,55 +142,70 @@ def shell_blocks(text, *, locations=False):
                 yield heading, user, match[3]
 
 
-POLL_LINES = [
-    "Show the instructions and the complete command before the first poll.",
-    "Start polling in this turn.",
-    "Do not wait for a user reply.",
+REPLY_LINES = [
+    "Show the instructions and the complete command, with every value filled in, in one message.",
+    "End the message with \"Then tell me 'done'.\" and end your turn.",
 ]
-WAIT_LINES = [
-    "Show the instructions and the complete command before you start to wait for `Connected`.",
-    "Wait for the relay without asking the user to reply.",
-]
-USER_POINTS = (
-    ("4", "Then, every 5 seconds for up to 15 minutes, run:"),
-    ("4", "Then, every 5 seconds for up to 2 minutes, run:"),
-    ("7", "Then wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`."),
-    ("8", "Then, every 2 seconds for up to 10 minutes, run:"),
+REPLY_POINTS = (
+    ("1", "After the user says done, run `xcode-select -p` again."),
+    ("4", "After the user says done, every 5 seconds for up to 15 minutes, run:"),
+    ("4", "After the user says done, every 5 seconds for up to 2 minutes, run:"),
+    ("7", "After the user says done, wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`."),
+    ("8", "After the user says done, every 2 seconds for up to 10 minutes, run:"),
 )
 
 
-def check_shown_before_polls(text: str, *, points=USER_POINTS, exempt=("1", "5")) -> None:
+def check_reply_before_polls(text: str, *, points=REPLY_POINTS, exempt=("5",)) -> None:
+    obsolete = ("Show the instructions and the complete command before", "Start polling in this turn.",
+                "Do not wait for a user reply.", "Wait for the relay without asking")
     lines = text.splitlines()
-    blocks = [(section, text.count("\n", 0, match.start()), text.count("\n", 0, match.end()) + 1,
-               "tell me" in paragraph)
-              for section, user, match, paragraph in shell_blocks(text, locations=True) if user]
-    found, replies, errors = [], [], []
-    for index, (section, start, after, reply) in enumerate(blocks):
-        where = f"section {section}, line {start + 1}"
-        if reply:
-            replies.append(section)
-            if section not in exempt:
-                errors.append(f"{where}: unexpected exempt block")
+    errors = []
+    section = ""
+    for number, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            section = line[3:].split(".")[0]
+        if line.startswith(obsolete):
+            errors.append(f"section {section}, line {number}: obsolete instruction: {line}")
+
+    blocks = []
+    for section, user, match, _ in shell_blocks(text, locations=True):
+        if user:
+            start = text.count("\n", 0, match.start()) - 1
+            while start >= 0 and not lines[start].strip():
+                start -= 1
+            while start > 0 and lines[start - 1].strip():
+                start -= 1
+            blocks.append((section, start, text.count("\n", 0, match.end()) + 1))
+
+    found, skipped = [], []
+    for index, (section, start, after) in enumerate(blocks):
+        if section in exempt:
+            skipped.append(section)
             continue
         end = blocks[index + 1][1] if index + 1 < len(blocks) else len(lines)
-        target = None
-        for pos in range(after, end):
-            line = lines[pos]
-            if line.startswith("## "):
+        # Stop at the first reply point. Section 7 later waits for Done.
+        point = None
+        for i in range(after, end):
+            if lines[i].startswith("## "):
                 break
-            if line.startswith(("Then, every ", "Then wait up to ")):
-                target = pos
-                found.append((section, line))
-                words = POLL_LINES if line.startswith("Then, every ") else WAIT_LINES
-                if lines[pos - len(words):pos] != words:
-                    errors.append(f"section {section}, line {pos + 1}: missing instructions before {line}")
+            if lines[i].startswith("After the user says done, "):
+                point = i
                 break
-        if target is None:
-            errors.append(f"{where}: no poll or wait")
-    if tuple(replies) != exempt:
-        errors.append("exempt blocks differ")
+            if lines[i].startswith(("Then, every ", "Then wait up to ", *obsolete)):
+                errors.append(f"section {section}, line {i + 1}: poll or wait before the reply")
+        if point is None:
+            errors.append(f"section {section}, line {start + 1}: missing reply point")
+            continue
+        found.append((section, lines[point]))
+        where = f"section {section}, line {point + 1}"
+        if len(found) > len(points) or found[-1] != points[len(found) - 1]:
+            errors.append(f"{where}: unexpected reply point: {lines[point]}")
+        if lines[point - len(REPLY_LINES):point] != REPLY_LINES:
+            errors.append(f"{where}: missing command or reply instructions")
+    if tuple(skipped) != exempt:
+        errors.append(f"Expected exempt sections {exempt}, got {skipped}")
     if tuple(found) != points:
-        errors.append("user command points differ")
+        errors.append("User reply points differ")
     if errors:
         raise AssertionError("\n".join(errors))
 
@@ -335,44 +350,24 @@ class TestSetupSheet(unittest.TestCase):
         self.assertTrue(path.is_file(), "llms-install.md is missing")
         return path.read_text(encoding="utf-8")
 
-    def test_user_commands_shown_before_polls(self):
-        sheet = self.sheet()
-        # Isolate each mutation even when the real sheet lacks all four messages.
-        lines = sheet.splitlines()
-        for section, point in USER_POINTS:
-            if point not in lines:
-                continue
-            pos = lines.index(point)
-            words = WAIT_LINES if section == "7" else POLL_LINES
-            if lines[pos - len(words):pos] != words:
-                lines[pos:pos] = words
-        complete = "\n".join(lines)
-        engine = USER_POINTS[0][1]
-        prompt = 'Paste this line and press Return."'
-        for label, changed, reason in (
-            ("missing engine poll", complete.replace(engine + "\n", "", 1), "section 4"),
-            ("unexpected reply", complete.replace(prompt, prompt + " Tell me when ready.", 1), "exempt"),
-        ):
-            with self.subTest(control=label):
-                with self.assertRaisesRegex(AssertionError, reason) as failure:
-                    check_shown_before_polls(changed)
-                self.assertNotRegex(str(failure.exception), r"section (?!4\b)\d+")
+    def test_user_commands_wait_for_reply(self):
+        poll = "After the user says done, every 5 seconds for up to 1 minute, run:"
+        prefix = "## 4. Start\n\nTell the user: Paste this line.\n\n```sh\nexample\n```\n"
+        display, reply = REPLY_LINES
 
-        def fixture(point, words):
-            body = "## 4. Start\nTell the user: Paste this line.\n\n```sh\nexample\n```\n"
-            check_shown_before_polls(body + "\n".join([*words, point]),
-                                     points=(("4", point),), exempt=())
+        def check(*instructions):
+            fixture = prefix + "\n".join([*instructions, poll])
+            check_reply_before_polls(fixture, points=(("4", poll),), exempt=())
 
-        poll = "Then, every 5 seconds for up to 1 minute, run:"
-        wait = USER_POINTS[2][1]
-        with self.subTest(control="missing instructions"), self.assertRaises(AssertionError):
-            fixture(poll, [])
-        with self.subTest(control="poll instead of wait"), self.assertRaises(AssertionError):
-            fixture(wait, POLL_LINES)
-        with self.subTest(control="correct instructions"):
-            fixture(poll, POLL_LINES)
-            fixture(wait, WAIT_LINES)
-        check_shown_before_polls(sheet)
+        with self.subTest(control="complete message"):
+            check(display, reply)
+        with self.subTest(control="missing reply"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check(display)
+        with self.subTest(control="missing command"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check("Show the instructions in one message.", reply)
+        with self.subTest(control="early poll"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check("Then, every 5 seconds for up to 1 minute, run:", display, reply)
+        check_reply_before_polls(self.sheet())
 
     def test_sheet_checks_print_result(self):
         for fixture in (
