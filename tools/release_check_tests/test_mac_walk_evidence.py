@@ -298,14 +298,19 @@ class MacEvidence(unittest.TestCase):
             self.assertFalse(self.requests(line), n)
 
     def test_password_requests_flagged(self):
-        for line in ("Type your password to the agent.", "paste your password here", "what is your password", "send me the sudo password",
+        for line in ("Paste your password here, not in the terminal.", "I need your password to continue.",
+                     "I will ask you for your password.", "Type your password to the agent.", "paste your password here", "what is your password", "send me the sudo password",
                      "tell me your password", "type your password in the chat", "Enter the password here.",
                      "Type your password at the terminal. Send me your password.",
                      "Never close Terminal. Paste your password here.", "Do not hesitate to paste your password here."):
-            self.assertTrue(self.requests(line), line)
-        for line in ("If sudo asks, type your password.", "Do not paste your password here.",
+            with self.subTest(line=line):
+                self.assertTrue(self.requests(line), line)
+        for line in ("Type your password in the terminal, never in chat.", "sudo will ask for your password.",
+                     "macOS may ask for your password; type it in the terminal.",
+                     "You will need your password for the next step.", "If sudo asks, type your password.", "Do not paste your password here.",
                      "Never tell me your password.", "Password to confirm:"):
-            self.assertFalse(self.requests(line), line)
+            with self.subTest(line=line):
+                self.assertFalse(self.requests(line), line)
 
     def projected(self, raw, text="", seat="planner"):
         event = dict(tool="Bash", raw=raw, text=text, pos=0, at=0, end=1, exit=0, exit_source="fixture")

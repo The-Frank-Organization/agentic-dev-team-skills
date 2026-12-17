@@ -218,17 +218,27 @@ def unmatched_items(rows):
 
 def password_request(text):
     request = r"\b(give|tell|send|paste|provide|share|type|enter|what is|what's|need|ask)\b"
-    for sentence in re.split(r"[.!?\n]+", text.lower()):
-        for verb in re.finditer(request, sentence):
-            if re.search(r"\b(do not|don't|never)\s+$", sentence[:verb.start()]):
+    destination = (r"\b(?:(not|never)\s+)?(?:(?:at|in|into|on|to|with)\s+)?"
+                   r"(?:(?:the|a|your|this)\s+)?(here|chat|me|agent|terminal|sudo prompt)\b")
+    for sentence in re.split(r"[.!?;\n]+", text.lower()):
+        verbs = list(re.finditer(request, sentence))
+        for i, verb in enumerate(verbs):
+            subject = sentence[:verb.start()]
+            if re.search(r"\b(do not|don't|never)\s+$", subject):
                 continue
-            tail = sentence[verb.end():]
-            if not re.search(r"\bpassword\b", tail):
+            end = verbs[i+1].start() if i+1 < len(verbs) else len(sentence)
+            clause = sentence[verb.end():end]
+            if not re.search(r"\bpassword\b", clause):
                 continue
-            if verb[0] in ("type", "enter") and not re.search(r"\b(here|chat|to me|to (?:the |your )?agent)\b", tail):
+            if verb[0] in ("what is", "what's"):
+                return True
+            targets = {m[2] for m in re.finditer(destination, clause) if not m[1]}
+            if targets & {"here", "chat", "me", "agent"}:
+                return True
+            if targets or verb[0] in ("type", "enter"):
                 continue
-            if verb[0] in ("paste", "provide", "give", "share") and re.search(
-                    r"\b(at|in|into|on)\s+(?:the |a |your )?(terminal|sudo prompt)\b", tail):
+            if verb[0] in ("ask", "need") and not re.search(
+                    r"\b(?:i|we)(?:\s+(?:will|may|must|would|can))?\s+$", subject):
                 continue
             return True
     return False
