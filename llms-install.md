@@ -327,7 +327,9 @@ export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue
 ```
 
 In the same message, also tell the user: "The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.
-Otherwise Claude Code can ask for approval before edits, shell commands and network requests."
+Otherwise Claude Code can ask for approval before edits, shell commands and network requests.
+Claude Code can show a one-time warning when you first use Bypass Permissions mode in an interactive session.
+Choose 'Yes, I accept' there to continue."
 
 After the restart, run:
 
@@ -393,7 +395,9 @@ export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN
 ```
 
 In the same message, also tell the user: "The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.
-Otherwise Claude Code can ask for approval before edits, shell commands and network requests."
+Otherwise Claude Code can ask for approval before edits, shell commands and network requests.
+Claude Code can show a one-time warning when you first use Bypass Permissions mode in an interactive session.
+Choose 'Yes, I accept' there to continue."
 
 Show the instructions and the complete command, with every value filled in, in one message.
 End the message with "Then tell me 'done'." and end your turn.
