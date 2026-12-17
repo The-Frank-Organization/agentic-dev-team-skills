@@ -17,6 +17,7 @@ Do not do its steps yourself.
   Do not write a loop, a background job or a script for the polls.
 - When a step says to end your turn after a message, show that whole message first, with the complete command and every value filled in.
   Continue the step only after the user's reply.
+  If a new turn starts before the reply, end that turn at once, with no message, no relay read and no check.
   If the reply is not 'done', stop and ask the user what the new terminal window shows.
 - Do not run sudo or any command that asks for a password.
   The user runs those in the user's own terminal.
@@ -392,6 +393,9 @@ End the message with "Then tell me 'done'." and end your turn.
 After the user says done, wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`.
 The 15 minutes start at the reply.
 A `Connected` relay that arrived before the reply counts.
+If the `Connected` relay starts a turn before the user says done, end that turn at once.
+In that turn, do not ask for done again, do not read the relay and do not start the wait.
+If the `Connected` relay already arrived when the user says done, skip the wait and run the read command below.
 Do not read it before its arrival shows.
 If it does not arrive in 15 minutes, stop and tell the user.
 When it arrives, `<R1>` is its ID.

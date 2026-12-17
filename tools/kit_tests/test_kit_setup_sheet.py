@@ -154,6 +154,43 @@ REPLY_POINTS = (
     ("8", "After the user says done, every 2 seconds for up to 10 minutes, run:"),
 )
 
+RULE_EARLY_TURN_LINE = (
+    "  If a new turn starts before the reply, end that turn at once, with no message, no relay read and no check."
+)
+EARLY_CONNECTED_LINES = (
+    "If the `Connected` relay starts a turn before the user says done, end that turn at once.",
+    "In that turn, do not ask for done again, do not read the relay and do not start the wait.",
+    "If the `Connected` relay already arrived when the user says done, skip the wait and run the read command below.",
+)
+
+
+def check_early_arrival(text: str) -> None:
+    lines = text.splitlines()
+    errors = []
+
+    def check_section(name, before, expected, after):
+        block = [before, *expected, after]
+        section = None
+        found = False
+        for i, line in enumerate(lines):
+            if line.startswith("## "):
+                section = line[3:].split(".")[0]
+            if section == name and lines[i:i + len(block)] == block:
+                found = True
+        if not found:
+            errors.append(f"section {name}: expected early arrival instructions directly after {before!r}")
+        for line in expected:
+            count = lines.count(line)
+            if count != 1:
+                errors.append(f"section {name}: expected one copy, found {count}: {line}")
+
+    check_section("Rules", "  Continue the step only after the user's reply.", (RULE_EARLY_TURN_LINE,),
+                  "  If the reply is not 'done', stop and ask the user what the new terminal window shows.")
+    check_section("7", "A `Connected` relay that arrived before the reply counts.", EARLY_CONNECTED_LINES,
+                  "Do not read it before its arrival shows.")
+    if errors:
+        raise AssertionError("\n".join(errors))
+
 
 def check_reply_before_polls(text: str, *, points=REPLY_POINTS, exempt=("5",)) -> None:
     obsolete = ("Show the instructions and the complete command before", "Start polling in this turn.",
@@ -368,6 +405,29 @@ class TestSetupSheet(unittest.TestCase):
         with self.subTest(control="early poll"), self.assertRaisesRegex(AssertionError, "section 4"):
             check("Then, every 5 seconds for up to 1 minute, run:", display, reply)
         check_reply_before_polls(self.sheet())
+
+    def test_early_arrival_keeps_one_request(self):
+        start, prohibit, skip = EARLY_CONNECTED_LINES
+        fixture = [
+            "## Rules",
+            "  Continue the step only after the user's reply.",
+            RULE_EARLY_TURN_LINE,
+            "  If the reply is not 'done', stop and ask the user what the new terminal window shows.",
+            "## 7. Start the implementer session",
+            "A `Connected` relay that arrived before the reply counts.",
+            start, prohibit, skip,
+            "Do not read it before its arrival shows.",
+        ]
+        check_early_arrival("\n".join(fixture))
+        for label, line in (("missing rule", RULE_EARLY_TURN_LINE), ("missing prohibition", prohibit)):
+            with self.subTest(control=label), self.assertRaises(AssertionError):
+                check_early_arrival("\n".join(item for item in fixture if item != line))
+        with self.subTest(control="skip before end turn"), self.assertRaises(AssertionError):
+            reordered = fixture.copy()
+            reordered.remove(skip)
+            reordered.insert(reordered.index(start), skip)
+            check_early_arrival("\n".join(reordered))
+        check_early_arrival(self.sheet())
 
     def test_sheet_checks_print_result(self):
         for fixture in (
