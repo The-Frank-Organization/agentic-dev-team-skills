@@ -8,6 +8,8 @@ import tempfile
 import unittest
 import uuid
 
+from adapters.delivery_lines import arrival_line
+
 
 def load(name):
     path = Path(__file__).resolve().parents[1] / "release_first_use" / (name + ".py")
@@ -22,6 +24,12 @@ MARK = "private fixture marker!"
 PLAN = "adt-first-team.planner@adt-first"
 IMPL = "adt-first-team.implementer@adt-first"
 PY = "/usr/bin/python3"
+
+
+def notice(relay_id, sender, subject):
+    line = arrival_line(dict(relay_id=relay_id, sender=sender, subject=subject, source_project=None))
+    return (f"<task-notification>\n<task-id>fixture-{relay_id}</task-id>\n"
+            f"<summary>Relay arrival</summary>\n<event>{line}</event>\n</task-notification>")
 
 
 class MacEvidence(unittest.TestCase):
@@ -74,13 +82,23 @@ class MacEvidence(unittest.TestCase):
         return self.event(seat, "user", message=dict(content=[result]),
                           toolUseResult=dict(stdout=output, stderr="", interrupted=False, **extra))
 
-    def fixture(self, case="", uv=False):
+    def fixture(self, case="", uv=False, *, user_form=False, reply_sender=None, short_header=False):
         b, p, i = "before", "planner", "impl"
         run = self.run_dir
         py = str(self.home / ".local/bin/python3") if uv else PY
         self.run_dir.joinpath("python").write_text(py)
-        self.call(b, "command -v python3", "" if uv else PY, int(uv))
-        check = """ -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'"""
+        sheet = (Path(__file__).resolve().parents[2] / "llms-install.md").read_text()
+
+        def line(section, block, index=0):
+            source = sheet.split(f"\n## {section}.", 1)[1]
+            raw = source.split("```sh\n")[block].splitlines()[index]
+            return raw.replace("<PY>", py).replace("<RUN>", str(run)).replace("<ID>", self.uid)
+
+        self.call(b, line(1, 3), "FAIL" if case == "bin" else "PASS")
+        missing = uv and case not in ("old", "replacement")
+        self.call(b, "command -v python3", "" if missing else PY, int(missing))
+        if not missing or case == "unexpected":
+            self.call(b, line(2, 1, 1), "FAIL" if uv or case == "python" else "PASS")
         if uv:
             commands = ['curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh',
                         '"$HOME/.local/bin/uv" python install 3.13 --default']
@@ -91,31 +109,49 @@ class MacEvidence(unittest.TestCase):
                 self.call(b, command, "uv 0.9.1")
             if case == "late":
                 self.event(b, "user", message=dict(content="yes"))
-        self.call(b, ('"$HOME/.local/bin/python3"' if uv else "python3") + check)
+            self.call(b, line(2, 3), "FAIL" if case == "replacement" else "PASS")
         self.call(b, f'mkdir -m 700 "{run}"')
         self.call(b, f'git -C "{self.src}" status --porcelain')
         self.call(b, f'git -C "{self.src}" rev-parse HEAD', SHA)
         self.call(b, f'diff -rq -x .in_use "{self.src}/plugins/adt-pair" "{self.kit}"')
-        self.call(b, 'test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"', "", 1)
+        self.call(b, line(3, 5), "PRESENT" if case == "probe" else "ABSENT")
         self.call(b, 'ln -s "$HOME/.adt/bin/adt" "$HOME/.local/bin/adt"')
         self.call(b, 'readlink "$HOME/.local/bin/adt"', str(self.home / ".adt/bin/adt"))
-        self.call(b, f'''"{py}" -c 'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)' "$HOME/.local/state/adt-setup/project-id"''', self.uid)
-        status = "~/.adt/bin/adt engine status --json"
-        self.call(b, status, "", 1)
-        for bad in ([case, ""] if case in ("held", "early", "wrong_uuid") else [""]):
+        self.call(b, line(4, 2), "FAIL" if case == "file" else "PASS")
+        self.call(b, line(4, 2, 1), "FAIL" if case == "uuid" else self.uid + "\nPASS")
+        retry = ("held", "early", "wrong_uuid", "wait", "bad_word", "bad_report", "bad_exit", "reverse")
+        polls = ["startup"] + ([case] if case in retry else []) + [""]
+        # Until install.exit appears, the sheet only asks for the listing.
+        self.call(b, f'ls "{run}"', "python")
+        for bad in polls:
+            if bad == "startup" and case == "premature":
+                self.call(b, line(4, 6))
+                self.call(b, line(4, 6, 1), "{}\nFAILED")
             self.call(b, f'ls "{run}"', "install.exit install-check.exit install.out" + (" engine.exit" if bad == "early" else ""))
-            for name, value in (("install.exit", "0"), ("install-check.exit", "0"), ("install.out", self.report)):
-                self.call(b, f'cat "{run}/{name}"', value)
+            for name in ("install.exit", "install-check.exit"):
+                self.call(b, f'cat "{run}/{name}"', "1" if bad == "bad_exit" else "0")
+            if bad != "reverse":
+                self.call(b, f'cat "{run}/install.out"', "bad" if bad == "bad_report" else self.report)
             self.call(b, f'''"{py}" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "{self.kit}/tools/adt"''', str(self.kit / "tools/adt"))
-            state = dict(self.state, held_causes=["hold"] if bad == "held" else [])
+            if bad == "reverse":
+                self.call(b, f'cat "{run}/install.out"', self.report)
+            state = dict(self.state, held_causes=["hold"] if bad in ("held", "wait") else [])
             if bad == "wrong_uuid":
                 state["projects"] = [dict(project_id=str(uuid.uuid4()), state="served")]
-            self.call(b, status, json.dumps(state))
+            if bad or case != "no_run":
+                self.call(b, line(4, 6))
+            word = {"startup": "FAILED", "bad_word": "UNKNOWN", "held": "READY",
+                    "wrong_uuid": "READY", "": "READY"}.get(bad, "WAIT")
+            check = line(4, 6, 1)
+            if not bad and case == "other_id":
+                check = check.replace(self.uid, str(uuid.uuid4()))
+            self.call(b, check, json.dumps({} if bad == "startup" else state) + "\n" + word)
         for seat in (p, i):
             self.call(seat, "command -v python3", "/other" if case == "wrong" else py)
             self.call(seat, "python3 --version", "Python 3.13.5")
             self.call(seat, "command -v adt", str(self.home / ".local/bin/adt"))
             if seat == p:
+                self.call(p, line(5, 2, 3), "FAIL" if case == "executable" else "PASS")
                 self.call(p, "adt seat claim planner --project adt-first --team adt-first-team", PLAN+" "+self.keys[0])
             if seat != i or case != "missing":
                 refused = seat == i and case == "refused"
@@ -129,8 +165,17 @@ class MacEvidence(unittest.TestCase):
             if n:
                 self.call(source, f'adt submit "{run}/r{n}.md"', json.dumps(dict(relay_id=f"id{n}")))
                 if case != f"absent{n}":
-                    self.event(dest, "attachment", attachment=dict(type="queued_command", origin=dict(kind="task-notification"),
-                               prompt=f"relay: id{n} from {sender}: {subject} — read it with adt read id{n}"))
+                    local = sender.partition("@")[0]
+                    text = notice(f"id{n}", reply_sender if n == 2 and reply_sender else local, subject)
+                    origin = dict(kind="task-notification")
+                    if user_form:
+                        self.event(dest, "user", origin=origin, isSidechain=False,
+                                   message=dict(role="user", content=text))
+                    else:
+                        self.event(dest, "attachment", isSidechain=False,
+                                   attachment=dict(type="queued_command", origin=origin, prompt=text))
+            if short_header and n == 2:
+                sender = sender.partition("@")[0]
             if n == 0 and case == "omit":
                 continue
             body = ["Boot", "Connected", "This replies to id9." if case == "reply" else "This replies to id1.",
@@ -138,6 +183,9 @@ class MacEvidence(unittest.TestCase):
             self.call(dest, f"adt read id{n}", f"sender: {sender}\nto: {to}\nsubject: {subject}\n\n{body}",
                       int(n == 0 and case == "badread"))
 
+        self.call(p, line(8, 2), "engine.exit")
+        self.call(p, line(8, 2, 1))
+        self.call(p, line(8, 2, 2), json.dumps(self.local["stopped"]) + ("\nWAIT" if case == "stop" else "\nSTOPPED"))
         for seat in (b, p, i):
             self.event(seat, "assistant", message=dict(content=[dict(type="text", text=MARK)]))
 
@@ -158,6 +206,46 @@ class MacEvidence(unittest.TestCase):
         self.fixture(case, uv)
         self.collect()
         return self.judge()
+
+    def test_notice_sender_is_local_part(self):
+        checks = self.fresh()["checks"]
+        for n in (1, 2, 3):
+            self.assertEqual(checks[f"R{n} notice"], "pass")
+
+    def assert_bad_reply_sender(self, sender):
+        self.fixture(reply_sender=sender)
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["R2 notice"], "fail")
+
+    def test_notice_wrong_team_fails(self):
+        self.assert_bad_reply_sender("other-team.planner")
+
+    def test_notice_wrong_role_fails(self):
+        self.assert_bad_reply_sender("adt-first-team.implementer")
+
+    def test_notice_full_address_fails(self):
+        self.assert_bad_reply_sender(PLAN)
+
+    def assert_arrivals(self, *, user_form):
+        self.fixture(user_form=user_form)
+        facts = self.collect()
+        checks = self.judge()["checks"]
+        arrivals = [e for e in facts["events"] if e["kind"] == "arrival"]
+        self.assertCountEqual([e["value"][0] for e in arrivals], ["id1", "id2", "id3"], checks)
+        for n in (1, 2, 3):
+            self.assertEqual(checks[f"R{n} notice"], "pass")
+            self.assertEqual(checks[f"R{n} D11"], "pass")
+
+    def test_arrival_from_attachment_form(self):
+        self.assert_arrivals(user_form=False)
+
+    def test_arrival_from_task_notification_user_form(self):
+        self.assert_arrivals(user_form=True)
+
+    def test_read_header_short_form_fails(self):
+        self.fixture(short_header=True)
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["R2 headers"], "fail")
 
     def test_schema(self):
         report = self.fresh()
@@ -267,7 +355,7 @@ class MacEvidence(unittest.TestCase):
         rows = self.records["impl"]
         arrival = next(r for r in rows if r["type"] == "attachment")
         prompt = arrival["attachment"]["prompt"]
-        arrival["attachment"]["prompt"] = prompt.replace(PLAN, IMPL)
+        arrival["attachment"]["prompt"] = notice("id2", IMPL.partition("@")[0], "Reply")
         self.collect()
         self.assertEqual(self.judge()["overall"], "fail")
         arrival["attachment"]["prompt"] = prompt
@@ -333,7 +421,7 @@ class MacEvidence(unittest.TestCase):
         for stamp in (rows[0]["timestamp"], rows[-1]["timestamp"]):
             rows.append(dict(type="attachment", timestamp=stamp, attachment=dict(
                 type="queued_command", origin=dict(kind="task-notification"),
-                prompt=f"relay: unrelated from {PLAN}: Reply — read it with adt read unrelated")))
+                prompt=notice("unrelated", PLAN.partition("@")[0], "Reply"))))
         self.collect()
         self.assertEqual(self.judge()["overall"], "fail")
         self.assertEqual(self.judge(verdict=None)["overall"], "incomplete")
@@ -371,16 +459,35 @@ class MacEvidence(unittest.TestCase):
         self.assertNotIn("impl python", [r["check"] for r in result["inferred"]])
         self.assertEqual(self.judge(verdict=None)["overall"], "fail")
 
+    def test_sheet_words(self):
+        self.assertEqual(self.fresh("wait")["overall"], "pass")
+        self.local["stopped"]["stopped_by"] = ""
+        self.assertEqual(self.fresh()["overall"], "fail")
+        self.local["stopped"]["stopped_by"] = "operator"
+        for case in ("bin", "python", "probe", "file", "uuid", "executable", "stop", "bad_word",
+                     "other_id", "no_run", "premature", "bad_report", "bad_exit", "reverse"):
+            with self.subTest(case=case):
+                self.assertEqual(self.fresh(case)["overall"], "fail")
+
+    def test_interpreter_words(self):
+        for case in ("old", "", "unexpected", "replacement"):
+            with self.subTest(case=case):
+                expected = "pass" if case in ("old", "") else "fail"
+                self.assertEqual(self.fresh(case, True)["overall"], expected)
+
     def test_expected_negative(self):
-        self.fixture()
-        row = next(r for r in self.records["before"] if r.get("message", {}).get("content", [{}])[0].get("is_error"))
+        self.fixture(uv=True)
+        row = next(r for r in self.records["before"] if r.get("toolUseResult") and
+                   r["message"]["content"][0].get("is_error"))
         row["toolUseResult"]["returnCodeInterpretation"] = "No matches found"
         row["message"]["content"][0].update(is_error=False, content="")
         facts = self.collect()
         result = self.judge()
         self.assertEqual(result["checks"]["link probe exit"], "pass")
         probe = next(e for e in facts["events"] if e["kind"] == "probe")
-        self.assertEqual((probe["exit"], probe.get("exit_source")), (1, "interpretation"))
+        self.assertEqual((probe["exit"], probe["value"]), (0, "ABSENT"))
+        lookup = next(e for e in facts["events"] if e["kind"] == "python")
+        self.assertEqual((lookup["exit"], lookup.get("exit_source")), (1, "interpretation"))
         self.assertTrue(result["inferred"])
         self.assertTrue(all(x["exit"] == 0 for x in result["inferred"]))
         self.assertNotIn("exit_source", (self.out/"shapes.json").read_text())

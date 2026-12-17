@@ -489,33 +489,33 @@ class Runner:
 
 # Approved unfilled shell blocks, with final LF. Execute only the matching sheet text.
 TABLE = {
-    (1, 1): ('uname -s\nid -Gn\ncommand -v claude\n', 'run'),
+    (1, 1): ("uname -s\nid -Gn | tr ' ' '\\n' | grep -x -e admin -e sudo || echo NONE\ncommand -v claude\n", 'run'),
     (1, 2): ('mkdir -p -m 755 "$HOME/.local/bin"\n', 'run'),
-    (1, 3): ('test -d "$HOME/.local/bin"\ntest -O "$HOME/.local/bin"\ntest ! -L "$HOME/.local/bin"\n', 'run'),
+    (1, 3): ('if test -d "$HOME/.local/bin" && test -O "$HOME/.local/bin" && test ! -L "$HOME/.local/bin"; then echo PASS; else echo FAIL; fi\n', 'run'),
     (1, 4): ('xcode-select -p\n', 'Darwin only'),
     (1, 5): ('xcode-select --install\n', 'Darwin only'),
-    (2, 1): ("command -v python3\npython3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'\n", 'run'),
+    (2, 1): ('command -v python3\npython3 -c \'import sys; print("PASS" if sys.version_info >= (3, 11) else "FAIL")\'\n', 'run'),
     (2, 2): ('curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh\n"$HOME/.local/bin/uv" python install 3.13 --default\n', 'Darwin only'),
-    (2, 3): ('"$HOME/.local/bin/python3" -c \'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)\'\n', 'Darwin only'),
+    (2, 3): ('"$HOME/.local/bin/python3" -c \'import sys; print("PASS" if sys.version_info >= (3, 11) else "FAIL")\'\n', 'Darwin only'),
     (2, 4): ('date -u +%Y%m%d-%H%M%S\n', 'run'),
     (2, 5): ('mkdir -p -m 700 "$HOME/.local/state/adt-setup"\nmkdir -m 700 "<RUN>"\nprintf \'%s\\n\' "<PY>" > "<RUN>/python"\n', 'run'),
     (3, 1): ('git -C "<SRC>" status --porcelain\ngit -C "<SRC>" rev-parse HEAD\n', 'run'),
     (3, 2): ('git clone --branch TAG --depth 1 https://github.com/iwnlcern/agentic-dev-team-skills "$HOME/.local/share/adt-kit"\n', 'release only'),
     (3, 3): ('git -C "<SRC>" remote get-url origin\ngit -C "<SRC>" status --porcelain\ngit -C "<SRC>" rev-parse HEAD\ngit -C "<SRC>" ls-remote origin "refs/tags/TAG" "refs/tags/TAG^{}"\n', 'release only'),
     (3, 4): ('claude plugin marketplace add "<SRC>"\nclaude plugin install adt-pair@agentic-dev-team-skills\ndiff -rq -x .in_use "<SRC>/plugins/adt-pair" "<KIT>"\n', 'run'),
-    (3, 5): ('test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"\n', 'run'),
+    (3, 5): ('if test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"; then echo PRESENT; else echo ABSENT; fi\n', 'run'),
     (3, 6): (f'ln -s "$HOME/{LAUNCHER}" "$HOME/.local/bin/adt"\n', 'run'),
     (3, 7): ('readlink "$HOME/.local/bin/adt"\n', 'run'),
     (4, 1): ('"<PY>" -c \'import uuid; print(uuid.uuid4())\' > "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
-    (4, 2): ('test -f "$HOME/.local/state/adt-setup/project-id"\n"<PY>" -c \'import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)\' "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
+    (4, 2): ('if test -f "$HOME/.local/state/adt-setup/project-id"; then echo PASS; else echo FAIL; fi\n"<PY>" -c \'import re, sys; t = open(sys.argv[1]).read().strip(); ok = re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", t); print(t + "\\nPASS" if ok else "FAIL")\' "$HOME/.local/state/adt-setup/project-id"\n', 'run'),
     (4, 3): (f'"<PY>" "<KIT>/tools/adt" engine install > "<RUN>/install.out" 2>&1; echo $? > "<RUN>/install.exit"; if [ "$(cat "<RUN>/install.exit")" = 0 ]; then ~/{LAUNCHER} operator install-check; echo $? > "<RUN>/install-check.exit"; else echo skipped > "<RUN>/install-check.exit"; fi; if [ "$(cat "<RUN>/install-check.exit")" = 0 ]; then ~/{LAUNCHER} engine run --store-root "<STORE>" --project-id <ID> --initialize --project-name <NAME> --bridge-port 0; echo $? > "<RUN>/engine.exit"; else echo skipped > "<RUN>/engine.exit"; fi\n', 'run'),
     (4, 4): ('ls "<RUN>"\n', 'run'),
     (4, 5): ('"<PY>" -c \'import os, sys; print(os.path.realpath(sys.argv[1]))\' "<KIT>/tools/adt"\n', 'run'),
-    (4, 6): (f'~/{LAUNCHER} engine status --json\n', 'run'),
+    (4, 6): (f'~/{LAUNCHER} engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n' '"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ps = d.get("projects"); ok = d.get("state") == "running" and d.get("held_causes") == [] and isinstance(ps, list) and any(isinstance(p, dict) and p.get("project_id") == sys.argv[2] and p.get("state") == "served" for p in ps); print(json.dumps(d)); print("FAILED" if r != "0" else "READY" if ok else "WAIT")\' "<RUN>" <ID>\n', 'run'),
     (4, 7): (f'~/{LAUNCHER} console open --print; echo $? > "<RUN>/console.exit"\n', 'run'),
     (4, 8): ('ls "<RUN>"\n', 'run'),
     (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
-    (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\ntest -x "$HOME/{LAUNCHER}"\n', 'run'),
+    (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\nif test -x "$HOME/{LAUNCHER}"; then echo PASS; else echo FAIL; fi\n', 'run'),
     (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
     (6, 2): ('adt connect --key "<KEY>"\n', 'run'),
     (6, 3): ('adt lint "<RUN>/r0.md"\nadt submit "<RUN>/r0.md"\nadt seat issue <IMPLEMENTER> --skill adt-pair:pair-implementer --boot <R0>\n', 'run'),
@@ -524,7 +524,7 @@ TABLE = {
     (7, 3): ('adt lint "<RUN>/r2.md"\nadt submit "<RUN>/r2.md"\n', 'run'),
     (7, 4): ('adt read <R3>\n', 'run'),
     (8, 1): (f'~/{LAUNCHER} engine stop\n', 'run'),
-    (8, 2): (f'ls "<RUN>"\n~/{LAUNCHER} engine status --json\n', 'run'),
+    (8, 2): (f'ls "<RUN>"\n~/{LAUNCHER} engine status --json > "<RUN>/status.json"; echo $? > "<RUN>/status.exit"\n' '"<PY>" -c \'import json, sys; r = open(sys.argv[1] + "/status.exit").read().strip(); t = open(sys.argv[1] + "/status.json").read().strip(); d = json.loads(t) if r == "0" and t else {}; ok = d.get("state") == "stopped" and bool(d.get("stopped_at")) and bool(d.get("stopped_by")); print(json.dumps(d)); print("FAILED" if r != "0" else "STOPPED" if ok else "WAIT")\' "<RUN>"\n', 'run'),
 }
 CONDITIONS = {
     (1, 2): "bin already exists",
@@ -612,6 +612,17 @@ class Sheet:
         return re.search(r"^\x60{3}text\n(.*?)^\x60{3}$", self.sections[section], re.M | re.S)[1]
 
 
+def status_result(output, allowed):
+    lines = output.splitlines()
+    require(len(lines) == 2 and lines[1] in allowed, "Unexpected status word", "Kit")
+    try:
+        state = json.loads(lines[0])
+    except ValueError:
+        raise Failure("Invalid status JSON", "Kit") from None
+    require(isinstance(state, dict), "Expected status object", "Kit")
+    return state, lines[1]
+
+
 class SheetRunner(Runner):
     def __init__(self, repo, instructions, out, password):
         super().__init__(repo, instructions, out, password)
@@ -682,15 +693,16 @@ class SheetRunner(Runner):
         self.folder.mkdir()
         os.chdir(self.folder)
         system, groups, claude = self.block(1, 1)
-        require(system == "Linux" and "sudo" in groups.split() and claude, "Wrong walk host")
+        require(system == "Linux" and "sudo" in groups.splitlines() and claude, "Wrong walk host")
         if Path(self.values["BIN"]).exists():
             self.lines(1, 2, CONDITIONS[1, 2])
         else:
             self.block(1, 2)
-        self.block(1, 3)
+        require(self.block(1, 3) == ["PASS"], "Invalid bin folder")
 
     def python(self):
-        py = self.block(2, 1)[0]
+        py, word = self.block(2, 1)
+        require(py and word == "PASS", "Old Python")
         stamp = self.block(2, 4)[0]
         self.run_dir = self.state / ("run-" + stamp)
         self.values.update(PY=py, PYDIR=str(Path(py).parent), RUN=str(self.run_dir))
@@ -698,8 +710,9 @@ class SheetRunner(Runner):
         self.row.update(python=py, run=str(self.run_dir))
 
     def link(self):
-        probe = self.command(self.lines(3, 5)[0], (0, 1))
-        if probe.returncode:
+        probe = self.command(self.lines(3, 5)[0]).stdout.strip()
+        require(probe in ("ABSENT", "PRESENT"), "Unexpected link probe", "Kit")
+        if probe == "ABSENT":
             self.row["commands"][-1]["decision"] = "expected negative probe"
             self.block(3, 6)
         else:
@@ -735,7 +748,12 @@ class SheetRunner(Runner):
             self.block(4, 1)
         else:
             self.lines(4, 1, CONDITIONS[4, 1])
-        self.project_id = self.block(4, 2)[1]
+        check_file, check_id = self.lines(4, 2)
+        require(self.command(fill(check_file, self.values)).stdout.strip() == "PASS", "Missing project ID")
+        identity = self.command(fill(check_id, self.values)).stdout.splitlines()
+        require(len(identity) == 2 and identity[1] == "PASS" and
+                re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", identity[0]), "Invalid project ID")
+        self.project_id = identity[0]
         self.values["ID"] = self.project_id
         self.start_row = self.row
         line, = self.lines(4, 3)
@@ -765,16 +783,20 @@ class SheetRunner(Runner):
             require(len(report) == 1 or len(report) == 2 and report[1].startswith("Add ")
                     and report[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt."), "Unexpected install output")
             self.row["install"] = report
-            result = self.command(self.lines(4, 6)[0], range(256), max(0.01, deadline-time.monotonic()))
-            if not result.returncode:
-                state = status_fields(json.loads(result.stdout))
-                if any(p["project_id"] == self.project_id and p["state"] == "served"
-                       for p in state["projects"]):
-                    require(state["state"] == "running" and not state["held_causes"], "Unhealthy service")
-                    require(time.monotonic() < deadline, "Late service")
-                    self.row["served"] = self.project_id
-                    self.console_check()
-                    return
+            run, check = self.lines(4, 6)
+            self.command(fill(run, self.values), timeout=max(0.01, deadline-time.monotonic()))
+            result = self.command(fill(check, self.values), timeout=max(0.01, deadline-time.monotonic()))
+            state, word = status_result(result.stdout, ("READY", "WAIT", "FAILED"))
+            if word == "READY":
+                status_fields(state)
+                require(state["state"] == "running" and state["held_causes"] == [] and
+                        isinstance(state["projects"], list) and any(
+                            isinstance(p, dict) and p.get("project_id") == self.project_id and
+                            p.get("state") == "served" for p in state["projects"]), "Unhealthy service", "Kit")
+                require(time.monotonic() < deadline, "Late service")
+                self.row["served"] = self.project_id
+                self.console_check()
+                return
             time.sleep(min(5, max(0, deadline - time.monotonic())))
         raise TimeoutError
 
@@ -807,7 +829,9 @@ class SheetRunner(Runner):
     def restart(self):
         self.env["PATH"] = self.values["BIN"] + ":" + self.values["PYDIR"] + ":" + self.env["PATH"]
         self.base_env = self.env.copy()
-        self.resolution(self.block(5, 2))
+        results = self.block(5, 2)
+        self.resolution(results[:3])
+        require(results[3:] == ["PASS"], "Launcher is not executable")
 
     def connect(self, seat, line):
         self.env.pop("CLAUDE_CODE_SESSION_ID", None)
@@ -911,7 +935,8 @@ class SheetRunner(Runner):
                 self.engine.update(exit=os.waitstatus_to_exitcode(status), ended=time.time())
                 save(self.out, self.start_row)
                 require(self.engine["exit"] == 0, "Terminal A failed")
-                state = status_fields(json.loads(self.block(8, 2)[1]), True)
+                state, _ = status_result(self.block(8, 2)[2], ("STOPPED",))
+                status_fields(state, True)
                 check_exits(receipts(self.run_dir), True)
                 self.row.update(stopped_at=state["stopped_at"], stopped_by=state["stopped_by"])
                 return

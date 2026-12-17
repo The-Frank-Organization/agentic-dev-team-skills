@@ -79,7 +79,17 @@ class HostRecordTests(WindowTestCase):
         self.assertEqual((w.host, w.pid, w.source), ("claude-code", 14, "host-record"))
         self.assertEqual(w.key, "cc-14-%d" % window.lstart_epoch(UTC_START))
 
-    def test_record_with_trailing_bytes_is_read(self):
+    def test_macos_digits_unreadable(self):
+        self.record(14, proc_start="126988476")
+        self.assertEqual(self.identity(Table(self.CHAIN), 10), window.Unresolved("identity-unreadable"))
+
+    def test_macos_lstart_exact_second(self):
+        self.record(14, proc_start=UTC_START)
+        self.assertEqual(self.identity(Table(self.CHAIN), 10).source, "host-record")
+        self.record(14, proc_start="Wed Nov  4 10:02:37 2026")
+        self.assertEqual(self.identity(Table(self.CHAIN), 10), window.Unresolved("start-mismatch", "macos"))
+
+    def test_lstart_record_with_trailing_bytes_is_read(self):
         body = json.dumps({"pid": 14, "procStart": UTC_START, "sessionId": "s"})
         self.record(14, raw=body + "}")
         self.assertEqual(window.read_host_record(self.sessions / "14.json")["pid"], 14)
@@ -93,7 +103,7 @@ class HostRecordTests(WindowTestCase):
         w = self.identity(Table(self.CHAIN), 10)
         self.assertEqual((w.pid, w.source), (14, "host-record-unreadable"))
 
-    def test_proc_start_compared_in_utc(self):
+    def test_lstart_compared_in_utc(self):
         self.record(14, proc_start=UTC_START)
         self.assertEqual(self.identity(Table(self.CHAIN), 10).source, "host-record")
         local_only = {pid: (pp, name, LOCAL_START) for pid, (pp, name, _) in self.CHAIN.items()}
@@ -155,6 +165,16 @@ class ExitWatchTests(unittest.TestCase):
 
     def start_of(self, pid):
         return (window.process_start_id(pid) if os.path.isdir("/proc/self") else window.process_start(pid))
+
+    def test_unparseable_start_is_unknown(self):
+        self.assertIsNone(window._within_a_second("unknown", UTC_START))
+        self.assertIsNone(window._within_a_second(UTC_START, "unknown"))
+
+    def test_macos_unparseable_start_stays_alive(self):
+        with mock.patch.object(window.os.path, "isdir", return_value=False):
+            watch = window.ExitWatch(os.getpid(), "unknown", start_reader=lambda pid: UTC_START)
+        self.addCleanup(watch.close)
+        self.assertFalse(watch.gone())
 
     def test_exit_is_seen(self):
         p = self.sleeper()

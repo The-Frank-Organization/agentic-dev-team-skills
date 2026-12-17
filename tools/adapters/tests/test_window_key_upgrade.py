@@ -44,7 +44,7 @@ class HostKeyTests(unittest.TestCase):
                      12: (14, "claude", 30), 14: (1, "claude", 40)}
         self.clock = 1700000000
         self.boot = BOOT
-        self.record(12)
+        self.record(12)  # Legacy lstart unless the test supplies the Linux tick string.
 
     def record(self, pid, start=BEFORE):
         (self.sessions / f"{pid}.json").write_text(json.dumps({"pid": pid, "procStart": start}))
@@ -92,7 +92,7 @@ class HostKeyTests(unittest.TestCase):
     def stable(self, pid, ticks):
         return f"cc-{pid}-l{ticks}-{BOOT}"
 
-    def test_key_step_and_exact_record(self):
+    def test_lstart_key_step_and_exact_record(self):
         with self.proc():
             before = self.identity()
             self.assertEqual(before.pid, 12)
@@ -107,7 +107,7 @@ class HostKeyTests(unittest.TestCase):
             self.assertEqual(got.key_path, record.key_path, "rule 4 must not select the connected outer window")
             self.assertEqual(self.identity(home=self.home).key, before.key)
 
-    def test_connect_then_resolver_uses_same_key_across_clock_step(self):
+    def test_lstart_connect_then_resolver_uses_same_key_across_clock_step(self):
         fixture = test_connect.ConnectTests()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
@@ -160,6 +160,10 @@ class HostKeyTests(unittest.TestCase):
             self.assertEqual(read.call_args.args[0], connect_key, "resolver must read that exact window key")
 
     def test_all_three_callers_share_linux_key_across_clock_step(self):
+        self.record(12, "30")
+        self.assert_caller_key(self.proc, self.stable(12, 30), clock_step=True)
+
+    def test_lstart_all_three_callers_share_linux_key_across_clock_step(self):
         self.assert_caller_key(self.proc, self.stable(12, 30), clock_step=True)
 
     def test_all_three_callers_share_unchanged_macos_key(self):
@@ -226,7 +230,7 @@ class HostKeyTests(unittest.TestCase):
             self.assertFalse(hasattr(found, "key"))
             self.assertIsNone(self.resolved(home=self.other))
 
-    def test_connect_uses_mismatch_row_system_not_a_second_proc_probe(self):
+    def test_lstart_connect_uses_mismatch_row_system_not_a_second_proc_probe(self):
         with self.macos_rule4():
             macos = self.identity()
         self.record(12)
@@ -258,7 +262,7 @@ class HostKeyTests(unittest.TestCase):
                          "restart this Claude Code session, then run adt connect --key PATH")
         self.assertNotEqual(rc, 0)
 
-    def test_inner_miss_stops_and_cannot_read_outer_seat(self):
+    def test_lstart_inner_miss_stops_and_cannot_read_outer_seat(self):
         with self.proc():
             self.clock += 7
             self.record(14, AFTER)
@@ -267,7 +271,7 @@ class HostKeyTests(unittest.TestCase):
             self.assertIsNone(self.resolved())
             self.assertEqual(getattr(self.identity(), "reason", None), "start-mismatch")
 
-    def test_home_used_for_both_identity_and_resolver(self):
+    def test_lstart_home_used_for_both_identity_and_resolver(self):
         with self.proc():
             self.clock += 7
             record = self.write(self.stable(12, 30))
@@ -284,7 +288,7 @@ class HostKeyTests(unittest.TestCase):
             self.write("cc-12-decoy", seat="decoy")
             self.assertIsNone(self.resolved())
 
-    def test_same_second_different_ticks_get_different_keys(self):
+    def test_lstart_same_second_different_ticks_get_different_keys(self):
         with self.proc():
             before = self.identity()
             self.rows[12] = (14, "claude", 31)
@@ -292,8 +296,41 @@ class HostKeyTests(unittest.TestCase):
             self.assertNotEqual(before.key, after.key)
             self.assertEqual(before.proc_start_utc, after.proc_start_utc)
 
-    def test_missing_btime_can_use_exact_record(self):
+    def test_linux_tick_string(self):
+        self.record(12, "30")
         with self.proc():
+            found = self.identity()
+            self.assertIsInstance(found, window.Window)
+            self.assertEqual((found.key, found.source), (self.stable(12, 30), "host-record"))
+
+    def test_linux_tick_string_without_btime(self):
+        self.clock = None
+        self.record(12, "30")
+        with self.proc():
+            found = self.identity()
+            self.assertIsInstance(found, window.Window)
+            self.assertEqual((found.key, found.source), (self.stable(12, 30), "host-record"))
+
+    def test_linux_unknown_start_refuses_even_with_exact_key(self):
+        with self.proc():
+            for prior in (False, True):
+                if prior:
+                    self.write(self.stable(12, 30))
+                for value in ("unknown", 30, None, "３０"):
+                    with self.subTest(prior=prior, value=value):
+                        self.record(12, value)
+                        self.assertEqual(self.identity(), window.Unresolved("identity-unreadable"))
+
+    def test_linux_one_tick_off_requires_exact_key(self):
+        self.record(12, "31")
+        with self.proc():
+            self.write(self.stable(12, 31))
+            self.assertEqual(self.identity(), window.Unresolved("start-mismatch", "linux"))
+            self.write(self.stable(12, 30))
+            self.assertEqual(self.identity().key, self.stable(12, 30))
+
+    def test_missing_btime_can_use_exact_record(self):
+        with self.subTest(form="legacy lstart"), self.proc():
             self.clock = None
             record = self.write(self.stable(12, 30))
             got = self.resolved()
@@ -305,7 +342,7 @@ class HostKeyTests(unittest.TestCase):
             self.boot = None
             self.assertEqual(getattr(self.identity(), "reason", None), "identity-unreadable")
 
-    def test_base_legacy_key_is_not_read(self):
+    def test_lstart_base_legacy_key_is_not_read(self):
         with self.proc():
             legacy = f"cc-12-{window.lstart_epoch(BEFORE)}"
             self.write(legacy)
@@ -354,7 +391,7 @@ class HostKeyTests(unittest.TestCase):
                                      home=self.home)
         return rc, err.getvalue().strip()
 
-    def test_first_and_old_only_connect_after_step_refuse_with_recovery(self):
+    def test_lstart_first_and_old_only_connect_after_step_refuse_with_recovery(self):
         with self.proc():
             self.clock += 7
             for old_only in (False, True):

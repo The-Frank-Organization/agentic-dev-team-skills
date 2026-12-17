@@ -17,9 +17,53 @@ CODEX_APPROVAL = '- Codex holds every kit hook after every kit update ("plugin c
 CODEX_STUB_NOTE = 'Changed Codex plugin hooks still need the approval described above.'
 REGISTERED = "refused: this checkout is registered, so its hooks stay; the operator unregisters it from their own terminal first"
 UNKNOWN = "refused: the engine is not running, so I cannot tell whether this checkout is registered; start it, then run this again"
+CODEX_SEAT_LINES = (
+    "Codex seats need Codex's sandbox and command approval prompts off.",
+    "The Codex CLI reference says to use that mode only in an externally hardened environment, because it affects every command in the session.",
+    "Where the environment is not externally hardened, or where a managed policy forbids that mode, Codex seats are not supported in this alpha.",
+    "Keep Codex's normal sandbox and command approval prompts there.",
+    "Codex's default sandbox does not allow the connection to the engine's socket or the writes under `~/.adt`, so the `adt` relay commands cannot work in a seat that uses those defaults.",
+    "In an externally hardened environment, give the flag on each launch of a Codex seat: `codex --dangerously-bypass-approvals-and-sandbox`.",
+    "The kit has tested Codex seats only on Linux, and only in the implementer role.",
+)
+CODEX_BULLET = "- Codex: install via the plugin route"
+
+
+def check_codex_seat_lines(readme: str) -> None:
+    lines = iter(readme.splitlines())
+    if not any(line.startswith(CODEX_BULLET) for line in lines):
+        raise AssertionError("Missing Codex install bullet")
+    bullet = []
+    for line in lines:
+        if line.strip() and not line.startswith("  "):
+            break
+        bullet.append(line)
+
+    errors = []
+    previous = -1
+    for sentence in CODEX_SEAT_LINES:
+        expected = "  " + sentence
+        count = bullet.count(expected)
+        if count != 1:
+            errors.append(f"Expected once, found {count}: {sentence}")
+        elif bullet.index(expected) <= previous:
+            errors.append(f"Out of order: {sentence}")
+        else:
+            previous = bullet.index(expected)
+    if errors:
+        raise AssertionError("\n".join(errors))
 
 
 class TestHooksReadme(KitTreeCase):
+    def test_codex_seat_runs_unsandboxed(self):
+        bullet = CODEX_BULLET + "\n  Install the plugin.\n\n"
+        lines = ["  " + sentence + "\n" for sentence in CODEX_SEAT_LINES]
+        with self.subTest(control="missing flag"), self.assertRaises(AssertionError):
+            check_codex_seat_lines(bullet + "".join(lines[:5] + lines[6:]))
+        with self.subTest(control="outside bullet"), self.assertRaises(AssertionError):
+            check_codex_seat_lines(bullet + "Next topic\n" + "".join(lines))
+        check_codex_seat_lines(self.canonical_text("README.md"))
+
     def test_only_landed_hooks_actions(self):
         readme = self.canonical_text("README.md")
         actions = set(re.findall(r"\badt[ \t]+hooks[ \t]+([\w-]+)", readme))

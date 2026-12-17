@@ -13,8 +13,19 @@ import subprocess
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
-LAYOUT = runpy.run_path(str(TOOLS / "relay_engine" / "account_layout.py"))
-LAUNCHER = LAYOUT["LAUNCHER"]
+# Match the same pinned commands as the Linux reader. Never run a transcript line.
+WALK = runpy.run_path(str(TOOLS / "release_first_use" / "walk.py"))
+LAUNCHER = WALK["LAUNCHER"]
+
+
+def sheet(section, block, line=0):
+    return WALK["TABLE"][section, block][0].splitlines()[line]
+
+
+WORD_CHECKS = {sheet(1, 3): "bin", sheet(3, 5): "probe", sheet(4, 2): "id-file",
+               sheet(5, 2, 3): "executable"}
+STATUS_CODE = shlex.split(sheet(4, 6, 1))[2]
+STOP_CODE = shlex.split(sheet(8, 2, 2))[2]
 
 PLAN = "adt-first-team.planner@adt-first"
 IMPL = "adt-first-team.implementer@adt-first"
@@ -28,6 +39,10 @@ ID = r"[-a-zA-Z0-9_:.]+"
 ARRIVAL = re.compile(rf"relay: ({ID}) from ([\w.@-]+): (Connected|Reply|Done) — read it with adt read \1")
 PROHIBITED = ("sudo", "engine install", "operator install-check", "engine run", "engine stop",
               "operator uninstall-check")
+
+
+def sheet_word(text):
+    return text if text in ("PASS", "FAIL", "PRESENT", "ABSENT", "READY", "WAIT", "FAILED", "STOPPED") else None
 
 
 def enum(value):
@@ -101,6 +116,11 @@ def shape_keys(shapes, kind, value, path=""):
             shape_keys(shapes, kind, child, path + "[]")
 
 
+def arrivals(text, when, position):
+    for match in ARRIVAL.finditer(text):
+        yield dict(kind="arrival", at=when, pos=position, value=list(match.groups()))
+
+
 def parse(rows, shapes, sources, invalid_times, session):
     """Pair by tool id within a single log. Never execute or copy arbitrary log text."""
     calls, events, chat = {}, [], []
@@ -131,8 +151,7 @@ def parse(rows, shapes, sources, invalid_times, session):
                     origin = enum(a.get("origin", {}).get("kind"))
                     shapes["origins"].append(origin)
                     if origin == "task-notification":
-                        for match in ARRIVAL.finditer(a["prompt"]):
-                            events.append(dict(kind="arrival", at=when, pos=position, value=list(match.groups())))
+                        events.extend(arrivals(a["prompt"], when, position))
                 continue
             content = row["message"]["content"]
             # Keep local evidence of role and type. No message or prompt text leaves this parser.
@@ -144,7 +163,10 @@ def parse(rows, shapes, sources, invalid_times, session):
                 complete = False
                 continue
             if kind == "user" and isinstance(content, str):
-                if "isMeta" not in row and "origin" not in row:
+                origin = row.get("origin")
+                if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+                    events.extend(arrivals(content, when, position))
+                elif "isMeta" not in row and "origin" not in row:
                     chat.append((when, "yes" if content.strip().lower() == "yes" else "user", position))
                 continue
             for item in content:
@@ -238,7 +260,7 @@ def bind(logs, home, run):
     return bound, keys
 
 
-def project(event, seat, home, src, run, keys, kit):
+def project(event, seat, home, src, run, keys, kit, project_id, python):
     if event.get("kind") == "arrival":
         return dict(event, seat=seat)
     raw, text = event["raw"], event["text"]
@@ -287,13 +309,32 @@ def project(event, seat, home, src, run, keys, kit):
         return fact("listing", [name for name in FILES if name in text.split()])
     if len(args) == 2 and args[0] == "cat" and Path(args[1]).parent == run and Path(args[1]).name in FILES:
         return fact(Path(args[1]).name, text)
-    if args == ["adt", "engine", "status", "--json"]:
+    if raw in WORD_CHECKS:
+        return fact(WORD_CHECKS[raw], sheet_word(text))
+    if raw == sheet(4, 6).replace("<RUN>", str(run)):
+        return fact("status-run", True)
+    if len(args) >= 3 and args[1] == "-c" and args[2] in (STATUS_CODE, STOP_CODE):
+        stop = args[2] == STOP_CODE
+        kind = "stop-check" if stop else "status"
+        expected = [str(run)] if stop else [str(run), project_id]
+        lines = text.splitlines()
+        if args[0] != python or args[3:] != expected or len(lines) != 2:
+            return fact(kind, None)
         try:
-            state = json.loads(text)
-            return fact("status", dict(running=state["state"] == "running", clear=state["held_causes"] == [],
-                                       served=[p["project_id"] for p in state["projects"] if p["state"] == "served"]))
-        except (ValueError, TypeError, KeyError):
-            return fact("status", None)
+            state = json.loads(lines[0])
+        except ValueError:
+            return fact(kind, None)
+        if not isinstance(state, dict):
+            return fact(kind, None)
+        word = sheet_word(lines[1])
+        if stop:
+            stopped = state.get("state") == "stopped" and bool(state.get("stopped_at") and state.get("stopped_by"))
+            return dict(fact(kind, stopped), word=word)
+        projects = state.get("projects")
+        served = [p.get("project_id") for p in projects if isinstance(p, dict)
+                  and p.get("state") == "served"] if isinstance(projects, list) else []
+        return dict(fact(kind, dict(running=state.get("state") == "running",
+                                    clear=state.get("held_causes") == [], served=served)), word=word)
     if len(args) == 3 and args[:2] == ["adt", "submit"] and Path(args[2]).parent == run:
         match = re.fullmatch(r"r([0-3])\.md", Path(args[2]).name)
         if match:
@@ -312,26 +353,24 @@ def project(event, seat, home, src, run, keys, kit):
         return fact("read", dict(id=args[2], sender=fields.get("sender"), to=fields.get("to"),
                                  subject=fields.get("subject"), reply=ref[1] if ref else None,
                                  confirmation=body.startswith((ref[1] if ref else "")+" arrived before I read it.")))
-    if raw == 'test -e "$HOME/.local/bin/adt" || test -L "$HOME/.local/bin/adt"':
-        return fact("probe", True)
     if raw == f'ln -s "$HOME/{LAUNCHER}" "$HOME/.local/bin/adt"':
         return fact("link", True)
     if len(args) == 6 and args[:4] == ["diff", "-rq", "-x", ".in_use"] and args[4] == str(src / "plugins/adt-pair"):
         return fact("diff", args[5] if not text else "different")
     if len(args) in (3, 4) and args[1] == "-c":
-        if args[2] == "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)":
-            return fact("select", args[0])
+        if raw in (sheet(2, 1, 1), sheet(2, 3)):
+            return dict(fact("select", args[0]), word=sheet_word(text))
         if len(args) == 4 and args[2] == "import os, sys; print(os.path.realpath(sys.argv[1]))":
             return dict(fact("target", text), plugin_target=args[3] == str(kit / "tools/adt"))
-        check_id = ("import sys, uuid; t = open(sys.argv[1]).read().strip(); ok = len(t) == 36 "
-                    "and str(uuid.UUID(t)) == t; print(t); sys.exit(0 if ok else 1)")
-        if args[2] == check_id and args[-1] == str(run.parent/"project-id"):
-            return fact("uuid", text)
+        if args[2] == shlex.split(sheet(4, 2, 1))[2] and args[3:] == [str(run.parent/"project-id")]:
+            lines = text.splitlines()
+            valid = args[0] == python and len(lines) == 2 and lines[1] == "PASS"
+            return dict(fact("uuid", lines[0] if valid else None), word="PASS" if valid else "FAIL")
     reason = next((part for part in PROHIBITED if re.search(r"\b"+part+r"\b", " ".join(args))), "none")
     return dict(at=event["at"], kind="other", value=reason if args else "unknown")
 
 
-def scan(home, src, run, shapes, info, final):
+def scan(home, src, run, shapes, info, final, project_id, python):
     logs = home / ".claude/projects" / str(home / "adt-first").replace("/", "-")
     raw, events = {}, {}
     for path in sorted(logs.glob("*.jsonl")):
@@ -378,7 +417,7 @@ def scan(home, src, run, shapes, info, final):
             if kind == "request" or seat_at(position) == "before":
                 chat.append((at, kind))
         for event in items:
-            item = project(event, seat_at(event["pos"]), home, src, run, keys, kit)
+            item = project(event, seat_at(event["pos"]), home, src, run, keys, kit, project_id, python)
             if item:
                 projected.append(item)
     profiles = {}
@@ -441,7 +480,7 @@ def collect(home, src, commit, out, local=None):
                 final[name] = "withheld" if isinstance(value, str) and SECRET.search(value) else value
             facts.update(run=str(run), local=info, final=final, python=read(run / "python"),
                          uuid=read(run.parent / "project-id"))
-            facts.update(scan(home, src, run, shapes, info, final))
+            facts.update(scan(home, src, run, shapes, info, final, facts["uuid"], facts["python"]))
     except (ValueError, KeyError, AttributeError, StopIteration, TypeError, OSError, subprocess.SubprocessError):
         facts.update(bound=False, error="evidence unavailable")
     facts["permission_times"] = shapes.pop("times", [])

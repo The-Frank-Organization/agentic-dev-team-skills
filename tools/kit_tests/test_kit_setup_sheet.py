@@ -127,7 +127,7 @@ def check_readme_entry(readme: str, root: Path) -> None:
         raise AssertionError("Missing setup sheet or incorrect instruction URL")
 
 
-def shell_blocks(text):
+def shell_blocks(text, *, locations=False):
     """Keep the instructions before each shell block with its section."""
     heading = ""
     for match in re.finditer(r"^## (\d+)\.|^```(\w+)\n(.*?)\n```$", text, re.M | re.S):
@@ -136,7 +136,122 @@ def shell_blocks(text):
         elif match[2] == "sh":
             paragraph = text[:match.start()].rstrip().split("\n\n")[-1].lower()
             user = "tell the user" in paragraph and "paste this line" in paragraph
-            yield heading, user, match[3]
+            if locations:
+                yield heading, user, match, paragraph
+            else:
+                yield heading, user, match[3]
+
+
+REPLY_LINES = [
+    "Show the instructions and the complete command, with every value filled in, in one message.",
+    "End the message with \"Then tell me 'done'.\" and end your turn.",
+]
+REPLY_POINTS = (
+    ("1", "After the user says done, run `xcode-select -p` again."),
+    ("4", "After the user says done, every 5 seconds for up to 15 minutes, run:"),
+    ("4", "After the user says done, every 5 seconds for up to 2 minutes, run:"),
+    ("7", "After the user says done, wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`."),
+    ("8", "After the user says done, every 2 seconds for up to 10 minutes, run:"),
+)
+
+WAITING_LINE = "Still waiting for your 'done'."
+RULE_EARLY_TURN_LINES = (
+    "  If a new turn starts before the reply, end that turn at once, with no new request, "
+    "no relay read, no wait, no check and no tool call.",
+    f"  In that turn, write nothing, or write only this exact line: {WAITING_LINE}",
+)
+EARLY_CONNECTED_LINES = (
+    "If the `Connected` relay starts a turn before the user says done, end that turn at once.",
+    "In that turn, do not ask for done again, do not read the relay, do not start the wait and do not run a tool.",
+    f"The only text allowed in that turn is this exact line: {WAITING_LINE}",
+    "If the `Connected` relay already arrived when the user says done, skip the wait and run the read command below.",
+)
+
+
+def check_early_arrival(text: str) -> None:
+    lines = text.splitlines()
+    errors = []
+
+    def check_section(name, before, expected, after):
+        block = [before, *expected, after]
+        section = None
+        found = False
+        for i, line in enumerate(lines):
+            if line.startswith("## "):
+                section = line[3:].split(".")[0]
+            if section == name and lines[i:i + len(block)] == block:
+                found = True
+        if not found:
+            errors.append(f"section {name}: expected early arrival instructions directly after {before!r}")
+        for line in expected:
+            count = lines.count(line)
+            if count != 1:
+                errors.append(f"section {name}: expected one copy, found {count}: {line}")
+
+    check_section("Rules", "  Continue the step only after the user's reply.", RULE_EARLY_TURN_LINES,
+                  "  If the reply is not 'done', stop and ask the user what the new terminal window shows.")
+    check_section("7", "A `Connected` relay that arrived before the reply counts.", EARLY_CONNECTED_LINES,
+                  "Do not read it before its arrival shows.")
+    count = text.count(WAITING_LINE)
+    if count != 2:
+        errors.append(f"expected two copies of {WAITING_LINE!r}, found {count}")
+    if errors:
+        raise AssertionError("\n".join(errors))
+
+
+def check_reply_before_polls(text: str, *, points=REPLY_POINTS, exempt=("5",)) -> None:
+    obsolete = ("Show the instructions and the complete command before", "Start polling in this turn.",
+                "Do not wait for a user reply.", "Wait for the relay without asking")
+    lines = text.splitlines()
+    errors = []
+    section = ""
+    for number, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            section = line[3:].split(".")[0]
+        if line.startswith(obsolete):
+            errors.append(f"section {section}, line {number}: obsolete instruction: {line}")
+
+    blocks = []
+    for section, user, match, _ in shell_blocks(text, locations=True):
+        if user:
+            start = text.count("\n", 0, match.start()) - 1
+            while start >= 0 and not lines[start].strip():
+                start -= 1
+            while start > 0 and lines[start - 1].strip():
+                start -= 1
+            blocks.append((section, start, text.count("\n", 0, match.end()) + 1))
+
+    found, skipped = [], []
+    for index, (section, start, after) in enumerate(blocks):
+        if section in exempt:
+            skipped.append(section)
+            continue
+        end = blocks[index + 1][1] if index + 1 < len(blocks) else len(lines)
+        # Stop at the first reply point. Section 7 later waits for Done.
+        point = None
+        for i in range(after, end):
+            if lines[i].startswith("## "):
+                break
+            if lines[i].startswith("After the user says done, "):
+                point = i
+                break
+            if lines[i].startswith(("Then, every ", "Then wait up to ", *obsolete)):
+                errors.append(f"section {section}, line {i + 1}: poll or wait before the reply")
+        if point is None:
+            errors.append(f"section {section}, line {start + 1}: missing reply point")
+            continue
+        found.append((section, lines[point]))
+        where = f"section {section}, line {point + 1}"
+        if len(found) > len(points) or found[-1] != points[len(found) - 1]:
+            errors.append(f"{where}: unexpected reply point: {lines[point]}")
+        if lines[point - len(REPLY_LINES):point] != REPLY_LINES:
+            errors.append(f"{where}: missing command or reply instructions")
+    if tuple(skipped) != exempt:
+        errors.append(f"Expected exempt sections {exempt}, got {skipped}")
+    if tuple(found) != points:
+        errors.append("User reply points differ")
+    if errors:
+        raise AssertionError("\n".join(errors))
 
 
 def sheet_user_blocks(text: str) -> list[str]:
@@ -162,6 +277,22 @@ def sheet_agent_commands(text: str, values: dict[str, str]) -> list[str]:
                 elif running:
                     commands.append(line.strip().replace(" R2", " <R2>"))
     return [re.sub(r"<([A-Z0-9]+)>", lambda m: values[m[1]], line) for line in commands]
+
+
+def check_visible_results(text: str) -> None:
+    # Preserve placeholders so diagnostics point to the original sheet lines.
+    names = {name: f"<{name}>" for name in re.findall(r"<([A-Z0-9]+)>", text)}
+    silent = {line for line in sheet_agent_commands(text, names)
+              if line.split(maxsplit=1)[:1] == ["test"] or "sys.exit(" in line}
+    problems = []
+    fenced = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith("```"):
+            fenced = not fenced
+        elif (fenced and line in silent) or (not fenced and re.search(r'"[^"]+": ', line)):
+            problems.append(f"{number}: {line}")
+    if problems:
+        raise AssertionError("Checks need visible results:\n" + "\n".join(problems))
 
 
 def boot_commands(boot: bytes) -> list[str]:
@@ -262,6 +393,62 @@ class TestSetupSheet(unittest.TestCase):
         path = ROOT / SHEET
         self.assertTrue(path.is_file(), "llms-install.md is missing")
         return path.read_text(encoding="utf-8")
+
+    def test_user_commands_wait_for_reply(self):
+        poll = "After the user says done, every 5 seconds for up to 1 minute, run:"
+        prefix = "## 4. Start\n\nTell the user: Paste this line.\n\n```sh\nexample\n```\n"
+        display, reply = REPLY_LINES
+
+        def check(*instructions):
+            fixture = prefix + "\n".join([*instructions, poll])
+            check_reply_before_polls(fixture, points=(("4", poll),), exempt=())
+
+        with self.subTest(control="complete message"):
+            check(display, reply)
+        with self.subTest(control="missing reply"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check(display)
+        with self.subTest(control="missing command"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check("Show the instructions in one message.", reply)
+        with self.subTest(control="early poll"), self.assertRaisesRegex(AssertionError, "section 4"):
+            check("Then, every 5 seconds for up to 1 minute, run:", display, reply)
+        check_reply_before_polls(self.sheet())
+
+    def test_early_arrival_keeps_one_request(self):
+        start, prohibit, allowed, skip = EARLY_CONNECTED_LINES
+        fixture = [
+            "## Rules",
+            "  Continue the step only after the user's reply.",
+            *RULE_EARLY_TURN_LINES,
+            "  If the reply is not 'done', stop and ask the user what the new terminal window shows.",
+            "## 7. Start the implementer session",
+            "A `Connected` relay that arrived before the reply counts.",
+            start, prohibit, allowed, skip,
+            "Do not read it before its arrival shows.",
+        ]
+        valid = "\n".join(fixture)
+        check_early_arrival(valid)
+        rule = RULE_EARLY_TURN_LINES[0]
+        for label, original, replacement in (
+            ("missing rule", rule, ""),
+            ("missing prohibition", prohibit, ""),
+            ("skip before end turn", "\n".join(EARLY_CONNECTED_LINES), "\n".join((skip, start, prohibit, allowed))),
+            ("one extra character", allowed, allowed + "!"),
+            ("missing allowed text", allowed, ""),
+            ("missing tool restriction", rule, rule.replace(" and no tool call", "")),
+        ):
+            with self.subTest(control=label), self.assertRaises(AssertionError):
+                check_early_arrival(valid.replace(original, replacement, 1))
+        check_early_arrival(self.sheet())
+
+    def test_sheet_checks_print_result(self):
+        for fixture in (
+            "```sh\ntest -d x\n```",
+            "```sh\npython3 -c 'import sys; sys.exit(1)'\n```",
+            'Wait for `"state": "running"`.',
+        ):
+            with self.subTest(fixture=fixture), self.assertRaises(AssertionError):
+                check_visible_results(fixture)
+        check_visible_results(self.sheet())
 
     def test_sheet_commands_exist(self):
         commands = adt_commands(sheet_blocks(self.sheet()))

@@ -4,8 +4,9 @@ A *window* is one running host program hosting one agent conversation.
 On Codex it is the thread (`CODEX_THREAD_ID`), because one app-server hosts many threads.
 On Claude Code it is the agent process: the nearest ancestor with a host record
 `~/.claude/sessions/<pid>.json` whose `pid` and `procStart` match that process.
-The record is an undocumented host internal (P12); `procStart` is the `ps` lstart format in UTC (K2),
-and a record can carry trailing bytes after its one JSON object (K1).
+The record is an undocumented host internal (P12). On macOS `procStart` uses UTC `ps` lstart (K2).
+On Linux Claude Code 2.1.347 writes the decimal start ticks as a string (observed 2026-12-16).
+A record can carry trailing bytes after its one JSON object (K1).
 When no ancestor has a record, a structural walk applies: the first non-shell ancestor above the
 nearest run of shells, never chosen by host process name.
 """
@@ -74,19 +75,31 @@ def lstart_epoch(lstart: str) -> int:
     return calendar.timegm(time.strptime(" ".join(lstart.split()), "%a %b %d %H:%M:%S %Y"))
 
 
-def _same_instant(a: str, b: str) -> bool:
+def _record_matches(proc_start: object, lstart: str | None, row: LinuxProcessRow | tuple[int, str, str]) -> bool | None:
+    """Only a recognized mismatch (False) permits the existing window key check."""
+    if not isinstance(proc_start, str):
+        return None
+    if proc_start.isascii() and proc_start.isdigit():
+        if not isinstance(row, LinuxProcessRow) or not row.start_id:
+            return None
+        return proc_start == row.start_id.rsplit(":", 1)[-1]
     try:
-        return lstart_epoch(a) == lstart_epoch(b)
+        recorded = lstart_epoch(proc_start)
+    except ValueError:
+        return None
+    # A legacy record can still identify an existing Linux window without btime.
+    try:
+        return lstart is not None and recorded == lstart_epoch(lstart)
     except (ValueError, TypeError, AttributeError):
         return False
 
 
-def _within_a_second(a: str, b: str) -> bool:
+def _within_a_second(a: str, b: str) -> bool | None:
     """Two lstart strings name the same start; the kernel and `ps` may round a start a second apart."""
     try:
         return abs(lstart_epoch(a) - lstart_epoch(b)) <= 1
     except (ValueError, TypeError, AttributeError):
-        return True  # uncertainty reads alive
+        return None
 
 
 def read_host_record(path: Path) -> dict | Literal["unreadable"] | None:
@@ -318,7 +331,10 @@ def window_identity(
             return _claude_window(proc, lstart, row, "host-record-unreadable")
         if record.get("pid") != proc:
             continue
-        if _same_instant(str(record.get("procStart", "")), lstart):
+        match = _record_matches(record.get("procStart"), lstart, row)
+        if match is None:
+            return Unresolved("identity-unreadable")
+        if match:
             return _claude_window(proc, lstart, row, "host-record")
         # A mismatched host record must not lend the caller an outer window's seat.
         candidate = _claude_window(proc, lstart, row, "host-record")
@@ -362,7 +378,8 @@ class ExitWatch:
             return
         proc_start_utc = evidence
         observed = (start_reader or process_start)(pid)
-        if observed is not None and proc_start_utc and not _within_a_second(observed, proc_start_utc):
+        # An unknown start must not end delivery to a live window.
+        if observed is not None and proc_start_utc and _within_a_second(observed, proc_start_utc) is False:
             self._gone = True  # the pid now names another process: the window is gone
             return
         try:

@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -355,6 +356,9 @@ class FirstUse(unittest.TestCase):
                 w.verify_files(repo, installed, {}, run)
 
 
+PID = "12345678-1234-1234-1234-123456789abc"
+
+
 class SheetRoute(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -367,7 +371,7 @@ class SheetRoute(unittest.TestCase):
                         IMPLEMENTER="a.implementer@a")
         return r
 
-    def console_start(self, receipt, engine_exit=False):
+    def console_start(self, receipt, engine_exit=False, words=("READY",), identity=None):
         r = self.runner()
         r.state = r.run_dir = self.root
         r.values.update(KIT="/kit", VERSION="fixture", STORE=str(self.root / "store"))
@@ -377,6 +381,7 @@ class SheetRoute(unittest.TestCase):
             f"Installed {Path.home()}/{w.LAUNCHER} for Kit fixture with Python 3.13.5. It runs /kit/tools/adt.\n")
         now = [0]
         printed = []
+        polls = iter(words)
         real_run = subprocess.run
         launcher = self.root / w.LAUNCHER
         launcher.parent.mkdir(parents=True, exist_ok=True)
@@ -393,12 +398,16 @@ class SheetRoute(unittest.TestCase):
                     (self.root / "console.exit").unlink()
                 return result
             if "engine status" in line:
-                return self.completed_process(out=json.dumps(dict(
-                    state="running", held_causes=[], projects=[dict(project_id="pid", state="served")])))
+                return self.completed_process()
+            if "/status.json" in line:
+                state = dict(state="running", held_causes=[], projects=[dict(project_id=PID, state="served")])
+                word = next(polls)
+                return self.completed_process(out=json.dumps(state if word == "READY" else {}) + "\n" + word)
             if "realpath" in line:
                 return self.completed_process(out="/kit/tools/adt")
-            if "uuid.UUID" in line:
-                return self.completed_process(out="pid")
+            if "project-id" in line:
+                answers = identity or ("PASS", PID + "\nPASS")
+                return self.completed_process(out=answers[int("fullmatch" in line)])
             if line.startswith("ls "):
                 return real_run(argv, **kwargs)
             return self.completed_process()
@@ -428,7 +437,7 @@ class SheetRoute(unittest.TestCase):
         row, printed, _ = self.console_start(0)
         self.assertTrue(row["passed"], row.get("reason"))
         self.assertEqual([item["visits"] for item in row["blocks"][-2:]], [1, 1])
-        self.assertEqual([entry[0] for entry in printed], ["pid"])
+        self.assertEqual([entry[0] for entry in printed], [PID])
         self.assertEqual(row["console_exit"], 0)
         self.assertEqual(row["receipts"], [0, 0, "missing"])
 
@@ -454,7 +463,7 @@ class SheetRoute(unittest.TestCase):
     def test_console_output_not_retained(self):
         row, printed, _ = self.console_start(0)
         marker = b"private-console-sentinel\n"
-        self.assertEqual(printed, [("pid", marker, marker)])
+        self.assertEqual(printed, [(PID, marker, marker)])
         self.assertTrue(row["passed"])
         for path in self.root.rglob("*"):
             if path.is_file():
@@ -522,20 +531,142 @@ class SheetRoute(unittest.TestCase):
 
     @mock.patch.object(subprocess, "run")
     def test_link(self, run):
-        for probe in (1, 0, 2):
+        for code, word in [(0, "ABSENT"), (0, "PRESENT"), (0, ""), (0, "other"), (1, "ABSENT")]:
             for correct in (True, False):
                 r = self.runner()
                 target = str(Path.home() / ".adt/bin/adt") if correct else "/other"
-                run.side_effect = [self.completed_process(probe)] + [self.completed_process()] * (probe == 1) + [self.completed_process(0, target+"\n")]
-                if probe == 2 or not correct:
+                link = word == "ABSENT"
+                run.side_effect = ([self.completed_process(code, word)] + [self.completed_process()] * link
+                                   + [self.completed_process(0, target+"\n")])
+                invalid = code or word not in ("ABSENT", "PRESENT")
+                if invalid or not correct:
                     with self.assertRaises(w.Failure):
                         r.link()
                 else:
                     r.link()
-                self.assertEqual(r.row["commands"][0]["exit"], probe)
-                self.assertEqual(len(r.row["commands"]), {0: 2, 1: 3, 2: 1}[probe])
-                if probe == 1:
+                self.assertEqual(len(r.row["commands"]), 1 if invalid else 2 + link)
+                if link and not invalid:
                     self.assertEqual(r.row["commands"][0]["decision"], "expected negative probe")
+
+    def test_service_words(self):
+        for word in ("WAIT", "FAILED", "", "unknown"):
+            with self.subTest(word=word):
+                row, _, _ = self.console_start(0, words=(word, "READY"))
+                retry = word in ("WAIT", "FAILED")
+                self.assertEqual(row["passed"], retry, row)
+                self.assertEqual(row["blocks"][5]["visits"], 2 if retry else 1)
+
+    def test_identity_words(self):
+        for pair in [("FAIL", PID+"\nPASS"), ("PASS", PID+"\nFAIL"), ("PASS", PID), ("PASS", "PASS")]:
+            with self.subTest(pair=pair):
+                row, _, _ = self.console_start(0, identity=pair)
+                self.assertFalse(row["passed"])
+                self.assertFalse(row["blocks"][2]["visits"])
+
+    def test_stop_words(self):
+        for word in ("STOPPED", "WAIT", "FAILED", ""):
+            r = self.runner()
+            r.pid, r.fd, r.engine, r.base_env, r.start_row = 1, 2, {}, {}, {}
+            r.run_dir = self.root
+            state = json.dumps(dict(state="stopped", stopped_at=1, stopped_by="operator"))
+            with (mock.patch.object(r, "operator"), mock.patch.object(w, "drain"),
+                  mock.patch.object(os, "waitpid", return_value=(1, 0)), mock.patch.object(os, "close"),
+                  mock.patch.object(w, "save"), mock.patch.object(w, "receipts", return_value=[0]*3),
+                  mock.patch.object(r, "block", return_value=["", "", state+"\n"+word])):
+                if word == "STOPPED":
+                    r.stop_sheet()
+                    self.assertEqual(r.row["stopped_at"], 1)
+                else:
+                    with self.assertRaises(w.Failure):
+                        r.stop_sheet()
+
+    def test_host_words(self):
+        for word in ("PASS", "FAIL", ""):
+            for method in ("python", "restart", "computer"):
+                with self.subTest(method=method, word=word):
+                    r = self.runner()
+                    r.values["PYDIR"] = "/bin"
+                    results = {"python": [["/bin/python3", word], ["stamp"], []],
+                               "restart": [["/bin/python3", "Python 3.13", "/bin/adt", word]],
+                               "computer": [["Linux", "admin\nsudo", "/bin/claude"], [word]]}
+                    with (mock.patch.object(r, "block", side_effect=results[method]),
+                          mock.patch.object(Path, "mkdir"), mock.patch.object(os, "chdir")):
+                        if word == "PASS":
+                            getattr(r, method)()
+                        else:
+                            with self.assertRaises(w.Failure):
+                                getattr(r, method)()
+        for groups in ("NONE", "", "admin sudo"):
+            r = self.runner()
+            with (mock.patch.object(Path, "mkdir"), mock.patch.object(os, "chdir"),
+                  mock.patch.object(r, "block", return_value=["Linux", groups, "claude"]),
+                  self.assertRaises(w.Failure)):
+                r.computer()
+
+    def test_sheet_controls(self):
+        # Parse the Kit sheet independently of the reader's TABLE.
+        def check(section, index, line, expected):
+            source = self.text.split(f"\n## {section}.", 1)[1]
+            code = source.split("```sh\n")[index].splitlines()[line]
+            command = w.fill(code, dict(PY=sys.executable, RUN=str(self.root), ID=PID))
+            result = subprocess.run(["bash", "-c", command], env=dict(os.environ, HOME=str(self.root)),
+                                    capture_output=True, text=True)
+            if expected is None:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+        binary = self.root / ".local/bin"
+        project = self.root / ".local/state/adt-setup/project-id"
+        launcher = self.root / ".adt/bin/adt"
+        check(1, 3, 0, ["FAIL"])
+        binary.mkdir(parents=True)
+        check(1, 3, 0, ["PASS"])
+        check(3, 5, 0, ["ABSENT"])
+        (binary / "adt").symlink_to(launcher)
+        check(3, 5, 0, ["PRESENT"])
+        check(4, 2, 0, ["FAIL"])
+        project.parent.mkdir(parents=True)
+        project.write_text(PID)
+        check(4, 2, 0, ["PASS"])
+        check(4, 2, 1, [PID, "PASS"])
+        project.write_text("invalid")
+        check(4, 2, 1, ["FAIL"])
+        check(5, 2, 3, ["FAIL"])
+        launcher.parent.mkdir(parents=True)
+        launcher.touch(mode=0o700)
+        check(5, 2, 3, ["PASS"])
+        (binary / "python3").symlink_to(sys.executable)
+        check(2, 1, 1, ["PASS"])
+        check(2, 3, 0, ["PASS"])
+        (self.root / "sitecustomize.py").write_text("import sys\nsys.version_info = (3, 10)\n")
+        with mock.patch.dict(os.environ, PYTHONPATH=str(self.root)):
+            check(2, 1, 1, ["FAIL"])
+            check(2, 3, 0, ["FAIL"])
+
+        def status(raw, word, exit_code=0, stop=False):
+            (self.root / "status.json").write_text(raw)
+            (self.root / "status.exit").write_text(str(exit_code))
+            output = None if not word else [json.dumps(json.loads(raw) if raw and not exit_code else {}), word]
+            check(8 if stop else 4, 2 if stop else 6, 2 if stop else 1, output)
+
+        running = dict(state="running", held_causes=[], projects=[dict(project_id=PID, state="served")])
+        for options in ({}, dict(indent=2), dict(separators=(",", ":"))):
+            status(json.dumps(running, **options), "READY")
+        for change in (dict(held_causes=["hold"]), dict(projects={}),
+                       dict(projects=[dict(project_id="other", state="served")])):
+            status(json.dumps(dict(running, **change)), "WAIT")
+        status(json.dumps(running), "FAILED", 2)
+        status("", "WAIT")
+        for raw in ("broken", '{"state":\nREADY', "plain text"):
+            status(raw, None)
+        stopped = json.dumps(dict(state="stopped", stopped_at=1, stopped_by="operator"))
+        status(stopped, "STOPPED", stop=True)
+        status(stopped, "FAILED", 2, True)
+        status(json.dumps(running), "WAIT", stop=True)
+        status("broken", None, stop=True)
 
     def completed_process(self, code=0, out="", err=""):
         return subprocess.CompletedProcess([], code, out, err)

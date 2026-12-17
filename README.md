@@ -123,6 +123,14 @@ documented in `tools/adapters/README.md`.
   `~/.codex/skills` remains a working deprecated destination.
   Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).
 
+  Codex seats need Codex's sandbox and command approval prompts off.
+  The Codex CLI reference says to use that mode only in an externally hardened environment, because it affects every command in the session.
+  Where the environment is not externally hardened, or where a managed policy forbids that mode, Codex seats are not supported in this alpha.
+  Keep Codex's normal sandbox and command approval prompts there.
+  Codex's default sandbox does not allow the connection to the engine's socket or the writes under `~/.adt`, so the `adt` relay commands cannot work in a seat that uses those defaults.
+  In an externally hardened environment, give the flag on each launch of a Codex seat: `codex --dangerously-bypass-approvals-and-sandbox`.
+  The kit has tested Codex seats only on Linux, and only in the implementer role.
+
 Do not install the canonical `skills/` dirs directly. They are sources, not install artifacts;
 installing them directly ships broken skills (no adjacent `protocol.md`).
 

@@ -25,6 +25,10 @@ CLICK = (4, 11, 12)
 COVERAGE = {"bash": COMMAND, "arrival": NOTICE, "user": (4, 14), "agent": (13,), "approval": CLICK}
 
 
+def local_sender(address):
+    return address.partition("@")[0]
+
+
 def report(checks, inferred, **values):
     overall = next(x for x in ("fail", "incomplete", "pass") if x in checks.values())
     return dict(overall=overall, checks=checks, inferred=inferred, **values)
@@ -83,7 +87,7 @@ def check(f, shapes, commit, verdict, tally, extra):
     def find(seat, kind):
         return [e for e in events if e.get("seat") == seat and e["kind"] == kind]
 
-    def required(label, rows, expected=0, interval=None):
+    def required(label, rows, expected=0, interval=None, word=None):
         if not rows:
             covered = False
             items = NOTICE if interval and interval[1] == "arrival" else COMMAND
@@ -95,6 +99,8 @@ def check(f, shapes, commit, verdict, tally, extra):
             record(label + (" omitted" if covered else " unavailable"), False if covered else None, items)
             return {}
         row = rows[0]
+        if word is not None:
+            record(label+" word", row.get("word", row.get("value")) == word)
         if "exit" in row:
             code = row["exit"]
             source = row.get("exit_source")
@@ -126,12 +132,16 @@ def check(f, shapes, commit, verdict, tally, extra):
     home = f["home"]
     kit = home + "/.claude/plugins/cache/agentic-dev-team-skills/adt-pair/" + (info["expected_plugin"] or "")
     compare("sheet diff", value("diff"), kit)
-    probe = required("link probe", find("before", "probe"), 1)
+    required("bin folder", find("before", "bin"), word="PASS")
+    required("project file", find("before", "id-file"), word="PASS")
+    required("launcher executable", find("planner", "executable"), word="PASS")
+    probe = required("link probe", find("before", "probe"), word="ABSENT")
     link = required("link", find("before", "link"))
     record("link order", probe["end"] < link["at"] if link and probe else None)
     compare("link target", value("readlink"), f"{home}/{LAUNCHER}")
     project = f["uuid"]
-    compare("project ID", value("uuid"), project)
+    identity = required("before uuid", find("before", "uuid"), word="PASS")
+    compare("project ID", identity.get("value"), project)
     try:
         valid = str(uuid.UUID(project)) == project if project else None
     except ValueError:
@@ -139,49 +149,100 @@ def check(f, shapes, commit, verdict, tally, extra):
     record("UUID", valid, ())
     for name in ("install.exit", "install-check.exit", "engine.exit"):
         compare(name, f["final"][name], 0, ())
-    polls = find("before", "status")
-    served = next((p for p in polls if p["value"] and p["value"]["served"]), None)
-    if not served:
-        record("first service", None)
-    else:
-        required("first service", [served])
-        state = served["value"]
-        record("running without holds", state["running"] and state["clear"])
-        record("served project", project in state["served"] if project else None)
-        previous = max([p["pos"] for p in polls if p["pos"] < served["pos"]], default=-1)
-        def poll(kind):
-            rows = [r for r in find("before", kind) if previous < r["pos"] < served["pos"]]
-            return required("poll "+kind, rows).get("value")
-        listing = poll("listing")
-        record("engine still running", "engine.exit" not in listing if listing is not None else None)
-        for name in ("install.exit", "install-check.exit"):
-            compare("poll "+name, poll(name), "0")
-        target, output = poll("target"), poll("install.out")
-        record("plugin target", all(r["plugin_target"] for r in find("before", "target")))
-        compare("installer receipt", output, f["final"]["install.out"])
+    def report_matches(output, target):
+        if not target or not output or "withheld" in (target, output):
+            return False
         prefix = f"Installed {home}/{LAUNCHER} for Kit {info['expected_plugin']} with "
-        valid = None
-        if target and output and "withheld" not in (target, output):
-            lines = output.splitlines()
-            valid = (lines[0].startswith(prefix) and recent(lines[0][len(prefix):])
-                     and lines[0].endswith(f"It runs {target}.")
-                     and (len(lines) == 1 or len(lines) == 2 and lines[1].startswith("Add ")
-                          and lines[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt.")))
-        record("launcher report", valid)
+        lines = output.splitlines()
+        return (lines[0].startswith(prefix) and recent(lines[0][len(prefix):])
+                and lines[0].endswith(f"It runs {target}.")
+                and (len(lines) == 1 or len(lines) == 2 and lines[1].startswith("Add ")
+                     and lines[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt.")))
+
+    def check_poll(index, calls, check_row):
+        # Before installation, a listing can finish a poll without a status check.
+        label = f"poll {index} "
+        for call in calls:
+            required(label+call["kind"], [call])
+        data = {call["kind"]: call["value"] for call in calls}
+        listing = data.get("listing") or []
+        record(label+"engine running", "engine.exit" not in listing and "engine.exit" not in data)
+        order = ["listing"]
+        for name in ("install.exit", "install-check.exit"):
+            if name in listing:
+                order.append(name)
+                record(label+name, data.get(name) == "0")
+        installed = data.get("install.exit") == "0"
+        if installed:
+            order.extend(["install.out", "target", "status-run"])
+            output = data.get("install.out")
+            compare(label+"installer receipt", output, f["final"]["install.out"])
+            record(label+"launcher report", report_matches(output, data.get("target")))
+            record(label+"plugin target", all(e["plugin_target"] for e in calls if e["kind"] == "target"))
+        record(label+"order", [e["kind"] for e in calls] == order and installed == bool(check_row))
+        if not check_row:
+            return False
+        required(label+"check", [check_row])
+        word = check_row.get("word")
+        state = check_row["value"]
+        record(label+"result", isinstance(state, dict) and word in ("READY", "WAIT", "FAILED"))
+        if word != "READY":
+            return False
+        record("installation complete", installed and data.get("install-check.exit") == "0")
+        valid = isinstance(state, dict) and state["running"] and state["clear"] and project in state["served"]
+        record("running without holds and serving project", valid)
+        return True
+
+    calls = []
+    ready = False
+    index = 1
+    kinds = {"listing", "install.exit", "install-check.exit", "engine.exit",
+             "install.out", "target", "status-run", "status"}
+    history = [e for e in events if e.get("seat") == "before" and e["kind"] in kinds]
+    for event in sorted(history, key=lambda e: e["pos"]):
+        if event["kind"] == "listing" and calls:
+            check_poll(index, calls, None)
+            calls = []
+            index += 1
+        if event["kind"] == "status":
+            # Invalid output also closes the poll. A later READY cannot erase it.
+            ready = check_poll(index, calls, event)
+            if ready:
+                break
+            calls = []
+            index += 1
+        else:
+            calls.append(event)
+    if calls and not ready:
+        check_poll(index, calls, None)
+    record("first service", True if ready else None)
+
+    stopped = False
+    for index, row in enumerate(find("planner", "stop-check"), 1):
+        label = f"stop check {index}"
+        required(label, [row])
+        stopped = row.get("word") == "STOPPED"
+        record(label+" word", row["value"] is True if stopped else row.get("word") == "WAIT")
+        if stopped:
+            break
+    record("sheet stopped", stopped if find("planner", "stop-check") else None)
     sources = f.get("chat_sources")
     uv = find("before", "uv")
     py = home+"/.local/bin/python3" if uv else value("python")
     compare("recorded interpreter", f["python"], py)
     selected = [r for r in find("before", "select") if r["value"] == (py if uv else "python3")]
-    required("interpreter check", selected)
+    required("interpreter check", selected, word="PASS")
     if uv:
         for i in range(2):
             required("uv step "+str(i), uv[i:i+1])
         initial = find("before", "python")
-        if initial and initial[0]["exit"] == 0:
-            required("old Python", find("before", "select"), 1)
+        original = [r for r in find("before", "select") if r["value"] == "python3"]
+        if initial and initial[0]["value"]:
+            required("original lookup", initial)
+            required("old Python", original, word="FAIL")
         else:
             required("missing Python", initial, 1)
+            record("version check skipped", not original)
         consent = f["consent"]
         # Consent depends on the display, user reply and first call, in that order.
         items = (4, 5, 13, 14)
@@ -239,7 +300,7 @@ def check(f, shapes, commit, verdict, tally, extra):
             arrivals = [a for a in find(dest, "arrival") if a["value"][0] == relay]
             arrival = required(label+" arrival", arrivals, interval=(dest, "arrival", after, read.get("at")))
             if arrival:
-                record(label+" notice", arrival["value"][1:] == [sender, subject], NOTICE)
+                record(label+" notice", arrival["value"][1:] == [local_sender(sender), subject], NOTICE)
                 if read:
                     record(label+" D11", arrival["pos"] < read["pos"] and arrival["at"] < read["at"],
                            DISPLAY_ORDER)

@@ -1371,12 +1371,32 @@
   },
   {
     "file": "tools/relay_engine/tests/test_api_delivery.py",
+    "function": "TestDelivery._wake_wait",
+    "call": "self.assertLess(monotonic() - started, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "Require a prompt wake within two seconds of submission, before the five-second delivery timeout.",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_delivery.py",
     "function": "TestDelivery.test_first_page_upper_bound.advance",
     "call": "self.assertLessEqual(elapsed, 2)",
     "value": 2,
     "unit": "s",
     "count": 1,
     "reason": "elapsed-time contract for owner review",
+    "class": "F"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_delivery.py",
+    "function": "TestDelivery.test_wait_entering_during_retire_is_not_lost",
+    "call": "self.assertLess(monotonic() - started, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 2,
+    "reason": "Require a prompt wake within two seconds of submission, before the five-second delivery timeout.",
     "class": "F"
   },
   {
@@ -1388,6 +1408,16 @@
     "count": 1,
     "reason": "explicit product probe or lock scenario",
     "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests._parked_stop_child",
+    "call": "self.assertLess(epoch.attempt.origin - started, 2)",
+    "value": 2,
+    "unit": "s",
+    "count": 1,
+    "reason": "Leave more than the three-second retirement budget on every five-second wait at stop.",
+    "class": "F"
   },
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
