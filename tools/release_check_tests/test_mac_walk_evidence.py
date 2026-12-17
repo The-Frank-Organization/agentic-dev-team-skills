@@ -8,6 +8,8 @@ import tempfile
 import unittest
 import uuid
 
+from adapters.delivery_lines import arrival_line
+
 
 def load(name):
     path = Path(__file__).resolve().parents[1] / "release_first_use" / (name + ".py")
@@ -22,6 +24,12 @@ MARK = "private fixture marker!"
 PLAN = "adt-first-team.planner@adt-first"
 IMPL = "adt-first-team.implementer@adt-first"
 PY = "/usr/bin/python3"
+
+
+def notice(relay_id, sender, subject):
+    line = arrival_line(dict(relay_id=relay_id, sender=sender, subject=subject, source_project=None))
+    return (f"<task-notification>\n<task-id>fixture-{relay_id}</task-id>\n"
+            f"<summary>Relay arrival</summary>\n<event>{line}</event>\n</task-notification>")
 
 
 class MacEvidence(unittest.TestCase):
@@ -74,7 +82,7 @@ class MacEvidence(unittest.TestCase):
         return self.event(seat, "user", message=dict(content=[result]),
                           toolUseResult=dict(stdout=output, stderr="", interrupted=False, **extra))
 
-    def fixture(self, case="", uv=False):
+    def fixture(self, case="", uv=False, *, user_form=False, reply_sender=None, short_header=False):
         b, p, i = "before", "planner", "impl"
         run = self.run_dir
         py = str(self.home / ".local/bin/python3") if uv else PY
@@ -157,8 +165,17 @@ class MacEvidence(unittest.TestCase):
             if n:
                 self.call(source, f'adt submit "{run}/r{n}.md"', json.dumps(dict(relay_id=f"id{n}")))
                 if case != f"absent{n}":
-                    self.event(dest, "attachment", attachment=dict(type="queued_command", origin=dict(kind="task-notification"),
-                               prompt=f"relay: id{n} from {sender}: {subject} — read it with adt read id{n}"))
+                    local = sender.partition("@")[0]
+                    text = notice(f"id{n}", reply_sender if n == 2 and reply_sender else local, subject)
+                    origin = dict(kind="task-notification")
+                    if user_form:
+                        self.event(dest, "user", origin=origin, isSidechain=False,
+                                   message=dict(role="user", content=text))
+                    else:
+                        self.event(dest, "attachment", isSidechain=False,
+                                   attachment=dict(type="queued_command", origin=origin, prompt=text))
+            if short_header and n == 2:
+                sender = sender.partition("@")[0]
             if n == 0 and case == "omit":
                 continue
             body = ["Boot", "Connected", "This replies to id9." if case == "reply" else "This replies to id1.",
@@ -189,6 +206,46 @@ class MacEvidence(unittest.TestCase):
         self.fixture(case, uv)
         self.collect()
         return self.judge()
+
+    def test_notice_sender_is_local_part(self):
+        checks = self.fresh()["checks"]
+        for n in (1, 2, 3):
+            self.assertEqual(checks[f"R{n} notice"], "pass")
+
+    def assert_bad_reply_sender(self, sender):
+        self.fixture(reply_sender=sender)
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["R2 notice"], "fail")
+
+    def test_notice_wrong_team_fails(self):
+        self.assert_bad_reply_sender("other-team.planner")
+
+    def test_notice_wrong_role_fails(self):
+        self.assert_bad_reply_sender("adt-first-team.implementer")
+
+    def test_notice_full_address_fails(self):
+        self.assert_bad_reply_sender(PLAN)
+
+    def assert_arrivals(self, *, user_form):
+        self.fixture(user_form=user_form)
+        facts = self.collect()
+        checks = self.judge()["checks"]
+        arrivals = [e for e in facts["events"] if e["kind"] == "arrival"]
+        self.assertCountEqual([e["value"][0] for e in arrivals], ["id1", "id2", "id3"], checks)
+        for n in (1, 2, 3):
+            self.assertEqual(checks[f"R{n} notice"], "pass")
+            self.assertEqual(checks[f"R{n} D11"], "pass")
+
+    def test_arrival_from_attachment_form(self):
+        self.assert_arrivals(user_form=False)
+
+    def test_arrival_from_task_notification_user_form(self):
+        self.assert_arrivals(user_form=True)
+
+    def test_read_header_short_form_fails(self):
+        self.fixture(short_header=True)
+        self.collect()
+        self.assertEqual(self.judge()["checks"]["R2 headers"], "fail")
 
     def test_schema(self):
         report = self.fresh()
@@ -298,7 +355,7 @@ class MacEvidence(unittest.TestCase):
         rows = self.records["impl"]
         arrival = next(r for r in rows if r["type"] == "attachment")
         prompt = arrival["attachment"]["prompt"]
-        arrival["attachment"]["prompt"] = prompt.replace(PLAN, IMPL)
+        arrival["attachment"]["prompt"] = notice("id2", IMPL.partition("@")[0], "Reply")
         self.collect()
         self.assertEqual(self.judge()["overall"], "fail")
         arrival["attachment"]["prompt"] = prompt
@@ -364,7 +421,7 @@ class MacEvidence(unittest.TestCase):
         for stamp in (rows[0]["timestamp"], rows[-1]["timestamp"]):
             rows.append(dict(type="attachment", timestamp=stamp, attachment=dict(
                 type="queued_command", origin=dict(kind="task-notification"),
-                prompt=f"relay: unrelated from {PLAN}: Reply — read it with adt read unrelated")))
+                prompt=notice("unrelated", PLAN.partition("@")[0], "Reply"))))
         self.collect()
         self.assertEqual(self.judge()["overall"], "fail")
         self.assertEqual(self.judge(verdict=None)["overall"], "incomplete")

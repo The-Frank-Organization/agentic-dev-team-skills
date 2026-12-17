@@ -116,6 +116,11 @@ def shape_keys(shapes, kind, value, path=""):
             shape_keys(shapes, kind, child, path + "[]")
 
 
+def arrivals(text, when, position):
+    for match in ARRIVAL.finditer(text):
+        yield dict(kind="arrival", at=when, pos=position, value=list(match.groups()))
+
+
 def parse(rows, shapes, sources, invalid_times, session):
     """Pair by tool id within a single log. Never execute or copy arbitrary log text."""
     calls, events, chat = {}, [], []
@@ -146,8 +151,7 @@ def parse(rows, shapes, sources, invalid_times, session):
                     origin = enum(a.get("origin", {}).get("kind"))
                     shapes["origins"].append(origin)
                     if origin == "task-notification":
-                        for match in ARRIVAL.finditer(a["prompt"]):
-                            events.append(dict(kind="arrival", at=when, pos=position, value=list(match.groups())))
+                        events.extend(arrivals(a["prompt"], when, position))
                 continue
             content = row["message"]["content"]
             # Keep local evidence of role and type. No message or prompt text leaves this parser.
@@ -159,7 +163,10 @@ def parse(rows, shapes, sources, invalid_times, session):
                 complete = False
                 continue
             if kind == "user" and isinstance(content, str):
-                if "isMeta" not in row and "origin" not in row:
+                origin = row.get("origin")
+                if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+                    events.extend(arrivals(content, when, position))
+                elif "isMeta" not in row and "origin" not in row:
                     chat.append((when, "yes" if content.strip().lower() == "yes" else "user", position))
                 continue
             for item in content:

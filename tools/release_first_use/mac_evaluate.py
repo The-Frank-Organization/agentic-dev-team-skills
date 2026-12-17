@@ -25,6 +25,10 @@ CLICK = (4, 11, 12)
 COVERAGE = {"bash": COMMAND, "arrival": NOTICE, "user": (4, 14), "agent": (13,), "approval": CLICK}
 
 
+def local_sender(address):
+    return address.partition("@")[0]
+
+
 def report(checks, inferred, **values):
     overall = next(x for x in ("fail", "incomplete", "pass") if x in checks.values())
     return dict(overall=overall, checks=checks, inferred=inferred, **values)
@@ -296,7 +300,7 @@ def check(f, shapes, commit, verdict, tally, extra):
             arrivals = [a for a in find(dest, "arrival") if a["value"][0] == relay]
             arrival = required(label+" arrival", arrivals, interval=(dest, "arrival", after, read.get("at")))
             if arrival:
-                record(label+" notice", arrival["value"][1:] == [sender, subject], NOTICE)
+                record(label+" notice", arrival["value"][1:] == [local_sender(sender), subject], NOTICE)
                 if read:
                     record(label+" D11", arrival["pos"] < read["pos"] and arrival["at"] < read["at"],
                            DISPLAY_ORDER)
