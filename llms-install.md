@@ -256,6 +256,9 @@ Type your password.
 If a prompt shows other values, or asks again, press Control-C and tell me.
 Leave this window open.
 The engine serves while it is open."
+Show the instructions and the complete command before the first poll.
+Start polling in this turn.
+Do not wait for a user reply.
 Then, every 5 seconds for up to 15 minutes, run:
 
 ```sh
@@ -296,6 +299,9 @@ Leave the engine window open."
 ~/.adt/bin/adt console open --print; echo $? > "<RUN>/console.exit"
 ```
 
+Show the instructions and the complete command before the first poll.
+Start polling in this turn.
+Do not wait for a user reply.
 Then, every 5 seconds for up to 2 minutes, run:
 
 ```sh
@@ -379,6 +385,8 @@ Answer the folder-trust question with yes if it asks."
 export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md and follow it."
 ```
 
+Show the instructions and the complete command before you start to wait for `Connected`.
+Wait for the relay without asking the user to reply.
 Then wait up to 15 minutes for a relay from `<IMPLEMENTER>` with the subject `Connected`.
 Do not read it before its arrival shows.
 If it does not arrive in 15 minutes, stop and tell the user.
@@ -436,6 +444,9 @@ Type your password."
 ~/.adt/bin/adt engine stop
 ```
 
+Show the instructions and the complete command before the first poll.
+Start polling in this turn.
+Do not wait for a user reply.
 Then, every 2 seconds for up to 10 minutes, run:
 
 ```sh
