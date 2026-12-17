@@ -870,6 +870,108 @@ class TestDelivery(unittest.TestCase):
         record = self.delivery._reports[admission.P, binding.session_id]
         self.assertEqual((record.last_ring_ms, record.overflow, record.first_wait), (None, False, False))
 
+    def test_wait_after_retire_returns_at_once(self):
+        self.delivery.retire_waits()
+        with (patch.object(api_delivery.DeliveryPort, "read_page", side_effect=AssertionError),
+              patch.object(self.delivery.condition(admission.P), "wait", side_effect=AssertionError)):
+            self.hold_empty(timeout_ms="5000")
+
+    def test_stopped_answer_shape_both_cursors(self):
+        from relay_engine import api_registry
+
+        self.delivery.retire_waits()
+        for after in (None, "42"):
+            args = {} if after is None else {"after_handle": after}
+            page = self.success(self.wait(timeout_ms="5000", **args))
+            self.assertEqual(page, {"rows": [], "more": "0", "newest_handle": after,
+                                    "held": None, "foreign_more": "false"})
+            self.assertIsInstance(api_registry.validate_operation_result(
+                self.registry, "delivery.wait", page, None), api_registry.ValidatedResult)
+
+    def _wake_wait(self, wake, **args):
+        condition = self.delivery.condition(admission.P)
+        parked = Event()
+        wait = condition.wait
+
+        def observe(timeout):
+            parked.set()
+            return wait(timeout)
+
+        with patch.object(condition, "wait", observe), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.wait, timeout_ms="5000", **args)
+            self.assertTrue(parked.wait(2))
+            with condition:
+                self.assertFalse(pending.done())
+            receipt = wake()
+            return self.success(pending.result(timeout=2)), receipt
+
+    def test_admission_still_wakes_parked_wait(self):
+        page, receipt = self._wake_wait(lambda: self.admit(0))
+        self.assertEqual([row["relay_id"] for row in page["rows"]], [receipt["relay_id"]])
+
+    def test_retire_waits_wakes_hold_branch(self):
+        first = self.hold_start(acknowledge=False)
+        self.hold_time(10_000)
+        self.admit(1)
+        with patch.object(self.delivery, "rang", wraps=self.delivery.rang) as ring:
+            page, _ = self._wake_wait(self.delivery.retire_waits, after_handle=first["handle"])
+            ring.assert_not_called()
+        self.assertEqual(page, {"rows": [], "more": "0", "newest_handle": first["handle"],
+                                "held": "1", "foreign_more": "false"})
+
+    def test_retire_waits_wakes_arrival_branch(self):
+        with patch.object(self.delivery, "rang", wraps=self.delivery.rang) as ring:
+            page, _ = self._wake_wait(self.delivery.retire_waits)
+            ring.assert_not_called()
+        self.assertEqual(page, {"rows": [], "more": "0", "newest_handle": None,
+                                "held": None, "foreign_more": "false"})
+
+    def test_wait_entering_during_retire_is_not_lost(self):
+        from threading import Condition
+
+        retire = self.delivery.retire_waits
+        entering, notifying = Event(), Event()
+
+        class Interleaved(Condition):
+            def __enter__(condition):
+                if entering.is_set():
+                    notifying.set()
+                return super().__enter__()
+
+            def wait(condition, timeout):
+                # Still own the condition when retirement tries to acquire it.
+                entering.set()
+                self.assertTrue(notifying.wait(2))
+                self.assertTrue(self.delivery.stopping)
+                return super().wait(timeout)
+
+        condition = Interleaved()
+        with patch.dict(self.delivery._conditions, {admission.P: condition}), ThreadPoolExecutor(2) as pool:
+            pending = pool.submit(self.wait, timeout_ms="5000")
+            self.assertTrue(entering.wait(2))
+            stopping = pool.submit(retire)
+            stopping.result(timeout=2)
+            self.assertEqual(self.success(pending.result(timeout=2))["rows"], [])
+
+    def test_retired_wait_leaves_offers_unrung(self):
+        self.success(self.report("armed"))
+        offer = self.admit(0)
+        binding = self.states["implementer"].binding
+        ring = self.delivery.rang
+        retire = self.delivery.retire_waits
+
+        def stop_before_ring(*args, **kwargs):
+            retire()
+            return ring(*args, **kwargs)
+
+        with patch.object(self.delivery, "rang", side_effect=stop_before_ring) as observed:
+            self.hold_empty()
+            observed.assert_called_once()
+        self.assertEqual(self.delivery.in_interval(admission.P, binding.session_id, 300_000), 0)
+        fresh = delivery_state.DeliveryState(lambda: next(self.tick), lambda _id: True)
+        with patch.object(delivery_state, "state_for", return_value=fresh):
+            self.hold_rows(self.wait(), [offer])
+
     def test_wait_wakes_on_admission(self):
         self.assertIsNotNone(self.registry.operation("delivery.wait"), "missing delivery.wait")
         condition = self.delivery.condition(admission.P)
@@ -1796,6 +1898,40 @@ class TestDelivery(unittest.TestCase):
         self.assertIsNone(heard.last_beat_ms)
         self.success(self.wait())
         self.assertIsNotNone(self.delivery.heard(*key).last_beat_ms)
+
+
+class StoppedForeignWaitTests(unittest.TestCase):
+    def test_stopped_wait_skips_settlement_and_later_read_reconciles(self):
+        # Import locally because the foreign fixture also uses this module.
+        from relay_engine.tests import test_foreign_delivery as foreign
+
+        case = foreign.FeedTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        retire = case.delivery.retire_waits
+        relay = case.first_relay()
+        binding = case.sign_in()
+        case.open_in_p(relay)
+        port = case.platform.delivery.scoped(binding)
+        read = port.read_page
+
+        def stop_during_read(*args, **kwargs):
+            page, interval = read(*args, **kwargs)
+            self.assertEqual(page.opened, ((foreign.P, relay),))
+            retire()
+            return page, interval
+
+        with (patch.object(api_delivery.DeliveryPort, "read_page", side_effect=stop_during_read),
+              patch.object(case.writer, "submit", wraps=case.writer.submit) as submit):
+            self.assertEqual(case.waiting(binding)["rows"], [])
+            submit.assert_not_called()
+        self.assertEqual(case.marks(), [])
+        fresh = delivery_state.DeliveryState(case.clock, lambda _id: True)
+        with patch.object(delivery_state, "state_for", return_value=fresh):
+            self.assertEqual(case.waiting(binding)["rows"], [])
+        mark, = case.marks()
+        self.assertEqual(mark[:4], (relay, foreign.P, foreign.Q, None))
+        self.assertIsNotNone(mark[5])
 
 
 class TestStoppedSessionRead(writer_tests.GuardedWriterFixture):

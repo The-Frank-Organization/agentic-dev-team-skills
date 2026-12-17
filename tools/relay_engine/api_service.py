@@ -1955,6 +1955,8 @@ class ApiService:
                     raise OSError('service acceptor retirement incomplete')
             clients = tuple(self._clients)
             threads = tuple(self._threads)
+            delivery = (delivery_state.state_for(self._delivery_store_id)
+                        if self._delivery_store_id is not None else None)
         for client in clients:
             try:
                 client.shutdown(socket.SHUT_RDWR)
@@ -1963,6 +1965,9 @@ class ApiService:
         if self.writer is not None:
             # Drain parked callers after Unix shutdown so they observe normal transport closure.
             self.writer.cancel_startup_join_wait()
+        # A page read can hold its condition while awaiting startup admission.
+        if delivery is not None:
+            delivery.retire_waits()
         if self._bridge is not None:
             if not self._bridge.stop(deadline=deadline):
                 raise OSError('operator transport retirement incomplete')

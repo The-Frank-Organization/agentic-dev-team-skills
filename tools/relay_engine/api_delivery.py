@@ -545,12 +545,23 @@ def _wait(port, args, binding, _connection):
     first = True
     exempt = False
     opened = {}
+    page = None
+
+    def empty_page():
+        return {'rows': [], 'more': '0', 'newest_handle': args.get('after_handle'),
+                'held': None if page is None or page.held is None else str(page.held),
+                'foreign_more': _flag(page is not None and page.foreign_more)}
+
     # Read while holding the condition so an admission cannot slip between an
     # empty read and parking. Producers notify after committing and dropping
     # their store lock.
     with condition:
         while True:
+            if port.state.stopping:
+                return empty_page()
             page, interval = port.read_page(binding, instance, limit, after, with_interval=True)
+            if port.state.stopping:
+                return empty_page()
             opened.update(dict.fromkeys(page.opened))
             if first:
                 port.state.beat(port.project_id, binding.session_id, instance, received)
@@ -562,23 +573,21 @@ def _wait(port, args, binding, _connection):
             remaining = deadline - monotonic()
             if hold_ms:
                 if remaining <= 0:
-                    result = {'rows': [], 'more': '0', 'newest_handle': args.get('after_handle'),
-                              'held': None if page.held is None else str(page.held),
-                              'foreign_more': _flag(page.foreign_more)}
+                    result = empty_page()
                     break
                 condition.wait(min(remaining, hold_ms / 1000))
                 continue
             if page.rows or remaining <= 0:
-                if page.rows:
-                    port.state.rang(port.project_id, binding.session_id, more=page.more > 0,
-                                    instance_id=instance)
+                if page.rows and not port.state.rang(
+                        port.project_id, binding.session_id, more=page.more > 0, instance_id=instance):
+                    return empty_page()
                 result = {'rows': [_row(value) for value in page.rows], 'more': str(page.more),
                           'newest_handle': None if page.newest_handle is None else str(page.newest_handle),
                           'held': None if page.held is None else str(page.held),
                           'foreign_more': _flag(page.foreign_more)}
                 break
             condition.wait(remaining)
-    # The settle job runs after the condition's block exits, and the answer waits for it.
+    # Only ordinary answers wait for the writer. A later read reconciles prior opens.
     port.settle_opened(binding, tuple(opened))
     return result
 

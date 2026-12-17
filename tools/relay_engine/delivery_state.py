@@ -70,6 +70,22 @@ class DeliveryState:
         self._reports: dict[tuple[str, str], _Reports] = {}
         self._conditions: dict[str, threading.Condition] = {}
         self._version = 0
+        self._stopping = False
+
+    @property
+    def stopping(self) -> bool:
+        with self._lock:
+            return self._stopping
+
+    def retire_waits(self) -> None:
+        with self._lock:
+            self._stopping = True
+            conditions = tuple(self._conditions.values())
+        # A waiter can take _lock while holding its project condition.
+        # Conditions created after this snapshot see the mark before parking.
+        for condition in conditions:
+            with condition:
+                condition.notify_all()
 
     def _live(self, claim: Claim, session_id: str, generation: int, now: int) -> bool:
         if (claim.session_id, claim.generation) != (session_id, generation):
@@ -179,18 +195,22 @@ class DeliveryState:
             return max(0, interval_ms - (self._mono() - record.last_ring_ms))
 
     def rang(self, project_id: str, session_id: str, *, more: bool,
-             instance_id: str | None = None) -> None:
+             instance_id: str | None = None) -> bool:
+        """Return False only when retirement won the race with delivery."""
         with self._lock:
+            if self._stopping:
+                return False
             key = project_id, session_id
             if instance_id is None:
                 record = self._reports.setdefault(key, _Reports())
             else:
                 record = self._reports.get(key)
                 if record is None or record.heard.current_instance != instance_id:
-                    return
+                    return True
             if not record.ended:
                 record.overflow = more
                 record.last_ring_ms = None if more else self._mono()
+            return True
 
     def session_ended(self, project_id: str, session_id: str) -> None:
         with self._lock:

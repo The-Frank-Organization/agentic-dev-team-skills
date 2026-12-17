@@ -2497,6 +2497,137 @@ else:
         finally:
             conn.close()
 
+    def _run_parked_stop(self, mode):
+        # The watchdog exits the whole foreground process on a missed deadline.
+        script = """
+import sys
+from pathlib import Path
+from relay_engine.tests.test_api_service import ApiServiceTests
+case = ApiServiceTests()
+try:
+    case._parked_stop_child(Path(sys.argv[1]), sys.argv[2])
+finally:
+    if not case.doCleanups():
+        sys.exit(1)
+"""
+        result = subprocess.run(
+            [sys.executable, '-B', '-c', script, str(self.base / 'child'), mode],
+            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2])),
+            timeout=CHILD_START_S + 8, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('retired ' + mode, result.stdout)
+
+    def test_stop_with_parked_delivery_wait_retires_in_time(self):
+        self._run_parked_stop('one')
+
+    def test_stop_with_several_parked_waits_retires_in_time(self):
+        self._run_parked_stop('several')
+
+    def test_stop_releases_queued_writer_client(self):
+        self._run_parked_stop('writer')
+
+    def _park_writer_client(self, client, epoch):
+        # Keep a real client request queued until the foreground stop fences it.
+        writer = self.service.writer
+        original = writer._call
+        entered, released = threading.Event(), threading.Event()
+
+        def queue(request):
+            ready, done = request.ready.wait, request.done.wait
+
+            def gate():
+                ready()
+                self.assertTrue(epoch._stopped.wait(10))
+
+            def observe():
+                entered.set()
+                done()
+                released.set()
+
+            request.ready.wait = gate
+            request.done.wait = observe
+            return original(request)
+
+        with patch.object(writer, '_call', queue):
+            args = dict(self.keys['planner'], host='codex', host_session_id='queued', operation_key='queued')
+            client.sock.sendall(frame('session.sign-in', args, next(client.number)))
+            self.assertTrue(entered.wait(5))
+            self.assertFalse(released.is_set())
+            self.assertEqual(self.service.stop(exit_status=0), 0)
+            self.assertTrue(released.is_set())
+            self.assertLess(time.monotonic(), epoch.attempt.work)
+
+    def _parked_stop_child(self, root, mode):
+        from relay_engine import api_lifecycle, delivery_state, lifecycle_state
+
+        self.root, self.keys, self.tick = root, {}, itertools.count(10000)
+        projects = [P]
+
+        def seed(path):
+            seed_service_store(path, self.keys, self.tick)
+            if mode == 'several':
+                project, self.keys['second'] = self._second_routed_project()
+                projects.append(project)
+
+        admission = admitted_store_fixture(root, P, project_name='service', seed=seed)
+        service = self.service = api_service.ApiService(
+            str(root), clock=lambda: next(self.tick), admission=admission.receipt,
+            stop_report=lambda *args: print(args[-1], file=sys.stderr, flush=True))
+        service.arm_foreground(process_owner=True)
+        epoch = service._foreground
+        self.start()
+        for ticket in service._join_tickets.values():
+            self.assertNotEqual(ticket.wait(time.monotonic() + 30).state, 'pending')
+        state = delivery_state.state_for(service._delivery_store_id)
+        clients = [self.connect()]
+        if mode == 'writer':
+            self._park_writer_client(clients[0], epoch)
+            print('retired writer')
+            return
+        session = self.sign_in(clients[0])
+        if mode == 'several':
+            clients.extend(self.connect() for _ in range(3))
+            self.sign_in(clients[1], 'implementer')
+            self.assertIn('result', clients[2].call('session.resume', dict(
+                self.keys['planner'], session_id=session['session_id'])))
+            self.sign_in(clients[3], 'second')
+
+        # Taking the condition again after the signal proves wait released it.
+        for index, client in enumerate(clients):
+            condition = state.condition(projects[-1] if index == 3 else P)
+            entered = threading.Event()
+            wait = condition.wait
+
+            def observe(timeout, wait=wait, entered=entered):
+                entered.set()
+                return wait(timeout)
+
+            with patch.object(condition, 'wait', observe):
+                client.sock.sendall(frame('delivery.wait', {
+                    'timeout_ms': '5000', 'instance_id': f'bell-{index}'}, next(client.number)))
+                self.assertTrue(entered.wait(2), f'wait {index} did not park')
+                with condition:
+                    pass
+
+        # Use the real lifecycle job. Drive the confirmed stop on the owner thread.
+        accepted = threading.Event()
+        api_lifecycle.LifecycleService(service.writer, accepted.set).stop_engine('engine_stop|terminal')
+        self.assertTrue(accepted.is_set())
+        self.assertEqual(service.stop(exit_status=0), 0)
+        self.assertLess(time.monotonic(), epoch.attempt.work)
+        stops, _ = lifecycle_state._read_offline_status(root)
+        stop, = stops
+        self.assertEqual((stop.scope, stop.stopped_by), ('store', 'engine_stop|terminal'))
+        self.assertTrue(stop.stopped_at)
+        for client in clients:
+            try:
+                answer = response(client.sock)
+            except (EOFError, ConnectionResetError):
+                continue
+            self.assertEqual(answer['result'], {
+                'rows': [], 'more': '0', 'newest_handle': None, 'held': None, 'foreign_more': 'false'})
+        print('retired ' + mode)
+
     def test_foreground_stop_wins_parked_first_ready(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
         expected_diagnostics = []
