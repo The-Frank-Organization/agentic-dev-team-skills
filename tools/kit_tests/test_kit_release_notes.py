@@ -107,8 +107,11 @@ NOTES = {
          "It also refuses if store creation left the start record, or if the stopped engine's live record cannot be verified. "
          'It also refuses if a store database is busy, fails its integrity check, or still has a leftover file. '
          'For these recovery failures, the message names the cause and ends with the `adt engine status` command for that store.'),
+    33: ('In a Codex seat, text typed into a running shell or interpreter through `write_stdin` gets no `PreToolUse` check. '
+         "Installed Git hooks still check a marked caller's commits and pushes to a protected branch when Git runs them. "
+         'See [Authority hooks and their limits](tools/adapters/README.md#authority-hooks-and-their-limits).'),
 }
-LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30, 31)
+LIMITS = (1, 25, 24, *range(2, 20), 22, 23, 26, 27, 28, 29, 30, 31, 33)
 PAGE_START = 'To use the operator page, add `--bridge-port PORT` to the `adt engine run` command, with an unused local port number for `PORT`.'
 PAGE_OPEN = 'Run `adt console open` to open the operator page for a serving store.'
 FIRST = 'The README documents the alpha migration commands and their refusals, and defers whole-store restore.'

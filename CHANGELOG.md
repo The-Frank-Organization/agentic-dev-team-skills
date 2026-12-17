@@ -128,6 +128,9 @@ The README's "Migrating existing installs" section lists its migration steps.
   This release cannot recover the store from that state.
   Run `adt engine status` to check the engine state.
   Do not delete files under the store.
+- In a Codex seat, text typed into a running shell or interpreter through `write_stdin` gets no `PreToolUse` check.
+  Installed Git hooks still check a marked caller's commits and pushes to a protected branch when Git runs them.
+  See [Authority hooks and their limits](tools/adapters/README.md#authority-hooks-and-their-limits).
 
 ## [3.0.0-alpha.1]
 
