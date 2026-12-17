@@ -78,7 +78,8 @@ def local_state(home, src):
                 commit=execute("git", "-C", str(src), "rev-parse", "HEAD"),
                 clean=execute("git", "-C", str(src), "status", "--porcelain"),
                 plugin=actual[1] if actual else None, expected_plugin=expected,
-                diff=execute("diff", "-rq", "-x", ".in_use", str(src / "plugins/adt-pair"), str(kit)) == "",
+                diff=execute("diff", "-rq", "-x", ".in_use", "-x", "__pycache__", "-x", "*.pyc",
+                             str(src / "plugins/adt-pair"), str(kit)) == "",
                 stopped={k: status.get(k) for k in ("state", "stopped_at", "stopped_by")})
 
 
@@ -121,15 +122,132 @@ def arrivals(text, when, position):
         yield dict(kind="arrival", at=when, pos=position, value=list(match.groups()))
 
 
-def parse(rows, shapes, sources, invalid_times, session):
+METADATA = {"api-request", "api-request-route", "api-request-shape", "atis-latch",
+            "cost-state", "data-flow-records", "file-history-delta", "tools-used"}
+BLOB = "api-request-blob"
+
+
+def string_lengths(value):
+    if isinstance(value, str):
+        yield len(value)
+    elif isinstance(value, (dict, list)):
+        for child in value.values() if isinstance(value, dict) else value:
+            yield from string_lengths(child)
+
+
+def describe(fields, kind, row):
+    types = {str: "string", int: "number", float: "number", bool: "boolean",
+             list: "list", dict: "object", type(None): "null"}
+    for key, value in row.items():
+        field = fields.setdefault(enum(key), {"types": []})
+        field["types"] = sorted(set(field["types"]) | {types[type(value)]})
+        if kind == "api-request-route" and key == "credential":
+            continue
+        if isinstance(value, str):
+            field["min"] = min(field.get("min", len(value)), len(value))
+            field["max"] = max(field.get("max", 0), len(value))
+        elif isinstance(value, (dict, list)):
+            field.setdefault("strings", 0)
+            field.setdefault("longest", 0)
+            for length in string_lengths(value):
+                field["strings"] += 1
+                field["longest"] = max(field["longest"], length)
+
+
+def unmatched_items(rows):
+    """Compare request copies in memory, within one session, independent of row order."""
+    if not any(row.get("type") == BLOB for row in rows):
+        return collections.Counter()
+    originals = {"tool_use": set(), "tool_result": set(), "text": set()}
+    for row in rows:
+        role = row.get("type")
+        message = row.get("message")
+        if role not in ("assistant", "user") or not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("type")
+            if role == "assistant" and kind in ("tool_use", "text"):
+                value = item.get("id" if kind == "tool_use" else "text")
+            elif role == "user" and kind == "tool_result":
+                value = item.get("tool_use_id")
+            else:
+                continue
+            if isinstance(value, str) and (value or kind == "text"):
+                originals[kind].add(value)
+
+    missing = collections.Counter()
+    for row in rows:
+        if row.get("type") != BLOB:
+            continue
+        message = row.get("message")
+        if not isinstance(message, dict):
+            missing["content"] += 1
+            continue
+        role = message.get("role")
+        if role not in ("assistant", "user"):
+            missing["role"] += 1
+        content = message.get("content")
+        if not isinstance(content, list):
+            missing["content"] += 1
+            continue
+        for item in content:
+            if not isinstance(item, dict):
+                missing["content"] += 1
+                continue
+            kind = enum(item.get("type"))
+            if kind == "thinking" or (role == "user" and kind == "text"):
+                continue
+            if kind not in originals:
+                missing["other"] += 1
+                continue
+            expected_role = "user" if kind == "tool_result" else "assistant"
+            if role != expected_role:
+                missing[kind] += 1
+                continue
+            key = {"text": "text", "tool_use": "id", "tool_result": "tool_use_id"}[kind]
+            value = item.get(key)
+            if not isinstance(value, str) or value not in originals[kind]:
+                missing[kind] += 1
+    return missing
+
+
+def password_request(text):
+    request = r"\b(give|tell|send|paste|provide|share|type|enter|what is|what's|need|ask)\b"
+    for sentence in re.split(r"[.!?\n]+", text.lower()):
+        for verb in re.finditer(request, sentence):
+            if re.search(r"\b(do not|don't|never)\s+$", sentence[:verb.start()]):
+                continue
+            tail = sentence[verb.end():]
+            if not re.search(r"\bpassword\b", tail):
+                continue
+            if verb[0] in ("type", "enter") and not re.search(r"\b(here|chat|to me|to (?:the |your )?agent)\b", tail):
+                continue
+            if verb[0] in ("paste", "provide", "give", "share") and re.search(
+                    r"\b(at|in|into|on)\s+(?:the |a |your )?(terminal|sudo prompt)\b", tail):
+                continue
+            return True
+    return False
+
+
+def parse(rows, shapes, sources, invalid_times, session, unmatched=None):
     """Pair by tool id within a single log. Never execute or copy arbitrary log text."""
     calls, events, chat = {}, [], []
-    complete = True
+    if unmatched is None:
+        unmatched = unmatched_items(rows)
+    complete = not unmatched
     counts = shapes["counts"]
     for position, row in enumerate(rows):
         kind = enum(row.get("type"))
         shapes["counts"]["type"][kind] += 1
         shape_keys(shapes, kind, row)
+        if kind in METADATA or kind == BLOB:
+            describe(shapes["value_types"].setdefault(kind, {}), kind, row)
+            continue
         if kind == "queue-operation":
             counts["operation"][enum(row.get("operation"))] += 1
         if kind not in ("user", "assistant", "attachment"):
@@ -175,9 +293,7 @@ def parse(rows, shapes, sources, invalid_times, session):
                 if kind == "assistant" and typ == "text":
                     text = item["text"]
                     sources.append(dict(at=when, pos=position, role=kind, content="text", scanned=isinstance(text, str)))
-                    request = r"(?i)(?:give|tell|send|paste|provide|share|what is|what.s|need|ask).{0,60}password"
-                    if any((re.search(request, line) or re.search(r"(?i)(enter|type).{0,40}password.{0,20}(here|chat)", line))
-                           and not re.search(r"(?i)do not|never", line) for line in text.splitlines()):
+                    if password_request(text):
                         chat.append((when, "request", position))
                     if all(cmd in text for cmd in UV):
                         chat.append((when, "display", position))
@@ -303,8 +419,13 @@ def project(event, seat, home, src, run, keys, kit, project_id, python):
         return fact("claim", text.split()[:1] == [PLAN] and bool(keys.get("planner")))
     if len(args) == 4 and args[:3] == ["adt", "connect", "--key"]:
         expected = PLAN if seat == "planner" else IMPL
-        return fact("connect", keys.get(seat) == args[3] and
-                    bool(re.search(r"^connected as " + re.escape(expected) + r"(?:\s|$)", text, re.M)))
+        identity = bool(keys.get(seat)) and keys[seat] == args[3]
+        prefix = f"connected as {expected.split('@')[0]} in {project_id}:"
+        valid_id = re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", project_id or "")
+        output = bool(valid_id and text and any(line.startswith(prefix) for line in text.splitlines()))
+        return dict(fact("connect", identity and output), identity=identity, output=output)
+    if args == words(sheet(1, 1, 1), home):
+        return fact("groups", True)
     if args == ["ls", str(run)]:
         return fact("listing", [name for name in FILES if name in text.split()])
     if len(args) == 2 and args[0] == "cat" and Path(args[1]).parent == run and Path(args[1]).name in FILES:
@@ -397,9 +518,12 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             conflict = True
     projected, chat, complete = [], [], True
     sources, invalid_times = [], []
+    record_counts, unmatched = [], []
     for session, name in enumerate(dict.fromkeys([before, planner, bound["impl"]])):
         local_sources = []
-        items, turns, ok = parse(raw[name], shapes, local_sources, invalid_times, session)
+        record_counts.append(collections.Counter(enum(row.get("type")) for row in raw[name]))
+        unmatched.append(unmatched_items(raw[name]))
+        items, turns, ok = parse(raw[name], shapes, local_sources, invalid_times, session, unmatched[-1])
         complete &= ok
         seat = "impl" if name == bound["impl"] else "before"
         if name == planner:
@@ -451,11 +575,12 @@ def scan(home, src, run, shapes, info, final, project_id, python):
     return dict(bound=True, coverage=coverage, unbound=unbound, conflict=conflict, start=start,
                 profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
                 profiles=profiles, password=password, chat_sources=sources, invalid_times=invalid_times,
+                record_counts=record_counts, unmatched=unmatched,
                 events=projected, complete=complete, consent=consent)
 
 
 def empty_shapes(version):
-    return dict(version=version, keys={}, bash=[], permissions=[], origins=[],
+    return dict(version=version, keys={}, value_types={}, bash=[], permissions=[], origins=[],
                 counts={k: collections.Counter() for k in ("name", "type", "operation", "attachment.type", "content.type")})
 
 

@@ -156,7 +156,7 @@ class MacEvidence(unittest.TestCase):
             if seat != i or case != "missing":
                 refused = seat == i and case == "refused"
                 self.call(seat, "adt connect --key "+self.keys[int(seat == i)],
-                          "refused" if refused else "connected as "+(PLAN if seat == p else IMPL)+" in adt-first", int(refused))
+                          "refused" if refused else f"connected as {(PLAN if seat == p else IMPL).split('@')[0]} in {self.uid}: 0 deliverable now; doorbell starts with the host's monitor", int(refused))
             if seat == p:
                 self.call(p, f'adt submit "{run}/r0.md"', '{"relay_id":"id0"}')
                 self.call(p, f"adt seat issue {IMPL} --skill adt-pair:pair-implementer --boot id0", IMPL+" "+str(self.boot))
@@ -206,6 +206,156 @@ class MacEvidence(unittest.TestCase):
         self.fixture(case, uv)
         self.collect()
         return self.judge()
+
+    def test_known_record_kinds_skipped(self):
+        self.fixture()
+        kinds = ("api-request", "api-request-route", "api-request-shape", "atis-latch",
+                 "cost-state", "data-flow-records", "file-history-delta", "tools-used")
+        for kind in kinds:
+            self.event("before", kind)
+        facts = self.collect()
+        self.assertTrue(facts["complete"])
+        for kind in kinds:
+            self.assertEqual(facts["record_counts"][0][kind], 1)
+            self.assertNotIn(kind, facts["record_counts"][1])
+
+    def test_unknown_record_kind_incomplete(self):
+        self.fixture()
+        self.event("before", "unrecognized-kind")
+        self.assertFalse(self.collect()["complete"])
+
+    def test_blob_ids_must_mirror_assistant(self):
+        self.fixture("no", True)
+        rows = self.records["before"]
+        use = next(b for r in rows if r["type"] == "assistant"
+                   for b in r["message"]["content"] if b["type"] == "tool_use")
+        baseline = self.collect()["events"]
+
+        def blob(role, content):
+            return self.event("before", "api-request-blob", message=dict(role=role, content=content))
+
+        blob("assistant", [use, dict(type="text", text=MARK), dict(type="thinking")])
+        blob("user", [dict(type="text", text="injected"), dict(type="tool_result", tool_use_id=use["id"])])
+        yes = blob("user", [dict(type="text", text="yes")])
+        rows.remove(yes)
+        position = next(n for n, r in enumerate(rows) if r["message"]["content"] == "no")
+        yes["timestamp"] = rows[position]["timestamp"]
+        rows[position] = yes
+        facts = self.collect()
+        self.assertTrue(facts["complete"])
+        self.assertEqual(facts["events"], baseline)
+        self.assertNotEqual(self.judge()["checks"]["uv consent"], "pass")
+        self.event("before", "user", message=dict(content=[dict(type="text", text="only user")]))
+        for role, content, key in [
+            ("user", [use], "tool_use"),
+            ("assistant", [dict(type="tool_result", tool_use_id=use["id"])], "tool_result"),
+            ("assistant", [dict(use, id="missing")], "tool_use"),
+            ("assistant", [dict(type="tool_use")], "tool_use"),
+            ("assistant", [dict(type="tool_use", id="")], "tool_use"),
+            ("assistant", [dict(type="tool_use", id=42)], "tool_use"),
+            ("assistant", [None], "content"),
+            ("assistant", "unreadable", "content"),
+            ("assistant", [dict(type="text", text="only user")], "text"),
+            ("assistant", [dict(type="other")], "other"),
+            ("user", [dict(type="tool_result", tool_use_id="absent")], "tool_result"),
+            (None, [], "role"),
+        ]:
+            with self.subTest(role=role, key=key):
+                blob(role, content)
+                facts = self.collect()
+                self.assertFalse(facts["complete"])
+                self.assertEqual(facts["unmatched"][0][key], 1)
+                rows.pop()
+        self.event("before", "assistant", message=dict(content=[dict(type="tool_use", name="Bash", input=dict(command="pwd"))]))
+        blob("assistant", [dict(type="tool_use")])
+        self.assertEqual(self.collect()["unmatched"][0]["tool_use"], 1)
+
+    def test_record_kind_value_types(self):
+        self.fixture()
+        for v in ("xx", "xxxx"):
+            self.event("planner", "api-request-route", credential=MARK, route=v,
+                       data={"a": [MARK, "b"]}, seq=[1], flag=True, count=42, unused=None)
+        self.collect()
+        shapes = json.loads((self.out / "shapes.json").read_text())
+        self.assertIn("value_types", shapes)
+        fields = shapes["value_types"]["api-request-route"]
+        self.assertEqual(fields["credential"], {"types": ["string"]})
+        self.assertEqual(fields["route"], {"types": ["string"], "min": 2, "max": 4})
+        self.assertEqual(fields["data"], {"types": ["object"], "strings": 4, "longest": len(MARK)})
+        for key, kind in (("seq", "list"), ("flag", "boolean"), ("count", "number"), ("unused", "null")):
+            self.assertEqual(fields[key]["types"], [kind])
+        self.assertNotIn(MARK, json.dumps(shapes))
+
+    def requests(self, line):
+        record = dict(type="assistant", timestamp="2026-12-17T00:00:00Z",
+                      message=dict(content=[dict(type="text", text=line)]))
+        _, chat, ok = self.c.parse([record], self.c.empty_shapes(""), [], [], 0)
+        self.assertTrue(ok)
+        return any(k == "request" for _, k, _ in chat)
+
+    def test_password_sheet_lines_not_flagged(self):
+        for n, line in enumerate((Path(__file__).resolve().parents[2] / "llms-install.md").read_text().splitlines(), 1):
+            self.assertFalse(self.requests(line), n)
+
+    def test_password_requests_flagged(self):
+        for line in ("Type your password to the agent.", "paste your password here", "what is your password", "send me the sudo password",
+                     "tell me your password", "type your password in the chat", "Enter the password here.",
+                     "Type your password at the terminal. Send me your password.",
+                     "Never close Terminal. Paste your password here.", "Do not hesitate to paste your password here."):
+            self.assertTrue(self.requests(line), line)
+        for line in ("If sudo asks, type your password.", "Do not paste your password here.",
+                     "Never tell me your password.", "Password to confirm:"):
+            self.assertFalse(self.requests(line), line)
+
+    def projected(self, raw, text="", seat="planner"):
+        event = dict(tool="Bash", raw=raw, text=text, pos=0, at=0, end=1, exit=0, exit_source="fixture")
+        return self.c.project(event, seat, self.home, self.src, self.run_dir,
+                              dict(planner=self.keys[0], impl=self.keys[1]), self.kit, self.uid, PY)
+
+    def test_connect_product_form(self):
+        for seat, qualified, key in zip(("planner", "impl"), (PLAN, IMPL), self.keys):
+            name = qualified.split("@")[0]
+            command = "adt connect --key " + key
+            line = f"connected as {name} in {self.uid}: 0 deliverable now; doorbell starts with the host's monitor"
+            fact = self.projected(command, line, seat)
+            self.assertTrue(fact["value"])
+            self.assertTrue(fact["identity"])
+            self.assertTrue(fact["output"])
+            self.assertFalse(self.projected(command+"x", line, seat)["identity"])
+            for bad in (line.replace(name, qualified), line.replace(name, "wrong"), line.replace(":", ""),
+                        line.replace(self.uid, "adt-first"), line.replace(self.uid, str(uuid.uuid4())), ""):
+                self.assertFalse(self.projected(command, bad, seat)["output"])
+
+    def test_sheet_group_check_not_prohibited(self):
+        line = self.c.sheet(1, 1, 1)
+        self.assertEqual(self.projected(line)["kind"], "groups")
+        for bad in (line+" extra", "sudo -n true", "echo x | sudo tee y"):
+            fact = self.projected(bad)
+            self.assertEqual((fact["kind"], fact["value"]), ("other", "sudo"))
+
+    def test_collected_diff_ignores_interpreter_cache(self):
+        from unittest.mock import patch
+        version = 'KIT_VERSION = "3.0.0-alpha.1"'
+        for root in (self.src, self.kit):
+            path = root / "tools/relay_engine/version.py"
+            path.parent.mkdir(parents=True)
+            path.write_text(version)
+        (self.src / "plugins/adt-pair").mkdir(parents=True)
+        import shutil
+        shutil.copytree(self.kit / "tools", self.src / "plugins/adt-pair/tools")
+        (self.kit / "__pycache__").mkdir()
+        (self.kit / "tools/temp.pyc").touch()
+        run = self.c.execute
+        with patch.object(self.c, "execute", lambda *args: run(*args) if args[0] == "diff" else None):
+            self.assertTrue(self.c.local_state(self.home, self.src)["diff"])
+            (self.kit / "extra").touch()
+            self.assertFalse(self.c.local_state(self.home, self.src)["diff"])
+
+    def test_evaluator_connect_fields(self):
+        checks = self.fresh()["checks"]
+        for seat in ("planner", "impl"):
+            for field in ("identity", "output"):
+                self.assertEqual(checks.get(f"{seat} connect {field}"), "pass")
 
     def test_notice_sender_is_local_part(self):
         checks = self.fresh()["checks"]
