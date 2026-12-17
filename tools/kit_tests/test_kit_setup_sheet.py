@@ -144,7 +144,9 @@ def shell_blocks(text, *, locations=False):
 
 FLAG_NOTE = (
     "In the same message, also tell the user: \"The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.",
-    "Otherwise Claude Code can ask for approval before edits, shell commands and network requests.\"",
+    "Otherwise Claude Code can ask for approval before edits, shell commands and network requests.",
+    "Claude Code can show a one-time warning when you first use Bypass Permissions mode in an interactive session.",
+    "Choose 'Yes, I accept' there to continue.\"",
 )
 CLAUDE_STARTS = {
     "5": 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue',
