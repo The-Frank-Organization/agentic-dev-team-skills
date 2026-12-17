@@ -268,7 +268,10 @@ def check(f, shapes, commit, verdict, tally, extra):
         version = value("version", seat)
         record(seat+" version", recent(version) if version and version != "withheld" else None)
         compare(seat+" launcher", value("adt", seat), home+"/.local/bin/adt")
-        compare(seat+" connected", value("connect", seat), True)
+        connect = required(seat+" connect", find(seat, "connect"))
+        compare(seat+" connected", connect.get("value"), True)
+        for field in ("identity", "output"):
+            compare(seat+" connect "+field, connect.get(field), True)
     compare("claim", value("claim", "planner"), True)
     previous_id = None
     for n, subject in enumerate(("Boot", "Connected", "Reply", "Done")):
