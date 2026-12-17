@@ -612,9 +612,9 @@ class TestQueueNotifier(unittest.TestCase):
             ('cross_project_permission', {},
              "An agent asks to send a relay to payments-gateway. Allow it always, once, or deny it on v3's page."),
             ('verification_held', dict(claim_kind='plan', expected_request_relay_id='request'),
-             "A plan claim has waited 15 minutes for its reviewer. You can waive this one verification on v3's page."),
+             "A plan claim waits for its reviewer. You can waive this one verification on v3's page."),
             ('verification_held', dict(claim_kind='design', expected_request_relay_id='request'),
-             "A design claim has waited 15 minutes for its reviewer. You can waive this one verification on v3's page."),
+             "A design claim waits for its reviewer. You can waive this one verification on v3's page."),
         )
         expected = {}
         for kind, pins, phrase in cases:
@@ -624,7 +624,7 @@ class TestQueueNotifier(unittest.TestCase):
         question, _, _ = self.raise_it(texts={'subject': 'Question subject', 'body': 'Body'})
         expected[question.item_id] = 'Question subject'
         self.assertEqual({n.item_id: n.text for n in notifier.due_notifications(self.conn, 1000, 10)}, expected)
-        self.assertEqual(sorted(len(phrase.encode()) for _, _, phrase in cases), [69, 98, 102, 104])
+        self.assertEqual(sorted(len(phrase.encode()) for _, _, phrase in cases), [69, 86, 88, 98])
 
     def test_popup_text_fixed_at_raise(self):
         self.conn.execute('UPDATE project_routes SET name=? WHERE project_id=?',
@@ -660,10 +660,10 @@ class TestQueueNotifier(unittest.TestCase):
 
     def test_no_reviewer_sentence_and_waiver(self):
         expected = {}
-        for kind, length in [('plan', 111), ('design', 113)]:
+        for kind, length in [('plan', 88), ('design', 90)]:
             result = self.authority_raise('verification_held', dict(
                 claim_kind=kind, expected_request_relay_id=None))
-            sentence = (f"A {kind} claim has waited 15 minutes with no reviewer assigned. "
+            sentence = (f"A {kind} claim has no reviewer assigned. "
                         "You can waive this one verification on v3's page.")
             self.assertEqual(len(sentence.encode()), length)
             expected[result.item_id] = sentence

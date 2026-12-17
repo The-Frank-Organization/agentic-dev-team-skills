@@ -13,7 +13,6 @@ from .operator_queue import kinds
 from .operator_queue.records import ClearResult, OpenCondition, QueueRefusal
 
 
-VERIFICATION_RAISE_AFTER_MS = 900_000
 _TURN = ContextVar('authority_condition_turn')
 _KEY_FIELDS = {
     'merge_go_ahead': ('claim_id', 'head'),
@@ -165,7 +164,7 @@ def _go_ahead_items(conn, project_id):
     return items
 
 
-def _verification_items(conn, project_id, now_ms):
+def _verification_items(conn, project_id):
     listed = claims.pending_verifications(conn, project_id)
     return {
         (row.claim_relay_id, row.request_relay_id or 'no-reviewer'): (
@@ -174,7 +173,7 @@ def _verification_items(conn, project_id, now_ms):
             row.reviewer_address,
             f'A {row.kind} verification waits for your attention.',
         )
-        for row in listed if now_ms - row.requested_at >= VERIFICATION_RAISE_AFTER_MS
+        for row in listed
     }, {(row.claim_relay_id, 'no-reviewer') for row in listed}
 
 
@@ -190,7 +189,7 @@ def read_wants(conn, project_id: str, now_ms: int) -> RaiserWants:
         conn.execute('BEGIN').close()
     try:
         go_aheads = _go_ahead_items(conn, project_id)
-        verifications, retained = _verification_items(conn, project_id, now_ms)
+        verifications, retained = _verification_items(conn, project_id)
         return RaiserWants(project_id, _freeze_items(go_aheads), _freeze_items(verifications),
                            tuple(sorted(retained)))
     finally:

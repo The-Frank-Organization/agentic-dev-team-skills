@@ -453,11 +453,10 @@ function authorityPins(item) {
 
 function waiverWait(raisedAtMs) {
   if (!/^(?:0|[1-9][0-9]{0,14})$/.test(raisedAtMs)) return 'Unavailable';
-  // The verification has already waited 15 minutes when the queue item is raised.
   const elapsedMinutes = Math.floor(Math.max(0, Date.now() - Number(raisedAtMs)) / 60000);
-  const totalMinutes = 15 + elapsedMinutes;
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
+  if (elapsedMinutes === 0) return 'In the queue for less than 1 minute';
+  const hours = Math.floor(elapsedMinutes / 60);
+  const minutes = elapsedMinutes % 60;
   const minuteText = minutes + (minutes === 1 ? ' minute' : ' minutes');
   const hourText = hours + (hours === 1 ? ' hour' : ' hours');
   return 'At least ' + (hours ? hourText + (minutes ? ' ' + minuteText : '') : minuteText);

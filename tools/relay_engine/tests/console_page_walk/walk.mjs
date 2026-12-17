@@ -367,7 +367,7 @@ const task4 = {
     await task4Open(page, 2, 'Held verification', true);
     await task4Finding(page, 'no reviewer').waitFor({ timeout: 60000 });
     await task4Open(page, 1, 'Held verification');
-    for (const value of ['claim-44', 'plan', 'payments.reviewer', 'At least 3 hours 15 minutes',
+    for (const value of ['claim-44', 'plan', 'payments.reviewer', 'At least 3 hours',
       'No verification result yet.']) {
       await task4Finding(page, value).waitFor({ timeout: 60000 });
       assert.ok(await task4Finding(page, value).evaluate((node, name) => {
@@ -458,6 +458,7 @@ async function stepPoll(page, operation = 'queue.list', ms = 5000) {
   assert.equal(await (await response).finished(), null);
 }
 
+const firstMinute = 'In the queue for less than 1 minute';
 const testAndFix = {
   async waiver_wait_forms(page) {
     const raisedAt = 1793787120000;
@@ -469,19 +470,38 @@ const testAndFix = {
       await route.fulfill({ response, json });
     });
     const forms = [
-      [0, 'At least 15 minutes'], [45, 'At least 1 hour'],
-      [105, 'At least 2 hours'], [46, 'At least 1 hour 1 minute'],
-      [180, 'At least 3 hours 15 minutes'], [-1, 'At least 15 minutes'],
-      [0, 'Unavailable'],
+      [0, firstMinute], [59, firstMinute], [60, 'At least 1 minute'],
+      [45 * 60, 'At least 45 minutes'], [60 * 60, 'At least 1 hour'],
+      [61 * 60, 'At least 1 hour 1 minute'], [180 * 60, 'At least 3 hours'],
+      [-60, firstMinute], [0, 'Unavailable'],
     ];
     const observed = [];
-    for (const [i, [minutes]] of forms.entries()) {
+    for (const [i, [seconds]] of forms.entries()) {
       malformed = i === forms.length - 1;
-      await page.clock.setFixedTime(new Date(raisedAt + minutes * 60000));
+      await page.clock.setFixedTime(new Date(raisedAt + seconds * 1000));
       await task4Open(page, 1, 'Held verification', i === 0);
       observed.push(await waitRow(page).textContent());
     }
     assert.deepEqual(observed, forms.map(([, text]) => text));
+  },
+  async waiver_wait_first_minute(page) {
+    const raisedAt = 1793787120000;
+    await page.clock.install({ time: new Date(raisedAt - 10000) });
+    await page.clock.pauseAt(new Date(raisedAt));
+    const observed = [];
+    for (const item of [1, 2]) {
+      if (item === 2) await page.clock.setSystemTime(new Date(raisedAt));
+      await task4Open(page, item, 'Held verification', item === 1);
+      const waive = button(page, task4Choices.waive);
+      await waive.focus();
+      const original = await waive.elementHandle();
+      const before = await waitRow(page).textContent();
+      await stepPoll(page, 'queue.get', 60000);
+      observed.push([before, await waitRow(page).textContent()]);
+      assert.ok(await original.evaluate(node => node === document.activeElement),
+        'the existing Waive button keeps focus');
+    }
+    assert.deepEqual(observed, [[firstMinute, 'At least 1 minute'], [firstMinute, 'At least 1 minute']]);
   },
   async waiver_wait_counts_up(page) {
     const raisedAt = 1793787120000;
@@ -492,9 +512,9 @@ const testAndFix = {
     await waive.focus();
     const before = await waitRow(page).textContent();
     await stepPoll(page, 'queue.get', 61 * 60000);
-    assert.equal(await waitRow(page).textContent(), 'At least 1 hour 16 minutes',
+    assert.equal(await waitRow(page).textContent(), 'At least 1 hour 1 minute',
       'an unchanged snapshot must refresh the elapsed wait');
-    assert.equal(before, 'At least 15 minutes');
+    assert.equal(before, firstMinute);
     assert.equal(await original.evaluate(node => node === document.activeElement), true,
       'the existing Waive button keeps focus');
   },
