@@ -17,13 +17,16 @@ CODEX_APPROVAL = '- Codex holds every kit hook after every kit update ("plugin c
 CODEX_STUB_NOTE = 'Changed Codex plugin hooks still need the approval described above.'
 REGISTERED = "refused: this checkout is registered, so its hooks stay; the operator unregisters it from their own terminal first"
 UNKNOWN = "refused: the engine is not running, so I cannot tell whether this checkout is registered; start it, then run this again"
+CLAUDE_SEAT_LINES = (
+    "Start each Claude Code seat with `claude --dangerously-skip-permissions`.",
+    "This is highly recommended: otherwise Claude Code can ask for approval before edits, shell commands and network requests, in every seat.",
+    "This turns off Claude Code's permission prompts, except for the actions that its [permission modes guide](https://code.claude.com/docs/en/permission-modes) lists as never auto-approved.",
+)
 CODEX_SEAT_LINES = (
-    "Codex seats need Codex's sandbox and command approval prompts off.",
-    "The Codex CLI reference says to use that mode only in an externally hardened environment, because it affects every command in the session.",
-    "Where the environment is not externally hardened, or where a managed policy forbids that mode, Codex seats are not supported in this alpha.",
-    "Keep Codex's normal sandbox and command approval prompts there.",
+    "Start each Codex seat with `codex --dangerously-bypass-approvals-and-sandbox`.",
+    "This is highly recommended: otherwise Codex can request approval for actions outside the workspace, in every seat.",
+    "This runs commands without Codex's sandbox and without approval prompts ([approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security)).",
     "Codex's default sandbox does not allow the connection to the engine's socket or the writes under `~/.adt`, so the `adt` relay commands cannot work in a seat that uses those defaults.",
-    "In an externally hardened environment, give the flag on each launch of a Codex seat: `codex --dangerously-bypass-approvals-and-sandbox`.",
     "The kit has tested Codex seats only on Linux, and only in the implementer role.",
 )
 CODEX_BULLET = "- Codex: install via the plugin route"
@@ -58,11 +61,35 @@ class TestHooksReadme(KitTreeCase):
     def test_codex_seat_runs_unsandboxed(self):
         bullet = CODEX_BULLET + "\n  Install the plugin.\n\n"
         lines = ["  " + sentence + "\n" for sentence in CODEX_SEAT_LINES]
-        with self.subTest(control="missing flag"), self.assertRaises(AssertionError):
-            check_codex_seat_lines(bullet + "".join(lines[:5] + lines[6:]))
+        with self.subTest(control="missing flag"):
+            flag, = (line for line in lines if "--dangerously-bypass-approvals-and-sandbox" in line)
+            missing = [line for line in lines if line != flag]
+            self.assertEqual(len(missing), len(lines) - 1)
+            self.assertEqual([flag, *missing], lines)
+            with self.assertRaises(AssertionError):
+                check_codex_seat_lines(bullet + "".join(missing))
         with self.subTest(control="outside bullet"), self.assertRaises(AssertionError):
             check_codex_seat_lines(bullet + "Next topic\n" + "".join(lines))
         check_codex_seat_lines(self.canonical_text("README.md"))
+
+    def test_claude_seat_flag(self):
+        def check(readme):
+            install = _section(readme, "## Install").splitlines()
+            for line in CLAUDE_SEAT_LINES:
+                self.assertEqual(install.count(line), 1, line)
+            start = install.index(CLAUDE_SEAT_LINES[0])
+            end = start + len(CLAUDE_SEAT_LINES)
+            self.assertEqual(install[start:end], list(CLAUDE_SEAT_LINES))
+            self.assertTrue(any(line.startswith("Manual/drop-in:") for line in install[end:]))
+
+        first, second, third = CLAUDE_SEAT_LINES
+        for control, lines in (("missing", [second, third]), ("swapped", [second, first, third])):
+            with self.subTest(control=control), self.assertRaises(AssertionError):
+                check("\n## Install\n" + "\n".join(lines) + "\nManual/drop-in:\n")
+        check(self.canonical_text("README.md"))
+
+    def test_no_hardened_frame(self):
+        self.assertNotIn("externally hardened", self.canonical_text("README.md"))
 
     def test_only_landed_hooks_actions(self):
         readme = self.canonical_text("README.md")

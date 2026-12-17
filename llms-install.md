@@ -326,6 +326,9 @@ When Claude Code starts, tell me 'continue'."
 export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue
 ```
 
+In the same message, also tell the user: "The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.
+Otherwise Claude Code can ask for approval before edits, shell commands and network requests."
+
 After the restart, run:
 
 ```sh
@@ -388,6 +391,9 @@ Answer the folder-trust question with yes if it asks."
 ```sh
 export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md and follow it."
 ```
+
+In the same message, also tell the user: "The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.
+Otherwise Claude Code can ask for approval before edits, shell commands and network requests."
 
 Show the instructions and the complete command, with every value filled in, in one message.
 End the message with "Then tell me 'done'." and end your turn.

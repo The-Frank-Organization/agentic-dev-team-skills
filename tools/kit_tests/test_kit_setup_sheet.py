@@ -142,6 +142,14 @@ def shell_blocks(text, *, locations=False):
                 yield heading, user, match[3]
 
 
+FLAG_NOTE = (
+    "In the same message, also tell the user: \"The kit highly recommends that you add --dangerously-skip-permissions after claude in this line.",
+    "Otherwise Claude Code can ask for approval before edits, shell commands and network requests.\"",
+)
+CLAUDE_STARTS = {
+    "5": 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue',
+    "7": 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md',
+}
 REPLY_LINES = [
     "Show the instructions and the complete command, with every value filled in, in one message.",
     "End the message with \"Then tell me 'done'.\" and end your turn.",
@@ -340,8 +348,8 @@ class TestSheetHook(unittest.TestCase):
             ("1", "xcode-select --install"),
             ("4", '"<PY>" "<KIT>/tools/adt" engine install'),
             ("4", "~/.adt/bin/adt console open --print"),
-            ("5", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue'),
-            ("7", 'export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude "Read <RUN>/implementer.md'),
+            ("5", CLAUDE_STARTS["5"]),
+            ("7", CLAUDE_STARTS["7"]),
             ("8", "~/.adt/bin/adt engine stop"),
         ]
         blocks = sheet_user_blocks(self.sheet)
@@ -353,6 +361,30 @@ class TestSheetHook(unittest.TestCase):
                 self.assertEqual(len(block.splitlines()), 1)
         with self.subTest(pin="engine bridge"):
             self.assertIn("--project-name <NAME> --bridge-port 0;", blocks[1])
+
+    def test_flag_note_after_claude_starts(self):
+        note = "\n".join(FLAG_NOTE)
+
+        def check(sheet):
+            self.assertEqual(sheet.count(note), 2)
+            found = []
+            for section, _, match, _ in shell_blocks(sheet, locations=True):
+                if section in CLAUDE_STARTS and match[3].startswith(CLAUDE_STARTS[section]):
+                    after = sheet[match.end():].splitlines()
+                    start = next((i for i, line in enumerate(after) if line.strip()), len(after))
+                    self.assertEqual(after[start:start + len(FLAG_NOTE)], list(FLAG_NOTE), section)
+                    found.append(section)
+            self.assertEqual(found, ["5", "7"])
+
+        check(self.sheet)
+        missing = self.sheet.replace(note, "", 1)
+        start = next(match.start() for section, _, match, _ in shell_blocks(missing, locations=True)
+                     if section == "5" and match[3].startswith(CLAUDE_STARTS["5"]))
+        moved = missing[:start] + note + "\n\n" + missing[start:]
+        self.assertEqual(moved.count(note), 2)
+        for control, sheet in (("missing", missing), ("before", moved)):
+            with self.subTest(control=control), self.assertRaises(AssertionError):
+                check(sheet)
 
     def test_extraction_finds_binding_steps(self):
         self.assertIn(CLAIM, self.commands)

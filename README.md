@@ -102,6 +102,10 @@ Put `~/.adt/bin` first on `PATH`.
 Each `adt` command in this guide then runs that launcher.
 Run `command -v adt` and check that it shows your home folder's `.adt/bin/adt`.
 
+Start each Claude Code seat with `claude --dangerously-skip-permissions`.
+This is highly recommended: otherwise Claude Code can ask for approval before edits, shell commands and network requests, in every seat.
+This turns off Claude Code's permission prompts, except for the actions that its [permission modes guide](https://code.claude.com/docs/en/permission-modes) lists as never auto-approved.
+
 Manual/drop-in: copy `plugins/adt-<tier>/skills/*` into the host skills root and
 `plugins/adt-<tier>/tools/`, `plugins/adt-<tier>/vendor/`, and
 `plugins/adt-<tier>/LICENSES/` alongside. The generated tree is itself the drop-in bundle.
@@ -123,12 +127,10 @@ documented in `tools/adapters/README.md`.
   `~/.codex/skills` remains a working deprecated destination.
   Manual copy needs no manifest (filesystem discovery: https://learn.chatgpt.com/docs/build-skills).
 
-  Codex seats need Codex's sandbox and command approval prompts off.
-  The Codex CLI reference says to use that mode only in an externally hardened environment, because it affects every command in the session.
-  Where the environment is not externally hardened, or where a managed policy forbids that mode, Codex seats are not supported in this alpha.
-  Keep Codex's normal sandbox and command approval prompts there.
+  Start each Codex seat with `codex --dangerously-bypass-approvals-and-sandbox`.
+  This is highly recommended: otherwise Codex can request approval for actions outside the workspace, in every seat.
+  This runs commands without Codex's sandbox and without approval prompts ([approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security)).
   Codex's default sandbox does not allow the connection to the engine's socket or the writes under `~/.adt`, so the `adt` relay commands cannot work in a seat that uses those defaults.
-  In an externally hardened environment, give the flag on each launch of a Codex seat: `codex --dangerously-bypass-approvals-and-sandbox`.
   The kit has tested Codex seats only on Linux, and only in the implementer role.
 
 Do not install the canonical `skills/` dirs directly. They are sources, not install artifacts;
