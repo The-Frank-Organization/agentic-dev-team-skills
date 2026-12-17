@@ -154,12 +154,16 @@ REPLY_POINTS = (
     ("8", "After the user says done, every 2 seconds for up to 10 minutes, run:"),
 )
 
-RULE_EARLY_TURN_LINE = (
-    "  If a new turn starts before the reply, end that turn at once, with no message, no relay read and no check."
+WAITING_LINE = "Still waiting for your 'done'."
+RULE_EARLY_TURN_LINES = (
+    "  If a new turn starts before the reply, end that turn at once, with no new request, "
+    "no relay read, no wait, no check and no tool call.",
+    f"  In that turn, write nothing, or write only this exact line: {WAITING_LINE}",
 )
 EARLY_CONNECTED_LINES = (
     "If the `Connected` relay starts a turn before the user says done, end that turn at once.",
-    "In that turn, do not ask for done again, do not read the relay and do not start the wait.",
+    "In that turn, do not ask for done again, do not read the relay, do not start the wait and do not run a tool.",
+    f"The only text allowed in that turn is this exact line: {WAITING_LINE}",
     "If the `Connected` relay already arrived when the user says done, skip the wait and run the read command below.",
 )
 
@@ -184,10 +188,13 @@ def check_early_arrival(text: str) -> None:
             if count != 1:
                 errors.append(f"section {name}: expected one copy, found {count}: {line}")
 
-    check_section("Rules", "  Continue the step only after the user's reply.", (RULE_EARLY_TURN_LINE,),
+    check_section("Rules", "  Continue the step only after the user's reply.", RULE_EARLY_TURN_LINES,
                   "  If the reply is not 'done', stop and ask the user what the new terminal window shows.")
     check_section("7", "A `Connected` relay that arrived before the reply counts.", EARLY_CONNECTED_LINES,
                   "Do not read it before its arrival shows.")
+    count = text.count(WAITING_LINE)
+    if count != 2:
+        errors.append(f"expected two copies of {WAITING_LINE!r}, found {count}")
     if errors:
         raise AssertionError("\n".join(errors))
 
@@ -407,26 +414,30 @@ class TestSetupSheet(unittest.TestCase):
         check_reply_before_polls(self.sheet())
 
     def test_early_arrival_keeps_one_request(self):
-        start, prohibit, skip = EARLY_CONNECTED_LINES
+        start, prohibit, allowed, skip = EARLY_CONNECTED_LINES
         fixture = [
             "## Rules",
             "  Continue the step only after the user's reply.",
-            RULE_EARLY_TURN_LINE,
+            *RULE_EARLY_TURN_LINES,
             "  If the reply is not 'done', stop and ask the user what the new terminal window shows.",
             "## 7. Start the implementer session",
             "A `Connected` relay that arrived before the reply counts.",
-            start, prohibit, skip,
+            start, prohibit, allowed, skip,
             "Do not read it before its arrival shows.",
         ]
-        check_early_arrival("\n".join(fixture))
-        for label, line in (("missing rule", RULE_EARLY_TURN_LINE), ("missing prohibition", prohibit)):
+        valid = "\n".join(fixture)
+        check_early_arrival(valid)
+        rule = RULE_EARLY_TURN_LINES[0]
+        for label, original, replacement in (
+            ("missing rule", rule, ""),
+            ("missing prohibition", prohibit, ""),
+            ("skip before end turn", "\n".join(EARLY_CONNECTED_LINES), "\n".join((skip, start, prohibit, allowed))),
+            ("one extra character", allowed, allowed + "!"),
+            ("missing allowed text", allowed, ""),
+            ("missing tool restriction", rule, rule.replace(" and no tool call", "")),
+        ):
             with self.subTest(control=label), self.assertRaises(AssertionError):
-                check_early_arrival("\n".join(item for item in fixture if item != line))
-        with self.subTest(control="skip before end turn"), self.assertRaises(AssertionError):
-            reordered = fixture.copy()
-            reordered.remove(skip)
-            reordered.insert(reordered.index(start), skip)
-            check_early_arrival("\n".join(reordered))
+                check_early_arrival(valid.replace(original, replacement, 1))
         check_early_arrival(self.sheet())
 
     def test_sheet_checks_print_result(self):
