@@ -802,7 +802,7 @@ class TestRaiserBinding(RaiserFixture, TestMergeApply):
         for method in ('open_condition_items', 'run', 'clear_condition'):
             getattr(queue, method).side_effect = AssertionError(f'unexpected queue call: {method}')
         before = self.conn.total_changes
-        at = self.clock + raisers.VERIFICATION_RAISE_AFTER_MS
+        at = self.clock
         with raisers.bind_queue(queue, self.principal):
             wants = raisers.read_wants(self.conn, self.project, at)
         self.assertEqual(self.conn.total_changes, before)
@@ -1283,14 +1283,12 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
     def test_raise_verification_keys_and_clears(self):
         _, verified = self.claim('design', bundle='verified')
         request, _ = self.request(verified)
-        self.poll(self.clock + 899_999)
-        self.assertEqual(self.open_items(), [])
-        self.poll(self.clock + 900_000)
+        self.poll(self.clock)
         self.assert_held(verified, request)
         before = self.queue_snapshot()
-        self.poll(self.clock + 900_001)
+        self.poll(self.clock + 1)
         self.assertEqual(self.queue_snapshot(), before)
-        self.clock += 900_002
+        self.clock += 2
         self.verify(verified)
         self.poll(self.clock)
         self.assertEqual(self.open_items(), [])
@@ -1298,21 +1296,19 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
         self.clock += 1
         _, renewed = self.claim('design', bundle='renewed')
         request, _ = self.request(renewed)
-        self.poll(self.clock + 900_000)
+        self.poll(self.clock)
         original = self.assert_held(renewed, request)
-        self.clock += 900_001
+        self.clock += 1
         replacement = self.replace_request_fixture(renewed, REVIEWER)
         self.assertNotEqual(replacement, request)
-        self.poll(self.clock + 899_999)
-        self.assertEqual(self.open_items(), [])
+        self.poll(self.clock)
         self.assertIsNotNone(self.catalogue.execute(
             'SELECT closed_at_ms FROM queue_conditions WHERE item_id=?',
             (original.item_id,)).fetchone()[0])
-        self.poll(self.clock + 900_000)
         latest = self.assert_held(renewed, replacement)
         self.assertNotEqual(latest.item_id, original.item_id)
 
-        self.clock += 900_001
+        self.clock += 1
         self.assertEqual(self.apply_waiver(renewed, kind='design').status, 'applied')
         self.poll(self.clock)
         self.assertEqual(self.open_items(), [])
@@ -1323,7 +1319,7 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
         self.assertIsNotNone(self.request(report)[0])
         self.assertEqual(self.state(report), 'pending')
         before = self.queue_snapshot()
-        self.poll(self.clock + 900_000)
+        self.poll(self.clock)
         self.assertEqual(self.open_items(), [])
         self.assertEqual(self.queue_snapshot(), before)
 
@@ -1338,20 +1334,45 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
             'SELECT kind,request_relay_id FROM verification_requests WHERE claim_relay_id=?',
             (merge,)).fetchone(), ('merge', merge))
         before = landing.queue_snapshot()
-        landing.poll(landing.clock + 900_000)
+        landing.poll(landing.clock)
         self.assertEqual(landing.open_items(), [])
         self.assertEqual(landing.queue_snapshot(), before)
+
+    def test_raise_verification_reviewer_answers_after_raise(self):
+        _, claim = self.claim('design', bundle='answered')
+        request, _ = self.request(claim)
+        self.poll(self.clock)
+        item = self.assert_held(claim, request)
+
+        self.clock += 1
+        self.verify(claim)
+        self.poll(self.clock)
+        self.assertEqual(self.open_items(), [])
+        self.assertIsNotNone(self.catalogue.execute(
+            'SELECT closed_at_ms FROM queue_conditions WHERE item_id=?',
+            (item.item_id,)).fetchone()[0])
+
+        self.clock += 1
+        _, waiting = self.claim('design', bundle='waiting')
+        request, _ = self.request(waiting)
+        self.poll(self.clock)
+        original = self.assert_held(waiting, request)
+        before = self.queue_snapshot()
+        self.clock += 1
+        with self.conn:
+            self.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?", (REVIEWER.seat_id,)).close()
+        self.poll(self.clock)
+        self.assertEqual(self.queue_snapshot(), before)
+        self.assertEqual(self.assert_held(waiting, request), original)
 
     def test_raise_verification_no_reviewer(self):
         self.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?", (REVIEWER.seat_id,)).close()
         self.conn.commit()
         _, claim = self.claim()
-        self.poll(self.clock + 899_999)
-        self.assertEqual(self.open_items(), [])
-        self.poll(self.clock + 900_000)
+        self.poll(self.clock)
         item = self.assert_held(claim, None, kind='plan', actor=None)
         before = self.queue_snapshot()
-        self.clock += 900_001
+        self.clock += 1
         claims.assign_reviewer(self.conn, PLANNER.team_instance_id, SECOND.seat_id,
                                'operator', self.clock, surface='page')
         self.poll(self.clock)
@@ -1367,9 +1388,7 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
         self.assertNotEqual(requested.relay_id, claim.relay_id)
         request, reviewer = self.request(requested)
         self.assertEqual(reviewer, SECOND.seat_id)
-        self.poll(self.clock + 899_999)
-        self.assertEqual(self.open_items(), [])
-        self.poll(self.clock + 900_000)
+        self.poll(self.clock)
         self.assert_held(requested, request, kind='plan', actor=SECOND.address)
 
 

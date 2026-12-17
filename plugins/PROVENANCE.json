@@ -1208,7 +1208,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/raisers.py",
-    "sha256": "8787c067aafd15268479fb585f3ccade8d9cb6dd5350cd2638f3d349acffdd6d",
+    "sha256": "78b10911ae3d86dbf4ea886d716ea8698638ace7704429542f025fb412027463",
     "source": "tools/relay_engine/raisers.py"
   },
   {
@@ -2510,7 +2510,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/raisers.py",
-    "sha256": "8787c067aafd15268479fb585f3ccade8d9cb6dd5350cd2638f3d349acffdd6d",
+    "sha256": "78b10911ae3d86dbf4ea886d716ea8698638ace7704429542f025fb412027463",
     "source": "tools/relay_engine/raisers.py"
   },
   {
@@ -3716,7 +3716,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/raisers.py",
-    "sha256": "8787c067aafd15268479fb585f3ccade8d9cb6dd5350cd2638f3d349acffdd6d",
+    "sha256": "78b10911ae3d86dbf4ea886d716ea8698638ace7704429542f025fb412027463",
     "source": "tools/relay_engine/raisers.py"
   },
   {
