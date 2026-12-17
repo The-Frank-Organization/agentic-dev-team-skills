@@ -2537,7 +2537,7 @@ finally:
 
             def gate():
                 ready()
-                self.assertTrue(epoch._stopped.wait(10))
+                self.assertTrue(epoch._stopped.wait(CHILD_START_S))
 
             def observe():
                 entered.set()
@@ -2551,7 +2551,7 @@ finally:
         with patch.object(writer, '_call', queue):
             args = dict(self.keys['planner'], host='codex', host_session_id='queued', operation_key='queued')
             client.sock.sendall(frame('session.sign-in', args, next(client.number)))
-            self.assertTrue(entered.wait(5))
+            self.assertTrue(entered.wait(CHILD_START_S))
             self.assertFalse(released.is_set())
             self.assertEqual(self.service.stop(exit_status=0), 0)
             self.assertTrue(released.is_set())
@@ -2577,7 +2577,7 @@ finally:
         epoch = service._foreground
         self.start()
         for ticket in service._join_tickets.values():
-            self.assertNotEqual(ticket.wait(time.monotonic() + 30).state, 'pending')
+            self.assertNotEqual(ticket.wait(time.monotonic() + CHILD_START_S).state, 'pending')
         state = delivery_state.state_for(service._delivery_store_id)
         clients = [self.connect()]
         if mode == 'writer':
@@ -2592,6 +2592,8 @@ finally:
                 self.keys['planner'], session_id=session['session_id'])))
             self.sign_in(clients[3], 'second')
 
+        # The oldest five-second wait must have over three seconds left at stop.
+        started = time.monotonic()
         # Taking the condition again after the signal proves wait released it.
         for index, client in enumerate(clients):
             condition = state.condition(projects[-1] if index == 3 else P)
@@ -2605,7 +2607,7 @@ finally:
             with patch.object(condition, 'wait', observe):
                 client.sock.sendall(frame('delivery.wait', {
                     'timeout_ms': '5000', 'instance_id': f'bell-{index}'}, next(client.number)))
-                self.assertTrue(entered.wait(2), f'wait {index} did not park')
+                self.assertTrue(entered.wait(CHILD_START_S), f'wait {index} did not park')
                 with condition:
                     pass
 
@@ -2615,6 +2617,7 @@ finally:
         self.assertTrue(accepted.is_set())
         self.assertEqual(service.stop(exit_status=0), 0)
         self.assertLess(time.monotonic(), epoch.attempt.work)
+        self.assertLess(epoch.attempt.origin - started, 2)
         stops, _ = lifecycle_state._read_offline_status(root)
         stop, = stops
         self.assertEqual((stop.scope, stop.stopped_by), ('store', 'engine_stop|terminal'))

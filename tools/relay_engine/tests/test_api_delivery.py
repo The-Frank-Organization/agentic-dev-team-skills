@@ -11,6 +11,7 @@ import re
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, local
+from time import monotonic
 import unittest
 from unittest.mock import patch
 
@@ -898,12 +899,15 @@ class TestDelivery(unittest.TestCase):
             return wait(timeout)
 
         with patch.object(condition, "wait", observe), ThreadPoolExecutor(1) as pool:
+            started = monotonic()
             pending = pool.submit(self.wait, timeout_ms="5000", **args)
-            self.assertTrue(parked.wait(2))
+            self.assertTrue(parked.wait(60))
             with condition:
                 self.assertFalse(pending.done())
             receipt = wake()
-            return self.success(pending.result(timeout=2)), receipt
+            answer = pending.result(timeout=60)
+            self.assertLess(monotonic() - started, 2)
+            return self.success(answer), receipt
 
     def test_admission_still_wakes_parked_wait(self):
         page, receipt = self._wake_wait(lambda: self.admit(0))
@@ -941,17 +945,21 @@ class TestDelivery(unittest.TestCase):
             def wait(condition, timeout):
                 # Still own the condition when retirement tries to acquire it.
                 entering.set()
-                self.assertTrue(notifying.wait(2))
+                self.assertTrue(notifying.wait(60))
                 self.assertTrue(self.delivery.stopping)
                 return super().wait(timeout)
 
         condition = Interleaved()
         with patch.dict(self.delivery._conditions, {admission.P: condition}), ThreadPoolExecutor(2) as pool:
+            started = monotonic()
             pending = pool.submit(self.wait, timeout_ms="5000")
-            self.assertTrue(entering.wait(2))
+            self.assertTrue(entering.wait(60))
             stopping = pool.submit(retire)
-            stopping.result(timeout=2)
-            self.assertEqual(self.success(pending.result(timeout=2))["rows"], [])
+            stopping.result(timeout=60)
+            self.assertLess(monotonic() - started, 2)
+            answer = pending.result(timeout=60)
+            self.assertLess(monotonic() - started, 2)
+            self.assertEqual(self.success(answer)["rows"], [])
 
     def test_retired_wait_leaves_offers_unrung(self):
         self.success(self.report("armed"))
