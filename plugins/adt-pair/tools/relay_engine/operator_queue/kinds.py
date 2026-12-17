@@ -174,9 +174,9 @@ def popup_sentence(kind: str, pins: Mapping, destination_name: str | None) -> st
         return (f"PR {pins['pr']} into {pins['target_branch']} waits for your go-ahead. "
                 "Answer on v3's page.")
     if kind == 'verification_held':
-        wait = ('with no reviewer assigned' if pins['expected_request_relay_id'] is None
-                else 'for its reviewer')
-        return (f"A {pins['claim_kind']} claim has waited 15 minutes {wait}. "
+        wait = ('has no reviewer assigned' if pins['expected_request_relay_id'] is None
+                else 'waits for its reviewer')
+        return (f"A {pins['claim_kind']} claim {wait}. "
                 "You can waive this one verification on v3's page.")
     raise ValueError('no Authority popup for this kind')
 
