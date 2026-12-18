@@ -938,7 +938,7 @@ adapter_client_log="$tmp/adapter-client-unittest.log"
 adapter_client_pyc_before="$tmp/adapter-client-pyc-before"
 adapter_client_pyc_after="$tmp/adapter-client-pyc-after"
 find "$ROOT/tools" -name '*.pyc' -print | LC_ALL=C sort >"$adapter_client_pyc_before"
-if (cd "$ROOT" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools" python3 -B -m unittest tools.adapters.tests.test_resolver tools.adapters.tests.test_pending_end_senders tools.adapters.tests.test_sign_in tools.adapters.tests.test_store_locks tools.adapters.tests.test_connect tools.adapters.tests.test_launcher_install tools.adapters.tests.test_window_key_upgrade tools.adapters.tests.test_delivery_lines >"$adapter_client_log" 2>&1) &&
+if (cd "$ROOT" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools" python3 -B -m unittest tools.adapters.tests.test_resolver tools.adapters.tests.test_pending_end_senders tools.adapters.tests.test_sign_in tools.adapters.tests.test_store_locks tools.adapters.tests.test_connect tools.adapters.tests.test_launcher_install tools.adapters.tests.test_kit_python tools.adapters.tests.test_window_key_upgrade tools.adapters.tests.test_delivery_lines >"$adapter_client_log" 2>&1) &&
   awk '
     /^Ran / {
       waiting = ran = ($0 ~ /^Ran [1-9][0-9]* tests? in [0-9]+([.][0-9]+)?s$/)
