@@ -49,7 +49,7 @@ def live_status(facts, path):
             and type(status.get("holders")) is int and status["holders"] == 1)
 
 
-def evaluate(out, commit, verdict, tally, extra, *, status=None):
+def evaluate(out, commit, verdict, tally, extra, *, status=None, state=None):
     try:
         manifest = (out / "manifest.sha256").read_text()
         data = {name: (out / name).read_bytes() for name in ("facts.json", "shapes.json")}
@@ -58,7 +58,11 @@ def evaluate(out, commit, verdict, tally, extra, *, status=None):
         facts, shapes = map(json.loads, data.values())
         if facts.get("schema") != 1 or not facts.get("bound"):
             return report({"run or seat binding": "incomplete"}, [])
-        result = check(facts, shapes, commit, verdict or {}, tally, extra)
+        try:
+            guest = json.loads((state if state is not None else out / "guest-state.json").read_text())
+        except (OSError, ValueError):
+            guest = None
+        result = check(facts, shapes, commit, verdict or {}, tally, extra, state=guest)
         path = out / "impl-status.json" if status is None else status
         passed = live_status(facts, path)
         result["checks"]["implementer live status"] = "pass" if passed else "fail"
@@ -78,7 +82,64 @@ def valid_time(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
-def check(f, shapes, commit, verdict, tally, extra):
+def digest_ok(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
+
+
+def guest_samples(state, commit, run, ready, stopped):
+    """Return the complete sampled interval or no evidence at all."""
+    fields = {"commit", "run", "interval", "start", "stop_sent", "end", "samples"}
+    if not ready or not stopped or not isinstance(state, dict) or set(state) != fields:
+        return None
+    if state["commit"] != commit or state["run"] != run:
+        return None
+    if not all(valid_time(state[k]) for k in ("start", "end", "interval", "stop_sent")):
+        return None
+    if state["interval"] != 1 or not ready["at"] < state["stop_sent"] < stopped["at"]:
+        return None
+    samples = state["samples"]
+    if not isinstance(samples, list) or not samples:
+        return None
+    exits = ("install_exit", "install_check_exit", "engine_exit")
+    keys = {"t", "run", "install_out", "link", "launcher_x", *exits}
+    previous = state["start"]
+    discovered = False
+    for index, sample in enumerate(samples):
+        if not isinstance(sample, dict) or set(sample) != keys or not valid_time(sample["t"]):
+            return None
+        gap = sample["t"] - previous
+        if not 0 <= gap <= 2 or (index and gap == 0):
+            return None
+        previous = sample["t"]
+        if type(sample["launcher_x"]) is not bool or sample["link"] not in ("absent", "expected", "other"):
+            return None
+        if any(sample[k] not in ("absent", "0", "nonzero", "other") for k in exits):
+            return None
+        if sample["install_out"] is not None and not digest_ok(sample["install_out"]):
+            return None
+        if sample["run"] is None:
+            if discovered or sample["install_out"] is not None or any(sample[k] != "absent" for k in exits):
+                return None
+        elif index and sample["run"] == run:
+            discovered = True
+        else:
+            return None
+    if discovered and stopped["end"] <= previous <= state["end"]:
+        return samples
+    return None
+
+
+def read_matches(row, samples, run, ready_at, key, expected):
+    start, end = row["at"], row["end"]
+    if not valid_time(start) or not valid_time(end) or start > ready_at or end < start:
+        return False
+    left = next((i for i in reversed(range(len(samples))) if samples[i]["t"] <= start), None)
+    right = next((i for i, s in enumerate(samples) if s["t"] >= end), None)
+    return (left is not None and right is not None and
+            all(s["run"] == run and s[key] == expected for s in samples[left:right+1]))
+
+
+def check(f, shapes, commit, verdict, tally, extra, *, state=None):
     results, inferred = {}, []
     info = f["local"]
     events = [r for r in f["events"] if valid_time(r.get("at")) and
@@ -125,7 +186,7 @@ def check(f, shapes, commit, verdict, tally, extra):
         if "exit" in row:
             code = row["exit"]
             source = row.get("exit_source")
-            known = source in ("is_error", "prefix", "interpretation", "split-and")
+            known = source in ("is_error", "prefix", "interpretation", "split-and", "block")
             ok = None if code is None or code == expected and not known else code == expected
             if source == "echo-tail" and code is None:
                 # The shell reports the echo's result. Only product effects count.
@@ -166,7 +227,6 @@ def check(f, shapes, commit, verdict, tally, extra):
     probe = required("link probe", find("before", "probe"), word="ABSENT")
     link = required("link", find("before", "link"))
     record("link order", probe["end"] < link["at"] if link and probe else None)
-    compare("link target", value("readlink"), f"{home}/{LAUNCHER}")
     project = f["uuid"]
     identity = required("before uuid", find("before", "uuid"), word="PASS")
     compare("project ID", identity.get("value"), project)
@@ -187,63 +247,62 @@ def check(f, shapes, commit, verdict, tally, extra):
                 and (len(lines) == 1 or len(lines) == 2 and lines[1].startswith("Add ")
                      and lines[1].endswith(f"/{LAUNCHER_DIR} to PATH before you run adt.")))
 
-    def check_poll(index, calls, check_row):
-        # Before installation, a listing can finish a poll without a status check.
+    # A failed status check closes its own poll. A later READY cannot repair it.
+    ready = command = None
+    service = True
+    index = 0
+    for event in sorted(find("before", "status-run") + find("before", "status"), key=lambda r: r["pos"]):
+        if event["kind"] == "status-run":
+            command = event
+            continue
+        index += 1
         label = f"poll {index} "
-        for call in calls:
-            required(label+call["kind"], [call])
-        data = {call["kind"]: call["value"] for call in calls}
-        listing = data.get("listing") or []
-        record(label+"engine running", "engine.exit" not in listing and "engine.exit" not in data)
-        order = ["listing"]
-        for name in ("install.exit", "install-check.exit"):
-            if name in listing:
-                order.append(name)
-                record(label+name, data.get(name) == "0")
-        installed = data.get("install.exit") == "0"
-        if installed:
-            order.extend(["install.out", "target", "status-run"])
-            output = data.get("install.out")
-            compare(label+"installer receipt", output, f["final"]["install.out"])
-            record(label+"launcher report", report_matches(output, data.get("target")))
-            record(label+"plugin target", all(e["plugin_target"] for e in calls if e["kind"] == "target"))
-        record(label+"order", [e["kind"] for e in calls] == order and installed == bool(check_row))
-        if not check_row:
-            return False
-        required(label+"check", [check_row])
-        word = check_row.get("word")
-        state = check_row["value"]
-        record(label+"result", isinstance(state, dict) and word in ("READY", "WAIT", "FAILED"))
-        if word != "READY":
-            return False
-        record("installation complete", installed and data.get("install-check.exit") == "0")
-        valid = isinstance(state, dict) and state["running"] and state["clear"] and project in state["served"]
-        record("running without holds and serving project", valid)
-        return True
+        required(label+"status-run", [command] if command else [])
+        required(label+"check", [event])
+        word = event.get("word")
+        value_ok = isinstance(event["value"], dict) and word in ("READY", "WAIT", "FAILED")
+        record(label+"result", value_ok)
+        service &= command is not None and value_ok
+        command = None
+        if word == "READY":
+            ready = event
+            status = event["value"]
+            served = value_ok and status["running"] and status["clear"] and project in status["served"]
+            record("running without holds and serving project", served)
+            service &= served
+            break
+    record("first service", service if ready or not service else None)
 
-    calls = []
-    ready = False
-    index = 1
-    kinds = {"listing", "install.exit", "install-check.exit", "engine.exit",
-             "install.out", "target", "status-run", "status"}
-    history = [e for e in events if e.get("seat") == "before" and e["kind"] in kinds]
-    for event in sorted(history, key=lambda e: e["pos"]):
-        if event["kind"] == "listing" and calls:
-            check_poll(index, calls, None)
-            calls = []
-            index += 1
-        if event["kind"] == "status":
-            # Invalid output also closes the poll. A later READY cannot erase it.
-            ready = check_poll(index, calls, event)
-            if ready:
-                break
-            calls = []
-            index += 1
-        else:
-            calls.append(event)
-    if calls and not ready:
-        check_poll(index, calls, None)
-    record("first service", True if ready else None)
+    stop_check = next((r for r in reversed(find("planner", "stop-check"))
+                       if r.get("word") == "STOPPED" and r["value"] is True and r.get("exit") == 0), None)
+    run = Path(f["run"]).name
+    try:
+        samples = guest_samples(state, commit, run, ready, stop_check)
+    except OverflowError:
+        samples = None
+    record("guest state", bool(samples), ())
+    digest = f.get("final_sha256")
+    installed = running = None
+    if samples:
+        latest = next((s for s in reversed(samples) if s["t"] <= ready["at"]), None)
+        installed = (latest is not None and latest["run"] == run and digest_ok(digest)
+                     and latest["install_exit"] == latest["install_check_exit"] == "0"
+                     and latest["install_out"] == digest)
+        running = all(s["engine_exit"] == "absent" for s in samples if s["t"] <= state["stop_sent"])
+    record("install state", installed, ())
+    record("engine running until stop", running, ())
+    record("launcher state", samples[-1]["launcher_x"] if samples else None, ())
+    record("link state", samples[-1]["link"] == "expected" if samples else None, ())
+    record("installer receipt", report_matches(f["final"]["install.out"], f["final"].get("target")), ())
+    for name in ("install.exit", "install-check.exit", "install.out"):
+        expected = digest if name == "install.out" else "0"
+        key = name.replace(".", "_").replace("-", "_")
+        matched = None
+        if samples:
+            matched = (name != "install.out" or digest_ok(digest)) and any(
+                read_matches(row, samples, run, ready["at"], key, expected)
+                for row in f.get("receipt_reads", []) if row["seat"] == "before" and row["name"] == name)
+        record("read "+name, matched)
 
     stopped = False
     for index, row in enumerate(find("planner", "stop-check"), 1):
@@ -385,9 +444,10 @@ if __name__ == "__main__":
     parser.add_argument("verdict", type=Path)
     parser.add_argument("acts", type=Path, help="JSON with tally and extra")
     parser.add_argument("--status", type=Path)
+    parser.add_argument("--state", type=Path)
     args = parser.parse_args()
     acts = json.loads(args.acts.read_text())
     verdict = json.loads(args.verdict.read_text()) if args.verdict.exists() else None
-    result = evaluate(args.folder, args.commit, verdict, acts.get("tally"), acts.get("extra"), status=args.status)
+    result = evaluate(args.folder, args.commit, verdict, acts.get("tally"), acts.get("extra"), status=args.status, state=args.state)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["overall"] == "pass" else 1)
