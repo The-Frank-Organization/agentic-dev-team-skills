@@ -20,6 +20,8 @@ Each ``--set LINE`` applies one line of the operator's changes, in the grammar t
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -47,6 +49,9 @@ RETIRED_ROLE = "retired role word"
 RELATIVE_KEY = "relative key path"
 BOOT_FILE = "boot file, not a key"
 REPEATED = "repeated address"
+REFUSALS: dict[str, str] = {
+    "R18": "a seat, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+}
 
 # The fixed AppleScript source. Every command line, name and title reaches it
 # only as an item of ``on run argv``; no data is ever put into this text.
@@ -358,6 +363,18 @@ def choice_for(plan: Plan, seat: Seat) -> Choice:
     return plan.choices.get(seat.address, Choice())
 
 
+def selection_check(plan: Plan) -> str:
+    """Bind all live rows to their effective choices before filtering by seat or team."""
+    rows = []
+    for seat in sorted(plan.seats, key=lambda s: s.address):
+        choice = choice_for(plan, seat)
+        if not seat.left_out and not choice.out:
+            rows.append(dict(address=seat.address, skill=seat.skill, make=choice.make,
+                             model=choice.model, effort=choice.effort, mode=choice.mode))
+    data = json.dumps({"project": plan.project, "rows": rows}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
+
+
 def team_order(plan: Plan) -> list[str]:
     """Master teams, then orchestrator teams, then the others; the order line orders within each."""
     return sorted(teams(plan), key=lambda g: _group_rank(plan.seats, g, plan.order))
@@ -486,6 +503,7 @@ def render_table(plan: Plan) -> str:
     out = [
         f"iterm-seats — project {plan.project} — {len(placed)} seats — window: new",
         "team order: " + " ".join(team_order(plan)),
+        "selection check: " + selection_check(plan),
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
@@ -550,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
             p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
             p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--selection-check", metavar="VALUE", help="check the selection from the confirmed table")
             only = p.add_mutually_exclusive_group()
             only.add_argument("--team")
             only.add_argument("--seat")
@@ -561,6 +580,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         repo = os.path.abspath(args.repo)
         tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
+        if args.selection_check is not None and args.selection_check != selection_check(plan):
+            raise Refused(REFUSALS["R18"])
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2

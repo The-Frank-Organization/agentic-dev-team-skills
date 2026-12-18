@@ -91,6 +91,105 @@ class ItermSeatsCase(KitTreeCase):
         return [s.name for s in plan.seats if not s.left_out]
 
 
+class TestSelection(ItermSeatsCase):
+    names = ["v3-kit.implementer", "v3-kit.planner"]
+
+    def check(self, plan, *changes):
+        for change in changes:
+            self.m.apply_line(plan, change)
+        return self.m.selection_check(plan)
+
+    def invoke(self, command, text, *args):
+        path = self.temp / "seats.txt"
+        path.write_text(text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.m, "iterm_present", return_value=True), \
+                mock.patch.object(self.m.subprocess, "run") as launch, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            launch.return_value.returncode = 0
+            code = self.m.main([command, str(path), *args])
+        return code, out.getvalue(), err.getvalue(), launch
+
+    def test_selection_check_line_follows_team_order(self):
+        plan = self.plan(self.names)
+        lines = self.m.render_table(plan).splitlines()
+        self.assertTrue(lines[1].startswith("team order:"))
+        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
+        self.assertEqual(lines[2], "selection check: " + self.check(plan))
+
+    def test_selection_check_is_stable(self):
+        def read():
+            return self.check(self.plan(self.names), "all make=codex", "1 effort=high")
+        self.assertEqual(read(), read())
+
+    def test_same_label_skill_swap_after_matching_dry_run(self):
+        text = self.seat_file(self.names)
+        changed = text.replace("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")
+        table = self.invoke("table", text)[1]
+        self.assertIn("pair-implementer", table)
+        args = ("--selection-check", table.splitlines()[2].split()[-1], "--seat", self.names[1] + "@" + PROJECT)
+        code, _, _, launch = self.invoke("open", text, "--dry-run", *args)
+        self.assertEqual(code, 0)
+        launch.assert_not_called()
+        self.assertIn("pair-implementer", self.invoke("table", changed)[1])
+        code, out, err, launch = self.invoke("open", changed, *args)
+        self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: " + self.m.REFUSALS["R18"] + "\n"))
+        launch.assert_not_called()
+
+    def test_each_effective_field_changes_the_value(self):
+        before = self.check(self.plan(self.names))
+        for change in ("make=codex", "model=opus", "effort=high", "mode=bypass"):
+            with self.subTest(change=change):
+                self.assertNotEqual(before, self.check(self.plan(self.names), "1 " + change))
+        text = self.seat_file(self.names)
+        for old, new in (("v3-kit.implementer@", "v3-other.implementer@"),
+                         ("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")):
+            self.assertNotEqual(before, self.check(self.m.parse_seat_file(text.replace(old, new))))
+
+    def test_out_and_left_out_rows_are_not_in_the_value(self):
+        extra = self.plan(self.names + ["other.planner"], ["malformed"])
+        self.assertEqual(self.check(self.plan(self.names)), self.check(extra, f"other.planner@{PROJECT} out"))
+
+    def test_numbered_line_moves_to_another_row(self):
+        names = self.names + ["v3-store.planner"]
+        original, inserted = self.plan(names), self.plan(names + ["aaa.planner"])
+        self.assertNotEqual(original.seats[2].address, inserted.seats[2].address)
+        self.assertNotEqual(self.check(original, "3 make=codex"),
+                            self.check(inserted, "3 make=codex", "aaa.planner out"))
+
+    def test_reorder_control(self):
+        names = self.names + ["v3-store.planner"]
+        self.assertEqual(self.check(self.plan(names)), self.check(self.plan(names[::-1]), "order v3-store"))
+
+    def test_grouped_second_builder_added(self):
+        self.assertNotEqual(self.check(self.plan(self.names)),
+                            self.check(self.plan(self.names + ["v3-kit-b.implementer"])))
+
+    def test_out_after_in_stays_out(self):
+        address = self.names[0] + "@" + PROJECT
+        self.assertEqual(self.check(self.plan(self.names), address + " in", address + " out"),
+                         self.check(self.plan(self.names[1:])))
+        with self.assertRaises(self.m.Refused):
+            self.check(self.plan(self.names[1:]), address + " out")
+
+    def test_dry_run_and_open_give_the_same_r18(self):
+        args = ("--selection-check", "wrong")
+        for flags in [("--dry-run",), ()]:
+            code, out, err, launch = self.invoke("open", self.seat_file(self.names), *args, *flags)
+            self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: " + self.m.REFUSALS["R18"] + "\n"))
+            launch.assert_not_called()
+
+    def test_open_without_selection_check_is_unchanged(self):
+        code, _, _, launch = self.invoke("open", self.seat_file(self.names), "--repo", self.repo)
+        self.assertEqual(code, 0)
+        tabs = self.m.layout(self.plan(self.names), self.repo, [])
+        launch.assert_called_once_with(self.m.osascript_argv(tabs), check=False)
+
+    def test_r18_text_matches_design(self):
+        self.assertEqual(self.m.REFUSALS["R18"], "a seat, skill, make, model, effort or mode is not "
+                         "the one that the table checked; show the table again")
+
+
 class TestLayout(ItermSeatsCase):
     def test_engine_rendered_line_for_every_role_word_gives_its_pane(self):
         engine = engine_addresses()
@@ -343,18 +442,21 @@ class TestKeysAndPrompts(ItermSeatsCase):
         third = plan.seats[2]
         self.assertEqual(self.m.choice_for(plan, third), self.m.Choice("codex", "gpt-5", "high", "bypass"))
         self.assertEqual(self.m.choice_for(plan, plan.seats[0]).model, "opus")
-        self.assertIn("codex", self.m.render_table(plan).splitlines()[6])
+        lines = self.m.render_table(plan).splitlines()
+        row = next(line for line in lines if line.startswith(" 3  v3-adapter.implementer "))
+        self.assertIn("codex", row)
 
     def test_table_matches_mockup_a(self):
         plan = self.plan(self.v3_names())
         lines = self.m.render_table(plan).splitlines()
         self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: new")
         self.assertEqual(lines[1], "team order: v3 " + " ".join(sorted(f"v3-{t}" for t in V3_TEAMS)))
-        self.assertRegex(lines[4], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock$")
-        self.assertRegex(lines[5], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock$")
-        self.assertRegex(lines[6], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[7], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[8], r"^ 5  v3-adapter\.planner +pair-planner +claude")
+        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
+        self.assertRegex(lines[5], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock$")
+        self.assertRegex(lines[6], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock$")
+        self.assertRegex(lines[7], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
+        self.assertRegex(lines[8], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
+        self.assertRegex(lines[9], r"^ 5  v3-adapter\.planner +pair-planner +claude")
         self.assertNotIn("@", "\n".join(lines))
         self.assertIn("Open:          yes", lines)
 
