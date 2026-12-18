@@ -197,9 +197,18 @@ class MacEvidence(unittest.TestCase):
         self.out = self.home / uuid.uuid4().hex
         return self.c.collect(self.home, self.src, SHA, self.out, lambda: self.local)
 
-    def judge(self, **kwargs):
+    def judge(self, *, status="fixture", **kwargs):
+        if status == "fixture":
+            facts = json.loads((self.out / "facts.json").read_text())
+            status = self.status_record(facts["impl_session"]) if facts.get("bound") else None
+        if isinstance(status, dict):
+            host = self.home / "host"
+            host.mkdir(exist_ok=True)
+            path = host / "impl-status.json"
+            path.write_text(json.dumps(status))
+            status = path
         return self.e.evaluate(self.out, kwargs.pop("commit", SHA), kwargs.pop("verdict", self.verdict),
-                               kwargs.pop("tally", 0), kwargs.pop("extra", []))
+                               kwargs.pop("tally", 0), kwargs.pop("extra", []), status=status)
 
     def fresh(self, case="", uv=False):
         self.records = {k: [] for k in ("before", "planner", "impl")}
@@ -977,7 +986,7 @@ class MacEvidence(unittest.TestCase):
         (self.kit/"example.pyc/x.py").touch()
         self.assertFalse(state()["diff"])
 
-    def b19(self, separator):
+    def b19(self, separator, *, prepare_only=False):
         from collections import Counter
         self.records = dict(before=[], planner=[], impl=[])
         self.clock = 0
@@ -1024,6 +1033,8 @@ class MacEvidence(unittest.TestCase):
                                                             content=[dict(type="text", text=MARK)]))
                     else:
                         self.event(seat, kind)
+        if prepare_only:
+            return
         f = self.collect()
         self.assertEqual(f["record_counts"], [Counter(dict(zip(kinds, v))) for v in counts.values()])
         return self.judge()
@@ -1052,3 +1063,224 @@ class MacEvidence(unittest.TestCase):
                     del row["exit_source"]
                 result = self.e.check(facts, shapes, SHA, self.verdict, 0, [])
                 self.assertEqual(result["checks"]["poll 2 install.exit exit"], state)
+
+    # Literal Bash calls use the same tool-use and tool-result rows as the walk.
+    def submit_case(self, suffix, output='{"relay_id":"id1"}\ndone\n'):
+        self.records = dict(before=[], planner=[], impl=[])
+        self.fixture()
+        command = f'adt submit "{self.run_dir}/r1.md"'
+        self.replace_call("impl", command, command + suffix, output)
+        return self.collect()["events"]
+
+    def replace_call(self, seat, original, command, output):
+        rows = self.records[seat]
+        for i, row in enumerate(rows):
+            items = row.get("message", {}).get("content")
+            if isinstance(items, list) and items and items[0].get("input", {}).get("command") == original:
+                items[0]["input"]["command"] = command
+                rows[i+1]["toolUseResult"]["stdout"] = output
+                rows[i+1]["message"]["content"][0]["content"] = output
+                return
+        self.fail("fixture call missing")
+
+    def refused_tails(self, reason, *tails, output='{"relay_id":"id1"}\ndone\n'):
+        for suffix in tails:
+            with self.subTest(suffix=suffix):
+                events = self.submit_case(suffix, output)
+                self.assertFalse(any(e["kind"] == "submit1" for e in events))
+                self.assertEqual([e["tail_class"] for e in events if "tail_class" in e], [reason])
+
+    def test_echo_tail_alone(self):
+        events = self.submit_case("", '{"relay_id":"id1"}')
+        row, = [e for e in events if e["kind"] == "submit1"]
+        self.assertEqual((row["value"], row["exit"], row["exit_source"]), ("id1", 0, "is_error"))
+        self.assertNotIn("tail", row)
+
+    def accepted_tails(self, *tails):
+        for suffix, line in tails:
+            with self.subTest(suffix=suffix):
+                events = self.submit_case(suffix, '{"relay_id":"id1"}\n' + line + "\n")
+                rows = [e for e in events if e["kind"] == "submit1"]
+                self.assertEqual(len(rows), 1)
+                row = rows[0]
+                self.assertEqual((row["value"], row["exit"], row["exit_source"], row["tail"]),
+                                 ("id1", None, "echo-tail", "echo"))
+
+    def test_echo_tail_literal(self):
+        self.accepted_tails(("; echo done", "done"), ("; echo submitted ok", "submitted ok"))
+
+    def test_echo_tail_quoted_status(self):
+        self.accepted_tails(('; echo "exit=$?"', "exit=7"), ("; echo 'exit=$?'", "exit=$?"))
+
+    def test_echo_tail_expansion(self):
+        self.refused_tails("operators", "; echo $(id)", "; echo $((1+1))")
+        self.refused_tails("echo-text", '; echo "$(id)"', "; echo `id`", '; echo "${HOME}"', "; echo $HOME")
+        self.refused_tails("uncertain", '; echo "unfinished')
+
+    def test_echo_tail_redirect(self):
+        self.refused_tails("operators", "; echo done > /tmp/x", "; echo done 2>&1", "; echo done >&2")
+
+    def test_echo_tail_line_breaks(self):
+        self.refused_tails("echo-text", "; echo -n done", "; echo -e done", '; echo "-n" done',
+                           '; echo ""-e done', "; echo '-e' done", r'; echo "a\nb"', r"; echo a\b",
+                           '; echo "a\rb"', '; echo "a\tb"')
+        self.refused_tails("echo-text", '; echo "a\nb"', output="connected as seat in project:\nb")
+
+    def test_echo_tail_glob(self):
+        self.refused_tails("echo-text", "; echo *", "; echo done?", '; echo "done"*')
+
+    def test_echo_tail_two(self):
+        self.refused_tails("operators", "; echo a; echo b")
+
+    def test_echo_tail_non_echo(self):
+        self.refused_tails("non-echo", "; true", "; printf ok", "; echo", f'; adt submit "{self.run_dir}/r2.md"')
+
+    def test_echo_tail_separators(self):
+        self.refused_tails("operators", " && echo done", " || echo done", " | cat", "\necho done")
+
+    def test_echo_tail_short_output(self):
+        self.refused_tails("short-output", "; echo done", output='{"relay_id":"id1"}done')
+        events = self.submit_case("; echo done", "invalid\ndone")
+        self.assertEqual([e["value"] for e in events if e["kind"] == "submit1"], [None])
+
+    def test_echo_tail_other_commands(self):
+        for command in ("adt read id1; echo done", 'readlink "$HOME/.local/bin/adt"; echo done'):
+            with self.subTest(command=command):
+                self.records = dict(before=[], planner=[], impl=[])
+                self.fixture()
+                self.call("impl", command, "first\ndone")
+                last = self.collect()["events"][-1]
+                self.assertEqual(last["kind"], "other")
+                self.assertNotIn("tail_class", last)
+
+    def test_echo_tail_bind(self):
+        cmd = "adt connect --key " + self.keys[1]
+        valid = f"connected as adt-first-team.implementer in {self.uid}: 0 deliverable now"
+        for suffix, text in (("; echo done", valid), ("; true", valid), ("; echo done", "refused")):
+            with self.subTest(tail=suffix, valid=text == valid):
+                self.records = dict(before=[], planner=[], impl=[])
+                self.fixture()
+                self.replace_call("impl", cmd, cmd + suffix, text + "\ndone")
+                facts = self.collect()
+                if suffix == "; true":
+                    self.assertFalse(facts["bound"])
+                elif text == valid:
+                    self.assertTrue(facts["bound"])
+                    self.assertEqual((facts["impl_binding"], facts["impl_session"]), ("echo-tail", "impl"))
+                    row, = [e for e in facts["events"] if e["kind"] == "connect" and e["seat"] == "impl"]
+                    self.assertEqual((row["identity"], row["output"], row["value"], row["tail"]),
+                                     (True, True, True, "echo"))
+                elif facts["bound"]:
+                    self.assertFalse(next(e["value"] for e in facts["events"]
+                                          if e["kind"] == "connect" and e["seat"] == "impl"))
+
+    def test_echo_tail_launcher(self):
+        self.fixture()
+        cmd = "adt connect --key " + self.keys[1]
+        raw = str(self.home / ".adt/bin/adt") + cmd[3:] + "; echo done"
+        self.replace_call("impl", cmd, raw, "first\ndone")
+        self.assertFalse(self.collect()["bound"])
+        self.assertNotIn("tail_class", self.projected(raw, "first\ndone", "impl"))
+
+    def rewrite_facts(self, facts):
+        (self.out / "facts.json").write_text(json.dumps(facts))
+        (self.out / "manifest.sha256").write_text("".join(
+            hashlib.sha256((self.out / n).read_bytes()).hexdigest() + "  " + n + "\n"
+            for n in ("facts.json", "shapes.json")))
+
+    def test_required_echo_tail(self):
+        self.fixture()
+        facts = self.collect()
+        facts.update(impl_session="impl", impl_binding="exact")
+        for kind, label, invalid in (("submit1", "R1 submit exit", None), ("connect", "impl connect exit", False)):
+            row = next(e for e in facts["events"] if e["kind"] == kind and e["seat"] == "impl")
+            original = row.copy()
+            for value, expected in ((original["value"], "pass"), (invalid, "incomplete")):
+                with self.subTest(kind=kind, expected=expected):
+                    row.update(exit=None, exit_source="echo-tail", value=value)
+                    self.rewrite_facts(facts)
+                    self.assertEqual(self.judge()["checks"][label], expected)
+            row.update(original)
+
+    def b21(self, *, omit_read=False):
+        self.b19(" && ", prepare_only=True)
+        for seat, rows in self.records.items():
+            for i in reversed(range(len(rows))):
+                content = rows[i].get("message", {}).get("content")
+                if not isinstance(content, list) or not content:
+                    continue
+                args = content[0].get("input", {})
+                command = args.get("command", "")
+                if omit_read and command == "adt read id1":
+                    del rows[i:i+2]
+                elif command.startswith("adt submit ") or (seat == "impl" and command.startswith("adt connect ")):
+                    args["command"] += '; echo "exit=$?"'
+                    result = rows[i+1]
+                    result["toolUseResult"]["stdout"] += "\nexit=0"
+                    result["message"]["content"][0]["content"] += "\nexit=0"
+        return self.collect()
+
+    def test_b21_shaped_evaluation(self):
+        baseline = self.b19(" && ")
+        facts = self.b21()
+        self.assertTrue(facts["bound"])
+        self.assertTrue(json.loads((self.out / "shapes.json").read_text())["bash"])
+        self.assertEqual(self.judge()["checks"], baseline["checks"])
+        self.b21(omit_read=True)
+        self.assertEqual(self.judge()["checks"]["R1 read omitted"], "fail")
+
+    @staticmethod
+    def status_record(session):
+        return dict(armed=True, monitor_missing=False, window=True, seat="expected",
+                    binding="window", holders=1, session=session)
+
+    def test_impl_live_status_tailed(self):
+        facts = self.b21()
+        self.assertTrue(facts["bound"])
+        status = self.status_record("impl")
+        path = self.out / "impl-status.json"
+        path.write_text(json.dumps(status))
+        self.assertEqual(self.judge(status=None)["overall"], "pass")
+        bad = [None, "{", "[]"]
+        for key in status:
+            bad.append(json.dumps({k: v for k, v in status.items() if k != key}))
+        for key, values in dict(armed=[False, 1], monitor_missing=[True, 0], window=[False, 1],
+                                seat=["other"], binding=["none", "other"], holders=[0, 2, True, "1"],
+                                session=["different"]).items():
+            bad.extend(json.dumps(dict(status, **{key: value})) for value in values)
+        for i, raw in enumerate(bad):
+            with self.subTest(case=i):
+                if raw is None:
+                    path.unlink()
+                else:
+                    path.write_text(raw)
+                report = self.judge(status=None)
+                self.assertEqual({k:v for k,v in report["checks"].items() if v != "pass"},
+                                 {"implementer live status": "fail"})
+
+    def test_impl_live_status_exact(self):
+        self.fixture()
+        facts = self.collect()
+        rows = self.records["planner"]
+        events = self.c.parse(rows, self.c.empty_shapes(""), [], [], None)[0]
+        self.assertIn("adt connect --key " + self.keys[0], [e.get("raw") for e in events])
+        self.assertFalse(any("tail" in e or "tail_class" in e for e in events))
+        path = self.out / "impl-status.json"
+        with self.subTest(case="marker"):
+            self.assertEqual(facts.get("impl_binding"), "exact")
+        for case in ("correct", "absent", "different", "missing marker", "other marker", "missing session"):
+            with self.subTest(case=case):
+                doc = facts.copy()
+                if case == "missing marker":
+                    doc.pop("impl_binding", None)
+                if case == "other marker":
+                    doc["impl_binding"] = "other"
+                if case == "missing session":
+                    doc.pop("impl_session", None)
+                self.rewrite_facts(doc)
+                if case == "absent":
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(json.dumps(self.status_record("other" if case == "different" else "impl")))
+                self.assertEqual(self.judge(status=None)["checks"].get("implementer live status"),
+                                 "pass" if case == "correct" else "fail")

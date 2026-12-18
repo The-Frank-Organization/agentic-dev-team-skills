@@ -397,6 +397,53 @@ def words(line, home):
         return []
 
 
+def echo_product(args, run):
+    if len(args) == 4 and args[:3] == ["adt", "connect", "--key"]:
+        return True
+    if len(args) == 3 and args[:2] == ["adt", "submit"]:
+        path = Path(args[2])
+        return path.is_absolute() and path.parent == run and bool(re.fullmatch(r"r[0-3]\.md", path.name))
+    return False
+
+
+def echo_tail(event, home, run):
+    """Return the product event and, for a refused sequence, its closed reason."""
+    if event.get("tool") != "Bash":
+        return event, None
+    raw = event["raw"]
+    try:
+        spans = SHELL.lex_spans(raw)
+    except SHELL.Uncertain:
+        spans = None
+    if spans is None:
+        prefix = re.split(r"[;|&<>()\n]", raw, maxsplit=1)[0]
+        return event, "uncertain" if echo_product(words(prefix, home), run) else None
+
+    operators = [i for i, token in enumerate(spans) if token[2]]
+    if not operators or not operators[0]:
+        return event, None
+    prefix = raw[spans[0][3]:spans[operators[0]-1][4]]
+    if not echo_product(words(prefix, home), run):
+        return event, None
+    if len(operators) != 1 or spans[operators[0]][0] != ";":
+        return event, "operators"
+    parts = SHELL.split_commands(spans)
+    if len(parts) != 2 or len(parts[1]) < 2 or parts[1][0][:2] != ("echo", False):
+        return event, "non-echo"
+    for word, _, _, start, end in parts[1][1:]:
+        # The decoded token alone loses escapes and partially quoted globs.
+        source = raw[start:end]
+        if (source.startswith("-") or word.startswith("-") or
+                not re.fullmatch(r"""[a-zA-Z0-9 "'_:=.,+@%/-]*""", source.replace("$?", ""))):
+            return event, "echo-text"
+    output = event["raw_output"].rstrip("\n")
+    product, newline, _ = output.rpartition("\n")
+    if not newline:
+        return event, "short-output"
+    return dict(event, raw=prefix, raw_output=product, text=product.strip(),
+                exit=None, exit_source="echo-tail", tail="echo"), None
+
+
 def bind(logs, home, run):
     def matches(fn):
         return [name for name, rows in logs.items() if any(fn(words(e.get("raw", ""), home)) for e in rows)]
@@ -490,6 +537,9 @@ def project(event, seat, home, src, run, keys, kit, project_id, python, *, split
         args[0] = "adt"
     data = dict(seat=seat, at=event["at"], pos=event["pos"], end=event["end"],
                 exit=event["exit"], exit_source=event["exit_source"])
+    if "tail" in event:
+        data["tail"] = event["tail"]
+
     def fact(kind, value):
         rendered = json.dumps(value)
         if SECRET.search(rendered) or any(key in rendered for key in keys.values()):
@@ -619,11 +669,16 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             continue
         rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         raw[path.stem] = rows
-        events[path.stem] = parse(rows, empty_shapes(""), [], [], None)[0]
+        parsed = parse(rows, empty_shapes(""), [], [], None)[0]
+        events[path.stem] = [echo_tail(event, home, run)[0] for event in parsed]
     bound, keys = bind(events, home, run)
     if set(bound) != {"planner", "impl", "before"}:
         return dict(bound=False, password="not proved", missing=sorted({"planner", "impl", "before"} - set(bound)),
                     unbound={k: len(rows) for k, rows in raw.items() if k not in bound.values()})
+    impl = bound["impl"]
+    tailed = any(event.get("tail") == "echo" and
+                 words(event["raw"], home) == ["adt", "connect", "--key", keys["impl"]]
+                 for event in events[impl])
     kit = home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / (info["expected_plugin"] or "missing")
     for fields in (info, final):
         for name, value in fields.items():
@@ -666,7 +721,10 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             if kind == "request" or seat_at(position) == "before":
                 chat.append((at, kind))
         for event in items:
+            event, refusal = echo_tail(event, home, run)
             item = project(event, seat_at(event["pos"]), home, src, run, keys, kit, project_id, python)
+            if refusal:
+                item["tail_class"] = refusal
             if item:
                 projected.extend(item if isinstance(item, list) else [item])
     profiles = {}
@@ -697,7 +755,8 @@ def scan(home, src, run, shapes, info, final, project_id, python):
                  agent=all_seats, approval=bool(shapes["permissions"]))
     coverage = {k: "unknown" if v or not complete else "absent" for k, v in kinds.items()}
     unbound = {k: len(rows) for k, rows in raw.items() if k not in bound.values()}
-    return dict(bound=True, coverage=coverage, unbound=unbound, conflict=conflict, start=start,
+    return dict(bound=True, impl_session=impl, impl_binding="echo-tail" if tailed else "exact",
+                coverage=coverage, unbound=unbound, conflict=conflict, start=start,
                 boundary=boundary, early_count=early_count,
                 profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
                 profiles=profiles, password=password, chat_sources=sources, invalid_times=invalid_times,

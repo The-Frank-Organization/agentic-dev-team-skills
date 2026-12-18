@@ -34,7 +34,22 @@ def report(checks, inferred, **values):
     return dict(overall=overall, checks=checks, inferred=inferred, **values)
 
 
-def evaluate(out, commit, verdict, tally, extra):
+def live_status(facts, path):
+    try:
+        status = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return (facts.get("impl_binding") in ("exact", "echo-tail")
+            and isinstance(facts.get("impl_session"), str)
+            and isinstance(status, dict)
+            and status.get("session") == facts["impl_session"]
+            and status.get("armed") is True and status.get("monitor_missing") is False
+            and status.get("window") is True and status.get("seat") == "expected"
+            and status.get("binding") == "window"
+            and type(status.get("holders")) is int and status["holders"] == 1)
+
+
+def evaluate(out, commit, verdict, tally, extra, *, status=None):
     try:
         manifest = (out / "manifest.sha256").read_text()
         data = {name: (out / name).read_bytes() for name in ("facts.json", "shapes.json")}
@@ -43,7 +58,13 @@ def evaluate(out, commit, verdict, tally, extra):
         facts, shapes = map(json.loads, data.values())
         if facts.get("schema") != 1 or not facts.get("bound"):
             return report({"run or seat binding": "incomplete"}, [])
-        return check(facts, shapes, commit, verdict or {}, tally, extra)
+        result = check(facts, shapes, commit, verdict or {}, tally, extra)
+        path = out / "impl-status.json" if status is None else status
+        passed = live_status(facts, path)
+        result["checks"]["implementer live status"] = "pass" if passed else "fail"
+        if not passed:
+            result["overall"] = "fail"
+        return result
     except (KeyError, AttributeError, OSError, TypeError, ValueError, IndexError):
         return report({"evidence format": "incomplete"}, [])
 
@@ -106,6 +127,13 @@ def check(f, shapes, commit, verdict, tally, extra):
             source = row.get("exit_source")
             known = source in ("is_error", "prefix", "interpretation", "split-and")
             ok = None if code is None or code == expected and not known else code == expected
+            if source == "echo-tail" and code is None:
+                # The shell reports the echo's result. Only product effects count.
+                effect = row.get("value")
+                if row["kind"] == "connect":
+                    ok = True if effect is True else None
+                elif row["kind"] in ("submit0", "submit1", "submit2", "submit3"):
+                    ok = True if isinstance(effect, str) and re.fullmatch(r"[-a-zA-Z0-9_:.]+", effect) else None
             record(label+" exit", ok)
             if code == 0 and row.get("exit_source") == "is_error" and not missing_items(COMMAND):
                 inferred.append(dict(check=label, exit=code))
@@ -356,9 +384,10 @@ if __name__ == "__main__":
     parser.add_argument("commit")
     parser.add_argument("verdict", type=Path)
     parser.add_argument("acts", type=Path, help="JSON with tally and extra")
+    parser.add_argument("--status", type=Path)
     args = parser.parse_args()
     acts = json.loads(args.acts.read_text())
     verdict = json.loads(args.verdict.read_text()) if args.verdict.exists() else None
-    result = evaluate(args.folder, args.commit, verdict, acts.get("tally"), acts.get("extra"))
+    result = evaluate(args.folder, args.commit, verdict, acts.get("tally"), acts.get("extra"), status=args.status)
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["overall"] == "pass" else 1)
