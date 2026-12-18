@@ -32,13 +32,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/hooks/hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/monitors/monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -392,7 +392,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/claude-code/bash-relay-guard.sh",
-    "sha256": "f04fd73177fb7eb54363e0bb00e68a74c673c2638041fc2c2f8d8bf3e67f357f",
+    "sha256": "dfe0e5125c6dbf41a7b72fffaac33a80b988d6c6715f7d35bd9819b8d152cc9a",
     "source": "tools/adapters/claude-code/bash-relay-guard.sh"
   },
   {
@@ -422,7 +422,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/claude-code/relay-lint-posttooluse.sh",
-    "sha256": "7342955902e1fe6a40dd8c5491910516e6e6716954b3dbf180c85733670a9a30",
+    "sha256": "8daff9fe7e9e3ec0671449e9643fbb73bf9b1548e9d5f7af8d2b8d0b8092868c",
     "source": "tools/adapters/claude-code/relay-lint-posttooluse.sh"
   },
   {
@@ -481,8 +481,14 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-master/tools/adapters/kit-python",
+    "sha256": "561337aebdbd7ed3911d97d22e4eca5be234598b1c6e8e0f9baba4f40324b505",
+    "source": "tools/adapters/kit-python"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/launcher_install.py",
-    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "sha256": "d1b4888d8b1003150c259e481a87b1471808279493bd30e3084921d1cb7e6156",
     "source": "tools/adapters/launcher_install.py"
   },
   {
@@ -494,13 +500,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/plugin-hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/plugin-monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -512,7 +518,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
+    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -590,7 +596,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/account_layout.py",
-    "sha256": "dc235f372607b1ebdc93ce0f5ad7a2d855f9f62a0f2f0181d43025065d8f4307",
+    "sha256": "5d72ad3c0a0a2581aab91847c7d4b0e876016c189dced8d6f6ad470ac4c422a9",
     "source": "tools/relay_engine/account_layout.py"
   },
   {
@@ -1472,13 +1478,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/hooks/hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/monitors/monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -1694,7 +1700,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/claude-code/bash-relay-guard.sh",
-    "sha256": "f04fd73177fb7eb54363e0bb00e68a74c673c2638041fc2c2f8d8bf3e67f357f",
+    "sha256": "dfe0e5125c6dbf41a7b72fffaac33a80b988d6c6715f7d35bd9819b8d152cc9a",
     "source": "tools/adapters/claude-code/bash-relay-guard.sh"
   },
   {
@@ -1724,7 +1730,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/claude-code/relay-lint-posttooluse.sh",
-    "sha256": "7342955902e1fe6a40dd8c5491910516e6e6716954b3dbf180c85733670a9a30",
+    "sha256": "8daff9fe7e9e3ec0671449e9643fbb73bf9b1548e9d5f7af8d2b8d0b8092868c",
     "source": "tools/adapters/claude-code/relay-lint-posttooluse.sh"
   },
   {
@@ -1783,8 +1789,14 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-orchestrator/tools/adapters/kit-python",
+    "sha256": "561337aebdbd7ed3911d97d22e4eca5be234598b1c6e8e0f9baba4f40324b505",
+    "source": "tools/adapters/kit-python"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/launcher_install.py",
-    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "sha256": "d1b4888d8b1003150c259e481a87b1471808279493bd30e3084921d1cb7e6156",
     "source": "tools/adapters/launcher_install.py"
   },
   {
@@ -1796,13 +1808,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/plugin-hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/plugin-monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -1814,7 +1826,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
+    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1892,7 +1904,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/account_layout.py",
-    "sha256": "dc235f372607b1ebdc93ce0f5ad7a2d855f9f62a0f2f0181d43025065d8f4307",
+    "sha256": "5d72ad3c0a0a2581aab91847c7d4b0e876016c189dced8d6f6ad470ac4c422a9",
     "source": "tools/relay_engine/account_layout.py"
   },
   {
@@ -2774,13 +2786,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/hooks/hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/monitors/monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -2900,7 +2912,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/claude-code/bash-relay-guard.sh",
-    "sha256": "f04fd73177fb7eb54363e0bb00e68a74c673c2638041fc2c2f8d8bf3e67f357f",
+    "sha256": "dfe0e5125c6dbf41a7b72fffaac33a80b988d6c6715f7d35bd9819b8d152cc9a",
     "source": "tools/adapters/claude-code/bash-relay-guard.sh"
   },
   {
@@ -2930,7 +2942,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/claude-code/relay-lint-posttooluse.sh",
-    "sha256": "7342955902e1fe6a40dd8c5491910516e6e6716954b3dbf180c85733670a9a30",
+    "sha256": "8daff9fe7e9e3ec0671449e9643fbb73bf9b1548e9d5f7af8d2b8d0b8092868c",
     "source": "tools/adapters/claude-code/relay-lint-posttooluse.sh"
   },
   {
@@ -2989,8 +3001,14 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-pair/tools/adapters/kit-python",
+    "sha256": "561337aebdbd7ed3911d97d22e4eca5be234598b1c6e8e0f9baba4f40324b505",
+    "source": "tools/adapters/kit-python"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/launcher_install.py",
-    "sha256": "5ceddd65bb048d596f04183da85ce2d3f151d35261ce5d382ebfbe6d9a1c2e47",
+    "sha256": "d1b4888d8b1003150c259e481a87b1471808279493bd30e3084921d1cb7e6156",
     "source": "tools/adapters/launcher_install.py"
   },
   {
@@ -3002,13 +3020,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/plugin-hooks.json",
-    "sha256": "30ac090fb4565ee4e633e9461b91f91f049a41336d2db5dff767d8ae931c1630",
+    "sha256": "0c7fa6d324015ec2c78db240d60c5911916200b3ed989373e3f184a6b34a2616",
     "source": "tools/adapters/plugin-hooks.json"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/plugin-monitors.json",
-    "sha256": "a77c7eff1a488f6ce1b55c60753655cef997069be3f420d873ae0c17584e2ead",
+    "sha256": "cdcacce3a08a434a794dce4f722a022f9315858582b6754ff4db9bbb143d89a5",
     "source": "tools/adapters/plugin-monitors.json"
   },
   {
@@ -3020,7 +3038,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "9f722975dc70b491f552ee59b034453cbf9f548455e711ad8e10319d9c285979",
+    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -3098,7 +3116,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/account_layout.py",
-    "sha256": "dc235f372607b1ebdc93ce0f5ad7a2d855f9f62a0f2f0181d43025065d8f4307",
+    "sha256": "5d72ad3c0a0a2581aab91847c7d4b0e876016c189dced8d6f6ad470ac4c422a9",
     "source": "tools/relay_engine/account_layout.py"
   },
   {

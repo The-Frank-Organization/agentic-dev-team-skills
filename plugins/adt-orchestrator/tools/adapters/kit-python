@@ -1,0 +1,21 @@
+#!/bin/sh
+# The plugin supplies the layout-relative name. Never resolve it against the caller's HOME.
+name=$ADT_KIT_PYTHON_NAME
+case "/$name/" in
+    //*|*/../*) exec python3 "$@" ;;
+esac
+
+# Permit only literal account names in the shell's tilde expansion.
+user=$(id -un) || exec python3 "$@"
+case "$user" in
+    ''|-|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) exec python3 "$@" ;;
+esac
+eval "home=~$user"  # account lookup
+# exec begin
+case "$home" in
+    /*) if [ -f "$home/$name" ] && [ -x "$home/$name" ]; then
+            exec "$home/$name" "$@"
+        fi ;;
+esac
+exec python3 "$@"
+# exec end

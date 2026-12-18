@@ -282,28 +282,90 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         replace = os.replace
 
         def publish(source, destination, **options):
+            if destination == layout.kit_interpreter(self.home).name:
+                self.assertTrue((self.folder.parent / source).is_symlink())
+                return replace(source, destination, **options)
             self.assertEqual(self.launcher.read_bytes(), b"previous")
             self.assertNotEqual((self.folder / source).read_bytes(), b"previous")
             replace(source, destination, **options)
 
         with patch.object(launcher_install.os, "replace", side_effect=publish) as observed:
             launcher_install.install_launcher(self.home, target=self.target, interpreter=sys.executable)
-        observed.assert_called_once()
+        self.assertEqual(observed.call_count, 2)
         self.assertNotEqual(self.launcher.read_bytes(), b"previous")
 
     def test_failed_replace_cleans_up(self):
         from adapters import launcher_install
 
-        self.install()
-        self.launcher.write_bytes(b"previous")
+        record = layout.kit_interpreter(self.home)
+        other = self.base / 'other python'
+        other.symlink_to(sys.executable)
+        replace = os.replace
+        for fail_at in (1, 2):
+            with self.subTest(fail_at=fail_at):
+                self.install()
+                original = self.launcher.read_bytes()
+                previous = record.readlink()
+                calls = []
 
-        def fail(source, destination, **options):
-            self.assertEqual(self.launcher.read_bytes(), b"previous")
-            raise OSError("replace failed")
+                def publish(source, destination, **options):
+                    calls.append(destination)
+                    if len(calls) == fail_at:
+                        raise OSError("replace failed")
+                    replace(source, destination, **options)
 
-        with patch.object(launcher_install.os, "replace", side_effect=fail) as replace:
-            with self.assertRaises(OSError):
-                launcher_install.install_launcher(self.home, target=self.target, interpreter=sys.executable)
-        replace.assert_called_once()
-        self.assertEqual(list(self.folder.iterdir()), [self.launcher])
-        self.assertEqual(self.launcher.read_bytes(), b"previous")
+                def install_other():
+                    launcher_install.install_launcher(self.home, target=self.target, interpreter=str(other))
+
+                with patch.object(launcher_install.os, "replace", side_effect=publish):
+                    with self.assertRaisesRegex(OSError, "replace failed"):
+                        install_other()
+                self.assertEqual(calls, [record.name, self.launcher.name][:fail_at])
+                self.assertEqual(set(record.parent.iterdir()), {record, self.folder})
+                self.assertEqual(list(self.folder.iterdir()), [self.launcher])
+                self.assertEqual(self.launcher.read_bytes(), original)
+                # Each replacement is atomic. The record is published first.
+                self.assertEqual(record.readlink(), previous if fail_at == 1 else other)
+                install_other()
+                self.assertEqual(record.readlink(), other)
+                self.assertEqual(self.launcher.read_text(), launcher_install._script(self.target, str(other)))
+
+
+class InterpreterRecordTests(unittest.TestCase):
+    def setUp(self):
+        from adapters.launcher_install import install_launcher
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.link = layout.account_folder(self.home) / 'kit-python'
+        self.install = lambda python: install_launcher(self.home, target=TOOLS / 'adt', interpreter=python)
+
+    def test_InstallWritesInterpreterRecord(self):
+        self.install(sys.executable)
+        self.assertTrue(self.link.is_symlink())
+        self.assertEqual(self.link.readlink(), Path(sys.executable))
+        self.assertEqual(stat.S_IMODE(self.link.parent.stat().st_mode), 0o700)
+        other = self.home / 'new python'
+        other.symlink_to(sys.executable)
+        self.install(str(other))
+        self.assertEqual(self.link.readlink(), other)
+
+    def test_InstallRefusesForeignEntries(self):
+        launcher = self.install(sys.executable)
+        original = launcher.read_bytes()
+        self.link.unlink(missing_ok=True)
+        for create in (self.link.touch, self.link.mkdir):
+            create()
+            with self.assertRaises(ValueError):
+                self.install('/different')
+            self.assertEqual(launcher.read_bytes(), original)
+            if self.link.is_dir():
+                self.link.rmdir()
+            else:
+                self.assertEqual(self.link.read_bytes(), b'')
+                self.link.unlink()
+        self.link.symlink_to(sys.executable)
+        launcher.unlink()
+        launcher.symlink_to('/missing')
+        with self.assertRaises(ValueError):
+            self.install('/different')
+        self.assertEqual(self.link.readlink(), Path(sys.executable))
+        self.assertEqual(launcher.readlink(), Path('/missing'))

@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from relay_engine import header as relay_header
 from relay_engine import rules as relay_rules
-from relay_engine import version
+from relay_engine import account_layout, version
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -675,7 +675,8 @@ def check_monitors_declaration() -> None:
                f"{plugin} must declare exactly one PreToolUse handler")
         handler = handlers[0]
         expect(handler.get("type") == "command" and handler.get("command") ==
-               'python3 "${CLAUDE_PLUGIN_ROOT}/tools/adapters/authority-hook.py" pre-tool-use --host auto',
+               f'ADT_KIT_PYTHON_NAME={account_layout.kit_interpreter(Path("."))} '
+               'sh "${CLAUDE_PLUGIN_ROOT}/tools/adapters/kit-python" "${CLAUDE_PLUGIN_ROOT}/tools/adapters/authority-hook.py" pre-tool-use --host auto',
                f"{plugin} PreToolUse must run the plugin's authority hook with --host auto")
         expect(handler.get("onFailure") == "block", f"{plugin} PreToolUse must declare onFailure=block")
         expect(handler.get("timeout") == 15, f"{plugin} PreToolUse must declare timeout=15")

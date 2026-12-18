@@ -3,12 +3,12 @@
 # exit 2 stderr advisory.
 set -u
 payload="$(cat)"
-command="$(printf '%s' "$payload" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("tool_input",{}).get("command",""))')"
-bg="$(printf '%s' "$payload" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d.get("tool_input",{}).get("run_in_background",False)).lower())')"
-cwd="$(printf '%s' "$payload" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cwd","") or "")')"
+command="$(printf '%s' "$payload" | sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" -c 'import json,sys; d=json.load(sys.stdin); print(d.get("tool_input",{}).get("command",""))')"
+bg="$(printf '%s' "$payload" | sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" -c 'import json,sys; d=json.load(sys.stdin); print(str(d.get("tool_input",{}).get("run_in_background",False)).lower())')"
+cwd="$(printf '%s' "$payload" | sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" -c 'import json,sys; d=json.load(sys.stdin); print(d.get("cwd","") or "")')"
 [ -z "$cwd" ] && cwd="$PWD"
 parse_rc=0
-destinations="$(printf '%s' "$command" | python3 "$(dirname "${BASH_SOURCE[0]}")/relay-guard-destinations.py" "$cwd" 2>/dev/null)" || parse_rc=$?
+destinations="$(printf '%s' "$command" | sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" "$(dirname "${BASH_SOURCE[0]}")/relay-guard-destinations.py" "$cwd" 2>/dev/null)" || parse_rc=$?
 if [ "$parse_rc" -ne 0 ]; then
   # a relay root named anywhere in the raw text: `.relays/` in any position, or `relays/` opening a word or a path component
   if printf '%s' "$command" | grep -Eq '(^|[^[:alnum:]_])\.?relays/'; then
@@ -43,7 +43,7 @@ run_lint() {
   out="$("$@" "$target" 2>&1)" || rc=$?
 }
 if [ -f "$skills_root/tools/relay" ] && [ -d "$skills_root/tools/relay_engine" ]; then
-  run_lint python3 "$skills_root/tools/relay" lint
+  run_lint sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" "$skills_root/tools/relay" lint
 else
   echo "relay-guard: linter not found at any installed location; relay $target UNLINTED" >&2
   exit 2

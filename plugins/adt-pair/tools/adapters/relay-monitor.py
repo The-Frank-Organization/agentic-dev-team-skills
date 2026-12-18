@@ -12,6 +12,15 @@ import signal as _signal
 import sys as _sys
 import time as _time
 
+if __name__ == "__main__" and _sys.version_info < (3, 11):
+    _version = "{}.{}".format(*_sys.version_info[:2])
+    _sys.stderr.write(
+        f"relay-monitor: unavailable: python-too-old ({_version}) (adt.python-too-old)\n"
+        "next: put Python 3.11 or newer first on PATH and run adt engine install again\n"
+    )
+    raise SystemExit(0 if _sys.argv[1:2] in (["session-start"], ["session-end"], ["drain"]) else 1)
+
+
 # A doorbell's stop handlers go in before anything else loads (fold 2 G4): a stop while the imports run is
 # remembered here and acted on by `follow`, so it still ends with one `stopped:` line and exit 0.
 _EARLY_STOP: list[int] = []
@@ -1694,7 +1703,7 @@ def run_relay(plugin_root: str | None, *argv, timeout=10.0):
     relay = relay_program(plugin_root)
     try:
         proc = subprocess.run(
-            ["python3", str(relay), *argv],
+            [sys.executable, str(relay), *argv],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1926,7 +1935,7 @@ def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None 
             remedy = ("remedy: the engine check did not answer within 1.0 s; "
                       "run adt engine status to see the service's state")
         else:
-            command = shlex.join(["python3", str(relay_program(plugin_root)), "status", "--root", note["root"]])
+            command = shlex.join([sys.executable, str(relay_program(plugin_root)), "status", "--root", note["root"]])
             remedy = (
                 f"remedy: the engine check did not answer within {IDENTITY_BUDGET:.1f} s; run {command}"
                 " to see the daemon's state"
@@ -1969,7 +1978,7 @@ def source_label(source: object) -> str | None:
 
 def arming_text(plugin_root: str, session: str, label: str | None) -> str:
     cmd = (
-        f"python3 "
+        f"{shlex.quote(sys.executable)} "
         f'"{plugin_root}/tools/adapters/relay-monitor.py" '
         f"follow --host codex --session {session} "
         f"--plugin-root "
@@ -1991,7 +2000,7 @@ def arming_text(plugin_root: str, session: str, label: str | None) -> str:
         return (
             arming
             + "; then call the `monitor` tool with action `list` to confirm "
-            "the watch id; then run `python3 "
+            f"the watch id; then run `{shlex.quote(sys.executable)} "
             f'"{plugin_root}/tools/adapters/relay-monitor.py" '
             f"status --session {session}` through the shell and quote its "
             "line as the delivery state in your acknowledgment. "

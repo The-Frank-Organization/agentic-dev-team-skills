@@ -266,11 +266,15 @@ class InstalledActTests(unittest.TestCase):
     def host_hook(self, command, project, session):
         config = json.loads((TOOLS / 'adapters/plugin-hooks.json').read_text(encoding='utf-8'))
         entry = config['hooks']['PreToolUse'][0]['hooks'][0]['command']
-        argv = shlex.split(entry.replace('${CLAUDE_PLUGIN_ROOT}', str(TOOLS.parent)))
+        # The host wrapper supplies the Python process and fixture account.
+        # Command tests cover the shell selector itself.
+        argv = [word.replace('${CLAUDE_PLUGIN_ROOT}', str(TOOLS.parent)) for word in shlex.split(entry)]
+        self.assertTrue(argv[0].startswith('ADT_KIT_PYTHON_NAME='))
+        self.assertEqual(argv[1:3], ['sh', str(TOOLS / 'adapters/kit-python')])
         checkout = self.checkouts[project]
         payload = {'session_id': session, 'turn_id': 'turn', 'cwd': str(checkout),
                    'tool_name': 'Bash', 'tool_input': {'command': command}}
-        return self.run_child(sys.executable, str(self.host_wrapper), *argv[1:],
+        return self.run_child(sys.executable, str(self.host_wrapper), *argv[3:],
                               data=json.dumps(payload), check=False, cwd=checkout)
 
     def commit(self, project, session):

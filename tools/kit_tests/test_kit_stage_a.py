@@ -457,10 +457,11 @@ class TestUpgradeDocs(KitTreeCase):
         ("codex plugin add", ".in_use"),
         ("E-VERSION-MISMATCH", "before restarting"),
         ("resumed Codex session", "first turn"),
-        ("/usr/bin/python3", "3.11"),
+        ("macOS", "Codex", "login shell", "/usr/bin/python3"),
+        ("adt.python-too-old", "3.11"),
     )
 
-    def test_readme_upgrade_names_five_facts(self):
+    def test_readme_upgrade_names_facts(self):
         upgrade = _section(self.canonical_text("README.md"), "## Upgrade")
         lines = upgrade.splitlines()
         for needles in self.FACTS:

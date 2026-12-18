@@ -1693,17 +1693,23 @@ class BoundedStatusTests(TmpEnv):
                               env=dict(os.environ), timeout=60)
         return time.monotonic() - start, proc
 
-    def no_answer_remedy(self, plugin_root):
+    def no_answer_remedy(self, plugin_root, *, child):
         # DD-v3-adapter erratum 2: the remedy names the program run_relay starts, quoted so it pastes as a command
-        command = shlex.join(["python3", str(pathlib.Path(plugin_root) / "tools" / "relay"), "status", "--root", str(self.root)])
+        # On macOS the child can report the Cellar path for the parent's Homebrew alias.
+        executable = sys.executable
+        if child:
+            executable = subprocess.check_output(
+                [sys.executable, "-c", "import sys; print(sys.executable)"], text=True, timeout=60
+            ).rstrip("\n")
+        command = shlex.join([executable, str(pathlib.Path(plugin_root) / "tools" / "relay"), "status", "--root", str(self.root)])
         return f"remedy: the engine check did not answer within 1.0 s; run {command} to see the daemon's state"
 
-    def assert_no_answer(self, text, plugin_root):
+    def assert_no_answer(self, text, plugin_root, *, child=True):
         first = text.splitlines()[0] + " "
         self.assertIn(" daemon=- ", first)
         self.assertIn(" engine=no-answer ", first)
         self.assertNotIn("engine=wedged", text)
-        self.assertIn(self.no_answer_remedy(plugin_root), text.splitlines())
+        self.assertIn(self.no_answer_remedy(plugin_root, child=child), text.splitlines())
 
     def test_status_returns_within_two_seconds_on_wedged_engine(self):
         elapsed, proc = self.timed(["status", "--session", "sess", "--plugin-root", str(self.wedged)])
@@ -1995,7 +2001,7 @@ print(json.dumps({"elapsed": now[0] - 1024.0, "waits": waits, "cache_writes": ca
             with mock.patch.object(self.rm, "run_relay", lambda *a, **k: calls.append(a) or ({}, 1)):
                 text = self.rm.status_line(self.store, str(self.wedged), end=time.monotonic() - 1)
             self.assertEqual(calls, [])
-            self.assert_no_answer(text, self.wedged)
+            self.assert_no_answer(text, self.wedged, child=False)
 
     def test_identity_cache_reused_within_60s(self):
         calls, clock = [], [1000.0]
@@ -3344,10 +3350,10 @@ class SessionStartTests(TmpEnv):
         'surface exposed to you, including nested code-mode definitions): On this boot turn, first '
         'call the `monitor` tool with action `list`; only if no watch is running a `relay-'
         'monitor.py` `follow --host codex --session sess` command, call the `monitor` tool '
-        'with action `start`, command `python3 "/plug/tools/adapters/relay-monitor.py" follow '
+        'with action `start`, command `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" follow '
         '--host codex --session sess --plugin-root "/plug"`, and description `Relay arrivals for '
         'the seat bound to this session`; then call the `monitor` tool with action `list` to '
-        'confirm the watch id; then run `python3 "/plug/tools/adapters/relay-monitor.py" status '
+        'confirm the watch id; then run `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" status '
         '--session sess` through the shell and quote its line as the delivery state in your '
         'acknowledgment. If `monitor` is absent from your advertised tool surface, make no call '
         'against it: report `unavailable: monitor-tool` as the delivery state and `fallback: '
@@ -3359,7 +3365,7 @@ class SessionStartTests(TmpEnv):
         'complete capability surface exposed to you, including nested code-mode definitions): call '
         'the `monitor` tool with action `list`; only if no watch is running a `relay-monitor.py` '
         '`follow --host codex --session sess` command, call the `monitor` tool with action '
-        '`start`, command `python3 "/plug/tools/adapters/relay-monitor.py" follow --host codex '
+        '`start`, command `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" follow --host codex '
         '--session sess --plugin-root "/plug"`, and description `Relay arrivals for the seat bound '
         'to this session`. If `monitor` is absent from your advertised tool surface, make no call '
         "against it; delivery stays `unavailable: monitor-tool`, with the operator's pointer block "
@@ -6244,3 +6250,32 @@ class ApiFollowerTests(unittest.TestCase):
         reasons = [item[1].get("reason") for item in self.trace
                    if item[0] == "session.doorbell-state"]
         self.assertEqual(reasons, [None, "session-not-current"])
+
+
+class InterpreterTests(TmpEnv):
+    def test_ArmingTextUsesOwnInterpreter(self):
+        with mock.patch.object(sys, 'executable', "/a user's/python"):
+            text = load_script().arming_text('/plugin', 'fixture', None)
+            for mode in ('follow', 'status'):
+                self.assertIn(chr(96) + shlex.quote(sys.executable) +
+                              ' "/plugin/tools/adapters/relay-monitor.py" ' + mode, text)
+
+    def test_ChildRelayUsesOwnInterpreter(self):
+        monitor = load_script()
+        with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('relay', 1)) as run:
+            monitor.run_relay('/plugin', 'status')
+        self.assertEqual(run.call_args.args[0][0], sys.executable)
+        self.assertIn('shlex.join([sys.executable, str(relay_program(', SCRIPT.read_text())
+
+    def test_VersionRuleBeforeImports(self):
+        code = ("import sys,runpy; sys.version_info=(3,9,6); sys.argv=sys.argv[1:]\n"
+                "try: runpy.run_path(sys.argv[0],run_name='__main__')\n"
+                "finally: assert 'relay_engine' not in sys.modules")
+        for mode in ('follow', 'status', 'operator', 'session-start', 'session-end', 'drain'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as home:
+                result = subprocess.run([sys.executable, '-c', code, str(SCRIPT), mode, "--help"],
+                                        capture_output=True, text=True, input='', timeout=60,
+                                        env=dict(HOME=home, PATH=os.environ["PATH"]))
+                self.assertIn('adt.python-too-old', result.stderr)
+                self.assertIn('next:', result.stderr)
+                self.assertEqual(result.returncode, int(mode in ('follow', 'status', 'operator')))
