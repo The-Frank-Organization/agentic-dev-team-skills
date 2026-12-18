@@ -96,6 +96,8 @@ Code marketplace, then install the tier you need:
 After you install or update the kit, run `python3 KIT/tools/adt engine install` once in your own terminal, where `KIT` is the installed copy of the kit: for a Claude Code plugin, `~/.claude/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a Codex plugin, `~/.codex/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a manual install, the skills root that holds the `tools/` you copied, such as `~/.claude/skills`.
 The command writes the kit's launcher at `~/.adt/bin/adt`, which the kit's hooks and Git stubs run.
 Use Python 3.11 or newer for the install command.
+The installer records that interpreter in the private account folder for plugin hooks and monitors.
+If the recorded interpreter is unavailable, plugin hooks and monitors use the first `python3` on `PATH`.
 Check the Kit version in the installation message against `KIT_VERSION` in `KIT/tools/relay_engine/version.py`.
 Check that the reported target is the new copy of `KIT/tools/adt`.
 Put `~/.adt/bin` first on `PATH`.
@@ -186,7 +188,8 @@ Then run `python3 KIT/tools/adt engine install` from the new copy, as in Install
 - `codex plugin add` deletes the previous version's cache while running Codex seats still use it, whereas Claude Code keeps each version folder that a running session still uses, marking it with per-session files in that folder's `.in_use` directory; restart Codex seats as soon as Codex is updated.
 - Codex holds every kit hook after every kit update ("plugin contents changed; hook approval required"); approve them again with `/hooks` in each Codex seat.
 - A resumed Codex session runs no hook until its first turn, so type once in it before expecting its relay watch to re-arm.
-- Under macOS's stock `/usr/bin/python3` (3.9) the bind hook exits 0 and records nothing, so put Python 3.11 or newer first on `PATH` before starting sessions.
+- On macOS, Codex starts hooks and commands through a login shell that can select `/usr/bin/python3` before the Python directory on the inherited `PATH`.
+  If you see `adt.python-too-old`, run `python3 KIT/tools/adt engine install` again with Python 3.11 or newer.
 
 Then start the engine again with `adt engine run --store-root ROOT --project-id ID` in the operator terminal.
 
@@ -428,7 +431,8 @@ No restore report exists in this alpha to offer the legacy folders.
 
 - **Superpowers is not needed.** Each role skill states the practices it relies on, and the Planner skills read a trimmed brainstorming reference vendored with the kit.
   Keeping Superpowers enabled still adds its `using-superpowers` start-of-session text (3,192 bytes in Superpowers 7.0.0) to every session.
-- **Python 3.11 or newer** — required as the first `python3` on `PATH` by the engine entry points `tools/adt` and `tools/relay` and the Python host-adapter entry points in `tools/adapters/`.
+- **Python 3.11 or newer** — use this version for `tools/adt`, `tools/relay` and the host adapters in `tools/adapters/`.
+  Keep a supported `python3` first on `PATH` for direct commands and for hooks and monitors that cannot use the recorded interpreter.
   The skills can report that optional linting is unavailable; those Python entry points still require the interpreter.
   Install the generated `tools/` directory under your skills root, or point at it however your host resolves skills.
 - **Git 2.47 or newer** — required for the engine's repository and worktree operations.

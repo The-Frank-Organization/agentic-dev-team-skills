@@ -32,6 +32,8 @@ FIRST_USE = (
         'After you install or update the kit, run `python3 KIT/tools/adt engine install` once in your own terminal, where `KIT` is the installed copy of the kit: for a Claude Code plugin, `~/.claude/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a Codex plugin, `~/.codex/plugins/cache/agentic-dev-team-skills/adt-TIER/VERSION`; for a manual install, the skills root that holds the `tools/` you copied, such as `~/.claude/skills`.',
         "The command writes the kit's launcher at `~/.adt/bin/adt`, which the kit's hooks and Git stubs run.",
         'Use Python 3.11 or newer for the install command.',
+        'The installer records that interpreter in the private account folder for plugin hooks and monitors.',
+        'If the recorded interpreter is unavailable, plugin hooks and monitors use the first `python3` on `PATH`.',
         'Check the Kit version in the installation message against `KIT_VERSION` in `KIT/tools/relay_engine/version.py`.',
         'Check that the reported target is the new copy of `KIT/tools/adt`.',
         'Put `~/.adt/bin` first on `PATH`.',

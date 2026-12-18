@@ -59,9 +59,12 @@ def _script(target, interpreter):
 def install_launcher(home, *, target, interpreter, version_info=sys.version_info) -> Path:
     if version_info[:2] < (3, 11):
         raise ValueError("Python 3.11 or newer required")
+    if not os.path.isabs(interpreter):
+        raise ValueError("absolute interpreter required")
     account_layout.ensure_account_folder(home)
     launcher = account_layout.launcher(home)
-    with _private_folder(launcher.parent) as folder:
+    record = account_layout.kit_interpreter(home)
+    with _private_folder(record.parent) as account, _private_folder(launcher.parent) as folder:
         try:
             entry = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
         except FileNotFoundError:
@@ -69,6 +72,14 @@ def install_launcher(home, *, target, interpreter, version_info=sys.version_info
         else:
             if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
                 raise ValueError("unexpected launcher entry")
+
+        try:
+            link = os.stat(record.name, dir_fd=account, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISLNK(link.st_mode) or link.st_uid != os.getuid():
+                raise ValueError("unexpected interpreter entry")
 
         name = ".launcher-" + secrets.token_hex(16)
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700, dir_fd=folder)
@@ -78,6 +89,14 @@ def install_launcher(home, *, target, interpreter, version_info=sys.version_info
                 output.write(_script(target, interpreter))
                 output.flush()
                 os.fsync(fd)
+            temporary = ".interpreter-" + secrets.token_hex(16)
+            os.symlink(interpreter, temporary, dir_fd=account)
+            try:
+                os.replace(temporary, record.name, src_dir_fd=account, dst_dir_fd=account)
+            except BaseException:
+                with suppress(FileNotFoundError):
+                    os.unlink(temporary, dir_fd=account)
+                raise
             os.replace(name, launcher.name, src_dir_fd=folder, dst_dir_fd=folder)
         except BaseException:
             with suppress(FileNotFoundError):

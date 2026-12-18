@@ -5,7 +5,7 @@
 # the protocol's own gates stay authoritative.
 set -u
 payload="$(cat)"
-norm="$(printf '%s' "$payload" | python3 -c '
+norm="$(printf '%s' "$payload" | sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" -c '
 import json
 import os
 import sys
@@ -89,7 +89,7 @@ lint_current_path() {
   rc=0
   out=""
 if [ -f "$skills_root/tools/relay" ] && [ -d "$skills_root/tools/relay_engine" ]; then
-  run_lint python3 "$skills_root/tools/relay" lint
+  run_lint sh "$(dirname "${BASH_SOURCE[0]}")/../kit-python" "$skills_root/tools/relay" lint
 else
   echo "relay-lint-hook: linter not found at any installed location; relay $file_path UNLINTED" >&2
   return 2

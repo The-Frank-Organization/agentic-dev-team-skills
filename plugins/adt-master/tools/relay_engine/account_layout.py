@@ -35,6 +35,10 @@ def pending_ends(home) -> Path:
     return account_folder(home) / 'pending-ends'
 
 
+def kit_interpreter(home) -> Path:
+    return account_folder(home) / 'kit-python'
+
+
 def launcher(home) -> Path:
     return Path(home) / LAUNCHER
 
