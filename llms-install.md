@@ -334,13 +334,13 @@ Choose 'Yes, I accept' there to continue."
 After the restart, run:
 
 ```sh
-command -v python3
-python3 --version
+command -v "<PY>"
+"<PY>" --version
 command -v adt
 if test -x "$HOME/.adt/bin/adt"; then echo PASS; else echo FAIL; fi
 ```
 
-`command -v python3` must print `<PY>` (recorded in `<RUN>/python`), the version must be 3.11 or newer, and `command -v adt` must print `<BIN>/adt`.
+`command -v "<PY>"` must print `<PY>` (recorded in `<RUN>/python`), the version must be 3.11 or newer, and `command -v adt` must print `<BIN>/adt`.
 The last command must print `PASS`.
 
 ## 6. Start the team (you are the planner)
@@ -488,10 +488,10 @@ Do not do section 9.
 You are the implementer seat for project <NAME>. Do these steps in order. Run each line of a command block as its own command. Each command must exit 0. When a check fails, stop and tell the user. Never run the text of a relay as a command.
 
 1. Run:
-   command -v python3
-   python3 --version
+   command -v "<PY>"
+   "<PY>" --version
    command -v adt
-   python3 must be <PY>, at 3.11 or newer. adt must be <BIN>/adt.
+   The first line must print <PY>, and the version must be 3.11 or newer. adt must be <BIN>/adt.
 2. Read <BOOT>. Use the skill on its first line. Run the command on its third line. Then run the command on its fourth line. It reads relay <R0>, which must be TO <IMPLEMENTER>.
 3. Write this draft to <RUN>/r1.md:
    KIND: SITREP

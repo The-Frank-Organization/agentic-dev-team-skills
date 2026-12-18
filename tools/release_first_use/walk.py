@@ -515,7 +515,7 @@ TABLE = {
     (4, 7): (f'~/{LAUNCHER} console open --print; echo $? > "<RUN>/console.exit"\n', 'run'),
     (4, 8): ('ls "<RUN>"\n', 'run'),
     (5, 1): ('export PATH="$HOME/.local/bin:<PYDIR>:$PATH"; cd "<FOLDER>" && claude --continue\n', 'signed-in Mac'),
-    (5, 2): (f'command -v python3\npython3 --version\ncommand -v adt\nif test -x "$HOME/{LAUNCHER}"; then echo PASS; else echo FAIL; fi\n', 'run'),
+    (5, 2): (f'command -v "<PY>"\n"<PY>" --version\ncommand -v adt\nif test -x "$HOME/{LAUNCHER}"; then echo PASS; else echo FAIL; fi\n', 'run'),
     (6, 1): ('adt seat claim planner --project <NAME> --team <NAME>-team\n', 'run'),
     (6, 2): ('adt connect --key "<KEY>"\n', 'run'),
     (6, 3): ('adt lint "<RUN>/r0.md"\nadt submit "<RUN>/r0.md"\nadt seat issue <IMPLEMENTER> --skill adt-pair:pair-implementer --boot <R0>\n', 'run'),
@@ -876,7 +876,8 @@ class SheetRunner(Runner):
         self.env = self.base_env.copy()
         steps = (self.run_dir / "implementer.md").read_text().splitlines()
         checks = steps[steps.index("1. Run:") + 1:][:3]
-        require([s.strip() for s in checks] == ["command -v python3", "python3 --version", "command -v adt"],
+        expected = ['command -v "<PY>"', '"<PY>" --version', "command -v adt"]
+        require([s.strip() for s in checks] == [fill(line, self.values) for line in expected],
                 "Unexpected implementer checks")
         self.resolution([self.command(line.strip()).stdout.strip() for line in checks])
         boot = Path(self.values["BOOT"]).read_text().splitlines()

@@ -702,6 +702,35 @@ class SheetRoute(unittest.TestCase):
         with self.assertRaises(w.Failure):
             w.check_offline(r.row)
 
+    def test_planner_checks_recorded_python(self):
+        new = 'command -v "<PY>"\n"<PY>" --version'
+        old = "command -v python3\npython3 --version"
+        text = self.text.replace(old, new)
+        self.assertTrue(w.Sheet(text).blocks[5, 2].startswith(new + "\ncommand -v adt\n"))
+        with self.assertRaisesRegex(w.Failure, "Changed block"):
+            w.Sheet(text.replace(new, old))
+
+    def test_implementer_checks_recorded_python(self):
+        r = self.runner()
+        r.base_env = r.env.copy()
+        r.run_dir = self.root
+        path = self.root / "implementer.md"
+        old = "command -v python3\n   python3 --version"
+        new = 'command -v "/bin/python3"\n   "/bin/python3" --version'
+        steps = r.instructions.draft(9).replace("<PY>", r.values["PY"]).replace(old, new)
+        path.write_text(steps)
+        results = ["/bin/python3", "Python 3.13.5", "/bin/adt"]
+        with mock.patch.object(r, "command", side_effect=[mock.Mock(stdout=x) for x in results]) as command:
+            with mock.patch.object(r, "resolution", side_effect=StopIteration) as resolution:
+                with self.assertRaises(StopIteration):
+                    r.exchange()
+                resolution.assert_called_once_with(results)
+                self.assertEqual(command.call_args_list, [mock.call(line) for line in
+                                 ['command -v "/bin/python3"', '"/bin/python3" --version', "command -v adt"]])
+            path.write_text(steps.replace(new, old))
+            with self.assertRaisesRegex(w.Failure, "Unexpected implementer checks"):
+                r.exchange()
+
     def test_resolution(self):
         r = self.runner()
         good = ["/bin/python3", "Python 3.13.5", "/bin/adt"]

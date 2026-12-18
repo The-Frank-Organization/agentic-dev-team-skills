@@ -501,8 +501,14 @@ def project(event, seat, home, src, run, keys, kit, project_id, python, *, split
             return None
         text = re.sub(r"^\s*\d+→", "", text, flags=re.M)
         return fact(path.name if path.name in FILES else "run read", text)
-    simple = {"command -v python3": "python", "python3 --version": "version",
-              "command -v adt": "adt", 'readlink "$HOME/.local/bin/adt"': "readlink",
+    if seat == "before" and args == ["command", "-v", "python3"]:
+        return fact("python", text)
+    if seat in ("planner", "impl") and python and Path(python).is_absolute():
+        if raw == f'command -v "{python}"':
+            return fact("python", text)
+        if raw == f'"{python}" --version':
+            return fact("version", text)
+    simple = {"command -v adt": "adt", 'readlink "$HOME/.local/bin/adt"': "readlink",
               f'git -C "{src}" status --porcelain': "clean", f'git -C "{src}" rev-parse HEAD': "commit"}
     if args == ["claude", "plugin", "marketplace", "add", str(src)]:
         return fact("marketplace", text)
@@ -645,8 +651,10 @@ def scan(home, src, run, shapes, info, final, project_id, python):
         seat = "impl" if name == bound["impl"] else "before"
         if name == planner:
             pivot = next(e["pos"] for e in items if words(e.get("raw", ""), home) == CLAIM.split())
-            pivot = min([e["pos"] for e in items if e.get("raw") == "command -v python3"
-                         and e["pos"] < pivot][-1:] or [pivot])
+            # A continued planner log also contains the bare section 2 lookup.
+            if python and Path(python).is_absolute():
+                pivot = max((e["pos"] for e in items if e["pos"] < pivot
+                             and e.get("raw") == f'command -v "{python}"'), default=pivot)
         def seat_at(position):
             if name == planner and (name != before or position >= pivot):
                 return "planner"

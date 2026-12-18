@@ -82,7 +82,7 @@ class MacEvidence(unittest.TestCase):
         return self.event(seat, "user", message=dict(content=[result]),
                           toolUseResult=dict(stdout=output, stderr="", interrupted=False, **extra))
 
-    def fixture(self, case="", uv=False, *, user_form=False, reply_sender=None, short_header=False):
+    def fixture(self, case="", uv=False, *, bare=False, user_form=False, reply_sender=None, short_header=False):
         b, p, i = "before", "planner", "impl"
         run = self.run_dir
         py = str(self.home / ".local/bin/python3") if uv else PY
@@ -147,8 +147,8 @@ class MacEvidence(unittest.TestCase):
                 check = check.replace(self.uid, str(uuid.uuid4()))
             self.call(b, check, json.dumps({} if bad == "startup" else state) + "\n" + word)
         for seat in (p, i):
-            self.call(seat, "command -v python3", "/other" if case == "wrong" else py)
-            self.call(seat, "python3 --version", "Python 3.13.5")
+            self.call(seat, "command -v python3" if bare else f'command -v "{py}"', "/other" if case == "wrong" else py)
+            self.call(seat, "python3 --version" if bare else f'"{py}" --version', "Python 3.13.5")
             self.call(seat, "command -v adt", str(self.home / ".local/bin/adt"))
             if seat == p:
                 self.call(p, line(5, 2, 3), "FAIL" if case == "executable" else "PASS")
@@ -487,6 +487,35 @@ class MacEvidence(unittest.TestCase):
         (self.run_dir.parent / "project-id").write_text(str(uuid.uuid4()))
         self.collect()
         self.assertEqual(self.judge()["overall"], "fail")
+
+    def test_recorded_python_checks(self):
+        self.fixture(bare=False)
+        self.collect()
+        checks = self.judge()["checks"]
+        for seat in ("planner", "impl"):
+            for fact in ("interpreter", "version", "launcher"):
+                self.assertEqual(checks[f"{seat} {fact}"], "pass")
+            for command in ('command -v "/other"', '"/other" --version'):
+                self.assertNotIn(self.projected(command, seat=seat)["kind"], ("python", "version"))
+
+    def test_bare_seat_checks_missing(self):
+        self.fixture(bare=True)
+        self.collect()
+        checks = self.judge()["checks"]
+        for seat in ("planner", "impl"):
+            for fact in ("interpreter", "version"):
+                self.assertEqual(checks[f"{seat} {fact}"], "incomplete")
+            self.assertEqual(checks[f"{seat} launcher"], "pass")
+
+    def test_recorded_python_pivot(self):
+        self.fixture(bare=False)
+        self.records["planner"] = self.records.pop("before") + self.records["planner"]
+        events = self.collect()["events"]
+        self.assertEqual([e["seat"] for e in events if e["kind"] == "python"],
+                         ["before", "planner", "impl"])
+        for kind in ("clean", "commit", "readlink"):
+            self.assertEqual([e["seat"] for e in events if e["kind"] == kind], ["before"])
+        self.assertEqual(self.judge()["overall"], "pass")
 
     def test_seats(self):
         self.assertEqual(self.fresh("wrong")["overall"], "fail")
