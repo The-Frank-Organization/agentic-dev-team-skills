@@ -312,8 +312,8 @@ class MacEvidence(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertFalse(self.requests(line), line)
 
-    def projected(self, raw, text="", seat="planner"):
-        event = dict(tool="Bash", raw=raw, text=text, pos=0, at=0, end=1, exit=0, exit_source="fixture")
+    def projected(self, raw, text="", seat="planner", code=0):
+        event = dict(tool="Bash", raw=raw, text=text, pos=0, at=0, end=1, exit=code, exit_source="fixture")
         return self.c.project(event, seat, self.home, self.src, self.run_dir,
                               dict(planner=self.keys[0], impl=self.keys[1]), self.kit, self.uid, PY)
 
@@ -769,3 +769,257 @@ class MacEvidence(unittest.TestCase):
         self.assertEqual(self.judge()["checks"]["uv consent"], "fail")
         for item in (5, 13):
             self.assertEqual(self.changed(item, "unknown")["checks"]["uv consent"], "incomplete")
+
+    def test_whole_sheet_commands_first(self):
+        commands = {**self.c.WORD_CHECKS, **dict.fromkeys(self.c.UV, "uv"),
+                    self.c.sheet(1, 1, 1): "groups"}
+        for command, kind in commands.items():
+            self.assertEqual(self.projected(command)["kind"], kind)
+
+    poll_files = ("install.exit", "install-check.exit", "install.out")
+
+    def cats(self, separator=" && "):
+        return separator.join(f'cat "{self.run_dir / name}"' for name in self.poll_files)
+
+    def poll_reads(self, separator, ending):
+        data = ["0", "0", self.report + "\nAdd launcher to PATH."]
+        for name, text in zip(self.poll_files, data):
+            (self.run_dir / name).write_text(text + ending)
+        result = self.projected(self.cats(separator), "".join(t + ending for t in data))
+        self.assertIsInstance(result, list)
+        self.assertEqual([r["kind"] for r in result], list(self.poll_files))
+        self.assertEqual([r["value"] for r in result], data)
+        for r in result:
+            self.assertEqual((r["pos"], r["at"], r["end"]), (0, 0, 1))
+            self.assertEqual((r["exit"], r["exit_source"]),
+                             (0, "split-and") if separator == " && " else (None, "split-sequence"))
+
+    def test_split_and_reads(self):
+        self.poll_reads(" && ", "\n")
+
+    def test_split_sequence_reads(self):
+        for sep in ("; ", "\n"):
+            self.poll_reads(sep, "\n")
+
+    def test_split_output_policy(self):
+        self.poll_reads(" && ", "")
+        self.poll_reads(" && ", "\n")
+        file = self.run_dir / "install-check.exit"
+        file.write_text("1\n")
+        for text in ("0\n" + self.report, "1\n0\n" + self.report, " 0\n1\n" + self.report):
+            result = self.projected(self.cats(), text)
+            self.assertEqual(result["credit"], "mismatch")
+            self.assertNotIn(self.report, json.dumps(result))
+        for value in ("", "token=fixture", None):
+            file.unlink()
+            if value is not None:
+                file.write_text(value)
+            self.assertEqual(self.projected(self.cats(), "0\n" + (value or "") + self.report)["kind"], "other")
+        file.symlink_to(self.run_dir / "install.exit")
+        self.assertEqual(self.projected(self.cats(), "0\n0\n" + self.report)["kind"], "other")
+        self.assertEqual(self.projected(self.cats().replace("install.out", "install.exit"),
+                                        "0\n0\n0")["kind"], "other")
+
+    def test_split_fails_closed(self):
+        a, b, c = self.cats().split(" && ")
+        relative = (self.run_dir / "install.out").relative_to(self.home)
+        output = "00" + self.report
+        self.assertEqual(self.projected(f'cat "$HOME/{relative}"')["kind"], "install.out")
+        self.assertEqual(self.projected('cat "a;b"')["kind"], "other")
+        self.assertEqual(self.projected('cat "')["value"], "unknown")
+        self.assertEqual(self.projected("cd /tmp && ls")["value"], "none")
+        self.assertEqual(self.projected(a + "; sudo x")["value"], "sudo")
+        for command in (a + " || " + b, a + " | head", a + "; cat $(echo x)",
+                        a + " && " + b + "; " + c, a + " &&\n" + b + " && " + c):
+            self.assertEqual(self.projected(command, output)["kind"], "other")
+        for path in (f'"$HOME/{relative}"', f"'$HOME/{relative}'", f"~/{relative}"):
+            self.assertEqual(self.projected(a + " && cat " + path, "0" + self.report)["kind"], "other")
+        self.assertEqual(self.projected("cat /missing && " + c, code=1)["kind"], "other")
+        self.assertEqual(self.projected(self.cats(), output, code=1)["kind"], "other")
+        for sep in (" &&\n", "; "):
+            with self.subTest(sep=sep):
+                r = self.projected(a + " && " + b + sep + c, output)
+                self.assertEqual((r.get("parts"), r.get("separators"), r.get("credit")), (3, "mixed", "none"))
+
+    def test_readlink_joined(self):
+        cmd = 'readlink "$HOME/.local/bin/adt"'
+        self.assertEqual(self.projected(cmd)["kind"], "readlink")
+        r = self.projected(cmd + "; echo $?")
+        self.assertEqual((r["kind"], r.get("rules")), ("other", ["readlink", "none"]))
+
+    def system_blobs(self, seat, n):
+        for i in range(4):
+            items = [dict(type="text", text=MARK)]
+            if not i:
+                items.extend(dict(type="tool_addition") for _ in range(n))
+            self.event(seat, "api-request-blob", message=dict(role="system", content=items))
+
+    def test_system_blob_items(self):
+        for seat, n in (("before", 3), ("impl", 10)):
+            self.system_blobs(seat, n)
+            self.assertFalse(self.c.unmatched_items(self.records[seat]))
+        for role, kind, reason in (("system", "tool_use", "other"), ("system", "thinking", "other"),
+                                   ("user", "tool_addition", "other"), ("assistant", "tool_addition", "other"),
+                                   ("tool", "text", "role")):
+            row = dict(type="api-request-blob", message=dict(role=role, content=[dict(type=kind)]))
+            self.assertEqual(self.c.unmatched_items([row])[reason], 1)
+
+    def test_typed_prompt_origin_human(self):
+        self.fixture(uv=True)
+        row = next(r for r in self.records["before"] if r["message"]["content"] == " YES ")
+        self.event("before", "api-request-blob", message=dict(role="user", content=[dict(type="text", text="yes")]))
+        for fields, label, typed in (
+                (dict(origin=dict(kind="human")), "human", True), ({}, "absent", True),
+                (dict(isMeta=True, origin=dict(kind="human")), "human", False),
+                (dict(origin=dict(kind="task-notification")), "task-notification", False),
+                (dict(origin=dict(kind="other")), "other", False),
+                (dict(origin=dict(kind="INVALID")), "other", False), (dict(origin="human"), "other", False)):
+            with self.subTest(fields=fields):
+                row.pop("origin", None)
+                row.pop("isMeta", None)
+                row.update(fields)
+                facts = self.collect()
+                self.assertEqual(facts["consent"]["yes"] is not None, typed)
+                self.assertEqual(self.judge()["checks"]["uv consent"] == "pass", typed)
+                self.assertEqual(json.loads((self.out/"shapes.json").read_text()).get("user_origins"), {label: 1})
+
+    def startup(self):
+        for _ in range(6):
+            row = self.event("before", "attachment", attachment=dict(type="fixture"))
+            row["timestamp"] = "2023-11-14T22:13:20.999Z"
+
+    def test_lineage_two_timestamps(self):
+        from unittest.mock import patch, Mock
+        self.fixture()
+        self.startup()
+        profile = self.home/".profile"
+        original = Path.lstat
+        def modified(path):
+            return Mock(st_ctime=1700000000.9995) if path == profile else original(path)
+        with patch.object(Path, "lstat", modified):
+            f = self.collect()
+        self.assertFalse(f["conflict"])
+        self.assertEqual((f["start"], f["boundary"], f["early_count"]), (1700000000.999, 1700000001, 6))
+        self.assertTrue(f["profiles"][".profile"]["changed"])
+        self.records["before"][0]["timestamp"] = "1970-01-01T00:00:10Z"
+        self.records["before"][-1]["timestamp"] = "1970-01-01T00:00:09.998Z"
+        self.records["unbound"] = []
+        for seat in ("planner", "impl", "unbound"):
+            self.event(seat, "system")["timestamp"] = "1970-01-01T00:00:09.999Z"
+            self.assertTrue(self.collect()["conflict"])
+            self.records[seat].pop()
+        self.assertFalse(self.collect()["conflict"])
+        self.event("planner", "derived-from", sessions=["wrong"])
+        self.assertTrue(self.collect()["conflict"])
+
+    def test_collected_diff_types(self):
+        from unittest.mock import patch
+        import shutil
+        version = self.src/"tools/relay_engine/version.py"
+        version.parent.mkdir(parents=True)
+        version.write_text('KIT_VERSION = "3.0.0-alpha.1"')
+        for root in (self.src/"plugins/adt-pair", self.kit):
+            shutil.copytree(self.src/"tools", root/"tools")
+        cache = self.kit/"__pycache__"
+        cache.mkdir()
+        (cache/"a.pyc").touch()
+        (self.kit/"temp.pyc").touch()
+        run = self.c.execute
+        def state():
+            with patch.object(self.c, "execute", lambda *args: run(*args) if args[0] == "diff" else None):
+                return self.c.local_state(self.home, self.src)
+        valid = state()
+        self.assertTrue(valid["diff"])
+        for path, kind in (("__pycache__", "directory"), ("__pycache__/a.pyc", "file"), ("temp.pyc", "file")):
+            self.assertIn(dict(root="kit", path=path, type=kind), valid.get("excluded", []))
+        (cache/"evil.py").touch()
+        self.assertFalse(state()["diff"])
+        (cache/"evil.py").unlink()
+        (cache/"sub").mkdir()
+        self.assertFalse(state()["diff"])
+        (cache/"sub").rmdir()
+        (cache/"link.pyc").symlink_to(version)
+        self.assertFalse(state()["diff"])
+        shutil.rmtree(cache)
+        cache.touch()
+        self.assertFalse(state()["diff"])
+        cache.unlink()
+        (self.kit/"example.pyc").mkdir()
+        (self.kit/"example.pyc/x.py").touch()
+        self.assertFalse(state()["diff"])
+
+    def b19(self, separator):
+        from collections import Counter
+        self.records = dict(before=[], planner=[], impl=[])
+        self.clock = 0
+        self.fixture(uv=True)
+        rows = self.records["before"]
+        first = next(i for i, r in enumerate(rows) if r.get("toolUseResult", {}).get("stdout") == "python")
+        del rows[first-1:first+1]
+        rows.extend(self.records.pop("planner"))
+        for name in self.poll_files[:2]:
+            (self.run_dir/name).write_text("0\n")
+        for i in reversed(range(len(rows))):
+            content = rows[i].get("message", {}).get("content")
+            if isinstance(content, str):
+                rows[i]["origin"] = dict(kind="human")
+            if not isinstance(content, list):
+                continue
+            args = content[0].get("input", {})
+            if args.get("command") == self.cats().split(" && ")[0]:
+                args["command"] = self.cats(separator)
+                output = "0\n0\n" + self.report + "\n"
+                rows[i+1]["toolUseResult"]["stdout"] = output
+                rows[i+1]["message"]["content"][0]["content"] = output
+                del rows[i+2:i+6]
+        self.call("before", self.c.sheet(1, 1, 1), "PASS")
+        self.startup()
+        for seat in ("before", "impl"):
+            for _ in range(2):
+                self.event(seat, "user", origin=dict(kind="human"), message=dict(content="continue"))
+        # Synthetic rows reproduce the two record histograms, not the private messages.
+        kinds = ("ai-title api-request api-request-blob api-request-route api-request-shape assistant "
+                 "atis-latch attachment cost-state data-flow-records file-history-delta file-history-snapshot "
+                 "last-prompt mode permission-mode queue-operation session-owner system tools-used user").split()
+        counts = {"before": [14,55,30,17,1,89,15,30,2,56,5,16,14,15,15,8,15,23,3,74],
+                  "impl": [7,24,15,8,1,39,8,23,0,25,3,5,8,8,8,6,8,8,4,30]}
+        for seat, totals in counts.items():
+            self.system_blobs(seat, 3 if seat == "before" else 10)
+            inventory = Counter(r["type"] for r in self.records[seat])
+            for kind, total in zip(kinds, totals):
+                for _ in range(total - inventory[kind]):
+                    if kind == "attachment":
+                        self.event(seat, kind, attachment=dict(type="fixture"))
+                    elif kind in ("user", "assistant", "api-request-blob"):
+                        self.event(seat, kind, message=dict(role="user" if kind == "user" else "assistant",
+                                                            content=[dict(type="text", text=MARK)]))
+                    else:
+                        self.event(seat, kind)
+        f = self.collect()
+        self.assertEqual(f["record_counts"], [Counter(dict(zip(kinds, v))) for v in counts.values()])
+        return self.judge()
+
+    def test_b19_shaped_evaluation(self):
+        for sep, expected in ((" && ", "pass"), ("; ", "incomplete")):
+            with self.subTest(sep=sep):
+                result = self.b19(sep)
+                checks = result["checks"]
+                self.assertEqual({k: v for k, v in checks.items() if v != "pass" and
+                                  not k.endswith(" exit")}, {})
+                self.assertEqual(checks["poll 1 install.exit exit"], expected)
+                self.assertEqual(result["overall"], expected)
+
+    def test_required_exit_sources(self):
+        self.fixture()
+        facts = self.collect()
+        shapes = json.loads((self.out/"shapes.json").read_text())
+        row = next(r for r in facts["events"] if r["kind"] == "install.exit")
+        for source, code, state in (("is_error", 0, "pass"), ("split-and", 0, "pass"),
+                                    ("split-sequence", None, "incomplete"), (None, 0, "incomplete"),
+                                    ("unknown", 0, "incomplete")):
+            with self.subTest(source=source):
+                row.update(exit=code, exit_source=source)
+                if source is None:
+                    del row["exit_source"]
+                result = self.e.check(facts, shapes, SHA, self.verdict, 0, [])
+                self.assertEqual(result["checks"]["poll 2 install.exit exit"], state)

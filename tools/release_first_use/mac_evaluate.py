@@ -104,7 +104,7 @@ def check(f, shapes, commit, verdict, tally, extra):
         if "exit" in row:
             code = row["exit"]
             source = row.get("exit_source")
-            known = source in ("is_error", "prefix", "interpretation")
+            known = source in ("is_error", "prefix", "interpretation", "split-and")
             ok = None if code is None or code == expected and not known else code == expected
             record(label+" exit", ok)
             if code == 0 and row.get("exit_source") == "is_error" and not missing_items(COMMAND):

@@ -3,16 +3,21 @@ import argparse
 import collections
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import platform
 import re
 import runpy
 import shlex
+import stat
 import subprocess
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("shell_lex", TOOLS / "adapters" / "shell_lex.py")
+SHELL = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(SHELL)
 # Match the same pinned commands as the Linux reader. Never run a transcript line.
 WALK = runpy.run_path(str(TOOLS / "release_first_use" / "walk.py"))
 LAUNCHER = WALK["LAUNCHER"]
@@ -66,6 +71,35 @@ def execute(*argv):
     return result.stdout.strip() if not result.returncode else None
 
 
+def cache_entries(root, label, excluded):
+    """Validate both sides before diff hides cache names, without following links."""
+    def visit(directory, cache=False):
+        for path in sorted(directory.iterdir()):
+            mode = path.lstat().st_mode
+            folder = stat.S_ISDIR(mode)
+            if path.name.endswith(".pyc") and stat.S_ISREG(mode):
+                kind = "file"
+            elif cache:
+                return False
+            elif path.name == "__pycache__" and folder:
+                kind = "directory"
+                if not visit(path, True):
+                    return False
+            elif path.name == "__pycache__" or path.name.endswith(".pyc"):
+                return False
+            else:
+                if folder and not visit(path):
+                    return False
+                continue
+            excluded.append(dict(root=label, path=str(path.relative_to(root)), type=kind))
+        return True
+
+    try:
+        return stat.S_ISDIR(root.lstat().st_mode) and visit(root)
+    except OSError:
+        return False
+
+
 def local_state(home, src):
     version = re.search(r'^KIT_VERSION = "([\w.-]+)"', read(src / "tools/relay_engine/version.py") or "", re.M)
     expected = version[1] if version else None
@@ -73,13 +107,17 @@ def local_state(home, src):
     installed = read(kit / "tools/relay_engine/version.py") or ""
     actual = re.search(r'^KIT_VERSION = "([\w.-]+)"', installed, re.M)
     status = json.loads(execute(str(home / LAUNCHER), "engine", "status", "--json") or "{}")
+    source = src / "plugins/adt-pair"
+    excluded = []
+    valid = cache_entries(source, "source", excluded) and cache_entries(kit, "kit", excluded)
     return dict(host=platform.node(), account=home.name, os=platform.mac_ver()[0],
                 version=(execute("claude", "--version") or "").split(" ")[0],
                 commit=execute("git", "-C", str(src), "rev-parse", "HEAD"),
                 clean=execute("git", "-C", str(src), "status", "--porcelain"),
                 plugin=actual[1] if actual else None, expected_plugin=expected,
-                diff=execute("diff", "-rq", "-x", ".in_use", "-x", "__pycache__", "-x", "*.pyc",
-                             str(src / "plugins/adt-pair"), str(kit)) == "",
+                excluded=excluded,
+                diff=valid and execute("diff", "-rq", "-x", ".in_use", "-x", "__pycache__", "-x", "*.pyc",
+                                       str(source), str(kit)) == "",
                 stopped={k: status.get(k) for k in ("state", "stopped_at", "stopped_by")})
 
 
@@ -189,7 +227,7 @@ def unmatched_items(rows):
             missing["content"] += 1
             continue
         role = message.get("role")
-        if role not in ("assistant", "user"):
+        if role not in ("assistant", "user", "system"):
             missing["role"] += 1
         content = message.get("content")
         if not isinstance(content, list):
@@ -200,6 +238,10 @@ def unmatched_items(rows):
                 missing["content"] += 1
                 continue
             kind = enum(item.get("type"))
+            if role == "system":
+                if kind not in ("text", "tool_addition"):
+                    missing["other"] += 1
+                continue
             if kind == "thinking" or (role == "user" and kind == "text"):
                 continue
             if kind not in originals:
@@ -282,20 +324,23 @@ def parse(rows, shapes, sources, invalid_times, session, unmatched=None):
                         events.extend(arrivals(a["prompt"], when, position))
                 continue
             content = row["message"]["content"]
-            # Keep local evidence of role and type. No message or prompt text leaves this parser.
-            if kind == "user" and (isinstance(content, str) or isinstance(content, list) and
-                                   any(isinstance(x, dict) and x.get("type") == "text" for x in content)):
-                sources.append(dict(at=when, pos=position, role=kind, content="string" if isinstance(content, str) else "list",
-                                    prompt=isinstance(content, str) and "isMeta" not in row and "origin" not in row))
-            if kind == "assistant" and isinstance(content, str):
-                complete = False
-                continue
             if kind == "user" and isinstance(content, str):
                 origin = row.get("origin")
-                if isinstance(origin, dict) and origin.get("kind") == "task-notification":
+                name = origin.get("kind") if isinstance(origin, dict) else None
+                label = name if isinstance(name, str) and re.fullmatch(r"[a-z_-]{1,32}", name) else "other"
+                shapes["user_origins"][label if "origin" in row else "absent"] += 1
+                typed = "isMeta" not in row and ("origin" not in row or name == "human")
+                sources.append(dict(at=when, pos=position, role=kind, content="string", prompt=typed))
+                if name == "task-notification":
                     events.extend(arrivals(content, when, position))
-                elif "isMeta" not in row and "origin" not in row:
+                elif typed:
                     chat.append((when, "yes" if content.strip().lower() == "yes" else "user", position))
+                continue
+            if kind == "user" and isinstance(content, list) and any(
+                    isinstance(x, dict) and x.get("type") == "text" for x in content):
+                sources.append(dict(at=when, pos=position, role=kind, content="list", prompt=False))
+            if kind == "assistant" and isinstance(content, str):
+                complete = False
                 continue
             for item in content:
                 typ = item["type"]
@@ -337,7 +382,7 @@ def parse(rows, shapes, sources, invalid_times, session, unmatched=None):
                     if not isinstance(text, str) or when < call["at"]:
                         complete = False
                         continue
-                    events.append(dict(call, end=when, exit=code, exit_source=source, text=text.strip()))
+                    events.append(dict(call, end=when, exit=code, exit_source=source, text=text.strip(), raw_output=text))
                 elif typ not in ("text", "thinking", "image", "redacted_thinking"):
                     complete = False
         except (ValueError, TypeError, AttributeError, KeyError):
@@ -386,7 +431,57 @@ def bind(logs, home, run):
     return bound, keys
 
 
-def project(event, seat, home, src, run, keys, kit, project_id, python):
+def split_reads(event, run, fact, rule, other):
+    try:
+        tokens = SHELL.lex(event["raw"])
+    except SHELL.Uncertain:
+        tokens = None
+    if tokens is None:
+        return dict(other, value="unknown")
+    ops = [word for word, _, op in tokens if op and word in SHELL.SEPARATORS]
+    if not ops or any(op and word in ("|", "||") for word, _, op in tokens):
+        return other
+    parts = SHELL.split_commands(tokens)
+    if len(parts) < 2:
+        return other
+    mode = "and" if set(ops) == {"&&"} else "sequence" if "&&" not in ops else "mixed"
+    # Keep the original quoting for rules that require an exact sheet line.
+    spans = SHELL.split_commands(SHELL.lex_spans(event["raw"]))
+    rules = [rule(event["raw"][part[0][3]:part[-1][4]]) for part in spans]
+    other.update(parts=len(parts), separators=mode, rules=rules, credit="none")
+    if mode == "mixed" or event["exit"] != 0 or len(parts) != len(ops) + 1:
+        return other
+
+    paths = []
+    for part in parts:
+        if len(part) != 2 or part[0][0] != "cat" or any(token[2] for token in part):
+            return other
+        word = part[1][0]
+        path = Path(word)
+        if ("$" in word or not path.is_absolute() or path.parent != run or path.name not in FILES
+                or path in paths):
+            return other
+        paths.append(path)
+    texts, facts = [], []
+    for path in paths:
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                return other
+            with path.open(newline="") as stream:
+                text = stream.read()
+        except (OSError, ValueError):
+            return other
+        row = fact(path.name, text.strip())
+        if not text or SECRET.search(text) or row["value"] == "withheld":
+            return other
+        texts.append(text)
+        facts.append(dict(row, exit=0 if mode == "and" else None, exit_source="split-" + mode))
+    if event.get("raw_output", event["text"]).rstrip("\n") != "".join(texts).rstrip("\n"):
+        return dict(other, credit="mismatch")
+    return facts
+
+
+def project(event, seat, home, src, run, keys, kit, project_id, python, *, split=True):
     if event.get("kind") == "arrival":
         return dict(event, seat=seat)
     raw, text = event["raw"], event["text"]
@@ -498,7 +593,16 @@ def project(event, seat, home, src, run, keys, kit, project_id, python):
             valid = args[0] == python and len(lines) == 2 and lines[1] == "PASS"
             return dict(fact("uuid", lines[0] if valid else None), word="PASS" if valid else "FAIL")
     reason = next((part for part in PROHIBITED if re.search(r"\b"+part+r"\b", " ".join(args))), "none")
-    return dict(at=event["at"], kind="other", value=reason if args else "unknown")
+    other = dict(at=event["at"], kind="other", value=reason if args else "unknown")
+    if not split:
+        return other
+
+    def rule(command):
+        part = project(dict(event, raw=command, text=""), seat, home, src, run, keys, kit,
+                       project_id, python, split=False)
+        return part["kind"] if part and part["kind"] != "other" else "none"
+
+    return split_reads(event, run, fact, rule, other)
 
 
 def scan(home, src, run, shapes, info, final, project_id, python):
@@ -520,9 +624,12 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             if any(key in json.dumps(value) for key in keys.values()):
                 fields[name] = "withheld"
     before, planner = bound["before"], bound["planner"]
-    start = next(timestamp(r) for r in raw[before] if r.get("timestamp"))
-    first = min((t for rows in raw.values() for r in rows if (t := timestamp(r)) is not None), default=None)
-    conflict = start is not None and start != first
+    times = [(r.get("type"), t) for r in raw[before] if (t := timestamp(r)) is not None]
+    start = min(t for _, t in times)
+    boundary = next(t for kind, t in times if kind != "attachment")
+    early_count = sum(t < boundary for _, t in times)
+    conflict = any(t < boundary for name, rows in raw.items() if name != before
+                   for r in rows if (t := timestamp(r)) is not None)
     for row in raw[planner]:
         if row.get("type") == "derived-from" and row.get("sessions") and before not in row["sessions"]:
             conflict = True
@@ -553,7 +660,7 @@ def scan(home, src, run, shapes, info, final, project_id, python):
         for event in items:
             item = project(event, seat_at(event["pos"]), home, src, run, keys, kit, project_id, python)
             if item:
-                projected.append(item)
+                projected.extend(item if isinstance(item, list) else [item])
     profiles = {}
     for filename in (".zshrc", ".zprofile", ".bash_profile", ".profile"):
         path = home / filename
@@ -583,6 +690,7 @@ def scan(home, src, run, shapes, info, final, project_id, python):
     coverage = {k: "unknown" if v or not complete else "absent" for k, v in kinds.items()}
     unbound = {k: len(rows) for k, rows in raw.items() if k not in bound.values()}
     return dict(bound=True, coverage=coverage, unbound=unbound, conflict=conflict, start=start,
+                boundary=boundary, early_count=early_count,
                 profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
                 profiles=profiles, password=password, chat_sources=sources, invalid_times=invalid_times,
                 record_counts=record_counts, unmatched=unmatched,
@@ -590,7 +698,7 @@ def scan(home, src, run, shapes, info, final, project_id, python):
 
 
 def empty_shapes(version):
-    return dict(version=version, keys={}, value_types={}, bash=[], permissions=[], origins=[],
+    return dict(version=version, keys={}, value_types={}, bash=[], permissions=[], origins=[], user_origins=collections.Counter(),
                 counts={k: collections.Counter() for k in ("name", "type", "operation", "attachment.type", "content.type")})
 
 
