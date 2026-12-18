@@ -170,7 +170,7 @@ class Selector(Fixture):
         result = self.invoke(self.hook('SessionStart')['command'])
         # Read only the path. The outer test harness can redirect pwd in this process.
         reference = subprocess.check_output(
-            [sys.executable, '-IS', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
+            [sys.executable, '-ISB', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); '
              'from relay_engine import account_paths; print(account_paths.account_home())',
              str(ADAPTERS.parent)], text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
