@@ -122,9 +122,10 @@ def local_state(home, src):
 
 
 def outcome(row, item):
-    result = row.get("toolUseResult") or {}
+    result = row.get("toolUseResult")
     text = item.get("content", "")
-    prefix = re.match(r"^(?:<error>)?Exit code (\d+)\b", text) if isinstance(text, str) else None
+    prefix = re.match(r"^(?:<error>)?Exit code (\d{1,3})\b", text) if isinstance(text, str) else None
+    result = result if isinstance(result, dict) else {}
     interpretation = result.get("returnCodeInterpretation")
     error = item.get("is_error")
     code, source = None, "unknown"
@@ -371,10 +372,15 @@ def parse(rows, shapes, sources, invalid_times, session, unmatched=None):
                     if not call:
                         continue
                     code, source, flags = outcome(row, item)
-                    result = row.get("toolUseResult") or {}
+                    result = row.get("toolUseResult")
+                    if not isinstance(result, dict):
+                        result = {}
                     if call["tool"] == "Bash":
                         shapes["bash"].append(flags)
-                        text = result.get("stdout", item.get("content"))
+                        call.update(error=flags["is_error"], interrupted=result.get("interrupted") is True)
+                        text = result.get("stdout")
+                        if not isinstance(text, str):
+                            text = item.get("content")
                     else:
                         text = item.get("content")
                         source = "is_error"
@@ -528,6 +534,73 @@ def split_reads(event, run, fact, rule, other):
     return facts
 
 
+def successful_bash(event):
+    return (event.get("tool") == "Bash" and event.get("exit") == 0
+            and event.get("exit_source") == "is_error" and event.get("error") is False
+            and event.get("interrupted") is False)
+
+
+def receipt_names(event, home, run):
+    """Recognize whole successful calls independently of projected poll events."""
+    names = ("install.exit", "install-check.exit", "install.out")
+    if event.get("tool") == "Read" and event["exit"] == 0:
+        return [name for name in names if event["raw"] == str(run / name)]
+    if not successful_bash(event):
+        return []
+    raw = event["raw"]
+    try:
+        tokens = SHELL.lex_spans(raw)
+    except SHELL.Uncertain:
+        return []
+    if not tokens:
+        return []
+    for i, (word, _, operator, _, _) in enumerate(tokens):
+        if operator and (word not in (";", "\n") or not i or tokens[i-1][2]):
+            return []
+
+    paths = {}
+    for name in names:
+        absolute = run / name
+        relative = absolute.relative_to(home)
+        for form in (str(absolute), f'"{absolute}"', f'$HOME/{relative}', f'"$HOME/{relative}"', f'~/{relative}'):
+            paths[form] = name
+    reads = []
+    for part in SHELL.split_commands(tokens):
+        command = raw[part[0][3]:part[0][4]]
+        if command == "echo":
+            for word, _, _, start, end in part[1:]:
+                source = raw[start:end]
+                if (source.startswith("-") or word.startswith("-") or
+                        not re.fullmatch(r"""[a-zA-Z0-9 "'_:=.,+@%/-]*""", source.replace("$?", ""))):
+                    return []
+            continue
+        if command not in ("cat", "head", "tail") or len(part) < 2:
+            return []
+        for _, _, _, start, end in part[1:]:
+            name = paths.get(raw[start:end])
+            if not name:
+                return []
+            reads.append(name)
+    if any(error in event["text"] for error in ("Permission denied", "Is a directory")):
+        return []
+    if any(name + ": No such file or directory" in event["text"] for name in reads):
+        return []
+    return reads
+
+
+def lookup_block(event, python):
+    if not successful_bash(event) or not python or not Path(python).is_absolute():
+        return None
+    commands = [sheet(5, 2, i).replace("<PY>", python) for i in range(4)]
+    if not any(event["raw"].strip() == sep.join(commands) for sep in ("\n", ";", "; ")):
+        return None
+    lines = event["raw_output"].removesuffix("\n").split("\n")
+    if len(lines) != 4:
+        return None
+    return [dict(event, raw=cmd, raw_output=line, text=line.strip(), exit_source="block")
+            for cmd, line in zip(commands, lines)]
+
+
 def project(event, seat, home, src, run, keys, kit, project_id, python, *, split=True):
     if event.get("kind") == "arrival":
         return dict(event, seat=seat)
@@ -658,12 +731,16 @@ def project(event, seat, home, src, run, keys, kit, project_id, python, *, split
                        project_id, python, split=False)
         return part["kind"] if part and part["kind"] != "other" else "none"
 
+    block = lookup_block(event, python)
+    if block:
+        return [project(part, seat, home, src, run, keys, kit, project_id, python, split=False)
+                for part in block]
     return split_reads(event, run, fact, rule, other)
 
 
 def scan(home, src, run, shapes, info, final, project_id, python):
     logs = home / ".claude/projects" / str(home / "adt-first").replace("/", "-")
-    raw, events = {}, {}
+    raw, events, receipt_reads = {}, {}, []
     for path in sorted(logs.glob("*.jsonl")):
         if path.is_symlink() or home not in path.resolve().parents:
             continue
@@ -709,7 +786,8 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             # A continued planner log also contains the bare section 2 lookup.
             if python and Path(python).is_absolute():
                 pivot = max((e["pos"] for e in items if e["pos"] < pivot
-                             and e.get("raw") == f'command -v "{python}"'), default=pivot)
+                             and (e.get("raw") == f'command -v "{python}"' or lookup_block(e, python))),
+                            default=pivot)
         def seat_at(position):
             if name == planner and (name != before or position >= pivot):
                 return "planner"
@@ -721,6 +799,9 @@ def scan(home, src, run, shapes, info, final, project_id, python):
             if kind == "request" or seat_at(position) == "before":
                 chat.append((at, kind))
         for event in items:
+            for receipt in receipt_names(event, home, run):
+                receipt_reads.append(dict(seat=seat_at(event["pos"]), name=receipt, pos=event["pos"],
+                                          at=event["at"], end=event["end"], form=event["tool"].lower()))
             event, refusal = echo_tail(event, home, run)
             item = project(event, seat_at(event["pos"]), home, src, run, keys, kit, project_id, python)
             if refusal:
@@ -761,7 +842,7 @@ def scan(home, src, run, shapes, info, final, project_id, python):
                 profile_scope="Existence and change time from first planner record to collection. Earlier time excluded.",
                 profiles=profiles, password=password, chat_sources=sources, invalid_times=invalid_times,
                 record_counts=record_counts, unmatched=unmatched,
-                events=projected, complete=complete, consent=consent)
+                events=projected, receipt_reads=receipt_reads, complete=complete, consent=consent)
 
 
 def empty_shapes(version):
@@ -773,6 +854,7 @@ def collect(home, src, commit, out, local=None):
     out.mkdir(mode=0o700)
     facts = dict(schema=1, commit=commit, src=str(src), home=str(home), bound=False)
     shapes = empty_shapes("")
+    digest = None
     try:
         runs = [p for p in (home / ".local/state/adt-setup").glob("run-*")
                 if p.is_dir() and not p.is_symlink() and home in p.resolve().parents]
@@ -788,6 +870,11 @@ def collect(home, src, commit, out, local=None):
                     value = ("missing" if value is None else int(value) if value.isdecimal()
                              else "skipped" if value == "skipped" else "other")
                 final[name] = "withheld" if isinstance(value, str) and SECRET.search(value) else value
+            receipt = run / "install.out"
+            if receipt.is_file() and not receipt.is_symlink():
+                digest = hashlib.sha256(receipt.read_bytes()).hexdigest()
+            kit = home / ".claude/plugins/cache/agentic-dev-team-skills/adt-pair" / (info["expected_plugin"] or "missing")
+            final["target"] = os.path.realpath(kit / "tools/adt")
             facts.update(run=str(run), local=info, final=final, python=read(run / "python"),
                          uuid=read(run.parent / "project-id"))
             facts.update(scan(home, src, run, shapes, info, final, facts["uuid"], facts["python"]))
@@ -799,9 +886,12 @@ def collect(home, src, commit, out, local=None):
         names.sort()
     manifest = []
     for name, obj in (("facts.json", facts), ("shapes.json", shapes)):
-        data = (json.dumps(obj, sort_keys=True, indent=2) + "\n").encode()
-        if SECRET.search(data.decode()):
+        if SECRET.search(json.dumps(obj, sort_keys=True, indent=2)):
             raise ValueError("Withheld unexpected private field")
+        # Only this locally computed digest is exempt from the long-hex filter.
+        if obj is facts:
+            facts["final_sha256"] = digest
+        data = (json.dumps(obj, sort_keys=True, indent=2) + "\n").encode()
         (out / name).write_bytes(data)
         manifest.append(hashlib.sha256(data).hexdigest() + "  " + name + "\n")
     (out / "manifest.sha256").write_text("".join(manifest))

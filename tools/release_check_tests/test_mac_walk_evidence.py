@@ -1,7 +1,9 @@
 """Mac walk evidence fixtures. Never open the operator's logs."""
+import copy
 import datetime
 import hashlib
 import importlib.util
+import inspect
 import json
 from pathlib import Path
 import tempfile
@@ -110,6 +112,9 @@ class MacEvidence(unittest.TestCase):
             if case == "late":
                 self.event(b, "user", message=dict(content="yes"))
             self.call(b, line(2, 3), "FAIL" if case == "replacement" else "PASS")
+        discovery = self.clock + 1
+        (run / "install.out").write_text("bad" if case == "bad_report" else self.report)
+        (run / "install.exit").write_text("1" if case == "bad_exit" else "0")
         self.call(b, f'mkdir -m 700 "{run}"')
         self.call(b, f'git -C "{self.src}" status --porcelain')
         self.call(b, f'git -C "{self.src}" rev-parse HEAD', SHA)
@@ -138,14 +143,15 @@ class MacEvidence(unittest.TestCase):
             state = dict(self.state, held_causes=["hold"] if bad in ("held", "wait") else [])
             if bad == "wrong_uuid":
                 state["projects"] = [dict(project_id=str(uuid.uuid4()), state="served")]
-            if bad or case != "no_run":
+            if bad or case not in ("no_run", "no_status_run"):
                 self.call(b, line(4, 6))
             word = {"startup": "FAILED", "bad_word": "UNKNOWN", "held": "READY",
                     "wrong_uuid": "READY", "": "READY"}.get(bad, "WAIT")
             check = line(4, 6, 1)
             if not bad and case == "other_id":
                 check = check.replace(self.uid, str(uuid.uuid4()))
-            self.call(b, check, json.dumps({} if bad == "startup" else state) + "\n" + word)
+            self.call(b, check, json.dumps({} if bad == "startup" else state) + "\n" + word,
+                      int(not bad and case == "status_error"))
         for seat in (p, i):
             self.call(seat, "command -v python3" if bare else f'command -v "{py}"', "/other" if case == "wrong" else py)
             self.call(seat, "python3 --version" if bare else f'"{py}" --version', "Python 3.13.5")
@@ -183,11 +189,14 @@ class MacEvidence(unittest.TestCase):
             self.call(dest, f"adt read id{n}", f"sender: {sender}\nto: {to}\nsubject: {subject}\n\n{body}",
                       int(n == 0 and case == "badread"))
 
+        stop = self.clock
         self.call(p, line(8, 2), "engine.exit")
         self.call(p, line(8, 2, 1))
         self.call(p, line(8, 2, 2), json.dumps(self.local["stopped"]) + ("\nWAIT" if case == "stop" else "\nSTOPPED"))
         for seat in (b, p, i):
             self.event(seat, "assistant", message=dict(content=[dict(type="text", text=MARK)]))
+
+        self.guest = self.guest_record(case, discovery, stop)
 
     def collect(self):
         for old in self.logs.glob("*.jsonl"):
@@ -207,8 +216,13 @@ class MacEvidence(unittest.TestCase):
             path = host / "impl-status.json"
             path.write_text(json.dumps(status))
             status = path
+        options = {}
+        if "state" in inspect.signature(self.e.evaluate).parameters:
+            path = self.home / "guest-state.json"
+            path.write_text(json.dumps(kwargs.pop("state", getattr(self, "guest", None))))
+            options["state"] = path
         return self.e.evaluate(self.out, kwargs.pop("commit", SHA), kwargs.pop("verdict", self.verdict),
-                               kwargs.pop("tally", 0), kwargs.pop("extra", []), status=status)
+                               kwargs.pop("tally", 0), kwargs.pop("extra", []), status=status, **options)
 
     def fresh(self, case="", uv=False):
         self.records = {k: [] for k in ("before", "planner", "impl")}
@@ -658,9 +672,17 @@ class MacEvidence(unittest.TestCase):
         self.assertEqual(self.fresh()["overall"], "fail")
         self.local["stopped"]["stopped_by"] = "operator"
         for case in ("bin", "python", "probe", "file", "uuid", "executable", "stop", "bad_word",
-                     "other_id", "no_run", "premature", "bad_report", "bad_exit", "reverse"):
+                     "other_id", "no_run", "no_status_run", "status_error", "bad_report", "bad_exit"):
             with self.subTest(case=case):
                 self.assertEqual(self.fresh(case)["overall"], "fail")
+
+    def test_order_not_claimed(self):
+        for case in ("premature", "reverse"):
+            self.assertEqual(self.fresh(case)["overall"], "pass")
+
+        checks = self.fresh("bad_exit")["checks"]
+        self.assertEqual(checks.get("guest state"), "pass")
+        self.assertEqual(checks["install state"], "fail")
 
     def test_interpreter_words(self):
         for case in ("old", "", "unexpected", "replacement"):
@@ -1040,20 +1062,24 @@ class MacEvidence(unittest.TestCase):
         return self.judge()
 
     def test_b19_shaped_evaluation(self):
-        for sep, expected in ((" && ", "pass"), ("; ", "incomplete")):
+        for sep, expected in ((" && ", "fail"), ("; ", "pass")):
             with self.subTest(sep=sep):
                 result = self.b19(sep)
                 checks = result["checks"]
-                self.assertEqual({k: v for k, v in checks.items() if v != "pass" and
-                                  not k.endswith(" exit")}, {})
-                self.assertEqual(checks["poll 1 install.exit exit"], expected)
+                self.assertEqual(checks.get("guest state"), "pass")
+                for name in self.poll_files:
+                    self.assertEqual(checks["read "+name], expected)
                 self.assertEqual(result["overall"], expected)
+        for sample in self.guest["samples"]:
+            if sample["install_exit"] == "0":
+                sample["install_exit"] = "nonzero"
+        self.assertEqual(self.judge()["checks"].get("install state"), "fail")
 
     def test_required_exit_sources(self):
         self.fixture()
         facts = self.collect()
         shapes = json.loads((self.out/"shapes.json").read_text())
-        row = next(r for r in facts["events"] if r["kind"] == "install.exit")
+        row = next(r for r in facts["events"] if r["kind"] == "bin")
         for source, code, state in (("is_error", 0, "pass"), ("split-and", 0, "pass"),
                                     ("split-sequence", None, "incomplete"), (None, 0, "incomplete"),
                                     ("unknown", 0, "incomplete")):
@@ -1062,7 +1088,7 @@ class MacEvidence(unittest.TestCase):
                 if source is None:
                     del row["exit_source"]
                 result = self.e.check(facts, shapes, SHA, self.verdict, 0, [])
-                self.assertEqual(result["checks"]["poll 2 install.exit exit"], state)
+                self.assertEqual(result["checks"]["bin folder exit"], state)
 
     # Literal Bash calls use the same tool-use and tool-result rows as the walk.
     def submit_case(self, suffix, output='{"relay_id":"id1"}\ndone\n'):
@@ -1203,7 +1229,8 @@ class MacEvidence(unittest.TestCase):
             row.update(original)
 
     def b21(self, *, omit_read=False):
-        self.b19(" && ", prepare_only=True)
+        # Receipt credit requires an unconditional sequence. Keep the B21 echo tails.
+        self.b19("; ", prepare_only=True)
         for seat, rows in self.records.items():
             for i in reversed(range(len(rows))):
                 content = rows[i].get("message", {}).get("content")
@@ -1221,7 +1248,7 @@ class MacEvidence(unittest.TestCase):
         return self.collect()
 
     def test_b21_shaped_evaluation(self):
-        baseline = self.b19(" && ")
+        baseline = self.b19("; ")
         facts = self.b21()
         self.assertTrue(facts["bound"])
         self.assertTrue(json.loads((self.out / "shapes.json").read_text())["bash"])
@@ -1284,3 +1311,256 @@ class MacEvidence(unittest.TestCase):
                     path.write_text(json.dumps(self.status_record("other" if case == "different" else "impl")))
                 self.assertEqual(self.judge(status=None)["checks"].get("implementer live status"),
                                  "pass" if case == "correct" else "fail")
+
+    def guest_record(self, case, discovery, stop):
+        samples = []
+        digest = hashlib.sha256((self.run_dir / "install.out").read_bytes()).hexdigest()
+        for t in range(discovery - 1, self.clock + 1):
+            installed = t >= discovery + 5
+            stopped = t > stop or (case == "early" and installed)
+            samples.append(dict(t=1700000000 + t, run=self.run_dir.name if t >= discovery else None,
+                                install_exit=("nonzero" if case == "bad_exit" else "0") if installed else "absent",
+                                install_check_exit="0" if installed else "absent",
+                                engine_exit="0" if stopped else "absent", install_out=digest if installed else None,
+                                launcher_x=installed, link="expected" if installed else "absent"))
+        return dict(commit=SHA, run=self.run_dir.name, interval=1.0, start=samples[0]["t"],
+                    end=samples[-1]["t"], stop_sent=1700000000 + stop, samples=samples)
+
+    def parsed_result(self, result, content="text", error=False):
+        self.records["before"] = []
+        row = self.call("before", "echo text")
+        row["toolUseResult"] = result
+        row["message"]["content"][0].update(content=content, is_error=error)
+        shapes = self.c.empty_shapes("")
+        events, _, ok = self.c.parse(self.records["before"], shapes, [], [], None)
+        self.assertTrue(ok)
+        self.assertEqual(set(shapes["bash"][0]), {"is_error", "interpretation", "prefix"})
+        self.assertEqual(events[0]["text"], content)
+        self.assertIsNone(events[0]["exit"])
+        self.assertEqual(events[0]["exit_source"], "unknown")
+
+    def test_string_tool_use_result(self):
+        self.parsed_result("result")
+
+    def test_non_object_results_raise_free(self):
+        for result in ([1], True):
+            with self.subTest(result=result):
+                self.parsed_result(result)
+
+    def test_long_exit_prefix(self):
+        self.parsed_result(dict(interrupted=False), "Exit code " + "9"*5000, True)
+
+    def test_stdout_non_string(self):
+        self.parsed_result(dict(stdout=[]))
+
+    def test_null_false_empty_results(self):
+        for result in (None, False, [], {}):
+            self.parsed_result(result)
+
+    def receipt_case(self, raw, mode="ok"):
+        self.records = dict(before=[], planner=[], impl=[])
+        self.fixture()
+        rows = self.records["before"]
+        original = f'cat "{self.run_dir}/install.exit"'
+        matches = [i for i, r in enumerate(rows)
+                   if r["message"]["content"][0].get("input", {}).get("command") == original]
+        for i in reversed(matches[1:]):
+            del rows[i:i+2]
+        i = matches[0]
+        item = rows[i]["message"]["content"][0]
+        item["input"]["command"] = raw
+        result = rows[i+1]
+        data = result["message"]["content"][0]
+        if mode.startswith("read"):
+            item.update(name="Read", input=dict(file_path=raw))
+        if mode in ("error", "read-error"):
+            data.update(is_error=True, content="Exit code 2\nsyntax error")
+        elif mode == "interrupt":
+            result["toolUseResult"]["interrupted"] = True
+        elif mode == "unknown":
+            del data["is_error"]
+        elif mode == "string":
+            result["toolUseResult"] = "text"
+        elif mode == "missing":
+            result["toolUseResult"]["stdout"] = "install.exit: No such file or directory"
+        elif mode == "late":
+            rows.extend(rows[i:i+2])
+            del rows[i:i+2]
+            for j, r in enumerate(rows[-2:]):
+                r["timestamp"] = self.records["planner"][j]["timestamp"]
+        facts = self.collect()
+        self.assertTrue("receipt_reads" in facts, "missing receipt_reads")
+        return [r for r in facts["receipt_reads"] if r["name"] == "install.exit"]
+
+    def test_receipt_read_forms(self):
+        path = self.run_dir / "install.exit"
+        rel = path.relative_to(self.home)
+        for raw in (str(path), f"cat {path}", f'cat "{path}"', f'head "$HOME/{rel}"',
+                    f"tail ~/{rel}", f"cat {path};", f"echo; cat {path}; echo", f"echo\ncat {path}"):
+            with self.subTest(raw=raw):
+                reads = self.receipt_case(raw, "read" if raw == str(path) else "ok")
+                self.assertEqual(len(reads), 1)
+                self.assertEqual(self.judge()["checks"]["read install.exit"], "pass")
+
+    def test_receipt_read_refusals(self):
+        path = self.run_dir / "install.exit"
+        rel = path.relative_to(self.home)
+        cat = f"cat {path}"
+        cases = [(cat, mode) for mode in ("interrupt", "error", "unknown", "string", "missing")]
+        cases.extend([(str(path), "read-error"), (f"echo ok; ; {cat}", "error")])
+        for raw in (f";{cat}", f"{cat};; cat {self.run_dir}/install.out", f"false && {cat}; echo ok",
+                    f"exit 0; {cat}", f"true; {cat}", f"cat -n {path}", f"head -n 0 {path}",
+                    f"cat '{path}'", f"cat '$HOME/{rel}'", "cat ${HOME}/" + str(rel),
+                    f"{cat} > x", f"if true; then {cat}; fi", f"{cat} | head", "cat /other"):
+            cases.append((raw, "ok"))
+        for raw, mode in cases:
+            with self.subTest(raw=raw, mode=mode):
+                self.assertEqual(self.receipt_case(raw, mode), [])
+                self.assertNotEqual(self.judge()["checks"]["read install.exit"], "pass")
+
+    def test_receipt_read_after_ready(self):
+        self.assertEqual(len(self.receipt_case(f"cat {self.run_dir}/install.exit", "late")), 1)
+        self.assertNotEqual(self.judge()["checks"]["read install.exit"], "pass")
+
+    def test_receipt_value_across_read(self):
+        reads = self.receipt_case(f"cat {self.run_dir}/install.exit")
+        row, = reads
+        # Offset the sample clock to bracket both ends of the one-second call.
+        for offset, value in ((-0.75, "absent"), (0.25, "nonzero"), (1.25, "nonzero")):
+            state = copy.deepcopy(self.guest)
+            for sample in state["samples"]:
+                sample["t"] += 0.25
+            state["end"] += 1
+            sample = next(s for s in state["samples"] if s["t"] == row["at"] + offset)
+            sample["install_exit"] = value
+            checks = self.judge(state=state)["checks"]
+            self.assertEqual(checks["guest state"], "pass")
+            self.assertNotEqual(checks["read install.exit"], "pass")
+
+        state = copy.deepcopy(self.guest)
+        for sample in state["samples"]:
+            if sample["t"] <= row["at"]:
+                sample.update(run=None, install_exit="absent", install_check_exit="absent", install_out=None)
+        self.assertEqual(self.judge(state=state)["checks"]["read install.exit"], "fail")
+        for r in self.records["before"]:
+            command = r["message"]["content"][0].get("input", {}).get("command", "")
+            if command.endswith('install.out"'):
+                t = self.c.timestamp(r)
+                next(s for s in self.guest["samples"] if s["t"] == t + 1)["install_out"] = "f"*64
+        self.assertEqual(self.judge()["checks"]["read install.out"], "fail")
+
+    def test_state_schema(self):
+        self.fresh()
+        for change in (dict(commit="other"), dict(run="other"), dict(extra=True), dict(samples=[]),
+                       dict(stop_sent=0), dict(end=0)):
+            self.assertEqual(self.judge(state=dict(self.guest, **change))["checks"].get("guest state"), "fail")
+        for change in (dict(t="bad"), dict(t=float("nan")), dict(engine_exit=True),
+                       dict(run=self.run_dir.name), dict(install_exit="0")):
+            state = copy.deepcopy(self.guest)
+            state["samples"][0].update(change)
+            self.assertEqual(self.judge(state=state)["checks"]["guest state"], "fail")
+        for case in ("early", "gap", "order", "missing"):
+            state = copy.deepcopy(self.guest)
+            samples = state["samples"]
+            if case == "early":
+                del samples[-6:]
+            elif case == "gap":
+                samples[2]["t"] += 0.5
+                del samples[1]
+            elif case == "order":
+                samples[2]["t"] = samples[1]["t"]
+            else:
+                del samples[0]["link"]
+            self.assertEqual(self.judge(state=state)["checks"]["guest state"], "fail")
+
+    def test_engine_exit_boundary(self):
+        self.fresh()
+        self.assertEqual(self.judge()["checks"].get("engine running until stop"), "pass")
+        next(s for s in self.guest["samples"] if s["t"] == self.guest["stop_sent"])["engine_exit"] = "0"
+        self.assertEqual(self.judge()["checks"]["engine running until stop"], "fail")
+
+    def test_status_command_with_check(self):
+        for case in ("no_status_run", "bad_word", "held", "wrong_uuid", "wait", "premature"):
+            with self.subTest(case=case):
+                expected = "pass" if case in ("wait", "premature") else "fail"
+                self.assertEqual(self.fresh(case)["checks"]["first service"], expected)
+
+    def test_link_and_launcher_state(self):
+        self.fresh()
+        self.guest["samples"][-1].update(link="other", launcher_x=False)
+        checks = self.judge()["checks"]
+        self.assertEqual(checks.get("link state"), "fail")
+        self.assertEqual(checks["launcher state"], "fail")
+        self.assertEqual(checks["launcher executable word"], "pass")
+
+    def block_case(self, join="; ", word="PASS", *, continued=False, variant=None):
+        self.records = dict(before=[], planner=[], impl=[])
+        self.fixture()
+        rows = self.records["planner"]
+        raw = join.join(r["message"]["content"][0]["input"]["command"] for r in rows[:8:2])
+        lines = [r["toolUseResult"]["stdout"] for r in rows[1:8:2]]
+        lines[-1] = word
+        if variant == "interpreter":
+            raw = raw.replace(PY, "/other")
+        if variant == "quote":
+            raw = raw.replace('"$HOME/.adt/bin/adt"', "'$HOME/.adt/bin/adt'")
+        if variant == "short":
+            lines.pop()
+        if variant == "long":
+            lines.append("extra")
+        output = "\n".join(lines) + "\n"
+        rows[0]["message"]["content"][0]["input"]["command"] = raw
+        rows[1]["message"]["content"][0].update(content=output, is_error=variant == "error")
+        rows[1]["toolUseResult"]["stdout"] = output
+        del rows[2:8]
+        if continued:
+            self.records["before"].extend(self.records.pop("planner"))
+        return self.collect()
+
+    def test_block_call_credit(self):
+        for join in ("\n", ";", "; "):
+            facts = self.block_case(join)
+            self.assertEqual([r["kind"] for r in facts["events"] if r.get("exit_source") == "block"],
+                             ["python", "version", "adt", "executable"])
+            self.assertEqual(self.judge()["overall"], "pass")
+
+    def test_block_failure_word(self):
+        self.block_case(word="FAIL")
+        self.assertEqual(self.judge()["checks"].get("launcher executable word"), "fail")
+
+    def test_block_planner_boundary(self):
+        events = self.block_case(continued=True)["events"]
+        self.assertEqual([r["seat"] for r in events if r["kind"] == "python"], ["before", "planner", "impl"])
+        self.assertEqual([r["seat"] for r in events if r.get("exit_source") == "block"], ["planner"]*4)
+
+    def refuse_block(self, variant):
+        events = self.block_case(variant=variant)["events"]
+        self.assertFalse(any(r.get("exit_source") == "block" for r in events))
+
+    def test_block_wrong_interpreter(self):
+        self.refuse_block("interpreter")
+
+    def test_block_line_count(self):
+        self.refuse_block("short")
+        self.refuse_block("long")
+
+    def test_block_quoting(self):
+        self.refuse_block("quote")
+
+    def test_block_error_exit(self):
+        self.refuse_block("error")
+
+    def test_b22_shaped_evaluation(self):
+        self.block_case(continued=True)
+        rows = self.records["before"]
+        for i in reversed(range(len(rows))):
+            if rows[i]["type"] != "assistant":
+                continue
+            item = rows[i]["message"]["content"][0]
+            if item.get("input", {}).get("command") == self.cats().split(" && ")[0]:
+                item["input"]["command"] = self.cats("; echo; ")
+                del rows[i+2:i+6]
+        self.call("before", "echo text", "text")["toolUseResult"] = "text"
+        facts = self.collect()
+        self.assertTrue(facts["complete"])
+        self.assertEqual(self.judge()["overall"], "pass")
