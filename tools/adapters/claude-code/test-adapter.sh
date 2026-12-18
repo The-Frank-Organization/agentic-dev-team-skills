@@ -365,12 +365,15 @@ printf '%s\n' \
   > "$raw_split_index"
 assert_case "i3-raw-split-index-row" "$raw_split_index" "$skills_root" "$tmp/home" "$PATH_NORMAL" 0 "" || fail=1
 mkdir -p "$tmp/bin" "$tmp/empty-skills" "$tmp/empty-home"
-ln -s "$(command -v python3)" "$tmp/bin/python3"
+# Keep the hook's dependencies available so only the linter is missing.
+for tool in python3 cat dirname sed sh; do
+  ln -s "$(command -v "$tool")" "$tmp/bin/$tool" || exit 1
+done
 if PATH="$tmp/bin" command -v relay-lint >/dev/null 2>&1; then
   echo "FAIL d-no-linter: sanitized PATH unexpectedly has relay-lint" >&2
   fail=1
 else
-  assert_case "d-no-linter" "$clean_relay" "$tmp/empty-skills" "$tmp/empty-home" "$tmp/bin" 2 "UNLINTED" || fail=1
+  assert_case "d-no-linter" "$clean_relay" "$tmp/empty-skills" "$tmp/empty-home" "$tmp/bin" 2 "linter not found at any installed location; relay $clean_relay UNLINTED" || fail=1
 fi
 
 # Broken linter should be attributed to linter execution, not relay lint failure.
