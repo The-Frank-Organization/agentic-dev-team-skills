@@ -73,7 +73,7 @@ The generated trees under `plugins/` are the only install artifact. Add the repo
 Code marketplace, then install the tier you need:
 
 ```text
-/plugin marketplace add iwnlcern/agentic-dev-team-skills
+/plugin marketplace add The-Frank-Organization/agentic-dev-team-skills
 /plugin install adt-pair
 /plugin install adt-orchestrator
 /plugin install adt-master
@@ -182,5 +182,7 @@ Apache-2.0 — see `LICENSE`. The vendored `grill-me` skill under `vendor/mattpo
 
 ## Status
 
-Personal project. I use it, I tweak it, no promises. The rule I hold myself to: if something in here
-doesn't change an agent's behavior under pressure, it isn't load-bearing and it gets cut.
+Maintained by [The Frank Organization](https://github.com/The-Frank-Organization).
+This is the coordination protocol our own agent teams run, and it changes as we learn from them.
+Expect interfaces to move between releases, and read `CHANGELOG.md` before you upgrade.
+The rule we hold ourselves to: if something in here doesn't change an agent's behavior under pressure, it isn't load-bearing and it gets cut.
