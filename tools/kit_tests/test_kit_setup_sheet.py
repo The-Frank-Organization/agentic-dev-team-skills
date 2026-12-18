@@ -282,7 +282,7 @@ def sheet_agent_commands(text: str, values: dict[str, str]) -> list[str]:
             for line in lines:
                 if line.endswith(("Run:", "Then run:")):
                     running = True
-                elif not line.strip() or line.startswith(("   python3 must be ", "   with R2 replaced ")):
+                elif not line.strip() or line.startswith(("   The first line must print ", "   with R2 replaced ")):
                     running = False
                 elif running:
                     commands.append(line.strip().replace(" R2", " <R2>"))
@@ -427,6 +427,37 @@ class TestSetupSheet(unittest.TestCase):
         path = ROOT / SHEET
         self.assertTrue(path.is_file(), "llms-install.md is missing")
         return path.read_text(encoding="utf-8")
+
+    def test_agent_steps_use_recorded_python(self):
+        text = self.sheet()
+        names = {name: f"<{name}>" for name in re.findall(r"<([A-Z0-9]+)>", text)}
+        commands = set(sheet_agent_commands(text, names))
+        errors = []
+
+        def check(section, start, lines):
+            for number, line in enumerate(lines, start):
+                command = line.strip().replace(" R2", " <R2>")
+                if command in commands and (command.split()[:1] == ["python3"] or command == "command -v python3"):
+                    errors.append(f"section {section}, line {number}: {command}")
+
+        for section, user, match, _ in shell_blocks(text, locations=True):
+            if not user and section != "2":
+                check(section, text.count("\n", 0, match.start(3)) + 1, match[3].splitlines())
+        for heading, info, lines in sheet_blocks(text):
+            if heading.startswith("## 9.") and info == "text":
+                start = text.index("\n".join(lines), text.index(heading))
+                check("9", text.count("\n", 0, start) + 1, lines)
+        self.assertFalse(errors, "\n".join(errors))
+
+    def test_python_checks_keep_three_facts(self):
+        text = self.sheet()
+        expected = ['command -v "<PY>"', '"<PY>" --version', "command -v adt"]
+        planner, = (block for section, user, block in shell_blocks(text) if section == "5" and not user)
+        steps, = (lines for heading, info, lines in sheet_blocks(text)
+                  if heading.startswith("## 9.") and info == "text")
+        start = steps.index("1. Run:") + 1
+        self.assertEqual(planner.splitlines()[:3], expected)
+        self.assertEqual([line.strip() for line in steps[start:start + 3]], expected)
 
     def test_user_commands_wait_for_reply(self):
         poll = "After the user says done, every 5 seconds for up to 1 minute, run:"
