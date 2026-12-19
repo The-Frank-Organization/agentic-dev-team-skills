@@ -248,6 +248,15 @@ class TestAuthorityPrRoute(unittest.TestCase):
         self.assertEqual(mark.read_bytes(), first_mark)
         self.assertEqual(self.snapshot(), before)
 
+    def test_pr_claim_conflict_outcome_on_wire(self):
+        self.change("INSERT INTO bundles (id,project_id,team_instance_id,name,opened_by_special)"
+                    " VALUES ('second',?,'pair','conflict','operator')", (P,))
+        self.change("INSERT INTO branch_bindings VALUES ('repo','refs/heads/work','implementer','second',2)")
+        before = self.snapshot()
+        response = self.claim(head_branch='refs/heads/work')
+        self.assertEqual(response.get('result'), {'outcome': 'head-branch-unbound'}, response)
+        self.assertEqual(self.snapshot(), before)
+
     def test_pr_claim_operation_files_claim(self):
         cid = self.claimed()
         self.assertEqual(self.rows(

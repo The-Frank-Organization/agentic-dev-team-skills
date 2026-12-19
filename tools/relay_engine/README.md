@@ -132,6 +132,12 @@ Use the opaque repository ID, not its short name.
 If the requested ID differs from the checkout's repository ID, the command reports both IDs and stops before running `gh`.
 The command runs `gh pr view` in the checkout and compares the returned head with the requested head before it asks Authority to record the claim.
 If the heads differ, check which repository contains the PR and use its exact head.
+The source and target branches must be in the same repository.
+The claim sends the full ref `refs/heads/<source branch>`.
+The hooks bind branches by full ref.
+If you run the `act` command yourself, give its `--ref` option the full ref, for example `refs/heads/NAME`.
+`adt pr claim` cannot claim a branch bound only by its short name.
+If the short name and full ref identify different open bundles, Authority refuses the claim.
 Install and sign in to `gh` before you make a claim.
 The command reports a timeout, failed execution or invalid reply without calling Authority.
 

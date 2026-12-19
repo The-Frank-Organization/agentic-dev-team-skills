@@ -80,11 +80,24 @@ def _claim_bundle(conn, sender, repository_id, branch):
     if not _one(conn, 'SELECT 1 FROM repositories WHERE id = ? AND project_id = ?',
                 (repository_id, project)):
         raise MergeClaimRefused('repository-unknown')
-    bundle = _one(conn, 'SELECT b.id, b.name, b.team_instance_id FROM branch_bindings bb'
-                        ' JOIN bundles b ON b.id = bb.bundle_id'
-                        ' WHERE bb.repository_id = ? AND bb.branch = ? AND b.project_id = ?'
-                        ' AND b.closed_at IS NULL', (repository_id, branch, project))
-    if bundle is None:
+    if branch == 'HEAD':
+        raise MergeClaimRefused('head-branch-unbound')
+
+    # Only ordinary names have a second spelling. It can veto the exact binding.
+    sibling = None
+    if not branch.startswith('refs/'):
+        sibling = 'refs/heads/' + branch
+    elif branch.startswith('refs/heads/'):
+        short = branch.removeprefix('refs/heads/')
+        if short != 'HEAD' and not short.startswith('refs/'):
+            sibling = short
+    lookup = ('SELECT b.id, b.name, b.team_instance_id FROM branch_bindings bb'
+              ' JOIN bundles b ON b.id = bb.bundle_id'
+              ' WHERE bb.repository_id = ? AND bb.branch = ? AND b.project_id = ?'
+              ' AND b.closed_at IS NULL')
+    bundle = _one(conn, lookup, (repository_id, branch, project))
+    other = _one(conn, lookup, (repository_id, sibling, project)) if sibling is not None else None
+    if bundle is None or (other is not None and other[0] != bundle[0]):
         raise MergeClaimRefused('head-branch-unbound')
     if sender.team_instance_id != bundle[2] or not _one(
         conn, 'SELECT 1 FROM seats s JOIN team_instances t ON t.id = s.team_instance_id'
