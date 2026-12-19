@@ -1217,7 +1217,7 @@ const projectWalks = {
     const time = isLA ? '2026-10-31 17:00' : '2026-11-01 00:00';
     assert.deepEqual(await statusCount(page), ['Projects: 4']);
     assert.deepEqual(await statusCells(page),
-      ['east', 'served', 'north', 'stopped since ' + time, 'south', 'not served yet', 'west', 'held']);
+      ['south', 'not served yet', 'east', 'served', 'west', 'held', 'north', 'stopped since ' + time]);
   },
   async projects_b14(page, requests) {
     await projectView(page, requests, 'four');
@@ -1341,6 +1341,9 @@ const projectWalks = {
         await late();
         assert.ok((await page.locator('body').innerText()).includes(signedOut));
         assert.equal(await projectsArea(page).count(), 0);
+        // The signed-out view is empty even if the late reply repopulates the record.
+        assert.ok(await page.evaluate(() => projectRecord.kept === null && projectRecord.failedAfter === 0),
+          'A late reply must not restore project data after sign-out');
       } else {
         assert.deepEqual(await statusCells(page), []);
         await Promise.all([handledRead(page, 'checkout.list'), poll('two')]);
