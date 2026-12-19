@@ -1296,6 +1296,232 @@ class KeyFolderTests(Fixture):
         self.assertEqual(self.calls(), [])
 
 
+class ReturningChatPassTests(KeyFolderTests):
+    """Exercise the hook without executing the text supplied by either host."""
+
+    tools = {"codex": ("exec_command", "cmd"), "claude-code": ("Bash", "command")}
+
+    @contextlib.contextmanager
+    def account(self, name="account", *, seated=True):
+        home = self.scratch / name
+        home.mkdir(exist_ok=True)
+        with disposable_account(home), patch.multiple(
+                self, home=home, env={**self.env, "HOME": str(home), "PYTHONPATH": os.environ["PYTHONPATH"]}):
+            if seated:
+                self.seated_records()
+            yield self.key_path(self.seat)
+
+    def environment(self, host):
+        if host == "codex":
+            return dict(self.env, CODEX_SESSION_ID=SESSION, CODEX_THREAD_ID=SESSION)
+        return dict(self.env, CLAUDE_CODE_SESSION_ID=SESSION)
+
+    def decision(self, host, tool, inputs, env, enabled, *, expect_pass=False):
+        from adapters import pre_tool_use as policy
+
+        payload = dict(session_id=SESSION, tool_name=tool, tool_input=inputs, cwd=str(self.repo))
+        home = Path(env["HOME"])
+        flags = {name: name == enabled for name in self.hosts}
+        with patch.object(policy, "RETURNING_CHAT_PASS", flags, create=True):
+            with patch.object(seat_record, "read", wraps=seat_record.read) as read:
+                result = policy.run_pre_tool_use(host, payload, env)
+                read.assert_called_once_with(host, SESSION, home=home)
+            if hasattr(policy, "_returning_chat_pass"):
+                who, record = policy.auth._marking_and_record(host, payload, home=home)
+                self.assertIs(policy._returning_chat_pass(host, tool, inputs, payload, env, home, who, record),
+                              expect_pass)
+        return result
+
+    def ordinary(self, host, command=None, *, tool=None, inputs=None, env=None, enabled=None, code=None):
+        default, field = self.tools[host]
+        tool = tool or default
+        inputs = inputs if inputs is not None else {field: command}
+        env = self.environment(host) if env is None else env
+        with self.subTest(host=host, tool=tool, inputs=inputs):
+            baseline = self.decision(host, tool, inputs, env, None)
+            self.assertEqual(self.decision(host, tool, inputs, env, enabled or host), baseline)
+            if code:
+                self.assertEqual(baseline[0], 2)
+                self.assertIn(f"({code})", baseline[1])
+            elif baseline == (0, ""):
+                print("ReturningChatPassTests ordinary pass:", self._testMethodName, host, tool, inputs)
+
+    def positive(self, command):
+        for host in self.hosts:
+            with self.subTest(host=host):
+                tool, field = self.tools[host]
+                env = self.environment(host)
+                inputs = {field: command}
+                audit = self.scratch / (host + ".opens")
+                folder = str(account_layout.store_root(self.home) / "projects") + "/"
+                script = self.wrapped(
+                    "from adapters import pre_tool_use as policy\n"
+                    f"policy.RETURNING_CHAT_PASS = {{{host!r}: True}}\n"
+                    "def observe(event, args):\n"
+                    "    if event == 'open' and isinstance(args[0], (str, bytes)):\n"
+                    "        path = os.fsdecode(args[0])\n"
+                    f"        if path.startswith({folder!r}) and '/keys/' in path:\n"
+                    f"            with open({str(audit)!r}, 'a') as out: print(path, file=out)\n"
+                    "sys.addaudithook(observe)\n")
+                result = self.hook(tool=tool, inputs=inputs, host=host, env=env, script=script)
+                self.assertFalse(audit.exists())
+                decision = self.decision(host, tool, inputs, env, host, expect_pass=True)
+                self.assert_pass(result)
+                self.assertEqual(decision, (0, ""))
+
+    def test_shipped_values_off(self):
+        from adapters import pre_tool_use
+
+        with self.subTest(item="helper"):
+            self.assertTrue(hasattr(pre_tool_use, "_returning_chat_pass"))
+        self.assertEqual(getattr(pre_tool_use, "RETURNING_CHAT_PASS", None),
+                         {"claude-code": False, "codex": False})
+
+    def test_default_off_returning_chat(self):
+        with self.account() as key:
+            for host in self.hosts:
+                tool, field = self.tools[host]
+                self.assert_refusal(self.hook(tool=tool, host=host, env=self.environment(host),
+                                              inputs={field: f"adt connect --key {key}"}), self.code)
+
+    def test_pass_bare_canonical(self):
+        with self.account() as key:
+            self.assertNotIn(" ", str(key))
+            self.positive(f"adt connect --key {key}")
+
+    def test_pass_single_quoted(self):
+        with self.account() as key:
+            self.positive(f"adt connect --key '{key}'")
+
+    def test_pass_tabs_and_trailing_space(self):
+        with self.account() as key:
+            self.positive(f"adt\tconnect\t--key\t{key} \t")
+
+    def test_pass_home_with_space_quoted(self):
+        with self.account("home space") as key:
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}")
+            self.positive(f"adt connect --key '{key}'")
+
+    def test_non_regular_key_guard_only(self):
+        with self.account() as key:
+            key.parent.mkdir(parents=True, exist_ok=True)
+            key.symlink_to(self.scratch / "absent")
+            self.positive(f"adt connect --key {key}")
+
+    def test_home_limits(self):
+        for char in ("'", "=", "~", "#", "!"):
+            with self.account("home" + char) as key:
+                for spelling in dict.fromkeys((str(key), f"'{key}'", shlex.quote(str(key)))):
+                    for host in self.hosts:
+                        self.ordinary(host, "adt connect --key " + spelling)
+
+    def test_substitute_home(self):
+        with self.account() as key:
+            alternate = self.scratch / "alternate"
+            alternate.mkdir()
+            self.seated_records(home=alternate)
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}", env=dict(self.environment(host), HOME=str(alternate)),
+                              code=self.code)
+
+    def test_record_ids_noncanonical(self):
+        with self.account() as key:
+            for field, value in (("project", self.project), ("seat", self.seat)):
+                for invalid in (value.upper(), "bad-id"):
+                    self.seated_records(**{field: invalid})
+                    for host in self.hosts:
+                        self.ordinary(host, "adt connect --key " + str(key).replace(value, invalid))
+
+    def test_unreadable_record(self):
+        with self.account() as key:
+            for host in self.hosts:
+                seat_record.record_path(host, SESSION, home=self.home).write_bytes(b"{")
+                self.ordinary(host, f"adt connect --key {key}", code="unanswerable")
+
+    def test_absent_record_fresh_handoff(self):
+        with self.account(seated=False) as key:
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}")
+                tool, field = self.tools[host]
+                self.assert_pass(self.hook(tool=tool, inputs={field: f"adt connect --key {key}"},
+                                           host=host, env=self.environment(host)))
+
+    def test_command_shape(self):
+        with self.account() as key:
+            cmd = f"adt connect --key {key}"
+            for item in ("\n" + cmd, cmd + "\n", cmd + "; true", cmd + " && true", cmd + " | cat",
+                         cmd + " > log", cmd + "$(true)", cmd + "`true`", "X=y " + cmd,
+                         cmd + " --switch", cmd + " --json", f'adt connect --key "{key}"', " " + cmd,
+                         f"adt sign-in --key {key}", "env " + cmd):
+                for host in self.hosts:
+                    self.ordinary(host, item)
+
+    def test_tool_and_field(self):
+        with self.account() as key:
+            cmd = f"adt connect --key {key}"
+            for host in self.hosts:
+                tool, _ = self.tools[host]
+                other, wrong = self.tools[next(name for name in self.hosts if name != host)]
+                self.ordinary(host, tool=tool, inputs={wrong: cmd})
+                self.ordinary(host, tool=other, inputs={wrong: cmd})
+                self.ordinary(host, tool="Read", inputs={"file_path": str(key)}, code=self.code)
+
+    def test_path_shape(self):
+        with self.account() as key:
+            alias = self.scratch / "alias"
+            alias.symlink_to(key.parent)
+            for path in (os.path.relpath(key, self.repo), f"{key.parent}/../{self.seat}/{key.name}",
+                         f"{key.parent}//{key.name}", alias / key.name, self.key_path(self.other),
+                         str(key).replace(self.project, self.other), key.with_name("bad.key"),
+                         key.with_name(key.stem.upper() + ".key")):
+                for host in self.hosts:
+                    self.ordinary(host, f"adt connect --key {path}")
+
+    def test_identity_codex(self):
+        with self.account() as key:
+            for name, value in (("CODEX_SESSION_ID", None), ("CODEX_SESSION_ID", THREAD),
+                                ("CODEX_THREAD_ID", None), ("CODEX_THREAD_ID", THREAD),
+                                ("ADT_HOST", "claude-code")):
+                env = self.environment("codex")
+                if value is None:
+                    env.pop(name)
+                else:
+                    env[name] = value
+                self.ordinary("codex", f"adt connect --key {key}", env=env, code=self.code)
+
+    def test_identity_claude_explicit_host(self):
+        with self.account() as key:
+            for env in (self.env, dict(self.env, CLAUDE_CODE_SESSION_ID=THREAD)):
+                self.ordinary("claude-code", f"adt connect --key {key}", env=env, code=self.code)
+
+    def test_identity_auto_host_control(self):
+        with self.account() as key:
+            self.assert_refusal(self.hook(f"adt connect --key {key}", fields={"prompt_id": "test"}),
+                                "unanswerable")
+
+    def test_other_host_off(self):
+        with self.account() as key:
+            for host, other in (self.hosts, self.hosts[::-1]):
+                self.ordinary(host, f"adt connect --key {key}", enabled=other, code=self.code)
+
+    def test_seated_reads_unchanged(self):
+        with self.account() as key:
+            for host in self.hosts:
+                for path in (key, key.with_suffix(".boot")):
+                    self.ordinary(host, tool="Read", inputs={"file_path": str(path)}, code=self.code)
+                    self.ordinary(host, tool="Grep", inputs={"path": str(path), "pattern": "."}, code=self.code)
+                    for verb in ("cat", "head", "tail"):
+                        self.ordinary(host, f"{verb} {path}", code=self.code)
+                self.ordinary(host, f"adt sign-in --key {key}", code=self.code)
+
+    def test_doorbell_inbox_read_classification(self):
+        with self.account():
+            for host in self.hosts:
+                for command in ("adt connect --doorbell", "adt inbox fixture.implementer", f"adt read {self.other}"):
+                    self.ordinary(host, command)
+
+
 class CodexSubagentSeatTests(Fixture):
     def connect(self, thread):
         module = importlib.import_module("adapters.connect")

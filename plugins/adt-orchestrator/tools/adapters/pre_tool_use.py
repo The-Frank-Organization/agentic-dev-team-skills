@@ -15,10 +15,12 @@ import tomllib
 from relay_engine import account_layout, account_paths, approval_seal, errors, guardrail, lifecycle_paths, strings
 
 from . import authority_hooks as auth
+from . import window
 from .host_detect import hook_host
 
 
 _HOSTS = ("claude-code", "codex")
+RETURNING_CHAT_PASS = {"claude-code": False, "codex": False}
 _KIT_TIERS = frozenset(("adt-master", "adt-orchestrator", "adt-pair"))
 _INCLUDE_KEYS = r"^include(if\..*)?\.path$"
 _TEXT_LIMIT = 1024 * 1024
@@ -275,6 +277,37 @@ def _refused_key_folders() -> tuple[str, ...]:
     )))
 
 
+def _returning_chat_pass(host, tool, inputs, payload, environ, home, who, record) -> bool:
+    """Match only a seated root chat's literal connect. Never inspect the key."""
+    if RETURNING_CHAT_PASS.get(host) is not True or who.kind != "seat" or record is None:
+        return False
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session or window.resolve_host(environ) != host:
+        return False
+    if host == "codex" and tool == "exec_command":
+        if environ.get("CODEX_SESSION_ID") != session or environ.get("CODEX_THREAD_ID") != session:
+            return False
+        command = inputs.get("cmd")
+    elif host == "claude-code" and tool == "Bash":
+        if environ.get("CLAUDE_CODE_SESSION_ID") != session:
+            return False
+        command = inputs.get("command")
+    else:
+        return False
+
+    if not isinstance(command, str) or any(c in command for c in '\n\r\0;&|<>$`\\(){}*?[]!~#="'):
+        return False
+    match = re.fullmatch(r"""adt[ \t]+connect[ \t]+--key[ \t]+(?:'([^']+)'|([^ \t'"]+))[ \t]*""", command)
+    if not match or home is None or os.path.realpath(home) != account_paths.account_home():
+        return False
+    key = match[1] or match[2]
+    uuid = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    if not re.fullmatch(uuid, record.project_id) or not re.fullmatch(uuid, record.seat_id):
+        return False
+    prefix = f"{account_paths.store_root()}/projects/{record.project_id}/keys/{record.seat_id}/"
+    return key.startswith(prefix) and re.fullmatch(uuid + r"\.key", key[len(prefix):]) is not None
+
+
 def _run(host, payload, environ, deadline):
     tool, inputs = payload.get("tool_name"), payload.get("tool_input")
     if not isinstance(tool, str) or not isinstance(inputs, Mapping):
@@ -282,7 +315,9 @@ def _run(host, payload, environ, deadline):
     home_value, cwd = environ.get("HOME"), payload.get("cwd")
     home = Path(home_value) if home_value and os.path.isabs(home_value) else None
     cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else ""
-    who = auth.marking_from_host_input(host, payload, home=home)
+    who, record = auth._marking_and_record(host, payload, home=home)
+    if _returning_chat_pass(host, tool, inputs, payload, environ, home, who, record):
+        return 0, ""
     table = guardrail.table()
     context = _classifier_context(host, cwd, environ, home, deadline) if home else None
     bases = lifecycle_paths.runtime_bases(platform=sys.platform, environ=environ, home=str(home)) if home else ()
