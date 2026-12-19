@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -32,6 +33,9 @@ THREAD = "stable-thread"
 WINDOW = "cx-" + THREAD
 IDENTITY = {"seat_id": "seat-b", "seat_address": "lane-b.implementer", "project_id": "project-b"}
 SIGNED = {"session_id": "session-b", "generation": 2, "seat_id": "seat-b", "project_id": "project-b"}
+WINDOW_MISMATCH = ("adt connect: this window's record names a different project or seat than this key. "
+                   "This command did not connect. Tell the operator.\n")
+RETIRED = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "credential_rejected"}, "sign_in_first")
 D1 = "adt connect: this Codex gives no session id (CODEX_SESSION_ID); connect is not possible from it"
 CONNECT_LINE = ("connected as lane-b.implementer in project-b: 0 deliverable now; "
                 "doorbell starts with the host's monitor")
@@ -64,6 +68,8 @@ class ConnectTests(unittest.TestCase):
         self.env = {"CODEX_THREAD_ID": THREAD, "CODEX_SESSION_ID": HOST_SESSION,
                     "CLAUDE_CODE_SESSION_ID": "inherited-do-not-use", "ADT_READY_FILE": self.ready}
         self.trace = []
+        self.key_reads = []
+        self.key_files = None
 
     def module(self):
         name = "adapters.connect"
@@ -389,8 +395,11 @@ class ConnectTests(unittest.TestCase):
             return Client()
 
         def read_key(path):
+            self.key_reads.append(Path(path))
             if key_error is not None:
                 raise key_error
+            if self.key_files is not None:
+                return self.key_files[Path(path)]
             if Path(path).name == "key-a":
                 if first_key_error is not None:
                     raise first_key_error
@@ -903,14 +912,90 @@ class ConnectTests(unittest.TestCase):
             window_record.write(old, home=self.home)
         return old
 
+    def seed_window(self, window, old, *, seated):
+        module = self.module()
+        with module.store_lock.held(module.store_lock.WINDOWS, home=self.home, deadline=None):
+            window_record.write(old, home=self.home)
+        seat_record.write(HOST, HOST_SESSION, seated["seat_id"], seated["seat_address"],
+                          seated["project_id"], home=self.home)
+        self.trace.clear()
+        self.key_reads.clear()
+        return self.record_bytes(window)
+
+    def record_bytes(self, window):
+        return (seat_record.record_path(HOST, HOST_SESSION, home=self.home).read_bytes(),
+                window_record._path(window, home=self.home).read_bytes())
+
+    def prior_window(self, *, project=None, seat=None, same_path=False, connected=True):
+        old = self.first_window()
+        identity = dict(IDENTITY, project_id=project or IDENTITY["project_id"], seat_id=seat or IDENTITY["seat_id"])
+        old = replace(old, **identity, connected=connected, key_path=str(self.key) if same_path else old.key_path)
+        return self.seed_window(WINDOW, old, seated=identity)
+
+    def assert_plain_reconnect(self, result):
+        rc, _, err = result
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.key_reads, [self.key])
+        self.assertEqual([event[0] for event in self.trace],
+                         ["open", "identify", "sign-in", "delivery.list", "replay"])
+        window = window_record.read(WINDOW, home=self.home)
+        self.assertEqual((window.session_id, window.key_path), (SIGNED["session_id"], str(self.key)))
+        self.assertEqual(self.record().seat_id, IDENTITY["seat_id"])
+
+    def assert_window_mismatch(self, before):
+        result = self.run_connect()
+        self.assertEqual(result, (1, "", WINDOW_MISMATCH))
+        self.assertEqual(self.key_reads, [self.key])
+        self.assertEqual([event[0] for event in self.trace], ["open", "identify"])
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_same_seat_old_window_path_connects(self):
+        for switch in (False, True):
+            with self.subTest(switch=switch):
+                self.prior_window()
+                self.assert_plain_reconnect(self.run_connect(switch=switch))
+
+    def test_same_window_retired_key(self):
+        before = self.prior_window()
+        retired = self.home / "key-a"
+        self.assertNotEqual(self.run_connect(key=str(retired), identified=RETIRED)[0], 0)
+        self.assertEqual(self.key_reads, [retired])
+        self.assertEqual([event[0] for event in self.trace], ["open", "identify"])
+        self.assertEqual(self.trace[1][2], "id-a")
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_other_project_same_seat(self):
+        with self.subTest(switch=False):
+            self.assert_window_mismatch(self.prior_window(project="project-a"))
+        with self.subTest(switch=True):
+            self.prior_window(project="project-a")
+            rc, _, err = self.run_connect(switch=True)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(self.key_reads, [self.key, self.home / "key-a"])
+            self.assertEqual([event[0] for event in self.trace], [
+                "open", "identify", "open", "session.resume", "session.end", "sign-in", "delivery.list", "replay",
+            ])
+            self.assertEqual(self.trace[3][1]["key_id"], "id-a")
+            self.assertEqual(self.record().project_id, IDENTITY["project_id"])
+
+    def test_other_seat_same_project(self):
+        self.assert_window_mismatch(self.prior_window(seat="seat-a"))
+
+    def test_same_path_same_seat(self):
+        self.prior_window(same_path=True)
+        self.assert_plain_reconnect(self.run_connect())
+
+    def test_disconnected_window_other_path(self):
+        self.prior_window(connected=False)
+        self.assert_plain_reconnect(self.run_connect())
+
     def test_connect_refused_locally_writes_nothing(self):
         old = self.first_window()
         rc, out, err = self.run_connect()
         self.assertEqual((rc, out), (1, ""))
-        self.assertEqual(err, "adt connect: this window is signed in as first.implementer; "
-                              "to sign in as the seat of this key here, run the same command with --switch, "
-                              "which ends first.implementer's session in this window\n")
-        self.assertEqual(self.trace, [])
+        self.assertEqual(err, WINDOW_MISMATCH)
+        self.assertEqual([row[0] for row in self.trace], ["open", "identify"])
+        self.assertEqual(self.key_reads, [self.key])
         self.assertIsNone(self.record())
         self.assertEqual(window_record.read(WINDOW, home=self.home), old)
 
@@ -1128,7 +1213,8 @@ class ConnectTests(unittest.TestCase):
         old = self.first_window()
         rc, out, err = self.run_connect(key=old.key_path)
         self.assertEqual((rc, out), (1, ""))
-        self.assertIn("this window is signed in as first.implementer", err)
+        self.assertEqual(err, WINDOW_MISMATCH)
+        self.assertEqual(self.key_reads, [Path(old.key_path)])
         self.assertEqual([row[0] for row in self.trace], ["open", "identify"])
         self.assertIsNone(self.record())
         self.assertEqual(window_record.read(WINDOW, home=self.home), old)
@@ -1397,9 +1483,12 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(window_record.read(WINDOW, home=self.home), previous)
         self.assertEqual(self.record().seat_id, "seat-b")
 
+        before = self.record_bytes(WINDOW)
         self.trace.clear()
-        self.assertEqual(self.run_connect()[0], 1)
-        self.assertEqual(self.trace, [])
+        self.key_reads.clear()
+        self.assert_window_mismatch(before)
+        self.assertEqual(self.trace[1][2], "id-b")
+        self.trace.clear()
         not_current = api_client.ApiErrorValue(
             "E_API_AUTH", "auth", {"kind": "session_not_current"}, "sign_in_first",
         )
@@ -2191,3 +2280,98 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
                          (HOST_SESSION, "session-b", "seat-b", 2))
         self.assertTrue(item.connected)
         self.assertIsNone(window_record.read("cx-" + HOST_SESSION, home=self.home))
+
+
+class ReturningChatConnectTests(unittest.TestCase):
+    project = "a1234567-89ab-4def-8123-456789abcdef"
+    seat = "b1234567-89ab-4def-8123-456789abcdef"
+    other = "c1234567-89ab-4def-8123-456789abcdef"
+
+    def setUp(self):
+        from relay_engine import account_paths
+
+        case = self.case = ConnectTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.home = case.home.resolve()
+        self.env = dict(case.env, HOME=str(case.home), CODEX_THREAD_ID=HOST_SESSION)
+        self.window = "cx-" + HOST_SESSION
+        self.identity = dict(IDENTITY, seat_id=self.seat, project_id=self.project)
+        self.signed = dict(SIGNED, seat_id=self.seat, project_id=self.project)
+        keys = account_paths.store_root() / "projects" / self.project / "keys"
+        self.current = keys / self.seat / "d1234567-89ab-4def-8123-456789abcdef.key"
+        self.retired = keys / self.seat / "e1234567-89ab-4def-8123-456789abcdef.key"
+        self.foreign = keys / self.other / self.current.name
+        for path in (self.current, self.retired, self.foreign):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(mode=0o600)
+        case.key_files = {path: api_client.SeatKey(path.stem, "fixture") for path in
+                          (self.current, self.retired, self.foreign)}
+
+    def seed(self, *, other=False):
+        previous = self.foreign if other else self.retired
+        window = window_record.WindowRecord(
+            self.window, HOST, HOST_SESSION, self.other if other else self.seat,
+            "first.implementer" if other else self.identity["seat_address"], self.project,
+            str(previous), "session-a", 1, self.case.ready, True, 1)
+        return self.case.seed_window(self.window, window, seated=self.identity)
+
+    def guard(self, path, *, enabled=True, allow=True):
+        from adapters import pre_tool_use
+
+        command = "adt connect --key " + shlex.quote(str(path))
+        payload = dict(tool_name="exec_command", tool_input={"cmd": command}, session_id=HOST_SESSION,
+                       cwd=str(self.case.home))
+        override = patch.dict(pre_tool_use.RETURNING_CHAT_PASS, codex=True) if enabled else nullcontext()
+        with override:
+            answer = pre_tool_use.run_pre_tool_use(HOST, payload, self.env)
+        self.assertEqual((self.case.key_reads, self.case.trace), ([], []))
+        if not allow:
+            self.assertEqual(answer[0], 2)
+            self.assertIn("(authority.key-file-read)", answer[1])
+            return None
+        self.assertEqual(answer, (0, ""))
+        *prefix, key = shlex.split(command)
+        self.assertEqual(prefix, ["adt", "connect", "--key"])
+        return key
+
+    def connect(self, path):
+        key = self.guard(path)
+        identity = RETIRED if path == self.retired else self.identity
+        result = self.case.run_connect(key=key, environ=self.env, identified=identity, signed=self.signed)
+        self.assertEqual(self.case.key_reads, [path])
+        return result
+
+    def test_returning_chat_after_replace(self):
+        self.seed()
+        rc, _, err = self.connect(self.current)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual([row[0] for row in self.case.trace],
+                         ["open", "identify", "sign-in", "delivery.list", "replay"])
+        self.assertEqual(self.case.trace[1][2], self.current.stem)
+        window = window_record.read(self.window, home=self.case.home)
+        self.assertEqual((window.project_id, window.seat_id, window.key_path),
+                         (self.project, self.seat, str(self.current)))
+
+    def test_returning_chat_retired_key(self):
+        before = self.seed()
+        self.assertNotEqual(self.connect(self.retired)[0], 0)
+        self.assertEqual([row[0] for row in self.case.trace], ["open", "identify"])
+        self.assertEqual(self.case.trace[1][2], self.retired.stem)
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_mismatched_window_seated_s_window_t(self):
+        before = self.seed(other=True)
+        self.assertEqual(self.connect(self.current), (1, "", WINDOW_MISMATCH))
+        self.assertEqual([row[0] for row in self.case.trace], ["open", "identify"])
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_seated_other_seat_key_denied(self):
+        before = self.seed()
+        self.guard(self.foreign, allow=False)
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_default_off_joined(self):
+        before = self.seed()
+        self.guard(self.current, enabled=False, allow=False)
+        self.assertEqual(self.case.record_bytes(self.window), before)
