@@ -1329,7 +1329,9 @@ async function recoverToken(owner) {
   owner.recovering = true;
   try {
     await session(undefined, owner, attempt);
-    if (currentRecovery(owner, attempt)) state.message = '';
+    if (!currentRecovery(owner, attempt)) return;
+    state.message = '';
+    render();
   } catch (failure) {
     if (!currentRecovery(owner, attempt)) return;
     if (failure.kind === 'refused') return signOut();

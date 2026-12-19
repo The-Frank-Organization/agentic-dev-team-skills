@@ -1546,6 +1546,39 @@ const sessionWalks = {
     assert.equal(await lostList(page).count(), 0);
     assert.ok(await page.locator('#folder-project').isEnabled());
   },
+  async projects_recover_register(page, requests) {
+    await observeSessionFailure(page);
+    const poll = await projectView(page, requests, 'one');
+    await checkProjects(page, 1, oneRow);
+    const select = page.locator('#folder-project');
+    const repository = page.locator('#folder-repository');
+    const folder = page.locator('#folder-folder');
+    const register = button(page, 'Register this folder');
+    const controls = [select, repository, folder, register,
+      button(page, 'Unregister'), button(page, 'Remove registration')];
+    await select.selectOption('one');
+    await repository.fill('second');
+    await folder.fill('/tmp/second');
+    await once(page, '**/api/op/checkout.register', refusedRead);
+    await page.route(sessionRoute, route => route.abort(), { times: 1 });
+    await Promise.all([sessionHandled(page), foldersHandled(page), register.click()]);
+
+    // The folder read succeeded without a token. No lost-list refresh will redraw the form.
+    const refusal = status(page, 'The engine refused the request.');
+    assert.equal(await refusal.count(), 1);
+    assert.equal(await lostList(page).count(), 0);
+    assert.equal(readSessions(requests).length, 1);
+    for (const control of controls) assert.ok(await control.isDisabled());
+    await Promise.all([sessionHandled(page), poll('one')]);
+    assert.equal(readSessions(requests).length, 2);
+    assert.equal(readOperations(requests, 'checkout.list').length, 2);
+    assert.equal(acts(requests).length, 1);
+    for (const control of controls) assert.ok(await control.isEnabled(), 'Recovery must enable ' + control);
+    assert.equal(await refusal.count(), 0);
+    assert.deepEqual(await Promise.all([select, repository, folder].map(field => field.inputValue())),
+      ['one', 'second', '/tmp/second']);
+    await checkProjects(page, 1, oneRow);
+  },
   async projects_b8e(page, requests) {
     const poll = await projectQueue(page, 'one');
     await once(page, listRoute, noListing);
