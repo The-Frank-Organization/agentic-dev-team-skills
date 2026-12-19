@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from adapters import hook_files, seat_record
 from tools.adapters.tests.account_fixture import disposable_account, use_account
@@ -1033,10 +1033,68 @@ class KeyFolderTests(Fixture):
         self.seated_records()
         key = self.key_path(self.seat)
         self.check_command(f'ls "{key.parent}"', self.code)
-        # Codex apply_patch remains missing coverage under AUTH-PATCH-01.
+        self.check_patch_target("Update File", key.with_suffix(".boot"), self.code)
         with self.subTest(tool="Write"):
             self.assert_refusal(self.claude_hook(tool="Write", file_path=str(key.with_suffix(".boot")),
                                                  content="x"), self.code)
+
+    @staticmethod
+    def patch_inputs(text):
+        # Synthetic events only. Neither the patch nor the shell command runs.
+        return (("apply_patch", {"command": text}),
+                ("exec_command", {"cmd": "apply_patch <<'EOF'\n" + text + "EOF\n"}))
+
+    def check_patch_target(self, operation, target, code):
+        body = {"Add File": "+new\n", "Update File": "@@\n-old\n+new\n", "Delete File": ""}[operation]
+        text = f"*** Begin Patch\n*** {operation}: {target}\n{body}*** End Patch\n"
+        for tool, inputs in self.patch_inputs(text):
+            with self.subTest(tool=tool, operation=operation):
+                self.check_result(self.hook(tool=tool, inputs=inputs, script=self.account_entry()), code)
+        self.assertEqual(self.calls(), [])
+
+    def test_codex_apply_patch_key_targets_refused(self):
+        key = self.key_path(self.seat)
+        for seated in (False, True):
+            if seated:
+                self.key_record()
+            with self.subTest(seated=seated):
+                self.check_patch_target("Add File", self.key_path(self.other), self.code)
+                self.check_patch_target("Update File", key.with_suffix(".boot"), self.code)
+                self.check_patch_target("Delete File", key, self.code)
+
+    def test_codex_apply_patch_project_target_passes(self):
+        for seated in (False, True):
+            if seated:
+                self.key_record()
+            with self.subTest(seated=seated):
+                for operation in ("Add File", "Update File", "Delete File"):
+                    self.check_patch_target(operation, "src/app.py", None)
+
+    def test_apply_patch_first_resolve_fault(self):
+        from adapters import pre_tool_use
+        from relay_engine import guardrail
+
+        text = "*** Begin Patch\n*** Delete File: src/app.py\n*** End Patch\n"
+        for seated in (False, True):
+            if seated:
+                self.key_record()
+            for tool, inputs in self.patch_inputs(text):
+                payload = {"session_id": SESSION, "cwd": str(self.repo),
+                           "tool_name": tool, "tool_input": inputs}
+                for fails in (False, True):
+                    resolve = Mock(side_effect=OSError("fixture") if fails else os.path.normpath)
+                    context = guardrail.ClassifierContext(None, (), (), (), {}, resolve, account_layout.LAUNCHER)
+                    with (self.subTest(seated=seated, tool=tool, fails=fails),
+                          patch.object(pre_tool_use, "_classifier_context", return_value=context)):
+                        result = pre_tool_use.run_pre_tool_use("codex", payload, self.env)
+                        if fails:
+                            resolve.assert_called_once_with(str(self.repo / "src/app.py"))
+                            self.assertEqual(result, pre_tool_use._unavailable("fault"))
+                            self.assertEqual(result[0], 2)
+                        else:
+                            resolve.assert_called_with(str(self.repo / "src/app.py"))
+                            self.assertEqual(result, (0, ""))
+        self.assertEqual(self.calls(), [])
 
     def test_seated_redirected_connect_refused(self):
         self.seated_records()
