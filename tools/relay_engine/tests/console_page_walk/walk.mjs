@@ -1184,13 +1184,11 @@ async function checkProjects(page, count, cells, lines = []) {
 // Delay one response without blocking the next poll. Observe the page processing it on release.
 async function holdStatus(page, name, issue) {
   const gate = Promise.withResolvers();
-  const seen = Promise.withResolvers();
   await page.route(statusRoute, async route => {
-    seen.resolve();
     await gate.promise;
     await route.fulfill(projectReply(name));
   }, { times: 1 });
-  await Promise.all([seen.promise, issue()]);
+  await Promise.all([page.waitForRequest(statusRoute), issue()]);
   return async () => {
     const handled = handledRead(page, 'engine.status');
     gate.resolve();
@@ -1434,6 +1432,187 @@ const projectWalks = {
   },
 };
 
+const sessionRoute = '**/api/session';
+const readSessions = requests => sessions(requests).filter(r => r.method() === 'GET');
+const lostList = page => status(page, 'Cannot reach the engine, so this list may be out of date.');
+const nextPoll = page => page.clock.runFor(5000);
+const once = (page, path, response) => page.route(path, route => route.fulfill(response), { times: 1 });
+const sessionHandled = page => handledPath(page, '/api/session');
+const foldersHandled = page => handledRead(page, 'checkout.list');
+
+async function refusedStatus(page, requests) {
+  const poll = await projectView(page, requests, 'one');
+  await checkProjects(page, 1, oneRow);
+  await poll(refusedRead);
+  await checkProjects(page, null, oneRow, [staleRows]);
+  assert.equal(readSessions(requests).length, 0);
+  assert.equal(await lostList(page).count(), 1, 'A Projects status refusal must trigger a folder poll');
+  return poll;
+}
+
+// A network failure has no JSON response for handledPath to observe.
+async function observeSessionFailure(page) {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = async function (url, options) {
+      try {
+        return await fetch.call(window, url, options);
+      } catch (error) {
+        if (url === '/api/session') {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => {
+            port1.close();
+            port2.close();
+            console.debug('handled /api/session');
+          };
+          port2.postMessage(null);
+        }
+        throw error;
+      }
+    };
+  });
+}
+
+async function failRecheck(page, requests) {
+  await observeSessionFailure(page);
+  const poll = await refusedStatus(page, requests);
+  await once(page, listRoute, refusedRead);
+  await page.route(sessionRoute, route => route.abort(), { times: 1 });
+  await Promise.all([sessionHandled(page), foldersHandled(page), poll(failedStatus)]);
+  assert.equal(readSessions(requests).length, 1);
+  assert.equal(await lostList(page).count(), 1);
+  await checkProjects(page, null, oneRow, [staleRows]);
+  assert.ok(await page.locator('#folder-project').isDisabled());
+}
+
+const sessionWalks = {
+  async projects_b8a(page, requests) {
+    const poll = await projectQueue(page, 'one');
+    const heldList = Promise.withResolvers();
+    await once(page, statusRoute, refusedRead);
+    await page.route(listRoute, async route => {
+      await heldList.promise;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await Promise.all([handledRead(page, 'engine.status'), button(page, 'Projects').click()]);
+      assert.equal(await lostList(page).count(), 1, 'status first must show lost');
+      const done = foldersHandled(page);
+      heldList.resolve();
+      await done;
+      assert.equal(await lostList(page).count(), 0);
+      await checkProjects(page, null, oneRow, [staleRows]);
+    } finally {
+      heldList.resolve();
+    }
+    await Promise.all([handledRead(page, 'engine.status'), backToQueue(page, requests)]);
+    const release = await holdStatus(page, refusedRead, () => projectsView(page));
+    assert.equal(await lostList(page).count(), 0);
+    await release();
+    assert.equal(await lostList(page).count(), 1, 'status last must show lost');
+    await Promise.all([foldersHandled(page), poll(failedStatus)]);
+    assert.equal(await lostList(page).count(), 0);
+    await checkProjects(page, null, oneRow, [staleRows]);
+    await poll('two');
+    await checkProjects(page, 2, twoRows);
+    assert.equal(readSessions(requests).length, 0);
+  },
+  async projects_b8b(page, requests) {
+    const poll = await refusedStatus(page, requests);
+    await once(page, listRoute, refusedRead);
+    await Promise.all([sessionHandled(page), foldersHandled(page), poll(failedStatus)]);
+    assert.equal(readSessions(requests).length, 1);
+    assert.equal(await lostList(page).count(), 1);
+    await Promise.all([foldersHandled(page), poll('one')]);
+    assert.equal(await lostList(page).count(), 0);
+    assert.ok(await page.locator('#folder-project').isEnabled());
+    assert.equal(readSessions(requests).length, 1);
+  },
+  async projects_b8c(page, requests) {
+    const poll = await refusedStatus(page, requests);
+    await once(page, listRoute, refusedRead);
+    await once(page, sessionRoute, refusedRead);
+    await Promise.all([sessionHandled(page), foldersHandled(page), poll(failedStatus)]);
+    assert.equal(readSessions(requests).length, 1);
+    assert.ok((await page.locator('body').innerText()).includes(signedOut));
+  },
+  async projects_b8d(page, requests) {
+    await failRecheck(page, requests);
+    await Promise.all([sessionHandled(page), foldersHandled(page), handledRead(page, 'engine.status'), nextPoll(page)]);
+    assert.equal(readSessions(requests).length, 2);
+    assert.equal(await lostList(page).count(), 0);
+    assert.ok(await page.locator('#folder-project').isEnabled());
+  },
+  async projects_b8e(page, requests) {
+    const poll = await projectQueue(page, 'one');
+    await once(page, listRoute, noListing);
+    await Promise.all([foldersHandled(page), handledRead(page, 'engine.status'), button(page, 'Projects').click()]);
+    assert.equal(await lostList(page).count(), 1);
+    await once(page, listRoute, refusedRead);
+    await Promise.all([sessionHandled(page), foldersHandled(page), poll(refusedRead)]);
+    assert.equal(readSessions(requests).length, 1);
+    assert.equal(await heading(page, 'Projects').count(), 1);
+  },
+  async projects_b8f(page, requests) {
+    const poll = await projectQueue(page, 'one');
+    await once(page, listRoute, refusedRead);
+    await Promise.all([foldersHandled(page), handledRead(page, 'engine.status'),
+      sessionHandled(page), button(page, 'Projects').click()]);
+    assert.equal(await lostList(page).count(), 1);
+    assert.equal(readSessions(requests).length, 1);
+    await once(page, listRoute, refusedRead);
+    await Promise.all([foldersHandled(page), poll(failedStatus)]);
+    assert.equal(readSessions(requests).length, 1);
+    assert.ok((await page.locator('body').innerText()).includes(signedOut));
+  },
+  async projects_b8g(page, requests) {
+    await failRecheck(page, requests);
+    for (const response of [{ json: { csrf_token: 'obsolete' } }, refusedRead]) {
+      const gate = Promise.withResolvers();
+      await page.route(sessionRoute, async route => {
+        await gate.promise;
+        await route.fulfill(response);
+      }, { times: 1 });
+      try {
+        const before = readSessions(requests).length;
+        await Promise.all([page.waitForRequest(sessionRoute), nextPoll(page)]);
+        await nextPoll(page);
+        assert.equal(readSessions(requests).length, before + 1);
+        await Promise.all([sessionHandled(page), handledRead(page, 'engine.status'), backToQueue(page, requests)]);
+        // The reopened view already owns a newer session. Its read must still apply.
+        const current = await holdStatus(page, 'two', () => projectsView(page));
+        const done = sessionHandled(page);
+        gate.resolve();
+        await done;
+        await current();
+        await checkProjects(page, 2, twoRows);
+        assert.equal(readSessions(requests).length, before + 2);
+      } finally {
+        gate.resolve();
+      }
+      if (response !== refusedRead) {
+        await once(page, statusRoute, refusedRead);
+        await Promise.all([handledRead(page, 'engine.status'), nextPoll(page)]);
+        await once(page, listRoute, refusedRead);
+        await page.route(sessionRoute, route => route.abort(), { times: 1 });
+        await Promise.all([sessionHandled(page), foldersHandled(page), handledRead(page, 'engine.status'), nextPoll(page)]);
+        assert.equal(await lostList(page).count(), 1);
+      }
+    }
+  },
+  async projects_b8h(page, requests) {
+    await failRecheck(page, requests);
+    await once(page, sessionRoute, { status: 503, json: { error: { code: 'offline', message: 'Retry later.' } } });
+    await Promise.all([sessionHandled(page), nextPoll(page)]);
+    assert.equal(await page.getByText('offline · Retry later.', { exact: true }).count(), 1);
+    assert.equal(await lostList(page).count(), 1);
+    assert.ok(await page.locator('#folder-project').isDisabled());
+    await Promise.all([sessionHandled(page), foldersHandled(page), nextPoll(page)]);
+    assert.equal(readSessions(requests).length, 3);
+    assert.ok(await page.locator('#folder-project').isEnabled());
+  },
+};
+
 const task9 = {
   async projects_view_folders_only(page, requests) {
     await Promise.all([handledRead(page, 'engine.status'), fixedQueue(page)]);
@@ -1600,6 +1779,7 @@ const walks = new Map(Object.entries({
     await heldQuestion(page, launchUrl(), snapshots, states, true);
   },
   ...task9,
+  ...sessionWalks,
   ...projectWalks,
   ...folderRecovery,
   ...permissionWalks,

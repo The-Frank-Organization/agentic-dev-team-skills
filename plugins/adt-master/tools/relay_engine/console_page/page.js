@@ -96,14 +96,18 @@ function clearProjectNames() {
   if (state.snapshot?.projectNames) state.snapshot = { ...state.snapshot, projectNames: null };
 }
 
-async function session(launch, owner = null) {
+function currentRecovery(owner, attempt) {
+  return folders === owner && !state.signedOut && owner.recoveryAttempt === attempt;
+}
+
+async function session(launch, owner = null, attempt = owner?.recoveryAttempt) {
   const options = launch ? {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ launch }),
   } : undefined;
   const result = await request('/api/session', options);
-  if (owner && owner !== folders) return;
+  if (owner && !currentRecovery(owner, attempt)) return;
   if (typeof result?.csrf_token !== 'string' || !result.csrf_token) throw { kind: 'network' };
   if (projectRecord.token !== result.csrf_token) {
     projectRecord = { token: result.csrf_token, kept: null, failedAfter: 0 };
@@ -1040,6 +1044,7 @@ function showFolders() {
   heading.tabIndex = -1;
   const projects = projectsSection(projectRecord);
   folders = { form, project, projects, projectsKey: projectsKey(projectRecord), back,
+    recovering: false, recoveryAttempt: 0,
     list: element('div'), confirm: element('div'), answer: element('div') };
   section.append(back, heading, projects, folders.list, form, folders.confirm, folders.answer);
   state.message = '';
@@ -1160,9 +1165,14 @@ function applyProjectOptions({ order, entries }) {
 
 async function refreshProjectNames() {
   const current = folders;
-  const csrf = state.csrf;
   const status = await readProjectStatus();
-  if (folders === current && state.csrf === csrf && !state.signedOut) applyProjectOptions(status);
+  if (folders !== current || state.csrf !== status.token || state.signedOut) return;
+  applyProjectOptions(status);
+  // Only a refused folder read can recheck the session.
+  if (status.failure === 'refused' && status.order === statusSequence) {
+    state.lost = true;
+    render();
+  }
 }
 
 function updateFolderProjects() {
@@ -1314,9 +1324,32 @@ async function checkAllowWatch(id, watch, requestId, openId, openItem) {
   finishAllowWatch(id);
 }
 
+async function recoverToken(owner) {
+  const attempt = ++owner.recoveryAttempt;
+  owner.recovering = true;
+  try {
+    await session(undefined, owner, attempt);
+    if (currentRecovery(owner, attempt)) state.message = '';
+  } catch (failure) {
+    if (!currentRecovery(owner, attempt)) return;
+    if (failure.kind === 'refused') return signOut();
+    state.lost = true;
+    if (failure.kind === 'typed') state.message = errorText(failure.error);
+    render();
+  } finally {
+    if (currentRecovery(owner, attempt)) owner.recovering = false;
+  }
+}
+
 async function refresh() {
   if (state.signedOut || state.sending) return;
   if (folders) {
+    if (!state.csrf) {
+      const owner = folders;
+      if (owner.recovering) return;
+      await recoverToken(owner);
+      if (folders !== owner || state.signedOut || !state.csrf) return;
+    }
     void refreshProjectNames();
     if (state.lost) await refreshFolders();
     return;
