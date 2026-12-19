@@ -1123,6 +1123,30 @@ class TestRefusedFolders(unittest.TestCase):
         self.assertIsNone(self.classify("Read", {"path": "/h/seal/x"}))
         self.assertIsNone(self.classify("Bash", {"command": "cat /h"}, refused_folders=(self.SEAL,)))
 
+    def test_c3_classifier_effect_without_handoff(self):
+        folder = "/h/.adt/projects/a1234567-89ab-4def-8123-456789abcdef/keys/b1234567-89ab-4def-8123-456789abcdef"
+        key = folder + "/d1234567-89ab-4def-8123-456789abcdef.key"
+        boot = key.removesuffix(".key") + ".boot"
+        cases = [("Read", {"file_path": boot})]
+        for command in (f'adt connect --key "{key}"', f'cat "{boot}"'):
+            cases.extend((("Bash", {"command": command}), ("exec_command", {"cmd": command})))
+        for tool, fields in cases:
+            with self.subTest(tool=tool, fields=fields):
+                self.assert_denied(g.classify_tool(tool, fields, (), refused_folders=(self.KEYS,),
+                                                   refused_folder_exceptions=(), key_handoff=False), self.KEYS)
+
+    def test_refused_folder_production_inputs_no_exception(self):
+        for folders, tool, fields in (
+            ((self.KEYS,), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.KEYS,), "Grep", {"path": self.OWN, "output_mode": "content"}),
+            ((self.OPERATOR, self.KEYS), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "Bash", {"command": "fixture --key=" + self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "exec_command", {"cmd": "fixture --key=" + self.OWN + "/k.key"}),
+        ):
+            with self.subTest(folders=folders, tool=tool, fields=fields):
+                self.assert_denied(self.classify(tool, fields, refused_folders=folders,
+                                                 refused_folder_exceptions=()), self.KEYS)
+
     def test_refused_folder_wildcard_and_exception(self):
         roles = dict(refused_folders=(self.KEYS,), refused_folder_exceptions=(self.OWN,))
         for tool, fields in (

@@ -22,7 +22,6 @@ _HOSTS = ("claude-code", "codex")
 _KIT_TIERS = frozenset(("adt-master", "adt-orchestrator", "adt-pair"))
 _INCLUDE_KEYS = r"^include(if\..*)?\.path$"
 _TEXT_LIMIT = 1024 * 1024
-_CANONICAL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The installed stub format is a file contract. Do not import the installer
 # (it loads engine services) just to recognize the two on-disk markers.
 _STUBS = ("reference-transaction", "pre-push")
@@ -269,15 +268,11 @@ def _merge_rejection(row):
     return None
 
 
-def _key_folders(record, home):
+def _refused_key_folders() -> tuple[str, ...]:
     store = account_paths.store_root()
-    projects = store / "projects"
-    refused = tuple(map(os.path.realpath, (approval_seal.production_root(), store / "operator",
-                                          projects / "*" / "keys")))
-    if (record is not None and home is not None and os.path.realpath(home) == os.path.realpath(account_paths.account_home())
-            and _CANONICAL_ID.fullmatch(record.project_id) and _CANONICAL_ID.fullmatch(record.seat_id)):
-        return refused, (os.path.realpath(projects / record.project_id / "keys" / record.seat_id),)
-    return refused, ()
+    return tuple(map(os.path.realpath, (
+        approval_seal.production_root(), store / "operator", store / "projects" / "*" / "keys",
+    )))
 
 
 def _run(host, payload, environ, deadline):
@@ -287,15 +282,15 @@ def _run(host, payload, environ, deadline):
     home_value, cwd = environ.get("HOME"), payload.get("cwd")
     home = Path(home_value) if home_value and os.path.isabs(home_value) else None
     cwd = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else ""
-    who, record = auth._marking_and_record(host, payload, home=home)
+    who = auth.marking_from_host_input(host, payload, home=home)
     table = guardrail.table()
     context = _classifier_context(host, cwd, environ, home, deadline) if home else None
     bases = lifecycle_paths.runtime_bases(platform=sys.platform, environ=environ, home=str(home)) if home else ()
-    refused, exceptions = _key_folders(record, home)
+    # An unreadable record cannot establish that this is a fresh handoff.
     row = guardrail.classify_tool(tool, inputs, (), home=str(home) if home else None, cwd=cwd or None,
                                   protected_refs={"*": table["protected_refs"]}, context=context, runtime_bases=bases,
-                                  refused_folders=refused, refused_folder_exceptions=exceptions,
-                                  key_handoff=record is None)
+                                  refused_folders=_refused_key_folders(), refused_folder_exceptions=(),
+                                  key_handoff=(who.kind == "none"))
     if row is None:
         return 0, ""
     if row.effect == "protected-push":

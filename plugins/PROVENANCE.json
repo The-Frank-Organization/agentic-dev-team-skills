@@ -512,7 +512,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "fa6e63d56ffaab717d15711eee33fa288ddc37d8b01c11840a86864a713efa87",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -1820,7 +1820,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "fa6e63d56ffaab717d15711eee33fa288ddc37d8b01c11840a86864a713efa87",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -3032,7 +3032,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "fa6e63d56ffaab717d15711eee33fa288ddc37d8b01c11840a86864a713efa87",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
