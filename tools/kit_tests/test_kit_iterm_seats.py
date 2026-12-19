@@ -916,6 +916,29 @@ class TestShipped(KitTreeCase):
                 self.assertTrue((folder / "SKILL.md").is_file())
                 self.assertTrue((folder / "iterm_seats.py").is_file())
 
+    def test_skill_recovery_paragraph(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        recovery = text.split("## Recovery after a partial failure\n", 1)[-1].split("\n## ", 1)[0]
+        for rule in (
+            'Only full addresses in the original confirmed selection and under "not sent" qualify for recovery.',
+            "Keep the tabs open.",
+            "The script keeps no run state.",
+            "Put all `ADDRESS out` lines after the other change lines.",
+            "Keep the confirmed change lines fixed",
+            "one address at a time",
+            "Never use `--team` for recovery.",
+            "Use `--seat ADDRESS` and `--selection-check VALUE` for each dry run and open.",
+            "Check that the dry run names exactly that address.",
+            "Open each remaining address only once.",
+            "On R18, show a new table",
+            "Use `ADDRESS out` for every address already opened in this recovery.",
+            'Keep each "outcome unknown" address out of every later call in this session',
+            "never started and cannot start later",
+            "an outcome list is missing",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, recovery)
+
     def test_skill_text_names_the_hold_on_held_seats(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")
         self.assertIn("leave out every seat that another session holds now", text)
