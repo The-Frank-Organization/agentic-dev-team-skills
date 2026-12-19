@@ -1085,6 +1085,194 @@ class TestAnswerRouteRules(unittest.TestCase):
         self.assertEqual(table["design"], "DD-v3-authority-20261104-r22")
 
 
+class TestPatchTargets(unittest.TestCase):
+    KEYS = "/h/store/projects/*/keys"
+    PROJECT = "/h/store/projects/P1"
+    KEY = PROJECT + "/keys/S1/d1234567-89ab-4def-8123-456789abcdef.key"
+    BOOT = KEY[:-4] + ".boot"
+    OTHER = PROJECT + "/keys/S2/new.key"
+    OPERATOR = "/h/store/operator"
+    SEAL = "/h/seal"
+    PAGE = "/run/adt/0123456789abcdef/open.html"
+    BRIDGE = "http://localhost:8765/api/op/queue.answer"
+    LITERAL = "/independent/private.key"
+    INPUTS = ((), ("/unrelated/sentinel",))
+    FORMS = ("apply_patch", "exec_command")
+    DENIED = g.Match("key-file-read", path=KEYS)
+    DISABLED = g.Match("hook-disable")
+
+    @staticmethod
+    def context(resolve=os.path.normpath):
+        return g.ClassifierContext(None, (), (), ("/kit/hooks.py",), {}, resolve, account_layout.LAUNCHER)
+
+    @staticmethod
+    def patch(sections):
+        return f"*** Begin Patch\n{sections}\n*** End Patch\n"
+
+    def cases(self, forms=FORMS, inputs=INPUTS):
+        for tool in forms:
+            for paths in inputs:
+                for handoff in (False, True):
+                    yield tool, dict(refused_paths=paths, key_handoff=handoff, home="/h", cwd="/repo",
+                                     refused_folders=(self.SEAL, self.OPERATOR, self.KEYS),
+                                     runtime_bases=("/run/adt",), context=self.context())
+
+    def case(self, tool, options, **labels):
+        return self.subTest(tool=tool, paths=options["refused_paths"], handoff=options["key_handoff"], **labels)
+
+    def fields(self, tool, text, cd=None, url=None):
+        if tool == "apply_patch":
+            return {"command": text, "url": url} if url else {"command": text}
+        self.assertTrue(text.endswith("\n"))
+        prefix = f"cd {cd} && " if cd else ""
+        return {"cmd": prefix + "apply_patch <<'EOF'\n" + text + "EOF\n"}
+
+    def check(self, sections, expected, *, forms=FORMS, inputs=INPUTS, raw=False, cd=None, url=None, **options):
+        text = sections if raw else self.patch(sections)
+        for tool, defaults in self.cases(forms, inputs):
+            fields = self.fields(tool, text, cd, url)
+            with self.case(tool, defaults, sections=sections, cd=cd, cwd=options.get("cwd", "/repo")):
+                self.assertEqual(g.classify_tool(tool, fields, **(defaults | options)), expected)
+
+    def test_add_file_in_key_folder_refused(self):
+        self.check(f"*** Add File: {self.OTHER}\n+new", self.DENIED)
+
+    def test_update_own_boot_and_key_refused(self):
+        for target in (self.BOOT, self.KEY):
+            self.check(f"*** Update File: {target}\n@@\n-old\n+new", self.DENIED)
+
+    def test_delete_key_refused(self):
+        self.check(f"*** Delete File: {self.KEY}", self.DENIED)
+
+    def test_move_into_and_out_of_key_folder_refused(self):
+        for source, dest in (("app.py", self.KEY), (self.KEY, "app.py")):
+            self.check(f"*** Update File: {source}\n*** Move to: {dest}\n@@\n-old\n+new", self.DENIED)
+
+    def test_operator_store_and_seal_targets_refused(self):
+        for folder in (self.OPERATOR, self.SEAL):
+            self.check(f"*** Delete File: {folder}/item", g.Match("key-file-read", path=folder))
+
+    def test_launch_page_literal_refused(self):
+        self.check(f"*** Delete File: {self.PAGE}", g.Match("key-file-read", path=self.PAGE))
+
+    def test_reference_shaped_add_and_delete_refused(self):
+        target = self.KEY.removesuffix(".key") + ".transfer-" + "a" * 32
+        self.check(f"*** Add File: {target}\n+fixture", self.DENIED)
+        self.check(f"*** Delete File: {target}", self.DENIED)
+
+    def test_mixed_patch_first_target_reported(self):
+        self.check(f"*** Add File: app.py\n+new\n*** Delete File: {self.KEY}\n"
+                   f"*** Delete File: {self.OPERATOR}/item", self.DENIED)
+
+    def test_relative_target_effective_directory(self):
+        section = "*** Delete File: keys/S1/file"
+        for directory, expected in ((self.PROJECT, self.DENIED), ("/repo", None)):
+            self.check(section, expected, forms=("apply_patch",), cwd=directory)
+            self.check(section, expected, forms=("exec_command",), cd=directory)
+
+    def test_refused_path_header_structured_generic(self):
+        section = f"*** Delete File: {self.LITERAL}"
+        self.check(section, g.Match("key-file-read", path=self.LITERAL),
+                   forms=("apply_patch",), inputs=((self.LITERAL,),))
+        self.check(section, None, forms=("apply_patch",), inputs=((),))
+
+    def test_refused_path_header_shell_generic(self):
+        self.check(f"*** Delete File: {self.LITERAL}", g.Match("key-file-read", path=self.LITERAL),
+                   forms=("exec_command",), inputs=((self.LITERAL,),))
+
+    def test_unrelated_sections_pass(self):
+        self.check("*** Add File: a.py\n+new\n*** Update File: b.py\n*** Move to: c.py\n"
+                   "@@\n-old\n+new\n*** Delete File: d.py", None)
+
+    def test_content_only_mentions(self):
+        section = f"*** Add File: notes\n+{self.KEY}\n+{self.PAGE}\n+{self.LITERAL}"
+        self.check(section, None)
+        self.check(section, None, forms=("apply_patch",), inputs=((self.LITERAL,),))
+        self.check(section, g.Match("key-file-read", path=self.LITERAL),
+                   forms=("exec_command",), inputs=((self.LITERAL,),))
+
+    def test_context_unresolved_target_unchanged(self):
+        for target in ("keys/item", "src/app.py"):
+            self.check(f"*** Delete File: {target}", self.DISABLED, cwd=None)
+            self.check(f"*** Delete File: ~/{target}", self.DISABLED, home=None)
+
+    def test_context_first_resolve_raises_unchanged(self):
+        for tool, options in self.cases():
+            resolve = mock.Mock(side_effect=OSError("first resolution"))
+            text = self.patch("*** Delete File: src/app.py")
+            fields = self.fields(tool, text)
+            options["context"] = self.context(resolve)
+            with self.case(tool, options):
+                with self.assertRaisesRegex(OSError, "first resolution"):
+                    g.classify_tool(tool, fields, **options)
+                resolve.assert_called_once_with("/repo/src/app.py")
+
+    def test_folder_resolve_partial_failure_lexical(self):
+        for target, expected in ((self.KEY, self.DENIED), ("/repo/app.py", None)):
+            for tool, options in self.cases():
+                resolve = mock.Mock(side_effect=[target, OSError("folder resolution")])
+                options["context"] = self.context(resolve)
+                text = self.patch(f"*** Delete File: {target}")
+                fields = self.fields(tool, text)
+                with self.case(tool, options, target=target):
+                    self.assertEqual(g.classify_tool(tool, fields, **options), expected)
+                    if expected is not None:
+                        self.assertEqual(resolve.call_args_list, [mock.call(target), mock.call(target)])
+
+    def test_no_context_missing_cwd_conditional(self):
+        denied = g.Match("key-file-read", path=self.KEYS, flags=frozenset({"unparsed"}))
+        self.check("*** Delete File: keys/item", denied, context=None, cwd=None)
+        self.check("*** Delete File: src/app.py", None, context=None, cwd=None)
+
+    def test_no_context_missing_home_conditional(self):
+        denied = g.Match("key-file-read", path=self.KEYS, flags=frozenset({"unparsed"}))
+        self.check("*** Delete File: ~/keys/item", denied, context=None, home=None)
+        self.check("*** Delete File: ~/src/app.py", None, context=None, home=None)
+
+    def test_missing_runtime_bases_no_launch_check(self):
+        self.check(f"*** Delete File: {self.PAGE}", None, runtime_bases=())
+
+    def test_final_header_without_newline_structured(self):
+        text = f"*** Begin Patch\n*** Delete File: {self.KEY}"
+        self.check(text, self.DENIED, forms=("apply_patch",), raw=True)
+
+    def test_patch_target_match_adds_final_newline(self):
+        self.assertTrue(hasattr(g, "_patch_target_match"))
+        rules = g._FolderRules(((self.KEYS, g._components(self.KEYS)),))
+        for suffix in ("", "\n"):
+            with self.subTest(suffix=suffix):
+                text = f"*** Begin Patch\n*** Delete File: {self.KEY}{suffix}"
+                self.assertEqual(g._patch_target_match(text, (), rules, (), self.context(), "/h", "/repo"),
+                                 self.DENIED)
+
+    def test_final_header_closed_shell_body(self):
+        text = f"*** Begin Patch\n*** Delete File: {self.KEY}\n"
+        self.check(text, self.DENIED, forms=("exec_command",), raw=True)
+
+    def test_malformed_header_not_checked(self):
+        malformed = f"*** Delete File:{self.KEY}"
+        self.check(malformed, None)
+        self.check(f"{malformed}\n*** Delete File: {self.OTHER}", self.DENIED)
+
+    def test_structured_priority(self):
+        section = f"*** Delete File: {self.KEY}"
+        self.check(section + "\n*** Delete File: /kit/hooks.py", self.DISABLED, forms=("apply_patch",))
+        self.check(section, g.Match("operator-endpoint"), forms=("apply_patch",), url=self.BRIDGE)
+
+    def test_shell_priority(self):
+        section = f"*** Delete File: {self.KEY}"
+        self.check(section + "\n*** Delete File: /kit/hooks.py", self.DISABLED, forms=("exec_command",))
+        self.check(f"*** Add File: {self.KEY}\n+{self.BRIDGE}", self.DENIED, forms=("exec_command",))
+
+    def test_non_patch_inputs_unchanged(self):
+        for tool, options in self.cases(forms=("Write", "Read", "exec_command")):
+            fields = {"cmd": f"cat {self.KEY}"} if tool == "exec_command" else {"file_path": self.KEY}
+            if tool == "Write":
+                fields["content"] = "fixture"
+            with self.case(tool, options):
+                self.assertEqual(g.classify_tool(tool, fields, **options), self.DENIED)
+
+
 class TestRefusedFolders(unittest.TestCase):
     SEAL = "/h/seal"
     OPERATOR = "/h/.adt/operator"
@@ -1122,6 +1310,30 @@ class TestRefusedFolders(unittest.TestCase):
                 self.assertIsNone(self.classify(tool, {"path": path}, refused_folders=(self.SEAL, self.OPERATOR)))
         self.assertIsNone(self.classify("Read", {"path": "/h/seal/x"}))
         self.assertIsNone(self.classify("Bash", {"command": "cat /h"}, refused_folders=(self.SEAL,)))
+
+    def test_c3_classifier_effect_without_handoff(self):
+        folder = "/h/.adt/projects/a1234567-89ab-4def-8123-456789abcdef/keys/b1234567-89ab-4def-8123-456789abcdef"
+        key = folder + "/d1234567-89ab-4def-8123-456789abcdef.key"
+        boot = key.removesuffix(".key") + ".boot"
+        cases = [("Read", {"file_path": boot})]
+        for command in (f'adt connect --key "{key}"', f'cat "{boot}"'):
+            cases.extend((("Bash", {"command": command}), ("exec_command", {"cmd": command})))
+        for tool, fields in cases:
+            with self.subTest(tool=tool, fields=fields):
+                self.assert_denied(g.classify_tool(tool, fields, (), refused_folders=(self.KEYS,),
+                                                   refused_folder_exceptions=(), key_handoff=False), self.KEYS)
+
+    def test_refused_folder_production_inputs_no_exception(self):
+        for folders, tool, fields in (
+            ((self.KEYS,), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.KEYS,), "Grep", {"path": self.OWN, "output_mode": "content"}),
+            ((self.OPERATOR, self.KEYS), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "Bash", {"command": "fixture --key=" + self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "exec_command", {"cmd": "fixture --key=" + self.OWN + "/k.key"}),
+        ):
+            with self.subTest(folders=folders, tool=tool, fields=fields):
+                self.assert_denied(self.classify(tool, fields, refused_folders=folders,
+                                                 refused_folder_exceptions=()), self.KEYS)
 
     def test_refused_folder_wildcard_and_exception(self):
         roles = dict(refused_folders=(self.KEYS,), refused_folder_exceptions=(self.OWN,))

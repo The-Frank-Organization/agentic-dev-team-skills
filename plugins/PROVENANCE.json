@@ -440,7 +440,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "2f507a269ead509db8c03afa7adec7e9f227b0ab1e32f63f6d6041a1392989c9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -512,7 +512,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -998,7 +998,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/guardrail.py",
-    "sha256": "b091029e28ffbc23b01b576d3a94f8b8915d9b605d07a17fb581d3d0a5b7cb11",
+    "sha256": "2c6364d8a4e2ce4f1611867bf0e87cf2c0b5d3e7eb59e0f9a4c66757c13f2ea4",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -1748,7 +1748,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "2f507a269ead509db8c03afa7adec7e9f227b0ab1e32f63f6d6041a1392989c9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -1820,7 +1820,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -2306,7 +2306,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/guardrail.py",
-    "sha256": "b091029e28ffbc23b01b576d3a94f8b8915d9b605d07a17fb581d3d0a5b7cb11",
+    "sha256": "2c6364d8a4e2ce4f1611867bf0e87cf2c0b5d3e7eb59e0f9a4c66757c13f2ea4",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -2960,7 +2960,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "2f507a269ead509db8c03afa7adec7e9f227b0ab1e32f63f6d6041a1392989c9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -3032,7 +3032,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
@@ -3518,7 +3518,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/guardrail.py",
-    "sha256": "b091029e28ffbc23b01b576d3a94f8b8915d9b605d07a17fb581d3d0a5b7cb11",
+    "sha256": "2c6364d8a4e2ce4f1611867bf0e87cf2c0b5d3e7eb59e0f9a4c66757c13f2ea4",
     "source": "tools/relay_engine/guardrail.py"
   },
   {

@@ -176,8 +176,6 @@ def run_connect(args, environ, *, open_client, home, clock=time):
         with seat_record.transaction(host, host_session_id, home=home, wait_s=wait) as tx:
             previous = window_record.read(identity.key, home=home)
             connected = previous is not None and previous.connected
-            if connected and not args.switch and os.path.abspath(previous.key_path) != key_path:
-                return _other_seat(previous.seat_address, "the seat of this key")
             ready_path = environ.get("ADT_READY_FILE")
             if ready_path is None and previous is not None:
                 ready_path = previous.ready_path
@@ -189,9 +187,12 @@ def run_connect(args, environ, *, open_client, home, clock=time):
                 identified = client.identify(key, deadline=deadline())
                 if isinstance(identified, ApiErrorValue):
                     return _render(identified, operation_key)
-                if connected and previous.seat_id != identified["seat_id"] and not args.switch:
-                    return _other_seat(previous.seat_address, identified["seat_address"])
-                switching = connected and previous.seat_id != identified["seat_id"] and args.switch
+                same = (connected and previous.project_id == identified["project_id"]
+                        and previous.seat_id == identified["seat_id"])
+                if connected and not same and not args.switch:
+                    return _error("adt connect: this window's record names a different project or seat than this key. "
+                                  "This command did not connect. Tell the operator.")
+                switching = connected and not same and args.switch
                 if switching:
                     first_key = api_client.read_key_file(previous.key_path)
                     first_ready = api_client.read_ready_file(previous.ready_path)
