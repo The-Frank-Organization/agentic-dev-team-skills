@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+const statusBodies = JSON.parse(readFileSync(new URL('./status_bodies.json', import.meta.url), 'utf8'));
+
 const id = '11111111-1111-7111-8111-111111111111';
 const missingId = '44444444-4444-7444-8444-444444444444';
 const title = 'Which branch first?';
@@ -881,7 +883,10 @@ const permissionWalks = {
   },
 };
 
-const folderRows = page => page.locator('tbody');
+const folderTable = page => page.locator('section').filter({
+  has: page.getByRole('heading', { level: 2, name: /^Registered folders: / }),
+}).locator(':scope > table');
+const folderRows = page => folderTable(page).locator('tbody');
 const folderBack = page => button(page, '← Back to the list');
 const folderResult = page => page.locator('.folder-result');
 
@@ -937,9 +942,11 @@ const namesWarning = 'v3 could not read the project names. It tries again while 
 const statusRoute = '**/api/read/engine.status';
 const listRoute = '**/api/read/checkout.list';
 const noListing = { status: 503, json: { error: { code: 'unavailable', message: 'List unavailable.' } } };
-const namesAnswer = (...names) => ({ json: { result: {
-  projects: names.map(name => ({ project_id: name + '-id', name })),
-} } });
+const namesAnswer = (...names) => {
+  const result = statusBodies.success[['empty', 'one', 'two'][names.length]];
+  assert.deepEqual(result.projects.map(row => row.name), names);
+  return { json: { result } };
+};
 
 async function fixedQueue(page) {
   page.setDefaultTimeout(60000);
@@ -1126,7 +1133,7 @@ const task9 = {
     await page.getByRole('heading', { name: 'Registered folders: 5' }).waitFor();
     const time = isLA ? '2026-11-04 02:12' : '2026-11-04 10:12';
     const rows = folderRows(page);
-    assert.deepEqual(await page.getByRole('columnheader').allTextContents(),
+    assert.deepEqual(await folderTable(page).getByRole('columnheader').allTextContents(),
       ['Project', 'Repository', 'Folder', 'Registered']);
     assert.deepEqual(await rows.locator('tr:first-child td').allTextContents(), [
       'pdc', 'pdc-api', '/Users/op/src/pdc-api', time,
@@ -1269,8 +1276,8 @@ const walks = new Map(Object.entries({
     const detail = { item, events: [raised], continuation: null };
     const snapshots = [{ listing: listing([item, ordinary]), detail }, { listing: listing([item]), detail },
       { listing: listing([]), detail: { ...detail, item: { ...item, state: 'cleared' }, events: [raised, cleared] } }];
-    const states = ['not_served_yet', 'served', 'held', 'stopped'].map(state =>
-      [{ project_id, name: 'billing-service', state, ...(state === 'held' ? { hold: { cause: 'approval_seal_unusable' } } : {}) }]);
+    const states = ['not_served_yet', 'served', 'held', 'stopped'].map(
+      state => statusBodies.success['billing_' + state].projects);
     await heldQuestion(page, launchUrl(), snapshots, states, true);
   },
   ...task9,
