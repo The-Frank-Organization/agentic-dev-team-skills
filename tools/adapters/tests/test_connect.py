@@ -949,6 +949,37 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual([event[0] for event in self.trace], ["open", "identify"])
         self.assertEqual(self.record_bytes(WINDOW), before)
 
+    def test_unreadable_window_stops_before_client_and_preserves_records(self):
+        before = self.prior_window(seat="seat-a")
+        path = window_record._path(WINDOW, home=self.home)
+        self.assertTrue(window_record.read(WINDOW, home=self.home).connected)
+        real_open = window_record.os.open
+
+        def deny_window_read(file, flags, *args, **kwargs):
+            if file == path:
+                raise PermissionError("fixture: unreadable window")
+            return real_open(file, flags, *args, **kwargs)
+
+        with patch.object(window_record.os, "open", side_effect=deny_window_read):
+            result = self.run_connect()
+        self.assertEqual(result, (1, "", "adt connect: this command could not read the window record. "
+                                         "It did not connect. Tell the operator.\n"))
+        self.assertEqual(self.trace, [])
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_absent_window_allows_plain_connect(self):
+        self.assertFalse(window_record._path(WINDOW, home=self.home).exists())
+        result = self.run_connect()
+        self.assert_connect_committed(result)
+        self.assert_plain_reconnect(result)
+
+    def test_valid_window_allows_plain_reconnect(self):
+        self.prior_window(same_path=True)
+        self.assertTrue(window_record.read(WINDOW, home=self.home).connected)
+        result = self.run_connect()
+        self.assert_connect_committed(result)
+        self.assert_plain_reconnect(result)
+
     def test_same_seat_old_window_path_connects(self):
         for switch in (False, True):
             with self.subTest(switch=switch):

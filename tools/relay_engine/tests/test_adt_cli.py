@@ -1741,7 +1741,7 @@ class RunningEngineTests(unittest.TestCase):
                     if tier == 'flag':
                         env['ADT_READY_FILE'] = self.store.ready.path
                     with (self.subTest(command=args[:2], tier=tier), patch.dict(os.environ, env),
-                          patch.object(window_record, 'read', return_value=record if tier == 'window' else None)):
+                          patch.object(window_record, 'read_checked', return_value=record if tier == 'window' else window_record.Absent())):
                         self.command(*args, *flags)
                         self.assertEqual(reached, [other.ready.path])
                         lookup.assert_not_called()

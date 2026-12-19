@@ -174,7 +174,12 @@ def run_connect(args, environ, *, open_client, home, clock=time):
         key = api_client.read_key_file(key_path)
         wait = min(seat_record.TRANSACTION_WAIT_S, max(0.0, service_end - clock.monotonic()))
         with seat_record.transaction(host, host_session_id, home=home, wait_s=wait) as tx:
-            previous = window_record.read(identity.key, home=home)
+            previous = window_record.read_checked(identity.key, home=home)
+            if isinstance(previous, window_record.Unreadable):
+                return _error("adt connect: this command could not read the window record. "
+                              "It did not connect. Tell the operator.")
+            if isinstance(previous, window_record.Absent):
+                previous = None
             connected = previous is not None and previous.connected
             ready_path = environ.get("ADT_READY_FILE")
             if ready_path is None and previous is not None:
