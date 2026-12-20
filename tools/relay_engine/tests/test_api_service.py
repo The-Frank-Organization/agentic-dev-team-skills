@@ -4049,15 +4049,26 @@ threading.Thread(target=deliver_signal, daemon=True).start()
                     child.kill()
                     child.communicate(timeout=3)
 
-    def _wait_for_child_start(self, child):
-        self.assertTrue(select.select([child.stdout], [], [], CHILD_START_S)[0],
-                        'missing child startup marker')
+    def _wait_for_child_start(self, child, *, timeout=CHILD_START_S):
+        self.assertTrue(select.select([child.stdout], [], [], timeout)[0], 'missing child startup marker')
 
     def test_child_start_wait_accepts_delayed_endpoint(self):
-        script = "import time; time.sleep(4); print('endpoint', flush=True)"
-        with subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE) as child:
+        script = "import sys; sys.stdin.readline(); print('endpoint', flush=True)"
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as child:
             try:
-                self._wait_for_child_start(child)
+                real_select = select.select
+
+                def release_and_wait(readers, writers, errors, timeout):
+                    self.assertEqual(timeout, CHILD_START_S)
+                    child.stdin.write(b'go\n')
+                    child.stdin.flush()
+                    return real_select(readers, writers, errors, timeout)
+
+                wait = Mock(side_effect=release_and_wait)
+                with patch.object(sys.modules[__name__], 'select', Mock(select=wait)):
+                    self._wait_for_child_start(child)
+                wait.assert_called_once_with([child.stdout], [], [], CHILD_START_S)
                 self.assertEqual(child.stdout.readline(), b'endpoint\n')
             finally:
                 if child.poll() is None:
@@ -4071,10 +4082,10 @@ threading.Thread(target=deliver_signal, daemon=True).start()
             try:
                 started = time.monotonic()
                 with self.assertRaisesRegex(AssertionError, 'missing child startup marker'):
-                    self._wait_for_child_start(child)
+                    self._wait_for_child_start(child, timeout=1)
                 elapsed = time.monotonic() - started
-                self.assertGreaterEqual(elapsed, CHILD_START_S - 0.1)
-                self.assertLess(elapsed, CHILD_START_S + 5)
+                self.assertGreaterEqual(elapsed, 0.9)
+                self.assertLess(elapsed, 6)
                 self.assertIsNone(child.poll())
             finally:
                 if child.poll() is None:
