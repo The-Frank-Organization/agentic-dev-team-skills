@@ -4414,6 +4414,135 @@ finally:
         ''')
 
 
+class ExitOwnershipTests(TmpEnv):
+    """Forced writer order with the real window stamp and note lock."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = self.rm.NoteStore("ownership")
+        self.leader = dict(instance="first", pid=os.getpid(), start_time="first")
+        self.args = ns(host="codex", session=self.store.session)
+
+    def successor(self, state):
+        note = self.rm.default_note()
+        if state == "active":
+            note["leader"] = {"instance": "next"}
+        elif state == "unresolved":
+            self.rm.set_reason(note, "window-identity-unreadable", "unresolved")
+        else:
+            note["exit"] = dict(instance="next", reason=state, detail="saved")
+            note["reason"] = state
+        note["updated"] = "successor"
+        with self.store.state_lock():
+            self.store._write(note)
+        self.saved = self.store.path.read_bytes()
+
+    def run_writer(self, reason="terminated", at_exit=None, after_stamp=None):
+        rm = self.rm
+        stamp = rm.WindowLock.stamp
+
+        def stamped(lock, instance, *args, **kwargs):
+            ok = stamp(lock, instance, *args, **kwargs)
+            if instance and after_stamp:
+                after_stamp(lock)
+            return ok
+
+        def serve(*args, **kwargs):
+            if at_exit:
+                at_exit()
+            if reason == "transport-failed":
+                raise BrokenPipeError("closed")
+            if reason == "follower-error":
+                raise RuntimeError("fault")
+            return reason, None
+
+        errors = io.StringIO()
+        with (
+            mock.patch.object(rm, "NoteStore", return_value=self.store),
+            mock.patch.object(rm, "leader_record", return_value=self.leader.copy()),
+            mock.patch.object(rm, "resolve_binding", return_value=None),
+            mock.patch.object(rm, "_STOP_SIGNAL", []),
+            mock.patch.object(rm, "_STOP_RELEASE", []),
+            mock.patch.object(rm.WindowLock, "stamp", stamped),
+            mock.patch.object(rm, "stop_line"),
+            mock.patch.object(rm, "FdSink"),
+            mock.patch.object(rm, "_serve_api_doorbell", side_effect=serve) as loop,
+            contextlib.redirect_stderr(errors),
+        ):
+            if reason == "follower-error":
+                with self.assertRaisesRegex(RuntimeError, "fault"):
+                    rm._follow(self.args, self.store.session)
+            else:
+                code = rm._follow(self.args, self.store.session)
+                self.assertEqual(code, int(reason == "transport-failed"))
+        return loop.called, errors.getvalue()
+
+    def test_old_writer_cannot_replace_successor_exit(self):
+        for reason in ("terminated", "transport-failed", "follower-error"):
+            for state in ("active", "version-mismatch", "window-gone"):
+                _, errors = self.run_writer(reason, lambda: self.successor(state))
+                self.assertEqual(self.store.path.read_bytes(), self.saved, (reason, state))
+                self.assertIn(f"relay-monitor: exit not recorded: {reason} "
+                              "(this instance is no longer the leader)", errors)
+
+    def test_absent_leader_refuses_exit(self):
+        _, errors = self.run_writer(at_exit=lambda: self.successor("unresolved"))
+        self.assertEqual(self.store.path.read_bytes(), self.saved)
+        self.assertIn("exit not recorded: terminated", errors)
+
+    def test_stopped_writer_never_publishes(self):
+        for state in ("active", "version-mismatch", "window-gone"):
+            def stopped(lock):
+                self.rm._request_stop(signal.SIGTERM, None)
+                self.successor(state)
+
+            called, _ = self.run_writer(after_stamp=stopped)
+            self.assertFalse(called)
+            self.assertEqual(self.store.path.read_bytes(), self.saved)
+
+    def test_foreign_stamp_never_publishes(self):
+        def foreign(lock):
+            # Forced foreign stamp, with no stop flag.
+            self.successor("active")
+            self.assertTrue(stamp(lock, "next"))
+            self.assertFalse(self.rm._STOP_SIGNAL)
+
+        stamp = self.rm.WindowLock.stamp
+        called, _ = self.run_writer(after_stamp=foreign)
+        self.assertFalse(called)
+        self.assertEqual(self.store.path.read_bytes(), self.saved)
+
+    def test_holder_records_each_exit(self):
+        def published():
+            self.assertEqual(self.store.load()["leader"]["instance"], "first")
+
+        # Positive control for both publication with our own stamp and the exit writer.
+        for reason, detail in (("terminated", None), ("transport-failed", "closed"),
+                               ("follower-error", "RuntimeError")):
+            called, errors = self.run_writer(reason, published)
+            self.assertTrue(called)
+            self.assertNotIn("exit not recorded", errors)
+            note = self.store.load()
+            self.assertIsNone(note["leader"])
+            self.assertEqual((note["exit"]["reason"], note["exit"]["detail"],
+                              note["exit"]["instance"]), (reason, detail, "first"))
+
+    def test_busy_exit_leaves_the_note_unchanged(self):
+        def busy():
+            self.saved = self.store.path.read_bytes()
+            self.store.observer = mock.Mock(side_effect=self.rm.LockTimeout())
+
+        for reason in ("terminated", "transport-failed", "follower-error"):
+            try:
+                _, errors = self.run_writer(reason, at_exit=busy)
+            except self.rm.LockTimeout:
+                self.fail("exit lock timeout escaped the writer")
+            finally:
+                self.store.observer = None
+            self.assertIn(f"relay-monitor: exit not recorded: {reason}", errors)
+            self.assertEqual(self.store.path.read_bytes(), self.saved)
+
+
 class ExitRecordTests(FollowProcessMixin, TmpEnv):
     """Exit durability, legacy interoperation, and follower-only recovery."""
 

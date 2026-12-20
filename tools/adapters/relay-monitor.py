@@ -547,11 +547,23 @@ def _follow_wait(delay: float):
         select.select([_STOP_WAKE[0]], [], [], delay)
 
 
-def record_own_exit(note: dict, *, reason: str, instance: str) -> None:
-    """Record a stop exit unless a successor already took the window and wrote its own leader record."""
-    holder = (note.get("leader") or {}).get("instance")
-    if holder in (None, instance):
-        record_exit(note, reason=reason, detail=None, instance=instance)
+def record_own_exit(store: NoteStore, *, reason: str, instance: str, detail: str | None = None) -> None:
+    """A successor can publish and exit while the stopped follower is still unwinding."""
+    try:
+        with store.state_lock(2.0):
+            note = store.load()
+            if (note.get("leader") or {}).get("instance") == instance:
+                record_exit(note, reason=reason, detail=detail, instance=instance)
+                store.save(note)
+                return
+    except LockTimeout:
+        print(f"relay-monitor: exit not recorded: {reason} (note lock timed out)", file=sys.stderr)
+        if reason == "follower-error":
+            # The last-resort handler reports both errors and re-raises the original.
+            raise
+        return
+    print(f"relay-monitor: exit not recorded: {reason} (this instance is no longer the leader)",
+          file=sys.stderr)
 
 
 def stop_line(fd: int, reason: str, *, end_partial: bool = False) -> None:
@@ -1371,26 +1383,30 @@ def _follow(args, session: str) -> int:
     me = leader_record(getattr(args, "plugin_root", None), started, start_id=start_id)
     if _STOP_SIGNAL or not leader.stamp(me["instance"], me["pid"], me["start_time"], start_id=me.get("start_id")):
         return _stopped_at_startup(leader)  # stopped before any leader record was written
+    # A stop can release the window after the stamp. Check inside the note
+    # lock so a predecessor cannot overwrite a successor's publication.
+    with store.state_lock():
+        note = store.load()
+        publish = leader.holder_instance() == me["instance"] and not _STOP_SIGNAL
+        if publish:
+            note.pop("standbys", None)
+            note.pop("delivery_retry", None)
+            if note.get("reason") == "window-identity-unreadable":
+                set_reason(note, None)
+            note.update(
+                leader=me, window=window_key,
+                host=host if host in ("claude-code", "codex") else note.get("host"),
+                phase="waiting-for-binding", frame=None, stop_rearm=None,
+            )
+            store.save(note)
+    if not publish:
+        return _stopped_at_startup(leader)
     watch = (
         window.ExitWatch(win.pid, win.start_id if os.path.isdir("/proc/self") else win.proc_start_utc)
         if isinstance(win, window.Window) and win.host == "claude-code" and win.pid is not None
         else None
     )  # window liveness without a process per poll (fold F6)
-    store.update(
-        lambda n: (
-            n.pop("standbys", None),
-            n.pop("delivery_retry", None),
-            set_reason(n, None) if n.get("reason") == "window-identity-unreadable" else None,
-            n.update({
-                "leader": me,
-                "window": window_key,
-                "host": host if host in ("claude-code", "codex") else n.get("host"),
-                "phase": "waiting-for-binding",
-                "frame": None,
-                "stop_rearm": None,
-            }),
-        )
-    )  # a new leader's stream starts at byte zero
+
     def stop_reason():
         if _STOP_SIGNAL:
             return "terminated"
@@ -1476,7 +1492,7 @@ def _follow(args, session: str) -> int:
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):
             _finish_window_session(win.key, "claude-code", end=time.monotonic() + STATUS_BUDGET)
-        store.update(lambda n: record_own_exit(n, reason=reason, instance=me["instance"]), timeout=2.0)
+        record_own_exit(store, reason=reason, instance=me["instance"])
         leader.release()
         if reason in ("terminated", "window-gone"):
             stop_line(sys.stdout.fileno(), reason.replace("-", " "), end_partial=partial_write)
@@ -1486,17 +1502,12 @@ def _follow(args, session: str) -> int:
                 os.write(sys.stdout.fileno(), f"{prefix}{exit_line}\n".encode("utf-8"))
         return 0
     except (TransportFailed, BrokenPipeError) as exc:
-        store.update(
-            lambda n: record_exit(n, reason="transport-failed", detail=str(exc), instance=me["instance"])
-        )
+        record_own_exit(store, reason="transport-failed", detail=str(exc), instance=me["instance"])
         print(f"relay-monitor: transport failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        def record_failure(note):
-            if (note.get("leader") or {}).get("instance") == me["instance"]:
-                record_exit(note, reason="follower-error", detail=type(exc).__name__, instance=me["instance"])
         try:
-            store.update(record_failure, timeout=2.0)
+            record_own_exit(store, reason="follower-error", detail=type(exc).__name__, instance=me["instance"])
         except Exception as failure:
             print(f"relay-monitor: follower error: {type(exc).__name__} (not recorded: {type(failure).__name__})",
                   file=sys.stderr)
