@@ -106,9 +106,8 @@ The README's "Migrating existing installs" section lists its migration steps.
 - If the full encoded reply to a checkout action on the page exceeds 16 MiB, the engine returns `handler_fault`.
 - 3.0 has no way to install the advice key: configure stays fail-closed and the advice switches stay off.
 - 3.0 delivers no relay between computers: a cross-project relay reaches only projects in this computer's store, and one to a project the store lacks is refused as an unknown project.
-- On a Codex fork without the `monitor` tool, a connected window can receive a reminder when the doorbell is absent.
-  The Stop hook gives this reminder once per absence.
-  The agent makes no monitor call.
+- On a Codex fork, the Stop hook gives no doorbell reminder.
+  To check the doorbell, run `adt connect --doorbell`.
   Setting `ADT_CODEX_FORK=0` suppresses all output from this Stop hook.
 - If a doorbell's acknowledgement reply is lost and another holder takes the relay, the doorbell does not ring that relay again.
   The doorbell prints the overflow line with `adt connect --list`.

@@ -180,6 +180,30 @@ class TestAuthorityDocs(KitTreeCase):
         for path in copies:
             yield path, _section(path.read_text(encoding="utf-8"), GUIDE_HEADING)
 
+    def test_adapter_doorbell_instructions(self):
+        idle = [
+            "An idle Codex seat whose doorbell stops notices nothing until its next turn.",
+            "The operator's pointer block stays the fallback.",
+        ]
+        stop = [
+            "On the fork, Stop prints no re-arm instruction.",
+            "To check the doorbell, run `adt connect --doorbell`.",
+        ]
+        copies = {GUIDE: self.canonical_text(GUIDE)}
+        for tier in TIERS:
+            path = f"plugins/{tier}/{GUIDE}"
+            copies[path] = self.canonical_text(path)
+        for path, text in copies.items():
+            lines = text.splitlines()
+            for line in idle + stop:
+                with self.subTest(path=path, line=line):
+                    self.assertEqual(lines.count(line), 1)
+            with self.subTest(path=path):
+                self.assertNotIn("On the fork, a connected window without a doorbell gets a conditional re-arm instruction once per absence episode.", text)
+                start = lines.index("If a host cannot start a monitor, use the operator's hand-off pointer to read the exact relay.") + 1
+                self.assertEqual(lines[start:start + len(idle)], idle)
+                self.assertIn("\n".join(stop), text)
+
     def test_guardrail_coverage_categories(self):
         for path, authority in self.book_sections():
             with self.subTest(path=path):
