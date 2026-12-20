@@ -135,10 +135,11 @@ def valid_session_id(session) -> bool:
     )
 
 
-def note_dir() -> Path:
+def note_dir(*, read_only=False) -> Path:
     d = Path(os.environ.get("TMPDIR") or "/tmp") / "adt-relay-monitor"
-    d.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(d, 0o700)
+    if not read_only:
+        d.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
     return d
 
 
@@ -210,12 +211,13 @@ def shown_exit_reason(note: dict) -> str | None:
 
 
 class NoteStore:
-    def __init__(self, session: str):
+    def __init__(self, session: str, *, read_only=False):
         if not valid_session_id(session):
             raise ValueError("invalid-session-id")
         self.session = session
-        self.path = note_dir() / f"{session}.json"
-        self._state_path = note_dir() / f"{session}.state"
+        folder = note_dir(read_only=read_only)
+        self.path = folder / f"{session}.json"
+        self._state_path = folder / f"{session}.state"
         self.observer = None
 
     def owner_lock_path(self, instance: str) -> Path:
@@ -247,7 +249,7 @@ class NoteStore:
 
     def load(self) -> dict:
         note = default_note()
-        optional = {"identity_cache", "delivery_retry", "codex_fork_override"}
+        optional = {"identity_cache", "delivery_retry", "codex_fork_override", "mismatch_warned"}
         try:
             stored = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
@@ -449,12 +451,16 @@ class WindowLock:
     Acquisition is non-blocking only; a copy that cannot take it exits, so no second doorbell waits.
     """
 
-    def __init__(self, window_key: str, *, home: Path | None = None):
+    def __init__(self, window_key: str, *, home: Path | None = None, read_only=False):
         if not valid_window_key(window_key):
             raise ValueError("invalid-window-key")
         home = Path.home() if home is None else home
-        account_layout.ensure_account_folder(home)
         folder = account_layout.windows(home)
+        self._path = folder / f"{window_key}.lock"
+        self._fd = None
+        if read_only:
+            return
+        account_layout.ensure_account_folder(home)
         folder.mkdir(mode=0o700, exist_ok=True)
         directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -463,8 +469,6 @@ class WindowLock:
             os.fchmod(directory, 0o700)
         finally:
             os.close(directory)
-        self._path = folder / f"{window_key}.lock"
-        self._fd = None
 
     def acquire(self) -> bool:
         fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -1262,6 +1266,18 @@ _DELIVERY_EXITS = {
 }
 
 
+def _utc_stamp():
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _connection_fields(client):
+    identity = getattr(client, "connect_identity", None)
+    return {name: getattr(identity, name, None)
+            for name in ("store_id", "runtime_instance_id", "build_id", "schema_digest")}
+
+
 def _serve_api_doorbell(
     record, instance_id, emit, stop_reason, *, home, pause, read_record=None, on_armed=None,
     on_retry=None, on_disarmed=None,
@@ -1300,7 +1316,7 @@ def _serve_api_doorbell(
 
     def on_wait():
         if on_armed is not None and current():
-            on_armed()  # retry a publication that met a busy note lock
+            on_armed(arm)  # keep the successful arm time on a delayed publication
         update_retry(None)
 
     def new_loop():
@@ -1340,7 +1356,11 @@ def _serve_api_doorbell(
                 if current():
                     loop.arm()
                     if on_armed is not None:
-                        on_armed()
+                        arm = dict(armed_at=_utc_stamp(), window=record.window_key,
+                                   session=record.session_id, seat=record.seat_address,
+                                   generation=record.generation, ready_sha256=digest,
+                                   **_connection_fields(client))
+                        on_armed(arm)
                     if not worker_started:
                         worker.start()
                         worker_started = True
@@ -1518,7 +1538,7 @@ def _follow(args, session: str) -> int:
 
             published_armed = False
 
-            def publish_armed(armed):
+            def publish_armed(armed, arm=None):
                 nonlocal published_armed
                 if published_armed == armed:
                     return True
@@ -1527,6 +1547,7 @@ def _follow(args, session: str) -> int:
                     holder = note.get("leader") or {}
                     if holder.get("instance") == me["instance"]:
                         holder["doorbell_armed"] = armed
+                        holder["arm"] = arm
                         if armed:
                             clear_exit(note)
                 try:
@@ -1538,7 +1559,7 @@ def _follow(args, session: str) -> int:
 
             reason, exit_line = _serve_api_doorbell(
                 connected_record(), me["instance"], emit, stop_reason, home=home, pause=pause,
-                read_record=connected_record, on_armed=lambda: publish_armed(True),
+                read_record=connected_record, on_armed=lambda arm: publish_armed(True, arm),
                 on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False))
         if reason == "terminated":
             _test_stop_delay()
@@ -1845,6 +1866,10 @@ def readiness(store: NoteStore, _between=None, *, ps_timeout: float = 5.0):
     if _between is not None:
         _between()
     note = store.load()
+    return _state_at_stamp(note, stamp, ps_timeout), note
+
+
+def _state_at_stamp(note, stamp, ps_timeout):
     leader = note.get("leader") or {}
     process = stamp if stamp is not None and stamp.get("pid") is not None else (
         leader if stamp is not None and leader.get("instance") == stamp["instance"] else None
@@ -1855,15 +1880,15 @@ def readiness(store: NoteStore, _between=None, *, ps_timeout: float = 5.0):
             "unavailable" if note.get("leader") is None and (
                 note.get("exit") or note.get("reason") == "window-identity-unreadable"
             ) else "not-started"
-        ), note
+        )
     leader = note.get("leader")
     if not leader or leader.get("instance") != stamp["instance"]:
-        return "starting", note
+        return "starting"
     if leader.get("doorbell_armed") is True:
-        return "armed", note
+        return "armed"
     if note.get("phase") == "unavailable":
-        return "unavailable", note
-    return "waiting-for-binding", note
+        return "unavailable"
+    return "waiting-for-binding"
 
 
 def printable_text(text: str) -> str:
@@ -1874,13 +1899,15 @@ def printable_text(text: str) -> str:
 NOT_CONNECTED = "not connected — ask for your seat name and key"
 
 
-def status_window_record(store, note, host):
+def status_window_record(store, note, host, *, read_only=False):
     session = store.session
     if host == "codex":
         key = "cx-" + session
     elif host == "claude-code":
         key = note.get("window")
         if not valid_window_key(key) or key.startswith("sess-"):
+            if read_only:
+                return None  # no window discovery or owner writes without a recorded key
             resolved = follow_window(host, session)
             if not isinstance(resolved, window.Window):
                 return None
@@ -1893,17 +1920,70 @@ def status_window_record(store, note, host):
     return resolve_binding(key, host, home=Path.home(), session=session)
 
 
-def watched_service_identity(record, end):
+@dataclass(frozen=True)
+class _SchemaCheck:
+    state: str = "uncertain"
+    ready: object = None
+    sha256: str | None = None
+    unavailable: bool = False
+
+
+def _check_schema(record, end):
+    """Use the caller's bounded slot. Never open a socket or reread a matching file."""
+    if record is None or not _remaining(end):
+        return _SchemaCheck()
     api = _session_api()
     try:
-        ready = api.read_ready_file(record.ready_path)
-        # Opening performs the bounded discovery handshake and verifies the ready identity.
-        with contextlib.closing(api.ApiClient.open(ready, deadline=end)):
-            return "v3"
+        own = api._registry_and_digest()[1]
+        if not own or not _remaining(end):
+            return _SchemaCheck()
+        ready, digest = api.read_ready_record(record.ready_path)
+        if not _remaining(end):
+            return _SchemaCheck()
+        if ready.schema_digest == own:
+            return _SchemaCheck("match", ready, digest)
+        if _remaining(end) <= 0.1:
+            return _SchemaCheck()
+        time.sleep(0.1)
+        if not _remaining(end):
+            return _SchemaCheck()
+        again, second = api.read_ready_record(record.ready_path)
+        if _remaining(end) and second == digest and again.schema_digest != own:
+            return _SchemaCheck("mismatch", ready, digest)
     except api.EndpointUnavailable:
-        return "no-answer"
+        return _SchemaCheck(unavailable=True)
+    except (OSError, api.LocalRefusal):
+        pass
+    return _SchemaCheck()
+
+
+def watched_service_identity(record, end):
+    api = _session_api()
+    check = _check_schema(record, end)
+    if check.state == "mismatch":
+        return {"answer": "mismatch"}
+    if check.unavailable or not _remaining(end):
+        return {"answer": "no-answer"}
+    if check.state != "match":
+        return {"answer": "unchecked"}
+    try:
+        with contextlib.closing(api.ApiClient.open(check.ready, deadline=end)) as client:
+            return dict(answer="ok", **_connection_fields(client))
+    except api.EndpointUnavailable:
+        return {"answer": "no-answer"}
     except api.LocalRefusal:
-        return "unchecked"
+        return {"answer": "unchecked"}
+
+
+def _observe_engine(record, end):
+    if record is None:
+        return {"answer": "unchecked"}
+    engine_end = min(end, time.monotonic() + IDENTITY_BUDGET)
+    with root_budget(cap=engine_end):
+        result = bounded_root_call(lambda: watched_service_identity(record, engine_end))
+    if result.kind == "ok":
+        return result.value
+    return {"answer": "no-answer" if result.kind == "stalled" else "unchecked"}
 
 
 def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None = None, host: str | None = None) -> str:
@@ -1918,11 +1998,8 @@ def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None 
     record = record_read.value if record_read.kind == "ok" else None
     connected = record is not None
     if connected:
-        engine_end = min(end, time.monotonic() + IDENTITY_BUDGET)
-        with root_budget(cap=engine_end):
-            result = bounded_root_call(lambda: watched_service_identity(record, engine_end))
-        ident = result.value if result.kind == "ok" else (
-            "no-answer" if result.kind == "stalled" else "unchecked")
+        answer = _observe_engine(record, end)["answer"]
+        ident = "v3" if answer == "ok" else answer
     elif note.get("root"):
         # Upgrade-only diagnostics for a legacy Stop note, never a doorbell binding.
         cache, now = note.get("identity_cache") or {}, time.time()
@@ -1985,7 +2062,8 @@ def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None 
         f"root=- cursor={cur} "
         f"binding={binding} window={note.get('window') or '-'} doorbell={doorbell_txt} client={fp(client_id)} "
         f"daemon={daemon_txt} "
-        f"{'engine=no-answer ' if ident == 'no-answer' else ''}"
+        f"schema={(own.get('schema_digest') or '-')[:8]} generation={record.generation if connected else '-'} "
+        f"{'engine=' + ident + ' ' if ident in ('no-answer', 'mismatch') else ''}"
         f"updated={note.get('updated') or '-'}{pending_cells}"
         f"{' delivery-retry=' + printable_text(note['delivery_retry']) if note.get('delivery_retry') else ''}"
         f"{' identity=mismatch' if ident == 'version-mismatch' else ''}"
@@ -2012,6 +2090,99 @@ def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None 
     return "\n".join(diagnostics)
 
 
+def _plugin_digest(root: Path) -> str | None:
+    """A30 hashes text paths in code-point order, including the final LF."""
+    import hashlib
+
+    files = {}
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            return None
+        pending = [root / "hooks", root / "tools"]
+        while pending:
+            directory = pending.pop()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return None
+            for path in directory.iterdir():
+                relative = path.relative_to(root).as_posix()
+                relative.encode("utf-8")
+                if "\n" in relative:
+                    return None
+                mode = path.lstat().st_mode
+                if stat.S_ISDIR(mode):
+                    if path.name != "__pycache__":
+                        pending.append(path)
+                elif stat.S_ISREG(mode):
+                    if not path.name.endswith(".pyc"):
+                        files[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+                else:
+                    return None
+    except (OSError, ValueError):
+        return None
+    rows = "".join(f"{files[name]} {name}\n" for name in sorted(files))
+    return hashlib.sha256(rows.encode("utf-8")).hexdigest()
+
+
+def _plugin_status(root):
+    path = Path(root)
+    if not path.is_absolute():
+        return None
+    for folder in (".claude-plugin", ".codex-plugin"):
+        manifest = path / folder / "plugin.json"
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        name = data.get("name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name:
+            return dict(name=name, tree_sha256=_plugin_digest(path))
+    return None
+
+
+def _status_document(store, host, end):
+    # All monitor evidence comes from this single note, even during a handoff.
+    snapshot = bounded_root_call(store.load)
+    note = snapshot.value if snapshot.kind == "ok" else default_note()
+    key = note.get("window")
+    stamp = None
+    if valid_window_key(key):
+        held = bounded_root_call(lambda: WindowLock(key, read_only=True).holder())
+        if held.kind == "ok":
+            stamp = held.value
+    state = _state_at_stamp(note, stamp, min(PS_BUDGET, _remaining(end)))
+    current = bounded_root_call(lambda: status_window_record(store, note, host, read_only=True))
+    record = current.value if current.kind == "ok" else None
+    leader = note.get("leader") or {}
+    alive = process_liveness(leader, min(PS_BUDGET, _remaining(end))) if leader else PROC_DEAD
+    previous = shown_exit_reason(note) if not leader or alive == PROC_DEAD else None
+    reason = previous if previous and state == "unavailable" else note.get("reason")
+    own = leader.get("doorbell") or {}
+    monitor = {k: own.get(k) for k in ("kit", "sha256", "schema_digest")}
+    monitor["loaded"] = own.get("loaded", "absent")
+    engine = _observe_engine(record, end)
+    plugin = None
+    if leader.get("plugin_root"):
+        observed = bounded_root_call(lambda: _plugin_status(leader["plugin_root"]))
+        if observed.kind == "ok":
+            plugin = observed.value
+    warning = note.get("mismatch_warned") or {}
+    generation = record.generation if record else None
+    display = dict(doorbell=f"{own.get('kit') or '-'}@{own.get('sha') or '-'}" if own else "-",
+                   schema=(own.get("schema_digest") or "-")[:8], generation=generation)
+    return dict(
+        format="adt-monitor-status-v1", checked_at=_utc_stamp(), host=host, host_session=store.session,
+        window=record.window_key if record else None, session=record.session_id if record else None,
+        seat=record.seat_address if record else None, generation=generation,
+        state=state, reason=reason, exit=previous,
+        leader=dict(instance=leader.get("instance"), pid=leader.get("pid"),
+                    start_id=leader.get("start_id"), alive=alive),
+        monitor=monitor, arm=leader.get("arm") if leader.get("doorbell_armed") else None,
+        status_engine=engine,
+        drain_warning="version-mismatch" if warning.get("digests") or warning.get("pending") else None,
+        plugin=plugin or dict(name=None, tree_sha256=None), hook_config="not-proven", display=display,
+    )
+
+
 def status(args) -> int:
     end = time.monotonic() + STATUS_BUDGET
     with root_budget(cap=end):
@@ -2019,6 +2190,9 @@ def status(args) -> int:
         if not valid_session_id(session):
             print("relay-monitor: invalid-session-id", file=sys.stderr)
             return 2
+        if getattr(args, "json", False):
+            store = NoteStore(session, read_only=True)
+            return emit_json(_status_document(store, decide_host(args, None, os.environ), end))
         store = NoteStore(session)
         with contextlib.suppress(LockTimeout), store.state_lock(timeout=0.05):
             sweep_owner_files(store)  # eventual cleanup; never the referenced file; skipped while busy (F3)
@@ -2391,7 +2565,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--deadline", type=float, default=DRAIN_DEADLINE)
     sub.add_parser("session-start", parents=[common])
     sub.add_parser("session-end", parents=[common])
-    sub.add_parser("status", parents=[common])
+    sub.add_parser("status", parents=[common]).add_argument("--json", action="store_true")
     p = sub.add_parser("operator", parents=[common])
     p.add_argument("--root", action="append", default=[])
     p.add_argument("--since")

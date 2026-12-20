@@ -518,7 +518,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "a1d5a069be86fbd71bb0b4bbbba3a8fd536fd27572352d6df02af05bc6ee2937",
+    "sha256": "fc6142773a061f21169080c2297f743495a92cc01cb93f1a5ca712d3186b043c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1826,7 +1826,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "a1d5a069be86fbd71bb0b4bbbba3a8fd536fd27572352d6df02af05bc6ee2937",
+    "sha256": "fc6142773a061f21169080c2297f743495a92cc01cb93f1a5ca712d3186b043c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -3038,7 +3038,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "a1d5a069be86fbd71bb0b4bbbba3a8fd536fd27572352d6df02af05bc6ee2937",
+    "sha256": "fc6142773a061f21169080c2297f743495a92cc01cb93f1a5ca712d3186b043c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {

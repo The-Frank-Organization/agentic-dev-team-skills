@@ -6647,6 +6647,407 @@ class MismatchTests(FollowProcessMixin, TmpEnv):
             self.assertEqual(marked, generation if expected else (1 if committed else None))
 
 
+class StatusEvidenceTests(TmpEnv):
+    hosts = ("codex", "claude-code")
+    stamp = "2026-12-20T12:00:00.000Z"
+
+    def setUp(self):
+        super().setUp()
+        self.api = self.rm._session_api()
+        self.schema = self.api._registry_and_digest()[1]
+        self.identity = self.api.ConnectIdentity("store", "engine1", "build", self.schema)
+        self.plugin = self.base / "plugin"
+        for folder in ("hooks", "tools", ".claude-plugin"):
+            (self.plugin / folder).mkdir(parents=True)
+        (self.plugin / ".claude-plugin/plugin.json").write_text('{"name":"test-kit","version":"1"}')
+        (self.plugin / "tools/a").write_bytes(b"a")
+        (self.plugin / "hooks/z").write_bytes(b"z")
+
+    def record(self, host):
+        import window_record
+        from .window_follow_fixture import fixed_window
+
+        session = "thread-" + host
+        win = (self.rm.follow_window(host, session) if host == "codex"
+               else fixed_window(self.rm.window, os.getpid()))
+        record = window_record.WindowRecord(
+            win.key, host, session, "id", "seat@v3", "project", "key", "bound", 7,
+            str(self.base / "ready"), True, 1)
+        window_record.write(record, home=pathlib.Path.home())
+        return win, record
+
+    def ready(self, record, schema=None):
+        return self.api.ReadyFile(record.ready_path, str(self.base / "absent.sock"), "store",
+                                  "build", schema or self.schema, 1)
+
+    def test_schema_check_results(self):
+        rm, api = self.rm, self.api
+        _, record = self.record("codex")
+        good = self.ready(record)
+        bad = self.ready(record, "foreign")
+        a, b = (bad, "a" * 64), (bad, "b" * 64)
+        match = (good, "c" * 64)
+        with (
+            mock.patch.object(api, "read_ready_record", return_value=a) as checked,
+            mock.patch.object(api.ApiClient, "open", side_effect=api.LocalRefusal("ready_file_mismatch")) as opened,
+        ):
+            rm.status_line(rm.NoteStore(record.host_session_id), None, host="codex")
+        self.assertEqual(checked.call_count, 2, "schema refusal requires two checked reads")
+        opened.assert_not_called()
+        refused = api.LocalRefusal("ready_file_invalid")
+        for reads, expected, budget in (
+            ([match], "match", 1), ([a, a], "mismatch", 1),
+            ([a, b], "uncertain", 1), ([a, match], "uncertain", 1),
+            ([refused], "uncertain", 1), ([a, refused], "uncertain", 1),
+            ([FileNotFoundError()], "uncertain", 1), ([], "uncertain", 0),
+            ([a], "uncertain", 0.05),
+        ):
+            with (
+                mock.patch.object(api, "read_ready_record", side_effect=reads) as read,
+                mock.patch.object(api.ApiClient, "open", side_effect=AssertionError("schema opened socket")),
+                mock.patch.object(rm.time, "sleep") as pause,
+            ):
+                result = rm._check_schema(record, time.monotonic() + budget)
+            self.assertEqual(result.state, expected)
+            self.assertEqual(read.call_args_list, [mock.call(record.ready_path)] * len(reads))
+            self.assertEqual(pause.call_args_list, [mock.call(0.1)] if len(reads) == 2 else [])
+            if expected != "uncertain":
+                self.assertIs(result.ready, reads[0][0])
+                self.assertEqual(result.sha256, reads[0][1])
+
+        # The path changes before the socket opens. Only the accepted object is eligible.
+        path = pathlib.Path(record.ready_path)
+        path.write_bytes(b"old")
+        client = mock.Mock(connect_identity=self.identity)
+
+        def replace(_):
+            path.write_bytes(b"new")
+            return match
+
+        with (
+            mock.patch.object(api, "read_ready_record", side_effect=replace) as read,
+            mock.patch.object(api.ApiClient, "open", return_value=client) as opened,
+        ):
+            line = rm.status_line(rm.NoteStore(record.host_session_id), None, host="codex")
+        self.assertEqual(path.read_bytes(), b"new")
+        self.assertIn("daemon=v3", line)
+        read.assert_called_once_with(str(path))
+        self.assertIs(opened.call_args.args[0], good)
+        client.close.assert_called_once()
+
+    def test_plugin_digest_rule(self):
+        store, _, _ = self.seed("codex")
+        root = self.plugin
+        (root / "tools/d").mkdir()
+        (root / "tools/d/x").write_bytes(b"x")
+        (root / "tools/d-x").write_bytes(b"y")
+        observed = self.status("codex", store.session)["plugin"]["tree_sha256"]
+        digest = self.rm._plugin_digest
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        # Text order puts '-' before '/', unlike a sort by path components.
+        expected = sha((f"{sha(b'z')} hooks/z\n{sha(b'a')} tools/a\n"
+                        f"{sha(b'y')} tools/d-x\n{sha(b'x')} tools/d/x\n").encode())
+        self.assertEqual(observed, expected)
+        (root / "tools/__pycache__").mkdir()
+        (root / "tools/__pycache__/ignored").write_text("cache")
+        (root / "hooks/a.pyc").touch()
+        self.assertEqual(digest(root), expected)
+        path = root / "tools/new\nline"
+        path.touch()
+        self.assertIsNone(digest(root))
+        path.unlink()
+
+        # Forced entry on both hosts. macOS cannot create this name on disk.
+        invalid = root / "tools" / "\udcff"
+        class ForcedPath(type(root)):
+            def iterdir(self):
+                yield from super().iterdir()
+                if self == root / "tools":
+                    yield self / invalid.name
+
+            def lstat(self):
+                return (root / "tools/a").lstat() if self == invalid else super().lstat()
+
+            def read_bytes(self):
+                return b"a" if self == invalid else super().read_bytes()
+
+        self.assertIsNone(digest(ForcedPath(root)))
+        link = root / "hooks/link"
+        link.symlink_to(root / "tools/a")
+        self.assertIsNone(digest(root))
+        link.unlink()
+        os.mkfifo(link)
+        self.assertIsNone(digest(root))
+        link.unlink()
+        (root / "tools/a").write_bytes(b"changed")
+        self.assertNotEqual(digest(root), expected)
+        self.assertIsNone(digest(root / "missing"))
+
+    def status(self, host, session):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = self.rm.main(["status", "--host", host, "--session", session, "--json"])
+            except SystemExit as exc:
+                code = exc.code
+        self.assertEqual(code, 0, "status --json unavailable")
+        return json.loads(out.getvalue())
+
+    def snapshot(self):
+        return {p: (s.st_mode, s.st_mtime_ns, s.st_ino, p.read_bytes() if p.is_file() else None)
+                for p in self.base.rglob("*") for s in [p.lstat()]}
+
+    def test_empty_explicit_session(self):
+        for host in self.hosts:
+            env = dict(os.environ, CLAUDE_CODE_SESSION_ID="claude", CODEX_THREAD_ID="thread")
+            env["CODEX_THREAD_ID" if host == "codex" else "CLAUDE_CODE_SESSION_ID"] = ""
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "status", "--host", host,
+                                     "--session", "", "--json"], env=env, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+
+    def seed(self, host):
+        win, record = self.record(host)
+        store = self.rm.NoteStore(record.host_session_id)
+        lock = self.rm.WindowLock(win.key)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        with mock.patch.object(self.rm, "run_relay", return_value=({}, 1)):
+            leader = self.rm.leader_record(str(self.plugin))
+        self.assertTrue(lock.stamp(leader["instance"], leader["pid"], leader["start_time"],
+                                   start_id=leader.get("start_id")))
+        leader.update(doorbell_armed=True, arm=dict(
+            window=win.key, generation=7, session="bound", seat="seat@v3", armed_at=self.stamp,
+            ready_sha256="2" * 64, **dataclasses.asdict(self.identity)))
+        store.update(lambda n: n.update(leader=leader, host=host, window=win.key))
+        return store, record, leader
+
+    def test_status_json_fields_and_no_write(self):
+        for host in self.hosts:
+            before = self.snapshot()
+            empty = self.status(host, "unbound")
+            self.assertEqual(self.snapshot(), before)
+            self.assertIsNone(empty["arm"])
+            self.assertEqual(empty["status_engine"]["answer"], "unchecked")
+        self.assertFalse((self.base / "adt-relay-monitor").exists())
+        for host in self.hosts:
+            store, record, leader = self.seed(host)
+            store.owner_lock_path("stale").touch()
+            store.path.parent.chmod(0o750)
+            self.rm.account_layout.windows(pathlib.Path.home()).chmod(0o750)
+            client = mock.Mock(connect_identity=self.identity)
+            before = self.snapshot()
+            with (
+                mock.patch.object(self.api, "read_ready_record", return_value=(self.ready(record), "2" * 64)),
+                mock.patch.object(self.api.ApiClient, "open", return_value=client),
+                mock.patch.object(self.rm, "sweep_owner_files", side_effect=AssertionError("sweep")),
+                mock.patch.object(self.rm.NoteStore, "save", side_effect=AssertionError("save")),
+            ):
+                doc = self.status(host, store.session)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(doc["format"], "adt-monitor-status-v1")
+            self.assertRegex(doc["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+            self.assertEqual((doc["host"], doc["host_session"], doc["session"]), (host, store.session, "bound"))
+            self.assertEqual((doc["window"], doc["seat"], doc["generation"]), (record.window_key, "seat@v3", 7))
+            self.assertEqual((doc["state"], doc["reason"], doc["exit"]), ("armed", None, None))
+            self.assertEqual(doc["leader"], dict(alive="alive", **{k: leader[k] for k in ("pid", "start_id", "instance")}))
+            self.assertEqual(doc["arm"], leader["arm"])
+            self.assertEqual(doc["status_engine"], dict(answer="ok", **dataclasses.asdict(self.identity)))
+            self.assertEqual(doc["monitor"], {k: leader["doorbell"][k] for k in ("kit", "loaded", "sha256", "schema_digest")})
+            self.assertEqual(doc["plugin"], dict(name="test-kit", tree_sha256=self.rm._plugin_digest(self.plugin)))
+            self.assertEqual(doc["hook_config"], "not-proven")
+            self.assertIsNone(doc["drain_warning"])
+            self.assertEqual(doc["display"], dict(doorbell="1@" + script_digest8(), schema=self.schema[:8], generation=7))
+            client.close.assert_called_once()
+            with (mock.patch.object(self.api, "read_ready_record", return_value=(self.ready(record, "other"), "3" * 64)),
+                  mock.patch.object(self.api.ApiClient, "open", side_effect=AssertionError("mismatch opened"))):
+                self.assertEqual(self.status(host, store.session)["status_engine"]["answer"], "mismatch")
+            store.path.unlink()
+            before = self.snapshot()
+            self.assertIsNone(self.status(host, store.session)["arm"])
+            self.assertEqual(self.snapshot(), before)
+
+    def test_older_records(self):
+        store = self.rm.NoteStore("legacy")
+        old = ('{"version":1,"host":"codex","window":"cx-legacy","phase":"unavailable",'
+               '"exit":{"reason":"terminated","detail":null,"at":"20261220-010101","instance":"a"},'
+               '"leader":null,"updated":"20261220-010101"}')
+        store.path.write_text(old)
+        self.assertEqual(store.load()["exit"]["reason"], "terminated")
+        self.assertEqual(self.status("codex", "legacy")["exit"], "terminated")
+        old_leader = ('{"pid":1,"instance":"a","start_time":null,"identity":null,'
+                      '"doorbell":{"kit":"1","sha":"12345678"}}')
+        store.path.write_text(old.replace('"leader":null', '"leader":' + old_leader))
+        self.assertEqual(store.load()["leader"]["doorbell"]["sha"], "12345678")
+        self.assertEqual(self.status("codex", "legacy")["monitor"]["loaded"], "absent")
+        store.update(lambda n: n["leader"]["doorbell"].update(loaded="unverified", sha256=None))
+        self.assertEqual(self.status("codex", "legacy")["monitor"]["loaded"], "unverified")
+
+    def test_plain_status_mismatch_word(self):
+        for host in self.hosts:
+            store, record, leader = self.seed(host)
+            bad = self.ready(record, "foreign")
+            values = [(bad, "1" * 64), (bad, "2" * 64)]
+            for reads, expected in ((values[:1] * 2, "mismatch"), (values, None),
+                                    ([self.api.EndpointUnavailable("unknown")], "no-answer"),
+                                    ([self.api.LocalRefusal("ready_file_invalid")], None)):
+                with (
+                    mock.patch.object(self.api, "read_ready_record", side_effect=reads),
+                    mock.patch.object(self.api.ApiClient, "open", side_effect=AssertionError("unexpected open")),
+                ):
+                    line = self.rm.status_line(store, None, host=host)
+                self.assertEqual("engine=mismatch" in line, expected == "mismatch")
+                self.assertEqual("engine=no-answer" in line, expected == "no-answer")
+                self.assertIn("schema=" + self.schema[:8], line)
+                self.assertIn("generation=7", line)
+            path = pathlib.Path(record.ready_path)
+            path.write_text(json.dumps(dict(format="adt-ready-v1", socket=bad.socket, store_id="store",
+                                            build_id="b" * 64, schema_digest="0" * 64, pid=os.getpid())))
+            path.chmod(0o600)
+            start = time.monotonic()
+            result = subprocess.run([sys.executable, "-B", str(SCRIPT), "status", "--host", host,
+                                     "--session", store.session], capture_output=True, text=True, timeout=60)
+            self.assertLess(time.monotonic() - start, 2.0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("engine=mismatch", result.stdout)
+
+    def test_pass_rule_failures(self):
+        # Apply the operator's comparison independently to two actual status reads.
+        store, record, leader = self.seed("codex")
+        install = dict(kit="1", monitor_sha256=hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        engine = dataclasses.asdict(self.identity)
+        with (
+            mock.patch.object(self.api, "read_ready_record", return_value=(self.ready(record), "2" * 64)),
+            mock.patch.object(self.api.ApiClient, "open", return_value=mock.Mock(connect_identity=self.identity)),
+        ):
+            first, second = [self.status("codex", store.session) for _ in range(2)]
+            plain = self.rm.status_line(store, None, host="codex")
+        plugin = dict(name="test-kit", tree_sha256=self.rm._plugin_digest(self.plugin))
+
+        def proven(doc, *, plugins=(plugin,), checked="2026-12-20T11:59:59.999Z"):
+            arm, monitor, process = doc["arm"], doc["monitor"], doc["leader"]
+            observed = doc["status_engine"]
+            return bool(
+                doc["state"] == "armed" and process["alive"] == "alive" and arm
+                and doc["host_session"] == store.session
+                and plain.startswith("relay-monitor: armed ")
+                and all(f"{k}={doc[k]}" in plain.split() for k in ("window", "generation"))
+                and all(doc[k] == arm[k] for k in ("window", "generation", "session", "seat"))
+                and arm["armed_at"] > checked and arm == first["arm"]
+                and all(process[k] and process[k] == first["leader"][k] for k in ("instance", "start_id"))
+                and monitor["loaded"] == "verified" and monitor["kit"] == install["kit"]
+                and monitor["sha256"] == install["monitor_sha256"]
+                and monitor.get("schema_digest") and monitor["schema_digest"] == engine["schema_digest"]
+                and observed["answer"] == "ok"
+                and all(observed[k] == arm[k] == v for k, v in engine.items())
+                and doc["plugin"]["tree_sha256"]
+                and [p for p in plugins if p["name"] == doc["plugin"]["name"]] == [doc["plugin"]]
+                and doc["hook_config"] == "not-proven")
+
+        self.assertTrue(proven(first))
+        self.assertTrue(proven(second))
+        for key, value in (("session", "changed"), ("generation", 8), ("arm", None)):
+            self.assertFalse(proven({**second, key: value}))
+        for field, key, value in (
+            ("status_engine", "runtime_instance_id", "engine2"), ("leader", "instance", "new"),
+            ("leader", "alive", "unknown"), ("leader", "start_id", "changed"),
+            ("monitor", "loaded", "unverified"), ("monitor", "schema_digest", None),
+        ):
+            changed = copy.deepcopy(second)
+            changed[field][key] = value
+            self.assertFalse(proven(changed))
+        self.assertFalse(proven(second, checked=self.stamp))
+        self.assertFalse(proven(second, checked="2026-12-20T12:00:00.001Z"))
+        self.assertFalse(proven(second, plugins=[plugin, plugin]))
+        del second["monitor"]["schema_digest"]
+        self.assertFalse(proven(second))
+        store.update(lambda n: n["leader"]["doorbell"].update(schema_digest=None))
+        with (
+            mock.patch.object(self.api, "read_ready_record", return_value=(self.ready(record), "2" * 64)),
+            mock.patch.object(self.api.ApiClient, "open", return_value=mock.Mock(connect_identity=self.identity)),
+        ):
+            missing = self.status("codex", store.session)
+        self.assertIsNone(missing["monitor"]["schema_digest"])
+        self.assertFalse(proven(missing))
+
+    def test_arm_record_life(self):
+        import pending_ends
+
+        rm, api = self.rm, self.api
+        snapshots = {}
+        for host in self.hosts:
+            win, record = self.record(host)
+            store = rm.NoteStore(record.host_session_id)
+            waits, disarms = [], []
+            clock = mock.Mock(wraps=time)
+            clock.time.return_value = 0
+            original = rm.NoteStore.update
+            busy = True
+            opens = 0
+
+            def delayed(note_store, *args, **kwargs):
+                nonlocal busy
+                if busy:
+                    busy = False
+                    raise rm.LockTimeout()
+                return original(note_store, *args, **kwargs)
+
+            def opening(*args, **kwargs):
+                nonlocal opens
+                opens += 1
+                self.assertLessEqual(opens, 2)
+                if opens == 2:
+                    disarms.append(store.load()["leader"])
+                identity = dataclasses.replace(self.identity, runtime_instance_id=f"engine{opens}")
+                return mock.Mock(connect_identity=identity, call=call)
+
+            def call(op, args, **kwargs):
+                if op == "session.resume":
+                    self.assertEqual(args["session_id"], "bound")
+                if op == "session.doorbell-state":
+                    clock.time.return_value = opens
+                if op == "delivery.wait":
+                    waits.append(store.load()["leader"])
+                    if len(waits) == 1:
+                        clock.time.return_value = 10  # publication retry, after the successful arm
+                        return ApiDoorbellTests.answer()
+                    if opens == 2:
+                        rm._request_stop(signal.SIGTERM, None)
+                    raise api.EndpointUnavailable("unknown")
+                return {}
+
+            with (
+                mock.patch.object(rm, "time", clock),
+                mock.patch.object(rm, "BACKOFF", 0),
+                mock.patch.object(rm, "run_relay", return_value=({}, 1)),
+                mock.patch.object(rm, "follow_window", return_value=win),
+                mock.patch.object(rm, "stop_line"),
+                mock.patch.object(rm, "FdSink", return_value=rm.ByteSink()),
+                mock.patch.object(rm.NoteStore, "update", delayed),
+                mock.patch.object(pending_ends, "ReplayWorker"),
+                mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "fixture")),
+                mock.patch.object(api, "read_ready_record", side_effect=[
+                    (self.ready(record), "1" * 64), (self.ready(record), "2" * 64)]),
+                mock.patch.object(api.ApiClient, "open", side_effect=opening),
+            ):
+                self.assertEqual(rm.follow(ns(host=host, session=store.session)), 0)
+            snapshots[host] = (win.key, waits, disarms)
+
+        for key, waits, disarms in snapshots.values():
+            self.assertEqual((len(waits), len(disarms)), (3, 1))
+            self.assertFalse(waits[0].get("doorbell_armed"))
+            self.assertFalse(disarms[0]["doorbell_armed"])
+            self.assertIsNone(disarms[0].get("arm"))
+            for i, leader in enumerate(waits[1:], 1):
+                self.assertTrue(leader["doorbell_armed"])
+                self.assertIsNotNone(leader.get("arm"), "successful arm has no connection record")
+                identity = dataclasses.replace(self.identity, runtime_instance_id=f"engine{i}")
+                self.assertEqual(leader["arm"], dict(
+                    window=key, session="bound", seat="seat@v3", generation=7,
+                    armed_at=f"1970-01-01T00:00:0{i}.000Z", ready_sha256=str(i) * 64,
+                    **dataclasses.asdict(identity)))
+
+
 class ApiFollowerTests(unittest.TestCase):
     def setUp(self):
         self.m = load_script()
