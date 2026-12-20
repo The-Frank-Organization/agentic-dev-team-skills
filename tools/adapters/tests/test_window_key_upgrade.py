@@ -517,6 +517,9 @@ class OwnershipTests(FollowProcessMixin, TmpEnv):
         self.assertEqual(sum(p.poll() is None for p, _ in children), 1)
         loser = next(p for p, _ in children if p.poll() == 0)
         self.assertEqual(loser.wait(timeout=60), 0)
+        # Let the winner reap its version child before cleanup kills the monitor.
+        winner = next(p for p, _ in children if p.poll() is None)
+        self.wait_for_own_leader(winner)
 
     def test_follow_window_does_not_read_window_override(self):
         rm = self.rm
