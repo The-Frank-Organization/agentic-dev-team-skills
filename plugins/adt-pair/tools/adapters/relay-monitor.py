@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
+_RUNNING_CODE = sys._getframe().f_code
 _ADAPTERS_DIR = str(Path(__file__).resolve().parent)
 _TOOLS_DIR = str(Path(_ADAPTERS_DIR).parent)
 if _TOOLS_DIR not in sys.path:
@@ -80,7 +81,9 @@ PS_BUDGET = 0.25  # one process start-time read on the status path, used only wh
 WRITE_BUDGET = 0.1  # a note write on the status path; a busy note is skipped, never waited on (G2)
 IDENTITY_TTL = 60.0
 INDEX_MAX_BYTES = 16 * 1024 * 1024
-FOLLOWER_EXIT = frozenset({"transport-failed", "follower-error", "window-gone", "terminated"})
+FOLLOWER_EXIT = frozenset({"transport-failed", "follower-error", "window-gone", "terminated", "version-mismatch"})
+MISMATCH_LINE = ("relay: kit and engine do not match. Ask the operator to finish the upgrade "
+                 "or rollback and then restart this session.")
 INDEX_UNAVAILABLE = frozenset({"index-missing", "index-malformed", "index-unreadable", "root-stalled"})
 SIGNATURE_STALLED = object()
 NOTE_VERSION = 1
@@ -181,6 +184,9 @@ def set_reason(note: dict, reason: str | None, detail: str | None = None) -> Non
 def record_exit(note: dict, *, reason: str, detail: str | None, instance: str) -> None:
     # Only follow originates an exit; this bypasses legacy-reason inference.
     note["exit"] = dict(reason=reason, detail=detail, at=now_stamp(), instance=instance)
+    if reason == "version-mismatch":
+        monitor = (note.get("leader") or {}).get("doorbell") or {}
+        note["exit"].update(monitor_sha256=monitor.get("sha256"), monitor_loaded=monitor.get("loaded", "absent"))
     note.pop("delivery_retry", None)
     note.update(phase="unavailable", reason=reason, reason_detail=None, leader=None)
 
@@ -291,7 +297,7 @@ def process_start_time(pid: int, timeout: float = 5.0) -> str | None:
     return window.process_start(pid, timeout)
 
 
-def own_identity(plugin_root: str | None) -> dict:
+def own_identity(plugin_root: str | None, *, evidence: bool = False) -> dict:
     """This file's own code: the kit version of the tree it ships in and the first 8 hex of its sha256.
 
     The kit comes from the plugin manifest under `plugin_root`, else from the tree this file sits in
@@ -300,22 +306,35 @@ def own_identity(plugin_root: str | None) -> dict:
     import hashlib
 
     here = Path(__file__).resolve()
-    try:
-        sha = hashlib.sha256(here.read_bytes()).hexdigest()[:8]
-    except OSError:
-        sha = "unknown"
+    result = {"sha": "unknown"}
+    if evidence:
+        # Evidence is optional. A persistent client load failure must reach
+        # the normal follower-error writer after publication, even if unbound.
+        try:
+            schema = _session_api()._registry_and_digest()[1]
+        except Exception:
+            schema = None
+        result.update(loaded="unverified", sha256=None, schema_digest=schema)
+    # A replacement can precede publication. Only attest bytes that compile
+    # to this module's running code, independently of the short display hash.
+    with contextlib.suppress(OSError, SyntaxError, ValueError, OverflowError, RecursionError):
+        raw = here.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        result["sha"] = digest[:8]
+        if evidence and compile(raw, _RUNNING_CODE.co_filename, "exec", dont_inherit=True) == _RUNNING_CODE:
+            result.update(loaded="verified", sha256=digest)
     kit = None
     for base in ([Path(plugin_root)] if plugin_root else []) + [here.parents[2]]:
         for manifest in (base / ".claude-plugin" / "plugin.json", base / ".codex-plugin" / "plugin.json"):
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 kit = json.loads(manifest.read_text(encoding="utf-8")).get("version") or None
             if kit:
-                return {"kit": kit, "sha": sha}
+                return {"kit": kit, **result}
         with contextlib.suppress(OSError):
             found = re.search(r'^KIT_VERSION = "([^"]+)"', (base / "tools" / "relay_engine" / "version.py").read_text(encoding="utf-8"), re.M)
             if found:
-                return {"kit": found.group(1), "sha": sha}
-    return {"kit": kit, "sha": sha}
+                return {"kit": found.group(1), **result}
+    return {"kit": kit, **result}
 
 
 def leader_record(
@@ -334,7 +353,8 @@ def leader_record(
         **({"start_id": start_id} if start_id is not None else {}),
         "instance": str(uuid.uuid4()),
         "identity": identity,
-        "doorbell": own_identity(plugin_root),
+        "plugin_root": str(Path(plugin_root).resolve() if plugin_root else Path(__file__).resolve().parents[2]),
+        "doorbell": own_identity(plugin_root, evidence=True),
     }
 
 
@@ -1287,9 +1307,12 @@ def _serve_api_doorbell(
         return _ApiDoorbell(None, instance_id, emit_current, can_deliver=current, on_wait=on_wait)
 
     loop = new_loop()
+    last_mismatch = None
     try:
         while stop_reason() is None:
             candidate = current_record()
+            if candidate != record:
+                last_mismatch = None
             if candidate != record or disarm_pending:
                 disarm()
             if disarm_pending or candidate is None:
@@ -1299,10 +1322,16 @@ def _serve_api_doorbell(
                 record = candidate
                 loop = new_loop()
             client = None
+            # Only the open below can extend a run. Any other result, even
+            # the same refusal from a later service call, breaks the run.
+            previous, last_mismatch = last_mismatch, None
+            opening = False
             try:
                 key = api.read_key_file(record.key_path)
-                ready = api.read_ready_file(record.ready_path)
+                ready, digest = api.read_ready_record(record.ready_path)
+                opening = True
                 client = api.ApiClient.open(ready, deadline=time.monotonic() + 5.0)
+                opening = False
                 loop.client = client
                 loop._call("session.resume", {
                     "key_id": key.key_id, "key_secret": key.key_secret,
@@ -1330,6 +1359,10 @@ def _serve_api_doorbell(
                     retry(error.outcome)
             except api.LocalRefusal as error:
                 if current():
+                    if opening and error.kind == "ready_file_mismatch":
+                        last_mismatch = (record.session_id, record.generation, record.ready_path, digest)
+                        if last_mismatch == previous and stop_reason() is None:
+                            return "version-mismatch", MISMATCH_LINE
                     retry(error.kind)
             except _DoorbellStopped:
                 pass
@@ -1346,6 +1379,25 @@ def _serve_api_doorbell(
     finally:
         if worker_started:
             worker.cancel()
+
+
+def _write_mismatch(sink, line: str, *, partial: bool) -> int:
+    frame = (("\n" if partial else "") + line + "\n").encode("utf-8")
+    end = time.monotonic() + 1.0
+    offset = 0
+    try:
+        while offset < len(frame):
+            if time.monotonic() >= end:
+                raise TimeoutError
+            written = sink.write(frame[offset:])
+            if not written:
+                sink.wait_writable(min(0.1, _remaining(end)))
+            offset += written
+        sink.flush()
+    except OSError:
+        print("relay-monitor: version mismatch (line not shown)", file=sys.stderr)
+        return 1
+    return 0
 
 
 def _follow(args, session: str) -> int:
@@ -1493,6 +1545,9 @@ def _follow(args, session: str) -> int:
         if reason == "window-gone" and isinstance(win, window.Window):
             _finish_window_session(win.key, "claude-code", end=time.monotonic() + STATUS_BUDGET)
         record_own_exit(store, reason=reason, instance=me["instance"])
+        if reason == "version-mismatch":
+            # Keep the window through the last byte. The finally releases it.
+            return _write_mismatch(sink, exit_line, partial=partial_write)
         leader.release()
         if reason in ("terminated", "window-gone"):
             stop_line(sys.stdout.fileno(), reason.replace("-", " "), end_partial=partial_write)

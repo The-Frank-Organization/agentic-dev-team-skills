@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import dataclasses
 import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -31,11 +32,11 @@ SCRIPT = HERE.parent / "relay-monitor.py"
 WINDOW_FIXTURE = HERE / "window_follow_fixture.py"
 
 
-def follow_argv(pid=None, start=None, *, session="psess", script=SCRIPT):
+def follow_argv(pid=None, start=None, *, session="psess", script=SCRIPT, host="claude-code"):
     base = [sys.executable, str(script)]
-    if pid is not None:
+    if pid is not None and host == "claude-code":
         base = [sys.executable, str(WINDOW_FIXTURE), str(script), str(pid), start or ""]
-    return [*base, "follow", "--host", "claude-code", "--session", session]
+    return [*base, "follow", "--host", host, "--session", session]
 REPO = HERE.parent.parent.parent
 STARTUP_WAIT_SECONDS = 60.0
 # Bound a child that ignores the marker failure. The test checks its exit and error text.
@@ -1269,16 +1270,17 @@ class FollowProcessMixin:
         )
         return p
 
-    def connect_api_fixture(self, pid, session="psess", *, window_start=None):
+    def connect_api_fixture(self, pid, session="psess", *, window_start=None,
+                            host="claude-code", ready_path="fixture-ready"):
         import window_record
         from .window_follow_fixture import fixed_window
 
-        key = fixed_window(self.rm.window, pid, window_start).key
+        key = "cx-" + session if host == "codex" else fixed_window(self.rm.window, pid, window_start).key
         window_record.write(window_record.WindowRecord(
-            window_key=key, host="claude-code", host_session_id=session,
+            window_key=key, host=host, host_session_id=session,
             seat_id="seat", seat_address="b.implementer", project_id="project",
             key_path="fixture-key", session_id="api-session", generation=1,
-            ready_path="fixture-ready", connected=True, written_at_ms=1,
+            ready_path=ready_path, connected=True, written_at_ms=1,
         ), home=pathlib.Path.home())
 
     def spawn_api_follower(self, pid, *, wait=True, release_row=None, ack_marker=None,
@@ -1286,11 +1288,14 @@ class FollowProcessMixin:
                            skip_armed=False, accept_bytes=None, wait_fault=None,
                            session="psess", first_wait_completed=None, resume_fault=None,
                            unavailable_socket=None, full_pipe=False, fallback_marker=None,
-                           extra_env=None, resume_trace=None):
+                           extra_env=None, resume_trace=None, host="claude-code", actual_ready=None):
         window_start = utc_lstart(pid)
         env = {**os.environ, **(extra_env or {})}
+        if host == "codex":
+            env["CODEX_THREAD_ID"] = session
         if connected:
-            self.connect_api_fixture(pid, session, window_start=window_start)
+            self.connect_api_fixture(pid, session, window_start=window_start, host=host,
+                                     ready_path=str(actual_ready) if actual_ready else "fixture-ready")
         if accept_bytes is not None:
             env["ADT_TEST_SINK_ACCEPT"] = str(accept_bytes)
         with tempfile.NamedTemporaryFile(dir=self.base) as unique:
@@ -1453,12 +1458,26 @@ def key_for_path(path):
 api_client.read_key_file = key_for_path
 missing_socket = {str(unavailable_socket) if unavailable_socket else ""!r}
 if missing_socket:
-    api_client.read_ready_file = lambda path: api_client.ReadyFile(
-        path, missing_socket, "fixture-store", "fixture-build", api_client._registry_and_digest()[1], 1)
+    api_client.read_ready_record = lambda path: (api_client.ReadyFile(
+        path, missing_socket, "fixture-store", "fixture-build", api_client._registry_and_digest()[1], 1), "1" * 64)
+elif {bool(actual_ready)!r}:
+    checked_read = api_client.read_ready_record
+    mismatches = 0
+
+    def traced_read(path):
+        global mismatches
+        value, digest = checked_read(path)
+        if value.schema_digest != api_client._registry_and_digest()[1]:
+            mismatches += 1
+            if mismatches == 3:
+                Path(path).with_name("third-mismatch").touch()
+        return value, digest
+
+    api_client.read_ready_record = traced_read
 else:
-    api_client.read_ready_file = lambda path: object()
+    api_client.read_ready_record = lambda path: (object(), "1" * 64)
     api_client.ApiClient.open = lambda *args, **kwargs: Client()
-sys.argv = {follow_argv(pid, window_start, session=session)[1:]!r}
+sys.argv = {follow_argv(pid, window_start, session=session, host=host)[1:]!r}
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
         proc = subprocess.Popen(
@@ -2971,6 +2990,10 @@ class HookCompatibilityTests(TmpEnv):
                 self.assertFalse(self.store.path.exists())
 
 
+def matching_ready(api, path):
+    return api.ReadyFile(str(path), "/scratch/api", "store", "build", api._registry_and_digest()[1], 1)
+
+
 class DrainTests(TmpEnv):
 
     def test_stop_drain_matrix(self):
@@ -3043,7 +3066,7 @@ class DrainTests(TmpEnv):
 
                 try:
                     with (
-                        mock.patch.object(api, "read_ready_file", return_value=api.ReadyFile(ready, "/scratch/api", "store", "build", "schema", 1),
+                        mock.patch.object(api, "read_ready_record", return_value=(matching_ready(api, ready), "1" * 64),
                                           side_effect=api.LocalRefusal("ready_file_invalid") if response == "offline" else None),
                         mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "test-only")),
                         mock.patch.object(api.ApiClient, "open", return_value=Client()),
@@ -3119,7 +3142,7 @@ class DrainTests(TmpEnv):
                 trace.append("closed")
 
         with (
-            mock.patch.object(api, "read_ready_file", return_value=api.ReadyFile(ready, "/scratch/api", "store", "build", "schema", 1)),
+            mock.patch.object(api, "read_ready_record", return_value=(matching_ready(api, ready), "1" * 64)),
             mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "test-only")),
             mock.patch.object(api.ApiClient, "open", return_value=Client()),
             mock.patch.object(self.rm, "FdSink", return_value=sink),
@@ -3207,7 +3230,7 @@ class DrainTests(TmpEnv):
             return json.loads(out)
 
         with (
-            mock.patch.object(api, "read_ready_file", return_value=api.ReadyFile(str(ready), "/scratch/api", "store", "build", "schema", 1)),
+            mock.patch.object(api, "read_ready_record", return_value=(matching_ready(api, ready), "1" * 64)),
             mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "test-only")),
             mock.patch.object(api.ApiClient, "open", return_value=Client()),
             mock.patch.object(rm, "bounded_root_call", side_effect=self.read_root),
@@ -5051,7 +5074,9 @@ class DropTests(TmpEnv):
         self.api = types.SimpleNamespace(
             ApiClient=Client, LocalRefusal=Refused, EndpointUnavailable=Unavailable,
             ApiErrorValue=type("ApiErrorValue", (), {}),
+            _registry_and_digest=self.rm._session_api()._registry_and_digest,
             read_ready_file=lambda ready: ready,
+            read_ready_record=lambda ready: (ready, "1" * 64),
             read_key_file=lambda _: types.SimpleNamespace(key_id="fake-id", key_secret="test-only"),
         )
         self.enterContext(mock.patch.object(self.rm, "_session_api", return_value=self.api, create=True))
@@ -5502,7 +5527,7 @@ class WindowRecordBindingTests(TmpEnv):
         # The v3 check is stand-in here; the record read and status rendering are real.
         api = m._session_api()
         with (mock.patch.object(m, "check_identity", return_value=("no-answer", {}, None)),
-              mock.patch.object(api, "read_ready_file", side_effect=api.EndpointUnavailable("not_performed")) as ready):
+              mock.patch.object(api, "read_ready_record", side_effect=api.EndpointUnavailable("not_performed")) as ready):
             text = m.status_line(store, None)
         self.assertIn(self.NO_ANSWER, text.splitlines())
         self.assertIn("seat=correct.implementer", text)
@@ -5525,7 +5550,7 @@ class WindowRecordBindingTests(TmpEnv):
         note["updated"] = "café\x1b\nend"
         api = m._session_api()
         with (mock.patch.object(store, "load", return_value=note),
-              mock.patch.object(api, "read_ready_file", return_value=mock.sentinel.ready),
+              mock.patch.object(api, "read_ready_record", return_value=(matching_ready(api, "ready"), "1" * 64)),
               mock.patch.object(api.ApiClient, "open", return_value=mock.Mock(spec=["close"]))):
             text = m.status_line(store, None, host="codex")
         self.assertIn("binding=window", text)
@@ -5545,8 +5570,9 @@ class WindowRecordBindingTests(TmpEnv):
         client = mock.Mock(spec=["close"])
         api = m._session_api()
         deadline = time.monotonic() + m.STATUS_BUDGET
+        accepted = matching_ready(api, record.ready_path)
         with (mock.patch.object(m, "check_identity", side_effect=AssertionError("legacy identity check")),
-              mock.patch.object(api, "read_ready_file", return_value=mock.sentinel.ready) as ready,
+              mock.patch.object(api, "read_ready_record", return_value=(accepted, "1" * 64)) as ready,
               mock.patch.object(api.ApiClient, "open", return_value=client) as open_client):
             text = m.status_line(store, None, host="codex", end=deadline)
         self.assertIn("binding=window", text)
@@ -5554,7 +5580,7 @@ class WindowRecordBindingTests(TmpEnv):
         self.assertNotIn(self.NOT_CONNECTED, text)
         ready.assert_called_once_with(record.ready_path)
         open_client.assert_called_once()
-        self.assertEqual(open_client.call_args.args, (mock.sentinel.ready,))
+        self.assertIs(open_client.call_args.args[0], accepted)
         self.assertLessEqual(open_client.call_args.kwargs["deadline"], deadline)
         client.close.assert_called_once_with()
 
@@ -6168,6 +6194,459 @@ class ApiDoorbellTests(unittest.TestCase):
             future.result(timeout=60)
 
 
+class MismatchTests(FollowProcessMixin, TmpEnv):
+    line = ("relay: kit and engine do not match. Ask the operator to finish the upgrade "
+            "or rollback and then restart this session.")
+
+    def setUp(self):
+        super().setUp()
+        self.api = self.rm._session_api()
+        self.record = types.SimpleNamespace(session_id="session", generation=1, ready_path="ready",
+                                            key_path="key", window_key="cx-test", seat_address="seat")
+
+    def sequence(self, steps, *, interrupt=None):
+        import pending_ends
+
+        api = self.api
+        current = self.record
+        opened = []
+        pauses = []
+        reads = []
+        stopped = None
+        worker = mock.Mock()
+        client = mock.Mock()
+        calls = []
+
+        def call(op, args, **kw):
+            calls.append(op)
+            if steps[len(reads) - 1] == "later-refusal":
+                raise api.LocalRefusal("ready_file_mismatch")
+            if op == "delivery.wait" or steps[len(reads) - 1] == "success":
+                raise api.EndpointUnavailable("unknown")
+            return {}
+
+        client.call.side_effect = call
+
+        def read(path):
+            event = steps[len(reads)]
+            self.assertEqual(path, current.ready_path)
+            value = api.ReadyFile(path, "/unused", "store", "build", "foreign", 1)
+            reads.append(value)
+            if event == "missing":
+                raise api.LocalRefusal("ready_file_invalid")
+            raw = b'{"pid":1}' + (b"\n" if event == "B" else b"")
+            return value, hashlib.sha256(raw).hexdigest()
+
+        def opening(value, **kw):
+            nonlocal current, stopped
+            self.assertIs(value, reads[-1])
+            event = steps[len(reads) - 1]
+            opened.append(event)
+            if len(reads) == 2 and interrupt:
+                if interrupt in ("terminated", "window-gone"):
+                    stopped = interrupt
+                else:
+                    current = types.SimpleNamespace(**{**vars(current), interrupt: 2})
+            if event in ("success", "later-refusal", "armed"):
+                return client
+            if event == "outage":
+                raise api.EndpointUnavailable("not_performed")
+            if event == "refused":
+                raise api.LocalRefusal("ready_file_invalid")
+            raise api.LocalRefusal("ready_file_mismatch")
+
+        def pause():
+            nonlocal stopped, current
+            pauses.append(len(reads))
+            if len(reads) == 1 and steps[0] in ("generation", "ready_path", "session_id", "key_path"):
+                field = steps[0]
+                value = 2 if field == "generation" else "replacement"
+                current = types.SimpleNamespace(**{**vars(current), field: value})
+            if len(reads) >= len(steps):
+                stopped = "terminated"  # Bound the original retry loop without a wall clock.
+
+        with (
+            mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "fixture")),
+            mock.patch.object(api, "read_ready_record", side_effect=read),
+            mock.patch.object(api.ApiClient, "open", side_effect=opening),
+            mock.patch.object(pending_ends, "ReplayWorker", return_value=worker),
+        ):
+            result = self.rm._serve_api_doorbell(
+                current, "instance", self.fail, lambda: stopped,
+                home=self.base, pause=pause, read_record=lambda: current)
+        if "armed" in steps:
+            self.assertEqual(calls, ["session.resume", "session.doorbell-state", "delivery.wait"])
+            worker.start.assert_called_once_with()
+            worker.cancel.assert_called_once_with()
+        else:
+            worker.start.assert_not_called()
+            worker.cancel.assert_not_called()
+            self.assertEqual(calls, ["session.resume"] * (steps.count("success") + steps.count("later-refusal")))
+        return result, opened, pauses
+
+    def test_mismatch_counts_equal_bytes_only(self):
+        result, opened, pauses = self.sequence(["A", "B", "B"])
+        self.assertEqual(result, ("version-mismatch", self.line))
+        self.assertEqual(opened, ["A", "B", "B"])
+        self.assertEqual(pauses, [1, 2])
+
+    def test_mismatch_count_resets(self):
+        for event in ("missing", "success", "outage", "refused", "later-refusal"):
+            result, opened, pauses = self.sequence(["A", event, "A", "A"])
+            self.assertEqual(result[0], "version-mismatch", event)
+            self.assertEqual(len(opened), 3 if event == "missing" else 4)
+            self.assertEqual(pauses, [1, 2, 3])
+        for field in ("generation", "ready_path", "session_id", "key_path"):
+            result, opened, pauses = self.sequence([field, "A", "A"])
+            self.assertEqual(result[0], "version-mismatch", field)
+            self.assertEqual(pauses, [1, 2])
+
+    def test_stop_or_rebind_wins_over_mismatch(self):
+        for reason in ("terminated", "window-gone"):
+            result, _, _ = self.sequence(["A", "A"], interrupt=reason)
+            self.assertEqual(result[0], reason)
+        result, opened, _ = self.sequence(["A"] * 4, interrupt="generation")
+        self.assertEqual(opened, ["A"] * 4)
+        self.assertEqual(result[0], "version-mismatch")
+
+    def test_host_stop_and_rebind_before_exit(self):
+        from .window_follow_fixture import fixed_window
+
+        rm, api = self.rm, self.api
+        for host, event in (("codex", "stop"), ("codex", "rebind"), ("claude-code", "stop"),
+                            ("claude-code", "rebind"), ("claude-code", "gone")):
+            session = host + "-" + event
+            win = (fixed_window(rm.window, os.getpid()) if host == "claude-code"
+                   else rm.follow_window(host, session))
+            watch = mock.Mock()
+            watch.gone.return_value = False
+            record = types.SimpleNamespace(**{**vars(self.record), "window_key": win.key})
+            generations = []
+
+            def opening(*args, **kwargs):
+                nonlocal record
+                generations.append(record.generation)
+                self.assertLessEqual(len(generations), 3)
+                if len(generations) == 2 and event == "rebind":
+                    record = types.SimpleNamespace(**{**vars(record), "generation": 2})
+                elif len(generations) >= 2:
+                    if event == "gone":
+                        watch.gone.return_value = True
+                    else:
+                        rm._request_stop(signal.SIGTERM, None)
+                raise api.LocalRefusal("ready_file_mismatch")
+
+            with (
+                mock.patch.object(rm, "follow_window", return_value=win),
+                mock.patch.object(rm.window, "ExitWatch", return_value=watch),
+                mock.patch.object(rm, "run_relay", return_value=({}, 1)),
+                mock.patch.object(rm, "resolve_binding", side_effect=lambda *a, **k: record),
+                mock.patch.object(rm, "_finish_window_session") as finish,
+                mock.patch.object(rm, "_STOP_SIGNAL", []),
+                mock.patch.object(rm, "_STOP_RELEASE", []),
+                mock.patch.object(rm, "BACKOFF", 0),
+                mock.patch.object(rm, "FdSink", return_value=rm.ByteSink()),
+                mock.patch.object(rm, "stop_line") as stop_line,
+                mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "fixture")),
+                mock.patch.object(api, "read_ready_record", return_value=(
+                    api.ReadyFile("ready", "/unused", "store", "build", "foreign", 1), "1" * 64)),
+                mock.patch.object(api.ApiClient, "open", side_effect=opening),
+            ):
+                self.assertEqual(rm._follow(ns(session=session, host=host), session), 0)
+            self.assertEqual(generations, [1, 1, 2] if event == "rebind" else [1, 1])
+            self.assertEqual(finish.call_count, int(event == "gone"))
+            stop_line.assert_called_once()
+            reason = "window-gone" if event == "gone" else "terminated"
+            self.assertEqual(rm.NoteStore(session).load()["exit"]["reason"], reason)
+
+    def test_mismatch_open_claims_nothing(self):
+        for steps in (["A", "A"], ["armed", "A", "A"]):
+            result, opened, _ = self.sequence(steps)
+            self.assertEqual(result, ("version-mismatch", self.line))
+            self.assertEqual(opened, steps)
+
+    def forced_exit(self, host, *, busy=False, fault=None):
+        """Force the boundary after the mismatch decision. Keep real scratch locks."""
+        from .window_follow_fixture import fixed_window
+
+        rm = self.rm
+        session = "exit-" + host
+        store = rm.NoteStore(session)
+        win = (fixed_window(rm.window, os.getpid()) if host == "claude-code"
+               else rm.follow_window(host, session))
+        contender = rm.WindowLock(win.key)
+        err = io.StringIO()
+        output = bytearray()
+        held = []
+        clock = mock.Mock(wraps=time)
+        now = 0.0
+        elapsed = []
+        snapshots = []
+        saved = []
+        raw_write = os.write
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+
+        clock.monotonic.side_effect = lambda: now
+        clock.sleep.side_effect = advance
+
+        def observe():
+            if contender.acquire():
+                contender.release()
+                held.append(False)
+            else:
+                held.append(True)
+
+        def write(fd, data):
+            if fd != sys.stdout.fileno():
+                return raw_write(fd, data)
+            if not output:
+                snapshots.append(store.load())
+                elapsed.append(now)
+            observe()
+            if fault == "blocked":
+                self.assertLess(len(held), 100, "output did not stop at the deadline")
+                return 0
+            if fault:
+                raise fault
+            size = len(data) if busy else min(5, len(data))
+            output.extend(data[:size])
+            return size
+
+        with contextlib.ExitStack() as stack:
+            def mismatch(*args, **kwargs):
+                saved.append(store.path.read_bytes())
+                if busy:
+                    stack.enter_context(store.state_lock())
+                stack.enter_context(mock.patch.object(rm, "time", clock))
+                stack.enter_context(mock.patch.object(os, "write", side_effect=write))
+                return "version-mismatch", self.line
+
+            leader = dict(instance="old", pid=os.getpid(), start_time="then",
+                          doorbell={"sha256": "a" * 64, "loaded": "verified"})
+            with (
+                mock.patch.object(rm, "follow_window", return_value=win),
+                mock.patch.object(rm, "leader_record", return_value=leader),
+                mock.patch.object(rm, "resolve_binding", return_value=self.record),
+                mock.patch.object(rm, "_serve_api_doorbell", side_effect=mismatch),
+                mock.patch.object(rm.FdSink, "__init__", lambda sink, fd: setattr(sink, "fd", fd)),
+                mock.patch.object(rm.FdSink, "wait_writable", side_effect=advance),
+                mock.patch.object(rm.FdSink, "flush", side_effect=observe) as flush,
+                contextlib.redirect_stderr(err),
+            ):
+                code = rm._follow(ns(session=session, host=host), session)
+            if busy:
+                self.assertEqual(store.path.read_bytes(), saved[0])
+        self.assertTrue(contender.acquire(), host)
+        contender.release()
+        return code, bytes(output), err.getvalue(), snapshots[0], held, flush.call_count, elapsed[0], now
+
+    def test_mismatch_exit_before_line_and_release_after_line(self):
+        results = [self.forced_exit(host) for host in ("codex", "claude-code")]
+        for code, out, err, note, held, flushes, _, _ in results:
+            self.assertTrue(all(held), "window released before the line completed")
+            self.assertIsNone(note["leader"])
+            self.assertEqual(note["exit"]["reason"], "version-mismatch")
+            self.assertEqual(note["exit"]["instance"], "old")
+            self.assertEqual(note["exit"]["monitor_sha256"], "a" * 64)
+            self.assertEqual(note["exit"]["monitor_loaded"], "verified")
+            self.assertEqual((code, out, err, flushes), (0, (self.line + "\n").encode(), "", 1))
+
+    def test_mismatch_busy_note_still_writes_line(self):
+        for host in ("codex", "claude-code"):
+            code, out, err, note, _, _, waited, _ = self.forced_exit(host, busy=True)
+            self.assertGreaterEqual(waited, 2.0)
+            self.assertLessEqual(waited, 2.0 + self.rm.LOCK_STEP)
+            self.assertIsNone(note["exit"])
+            self.assertIn("exit not recorded: version-mismatch", err)
+            self.assertNotIn("follower error", err)
+            self.assertEqual(code, 0)
+            self.assertEqual(out, (self.line + "\n").encode())
+
+    def test_mismatch_line_is_bounded(self):
+        rm = self.rm
+        hosts = ("codex", "claude-code")
+        for fault in (BrokenPipeError(), OSError(), "blocked"):
+            results = [self.forced_exit(host, fault=fault) for host in hosts]
+            for code, out, err, _, held, _, start, end in results:
+                self.assertEqual((code, out), (1, b""))
+                self.assertTrue(all(held))
+                self.assertLessEqual(end - start, 1.0)
+                self.assertEqual(err, "relay-monitor: version mismatch (line not shown)\n")
+        for host in hosts:
+            code, out, err, *_ = self.forced_exit(host, busy=True, fault=BrokenPipeError())
+            self.assertEqual((code, out), (1, b""))
+            self.assertIn("exit not recorded: version-mismatch", err)
+            self.assertIn("relay-monitor: version mismatch (line not shown)\n", err)
+        sink = rm.ByteSink()
+        write = sink.write
+        # Forced partial frame from an earlier arrival.
+        with mock.patch.object(sink, "write", side_effect=lambda data: write(data[:3])):
+            self.assertEqual(rm._write_mismatch(sink, self.line, partial=True), 0)
+        self.assertEqual(bytes(sink.buf), ("\n" + self.line + "\n").encode())
+
+    def test_loaded_evidence(self):
+        raw = SCRIPT.read_bytes()
+        schema = self.api._registry_and_digest()[1]
+        with mock.patch.object(self.rm, "run_relay", return_value=({}, 1)):
+            for data in (raw, raw + b"\n# trailing comment\n"):
+                with mock.patch.object(pathlib.Path, "read_bytes", return_value=data) as read:
+                    leader = self.rm.leader_record(str(self.base / "sub" / ".."))
+                read.assert_called_once_with()
+                current = leader["doorbell"]
+                self.assertEqual(current.get("loaded"), "verified")
+                self.assertEqual(current["sha256"], hashlib.sha256(data).hexdigest())
+                self.assertEqual(current["schema_digest"], schema)
+                self.assertEqual(leader["plugin_root"], str(self.base))
+            with mock.patch.object(pathlib.Path, "read_bytes", return_value=b"other = 1\n"):
+                changed = self.rm.leader_record()["doorbell"]
+        self.assertEqual(changed["loaded"], "unverified")
+        self.assertIsNone(changed["sha256"])
+
+    def check_client_import_failure(self, binding):
+        from .window_follow_fixture import fixed_window
+
+        rm = self.rm
+        results = {}
+        for host in ("codex", "claude-code"):
+            session = "load-" + host
+            win = (fixed_window(rm.window, os.getpid()) if host == "claude-code"
+                   else rm.follow_window(host, session))
+            store = rm.NoteStore(session)
+            snapshots = []
+            err = io.StringIO()
+
+            def unavailable():
+                snapshots.append(store.load()["leader"])
+                raise ImportError("client unavailable")
+
+            with (
+                mock.patch.object(rm, "run_relay", return_value=({}, 1)),
+                mock.patch.object(rm, "follow_window", return_value=win),
+                mock.patch.object(rm, "resolve_binding", return_value=binding) as resolve,
+                mock.patch.object(rm, "FdSink", return_value=rm.ByteSink()),
+                mock.patch.object(rm, "_session_api", side_effect=unavailable),
+                mock.patch.object(rm, "_follow_wait", side_effect=AssertionError("unexpected binding wait")),
+                contextlib.redirect_stderr(err),
+                self.assertRaisesRegex(ImportError, "client unavailable"),
+            ):
+                rm.follow(ns(host=host, session=session))
+            results[host] = (snapshots[-1], store.load(), err.getvalue(), resolve.called)
+
+        missing = [host for host, result in results.items() if result[0] is None]
+        self.assertEqual(missing, [], "no leader published before the delivery client import")
+        for leader, note, err, resolved in results.values():
+            self.assertTrue(resolved)
+            monitor = leader["doorbell"]
+            self.assertIsNone(monitor["schema_digest"])
+            self.assertEqual(monitor["loaded"], "verified")
+            self.assertEqual(monitor["sha256"], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+            self.assertIsNone(note["leader"])
+            self.assertEqual(note["exit"]["instance"], leader["instance"])
+            self.assertEqual(note["exit"]["reason"], "follower-error")
+            self.assertEqual(note["exit"]["detail"], "ImportError")
+            self.assertIn("follower error: ImportError", err)
+
+    def test_bound_client_import_failure(self):
+        self.check_client_import_failure(self.record)
+
+    def test_unbound_client_import_failure(self):
+        self.check_client_import_failure(None)
+
+    def test_replaced_ready_stops_process(self):
+        retried = []
+        for host in ("codex", "claude-code"):
+            session = "test-" + host
+            folder = self.base / host
+            folder.mkdir(mode=0o700)
+            ready = folder / "ready.json"
+            contents = dict(format="adt-ready-v1", socket=str(folder / "api.sock"), store_id="store",
+                            build_id="b" * 64, schema_digest=self.api._registry_and_digest()[1], pid=os.getpid())
+            ready.write_text(json.dumps(contents))
+            ready.chmod(0o600)
+            proc = self.spawn_api_follower(os.getpid(), wait=False, host=host, session=session, actual_ready=ready)
+            self.wait_note(lambda n: n.get("delivery_retry") == "not_performed", session=session)
+            replacement = folder / "replacement"
+            replacement.write_text(json.dumps({**contents, "schema_digest": "0" * 64}))
+            replacement.chmod(0o600)
+            replacement.replace(ready)
+            extra = folder / "third-mismatch"
+            self.wait_note(lambda n: proc.poll() is not None or extra.exists(), session=session)
+            if extra.exists():
+                retried.append(host)
+                proc.terminate()
+                proc.communicate(timeout=60)
+                continue
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual(out.decode(), self.line + "\n")
+            note = self.rm.NoteStore(session).load()
+            self.assertIsNone(note["leader"])
+            self.assertEqual(note["exit"]["reason"], "version-mismatch")
+            self.assertEqual(note["exit"]["monitor_loaded"], "verified")
+            self.assertEqual(note["exit"]["monitor_sha256"], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        self.assertEqual(retried, [], "follower retried after two equal mismatches")
+
+    def test_lost_reply_and_opened_row(self):
+        # Force a lost reply at the service boundary. Re-arm with a fresh
+        # doorbell and keep the same service-side state between attempts.
+        for committed, opened, generation, expected in (
+            (True, False, 1, []), (False, False, 1, ["false"]),
+            (True, False, 2, ["true"]), (True, True, 2, []), (False, True, 1, []),
+        ):
+            marked = None
+            holder = None
+            reoffers = []
+            lines = []
+            active = 1
+            is_open = False
+
+            def call(op, args, *, deadline):
+                nonlocal marked, holder
+                if op == "session.doorbell-state":
+                    self.assertEqual(args["state"], "armed")
+                    holder = None
+                    return {}
+                if op == "delivery.wait":
+                    eligible = not is_open and marked != active and holder is None
+                    rows = []
+                    if eligible:
+                        row = dict(ApiDoorbellTests.row(1), reoffer=str(marked is not None).lower())
+                        rows.append(row)
+                        reoffers.append(row["reoffer"])
+                    return ApiDoorbellTests.answer(rows, bound="1")
+                if op == "delivery.claim":
+                    self.assertIsNone(holder)
+                    holder = args["holder_id"]
+                    return {"claimed": "true"}
+                self.assertEqual(op, "delivery.acknowledge")
+                self.assertEqual(holder, args["holder_id"])
+                self.assertEqual(len(lines), len(reoffers))
+                if committed or holder == "new":
+                    marked, holder = active, None
+                if args["holder_id"] == "old":
+                    raise self.api.EndpointUnavailable("unknown")
+                return {"outcome": "first"}
+
+            client = types.SimpleNamespace(call=call)
+            first = self.rm._ApiDoorbell(client, "old", lines.append)
+            first.arm()
+            with self.assertRaises(self.api.EndpointUnavailable):
+                first.ring()
+            self.assertEqual(marked, 1 if committed else None)
+            self.assertEqual(holder, None if committed else "old")
+            self.assertEqual(len(lines), 1)
+            active, is_open = generation, opened
+            second = self.rm._ApiDoorbell(client, "new", lines.append)
+            second.arm()
+            second.ring()
+            self.assertEqual(reoffers[1:], expected)
+            self.assertEqual(len(lines), 1 + len(expected))
+            self.assertEqual(marked, generation if expected else (1 if committed else None))
+
+
 class ApiFollowerTests(unittest.TestCase):
     def setUp(self):
         self.m = load_script()
@@ -6175,7 +6654,8 @@ class ApiFollowerTests(unittest.TestCase):
         from relay_engine import api_client
         self.api = api_client
         self.trace = []
-        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session")
+        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session",
+                                            generation=1, seat_address="b.implementer", window_key="cx-test")
         self.replaced = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_replaced"}, "retry")
         self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
 
@@ -6222,7 +6702,7 @@ class ApiFollowerTests(unittest.TestCase):
         with (
             mock.patch.object(self.api, "read_key_file",
                               return_value=self.api.SeatKey("key-id", "fixture")),
-            mock.patch.object(self.api, "read_ready_file", return_value="ready-file"),
+            mock.patch.object(self.api, "read_ready_record", return_value=("ready-file", "1" * 64)),
             mock.patch.object(self.api.ApiClient, "open", side_effect=open_client),
             mock.patch.object(pending_ends, "ReplayWorker", Worker),
         ):
