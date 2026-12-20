@@ -7048,6 +7048,488 @@ class StatusEvidenceTests(TmpEnv):
                     **dataclasses.asdict(identity)))
 
 
+class HookMismatchTests(TmpEnv):
+    warning = MismatchTests.line
+    again = ("relay: this session's monitor stopped. Kit and engine match again. "
+             "Ask the operator to restart this session.")
+    arm = "follow --host codex --session sess"
+
+    def setUp(self):
+        super().setUp()
+        import window_record
+
+        rm = self.rm
+        self.api = rm._session_api()
+        self.good = matching_ready(self.api, "ready")
+        self.bad = dataclasses.replace(self.good, schema_digest="other")
+        self.record = window_record.WindowRecord("cx-sess", "codex", "sess", "seat", "a@v3", "p",
+                                                 "key", "bound", 1, "ready", True, 1)
+        self.rebind()
+        self.store = rm.NoteStore("sess")
+        self.args = ns(host="codex", session="sess", plugin_root=str(self.base))
+        self.serial = 0
+        self.local = threading.local()
+        os.environ.update(CODEX_THREAD_ID="sess", ADT_CODEX_FORK="1")
+        self.enterContext(mock.patch.object(rm, "read_payload", side_effect=lambda: self.local.payload))
+        self.enterContext(mock.patch.object(rm, "FdSink", side_effect=lambda fd: self.local.sink))
+        self.enterContext(mock.patch.object(rm, "emit_json", side_effect=self.output))
+        self.enterContext(mock.patch.object(self.api, "read_key_file", return_value=self.api.SeatKey("id", "fixture")))
+        self.enterContext(mock.patch.object(self.api, "read_ready_record", side_effect=self.read))
+        self.enterContext(mock.patch.object(self.api.ApiClient, "open", side_effect=self.open))
+        # These cases exercise the lock and hook ordering. T4 checks the actual bounded slot.
+        if self._testMethodName != "test_bounded_stop":
+            self.enterContext(inline_root_reads(rm))
+        self.exit()
+
+    def rebind(self, **changes):
+        import window_record
+        self.record = dataclasses.replace(self.record, **changes)
+        window_record.write(self.record, home=pathlib.Path.home())
+
+    def exit(self, reason="version-mismatch", *, changed=False):
+        self.serial += 1
+        instance = str(self.serial)
+        digest = "0" * 64 if changed else hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        leader = dict(instance=instance, doorbell=dict(loaded="verified", sha256=digest))
+        self.store.update(lambda n: n.update(window="cx-sess", host="codex", leader=leader, stop_rearm=None))
+        self.rm.record_own_exit(self.store, reason=reason, instance=instance)
+        self.assertEqual(self.store.load()["exit"]["reason"], reason)
+
+    def output(self, doc):
+        self.local.sink.write(json.dumps(doc).encode())
+        return 0
+
+    def read(self, path):
+        local = self.local
+        local.reads += 1
+        self.assertEqual(path, self.record.ready_path)
+        if local.mode == "missing":
+            raise self.api.LocalRefusal("ready_file_invalid")
+        if local.mode == "change" and local.reads == 2:
+            return self.good, "0" * 64
+        return (self.good if local.mode in ("match", "down") else self.bad,
+                hashlib.sha256(local.mode.encode()).hexdigest())
+
+    def open(self, ready, *, deadline):
+        local, record = self.local, self.record
+        local.opens += 1
+        if ready is self.bad:
+            raise self.api.LocalRefusal("ready_file_mismatch")
+        self.assertIs(ready, self.good)
+        if local.mode == "down":
+            raise self.api.EndpointUnavailable("not_performed")
+        if local.on_open:
+            local.on_open()
+
+        def call(op, args, **kwargs):
+            if op == "session.resume":
+                return dict(session_id=record.session_id, generation=str(record.generation),
+                            project_id=record.project_id, seat_id=record.seat_id)
+            if op == "delivery.list":
+                local.events.append("claim")
+                self.assertEqual(args["claim"], "true")
+                if local.on_claim:
+                    local.on_claim()
+                return dict(rows=[dict(relay_id="r1", subject="test", sender="b")] if local.row else [])
+            self.assertEqual(op, "delivery.acknowledge")
+            self.assertIn("adt read r1", json.loads(bytes(local.sink.buf))["reason"])
+            local.events.append("ack")
+            return {"outcome": "first"}
+
+        return types.SimpleNamespace(call=call, close=lambda: None)
+
+    @contextlib.contextmanager
+    def turn(self, mode, payload, *, row=False, on_open=None, on_claim=None, sink=None):
+        local = self.local
+        old = vars(local).copy()
+        local.mode, local.payload = mode, payload
+        local.on_open, local.on_claim = on_open, on_claim
+        local.row, local.events = row, []
+        local.reads = local.opens = 0
+        local.sink = sink or self.rm.ByteSink()
+        try:
+            yield local
+        finally:
+            vars(local).clear()
+            vars(local).update(old)
+
+    def stop(self, mode="A", active=False, *, row=False, failure=False, **kwargs):
+        payload = {} if active == "missing" else {"stop_hook_active": active}
+        with self.turn(mode, payload, row=row, **kwargs) as turn:
+            code = self.rm.drain(self.args)
+            self.assertEqual(code, int(failure))
+            if row:
+                self.assertEqual(turn.events, ["claim"] if failure else ["claim", "ack"])
+            if mode not in ("match", "down"):
+                self.assertFalse(turn.events)
+            if failure:
+                return bytes(turn.sink.buf)
+            doc = json.loads(bytes(turn.sink.buf))
+            if not doc:
+                self.assertEqual(doc, {})
+                return ""
+            self.assertEqual(doc["decision"], "block")
+            return doc["reason"]
+
+    def start(self, source, mode="match"):
+        with self.turn(mode, {"source": source} if source is not None else {}) as turn:
+            self.assertEqual(self.rm.session_start(self.args), 0)
+            return json.loads(bytes(turn.sink.buf))["hookSpecificOutput"]["additionalContext"]
+
+    def status(self):
+        with self.turn("missing", {}) as turn:
+            try:
+                code = self.rm.main(["status", "--host", "codex", "--session", "sess", "--json"])
+            except (AttributeError, OSError, ValueError, TypeError) as exc:
+                self.fail(f"status could not report damaged note: {type(exc).__name__}")
+            self.assertEqual(code, 0)
+            return json.loads(bytes(turn.sink.buf))
+
+    def test_drain_warning_sequences(self):
+        with self.turn("A", {"stop_hook_active": False}) as turn:
+            self.assertEqual(self.rm.drain(self.args), 0)
+            self.assertEqual(json.loads(bytes(turn.sink.buf)), {"decision": "block", "reason": self.warning})
+            self.assertEqual((turn.opens, turn.reads), (0, 2))
+        self.assertEqual([self.stop(x) for x in ("A", "B", "A")], ["", self.warning, ""])
+        before = self.store.path.read_bytes()
+        for mode in ("change", "missing"):
+            self.assertEqual(self.stop(mode), "")
+            self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual([self.stop(str(i)) for i in range(17)], [self.warning] * 17)
+        self.assertEqual(self.stop("0"), "")
+        self.store.update(lambda n: n.update(phase="unavailable"))
+        first = self.store.load()["mismatch_warned"]
+        self.assertEqual(len(first["digests"]), 19)
+        self.assertEqual(self.status()["drain_warning"], "version-mismatch")
+        self.assertEqual(self.stop("match"), self.again)
+        self.assertIsNone(self.status()["drain_warning"])
+        self.assertEqual(self.stop("A"), self.warning)
+        self.rebind(generation=2)
+        self.assertEqual(self.stop("A"), self.warning)
+        self.rebind(session_id="other")
+        self.assertEqual(self.stop("A"), self.warning)
+        state = self.store.load()["mismatch_warned"]
+        self.assertGreater(state["seq"], first["seq"])
+        self.assertEqual(len(state["digests"]), 1)
+        self.assertIsNone(state["pending"])
+
+    def test_drain_warning_clear_order(self):
+        self.assertEqual(self.stop(), self.warning)
+        with mock.patch.object(self.rm.NoteStore, "save", side_effect=OSError("busy")):
+            self.stop("match")
+        self.assertEqual(self.status()["drain_warning"], "version-mismatch")
+        self.assertEqual(self.stop(), "")
+        self.stop("match")
+        self.assertEqual(self.stop(), self.warning)
+
+        def newer():
+            self.assertEqual(self.stop("B"), self.warning)
+
+        self.stop("match", on_open=newer)
+        self.assertEqual(self.stop("B"), "", "a stale clear erased the newer warning")
+        gate = threading.Barrier(2)
+        def concurrent_stop():
+            gate.wait(timeout=60)
+            return self.stop("C")
+
+        # This case observes serialization, independent of the speed of fsync.
+        with (mock.patch.object(self.rm, "WRITE_BUDGET", 60.0),
+              concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool):
+            results = [pool.submit(concurrent_stop) for _ in range(2)]
+            self.assertCountEqual([task.result(timeout=60) for task in results], [self.warning, ""])
+
+    def test_drain_owner_rule(self):
+        rm = self.rm
+        for i, held in enumerate((None, True)):
+            before = self.store.path.read_bytes()
+            with (mock.patch.object(rm, "_window_has_doorbell", return_value=held),
+                  mock.patch.object(rm.NoteStore, "state_lock", side_effect=AssertionError("early lock")),
+                  mock.patch.object(rm.NoteStore, "save", side_effect=AssertionError("early save"))):
+                self.assertEqual(self.stop(str(i)), "")
+            self.assertEqual(self.store.path.read_bytes(), before)
+            self.assertEqual(self.stop(str(i)), self.warning)
+            self.assertEqual(self.stop(str(i)), "")
+            before = self.store.path.read_bytes()
+            with mock.patch.object(rm, "_window_has_doorbell", return_value=held):
+                with self.store.state_lock():
+                    self.assertEqual(self.stop("timeout"), "")
+                with mock.patch.object(rm.NoteStore, "save", side_effect=OSError()):
+                    self.assertEqual(self.stop("save"), "")
+            self.assertEqual(self.store.path.read_bytes(), before)
+        for i, held in enumerate((None, True)):
+            mode = f"later-{i}"
+            before = self.store.path.read_bytes()
+            with mock.patch.object(rm, "_window_has_doorbell", side_effect=[False, held]):
+                self.assertEqual(self.stop(mode), "")
+            self.assertEqual(self.store.path.read_bytes(), before)
+            self.assertEqual(self.stop(mode), self.warning)
+            self.assertEqual(self.stop(mode), "")
+        with self.store.state_lock():
+            self.assertEqual(self.stop("timeout"), self.warning)
+        with mock.patch.object(os, "replace", side_effect=OSError("save failed")):
+            self.assertEqual(self.stop("save"), self.warning)
+        self.exit("terminated")
+        with mock.patch.object(rm, "_window_has_doorbell", return_value=None):
+            self.assertEqual(self.stop("other"), self.warning)
+
+    def test_drain_note_states(self):
+        path = self.store.path
+        path.unlink()
+        self.assertIn(self.arm, self.stop("match", row=True))
+        self.assertNotIn(self.arm, self.stop("match", row=True))
+        path.unlink()
+        self.assertEqual(self.stop(), self.warning)
+        self.assertEqual(self.stop(), "")
+        for raw in (b"{", b"[]", b'{"exit":null}'):
+            path.write_bytes(raw)
+            unreadable = raw.startswith(b'{"')
+            with contextlib.ExitStack() as stack:
+                if unreadable:
+                    real = pathlib.Path.read_text
+                    def read(p, *a, **kw):
+                        if p == path:
+                            raise PermissionError()
+                        return real(p, *a, **kw)
+                    stack.enter_context(mock.patch.object(pathlib.Path, "read_text", read))
+                self.assertEqual(self.status()["leader"]["alive"], "unknown")
+                self.assertEqual(self.stop(), "")
+                line = self.stop("match", row=True)
+                self.assertIn("adt read r1", line)
+                self.assertNotIn(self.arm, line)
+                self.assertNotIn(self.again, line)
+                self.assertEqual(path.read_bytes(), raw)
+                if unreadable:
+                    with self.assertRaises(PermissionError):
+                        self.store.update(lambda n: n.update(host="codex"))
+                else:
+                    self.store.update(lambda n: n.update(host="codex"))
+                    self.assertEqual(json.loads(path.read_bytes())["host"], "codex")
+        sink = self.rm.ByteSink()
+        with mock.patch.object(sink, "write", side_effect=BrokenPipeError()):
+            self.assertEqual(self.stop("match", row=True, sink=sink, failure=True), b"")
+
+    def test_drain_warning_bound(self):
+        rm = self.rm
+        for mode in ("busy", "save"):
+            with (self.store.state_lock() if mode == "busy"
+                  else mock.patch.object(rm.NoteStore, "save", side_effect=OSError("failure"))):
+                self.assertEqual(self.stop(mode, False), self.warning)
+                for active in (True, "missing", None, 0, "false"):
+                    self.assertEqual(self.stop(mode, active), "")
+                self.assertEqual(self.stop(mode, False), self.warning)
+            # P4: recovery within a turn can show a second warning, then none.
+            self.assertEqual(self.stop(mode, True), self.warning)
+            self.assertEqual(self.stop(mode, True), "")
+        save = rm.NoteStore.save
+        def fail_second(store, note):
+            if note["mismatch_warned"]["pending"] is None:
+                raise OSError("final save")
+            save(store, note)
+        with mock.patch.object(rm.NoteStore, "save", fail_second):
+            self.assertEqual(self.stop("after"), self.warning)
+        self.assertIsNotNone(self.store.load()["mismatch_warned"]["pending"])
+        self.assertEqual(self.stop("after", True), "")
+        self.assertEqual(self.stop("after"), self.warning)
+
+    def test_incomplete_warning(self):
+        rm = self.rm
+        sink = rm.ByteSink()
+        write = sink.write
+        def partial(data):
+            if sink.buf:
+                raise BrokenPipeError()
+            return write(data[:3])
+        with mock.patch.object(sink, "write", side_effect=partial):
+            self.assertEqual(self.stop("short", sink=sink, failure=True), b'{"d')
+        self.assertIsNotNone(self.store.load()["mismatch_warned"]["pending"])
+        self.assertEqual(self.stop("short"), self.warning)
+        clock = mock.Mock(wraps=time)
+        now = [0]
+        clock.monotonic.side_effect = lambda: now[0]
+        clock.sleep.side_effect = lambda dt: now.__setitem__(0, now[0] + dt)
+        sink = rm.ByteSink()
+        with (mock.patch.object(rm, "time", clock), mock.patch.object(sink, "write", return_value=0),
+              mock.patch.object(sink, "wait_writable", side_effect=clock.sleep)):
+            self.assertEqual(self.stop("late", sink=sink, failure=True), b"")
+        self.assertLessEqual(now[0], 5.0)
+        self.assertIsNotNone(self.store.load()["mismatch_warned"]["pending"])
+        self.assertEqual(self.stop("late"), self.warning)
+
+    def test_session_start_table(self):
+        for changed in (False, True):
+            self.exit(changed=changed)
+            for source in ("startup", "resume", "compact", "clear", "fork", "other", None):
+                for mode in ("A", "match", "change", "missing", "down"):
+                    text = self.start(source, mode)
+                    restart = source in ("startup", "resume")
+                    self.assertEqual(self.warning in text, mode == "A")
+                    self.assertEqual(self.arm in text, restart and mode in ("match", "down"))
+                    self.assertEqual(self.again in text, not restart and mode == "match")
+                    self.assertNotIn("notice_shown", self.store.load()["exit"])
+            for held in (True, None):
+                with mock.patch.object(self.rm, "_window_has_doorbell", return_value=held):
+                    for mode, source in (("A", "resume"), ("match", "resume"), ("match", "compact")):
+                        text = self.start(source, mode)
+                        self.assertFalse(any(word in text for word in (self.arm, self.warning, self.again)))
+        self.exit("terminated")
+        self.assertIn(self.arm, self.start("compact", "A"))
+
+    def test_stop_match_again_once_per_exit(self):
+        for active in (True, "missing", 0):
+            self.assertEqual(self.stop("match", active), "")
+        self.assertEqual(self.stop("match"), self.again)
+        self.assertTrue(self.store.load()["exit"]["notice_shown"])
+        self.assertIn(self.arm, self.start("resume"))
+        self.assertEqual(self.stop("match"), "")
+        self.exit()
+        self.assertIn(self.arm, self.start("resume"))
+        self.assertEqual(self.stop("match"), self.again)
+        self.assertEqual(self.stop("match"), "")
+        with self.store.state_lock():
+            self.assertEqual(self.stop("match"), "")
+        for source in ("compact", "clear"):
+            self.exit()
+            self.assertIn(self.again, self.start(source))
+            self.assertEqual(self.stop("match"), self.again)
+            self.assertIn(self.again, self.start(source))
+            self.assertEqual(self.stop("match"), "")
+        self.exit()
+        self.assertEqual(self.stop("down"), "")
+        self.assertEqual(self.stop("change"), "")
+        sink = self.rm.ByteSink()
+        write = sink.write
+        def short(data):
+            if sink.buf:
+                raise BrokenPipeError()
+            self.assertIn(self.again.encode(), data)
+            return write(data[:4])
+        with mock.patch.object(sink, "write", side_effect=short):
+            self.assertEqual(self.stop("match", sink=sink, failure=True), b'{"de')
+        self.assertNotIn("notice_shown", self.store.load()["exit"])
+        self.assertEqual(self.stop("match"), self.again)
+        self.exit()
+        with mock.patch.object(self.rm.NoteStore, "save", side_effect=OSError("failed mark")):
+            self.assertEqual(self.stop("match"), self.again)
+            self.assertEqual(self.stop("match", True), "")
+        self.assertEqual(self.stop("match"), self.again)
+        self.assertEqual(self.store.load()["exit"]["reason"], "version-mismatch")
+
+    def test_no_stop_arming_after_mismatch_exit(self):
+        for mode in ("duplicate", "pending", "lock", "save"):
+            self.exit()
+            if mode == "pending":
+                self.store.update(lambda n: n.update(mismatch_warned=dict(
+                    binding=["bound", 1], digests=[], seq=4, pending=hashlib.sha256(mode.encode()).hexdigest())))
+            with contextlib.ExitStack() as stack:
+                if mode == "lock":
+                    stack.enter_context(self.store.state_lock())
+                if mode == "save":
+                    stack.enter_context(mock.patch.object(self.rm.NoteStore, "save", side_effect=OSError()))
+                self.assertEqual(self.stop(mode, mode == "pending"), "" if mode == "pending" else self.warning)
+            self.assertIn(self.arm, self.start("resume"))
+            self.assertNotIn(self.arm, self.stop(mode, True))
+            self.assertEqual(self.stop("match"), self.again)
+            self.assertIsNone(self.store.load()["stop_rearm"])
+            self.assertIn(self.arm, self.start("resume"))
+        self.exit("terminated")
+        self.assertIn(self.arm, self.stop("match"))
+
+    def test_relays_independent_of_hints(self):
+        def successor():
+            self.store.update(lambda n: n.update(leader={"instance": "new", "doorbell_armed": True}, exit=None))
+
+        for action in (successor, self.exit, lambda: self.rebind(generation=2)):
+            self.exit()
+            line = self.stop("match", row=True, on_claim=action)
+            self.assertIn("adt read r1", line)
+            self.assertNotIn(self.again, line)
+            self.assertNotIn(self.arm, line)
+        for held in (None, True):
+            self.exit()
+            with mock.patch.object(self.rm, "_window_has_doorbell", return_value=False) as holder:
+                line = self.stop("match", row=True, on_claim=lambda: setattr(holder, "return_value", held))
+                self.assertNotIn(self.again, line)
+                self.assertNotIn(self.arm, line)
+        for active in (True, "missing"):
+            self.assertNotIn(self.again, self.stop("match", active, row=True))
+        with self.store.state_lock():
+            self.assertNotIn(self.again, self.stop("match", row=True))
+        self.assertTrue(self.stop("match", row=True).endswith("\n" + self.again))
+        self.assertNotIn(self.again, self.stop("match", row=True))
+        # P5: before the stamp a newly acquired lock still looks absent.
+        self.exit()
+        lock = self.rm.WindowLock("cx-sess")
+        self.assertTrue(lock.acquire())
+        try:
+            self.assertIn(self.again, self.stop("match", row=True))
+        finally:
+            lock.release()
+
+    def test_nonobject_warning_status(self):
+        self.store.update(lambda n: n.update(mismatch_warned="damaged"))
+        self.assertIsNone(self.status()["drain_warning"])
+
+    def test_failed_note_observation(self):
+        with mock.patch.object(pathlib.Path, "read_text", side_effect=PermissionError()):
+            self.assertEqual(self.status()["leader"]["alive"], "unknown")
+        with mock.patch.object(self.rm, "bounded_root_call", return_value=self.rm.RootResult("stalled")):
+            self.assertEqual(self.status()["leader"]["alive"], "unknown")
+
+    def test_cache_named_file(self):
+        for name in ("hooks", "tools"):
+            (self.base / name).mkdir()
+        digest = self.rm._plugin_digest(self.base)
+        self.assertIsNotNone(digest)
+        (self.base / "tools/__pycache__").write_text("ignored")
+        self.assertEqual(self.rm._plugin_digest(self.base), digest)
+
+    def test_bounded_stop(self):
+        # Worker threads do not share the per-turn test context.
+        with mock.patch.object(self.api, "read_ready_record", return_value=(self.bad, "1" * 64)) as read:
+            warning = self.stop()
+            reads = read.call_count
+        with mock.patch.object(self.api, "read_ready_record", return_value=(self.good, "2" * 64)) as read:
+            line = self.stop("match", row=True)
+            read.assert_called_once_with("ready")
+        self.assertEqual(warning, self.warning)
+        self.assertEqual(reads, 2)
+        self.assertIn(self.again, line)
+
+    def test_foreign_then_uncertain_never_arms(self):
+        self.exit("terminated")
+        before = self.store.path.read_bytes()
+        for second in ((self.good, "2" * 64), (self.bad, "2" * 64),
+                       self.api.LocalRefusal("ready_file_invalid")):
+            with mock.patch.object(self.api, "read_ready_record", side_effect=[
+                (self.bad, "1" * 64), second,
+            ]) as read:
+                self.assertEqual(self.stop("change"), "")
+                self.assertEqual(read.call_count, 2)
+            self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertIn(self.arm, self.stop("missing"))
+
+    def test_warning_status_tracks_binding(self):
+        self.assertEqual(self.stop(), self.warning)
+        saved = self.store.load()["mismatch_warned"]
+        with mock.patch.object(self.rm.NoteStore, "save", side_effect=OSError("failed clear")):
+            self.stop("match")
+        self.assertEqual(self.status()["drain_warning"], "version-mismatch")
+        self.rebind(generation=2)
+        self.stop("match")
+        self.assertIsNone(self.status()["drain_warning"])
+        self.rebind(generation=1, session_id="different")
+        self.assertIsNone(self.status()["drain_warning"])
+        self.rebind(connected=False)
+        self.assertEqual(self.status()["drain_warning"], "version-mismatch")
+        self.assertEqual(self.store.load()["mismatch_warned"], saved)
+
+    def test_positive_delivery_control(self):
+        self.store.path.unlink()
+        self.assertIn(self.arm, self.stop("match", row=True))
+        self.assertNotIn(self.arm, self.stop("match", row=True))
+        self.assertIn(self.arm, self.start("resume"))
+
+
 class ApiFollowerTests(unittest.TestCase):
     def setUp(self):
         self.m = load_script()
