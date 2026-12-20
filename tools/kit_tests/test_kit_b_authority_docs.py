@@ -88,6 +88,85 @@ def verify_claim_pointer(text, claims_source, case):
     )
 
 
+CODEX_BOOT = """- In a boot pane, run the boot file's connect line exactly as written.
+  Do not add a flag or connect a second time.
+  Start monitor calls or inbox checks only after the boot file's last check passes.
+  If a boot check fails, follow the boot stop instructions.
+  Start nothing else.
+- Before the first connect outside a boot pane:
+  Look at the list of tools you have before you connect.
+  If it has no monitor tool, run adt connect --key PATH --without-monitor-tool.
+  Otherwise run adt connect --key PATH.
+- Do not register or replace a resumed seat."""
+CODEX_MONITOR = """  If adt connect or adt connect --doorbell prints monitor instructions, follow them.
+  Check existing watches before starting another."""
+CODEX_RESUME = """- After a resume or a compaction:
+  Run adt connect --doorbell and do what it prints.
+  Then run adt inbox <seat address> and read with adt read <relay_id> each relay you have not acted on.
+  Never use adt connect --list to check the doorbell: it marks relays delivered.
+  Check with adt inbox when you begin each new task, until your next arrival line shows that notices reach this chat.
+- An idle Codex seat whose doorbell stops notices nothing until its next turn.
+  The operator's pointer block stays the fallback."""
+CODEX_RECOVERY = """  Follow the status and recovery instructions that adt connect prints.
+  If a command tells you to follow the reconnect section, follow Reconnect in protocol.md."""
+
+
+class TestCodexDelivery(KitTreeCase):
+    def check_delivery(self, text):
+        lines = text.splitlines()
+        position = 0
+        for label, block in (
+            ("boot and X6", CODEX_BOOT),
+            ("monitor", CODEX_MONITOR),
+            ("resume and X4", CODEX_RESUME),
+            ("recovery", CODEX_RECOVERY),
+        ):
+            self.assertEqual(text.count(block), 1, label)
+            expected = block.splitlines()
+            for line in expected:
+                self.assertEqual(lines.count(line), 1, label)
+            start = lines.index(expected[0])
+            self.assertGreaterEqual(start, position, label)
+            position = start + len(expected)
+            self.assertEqual(lines[start:position], expected, label)
+        self.assertNotIn("SessionStart supplies a start-the-monitor instruction", text)
+        self.assertNotIn("Connect using `adt connect --key <key-path>` with your existing seat key", text)
+
+    def test_codex_delivery(self):
+        name = "shared/harness-codex.md"
+        copies = self.installed_shared_copies("harness-codex.md")
+        self.assertEqual(len(copies), 14)
+        for path, text in {name: self.canonical_text(name), **copies}.items():
+            with self.subTest(path=path):
+                self.check_delivery(text)
+                for line in (
+                    "If `PreToolUse` fails to start, Codex lets the tool call through.",
+                    "Input to an existing shell through `write_stdin` does not trigger `PreToolUse` again.",
+                    "Git hooks still run for marked commits and pushes when installed and invoked by Git.",
+                    "See `protocol.md` § Authority for v3 acts for the binding points and guide.",
+                    "- Plugin-route installs ship the relay-write adapter through `hooks/hooks.json`; Codex asks to approve the hook when it or its script bytes are first encountered and again whenever they change, which includes every kit update.",
+                    "- A window with no connection says `not connected — ask for your seat name and key` and rings for nothing.",
+                    "  Use `adt connect --list` for the rest.",
+                    "- The SessionStart hook disconnects a fresh conversation; it never connects a seat.",
+                    "  The Stop drain checks undelivered `TO` rows using per-row claims; it does not watch between turns.",
+                ):
+                    self.assertEqual(text.splitlines().count(line), 1, line)
+
+    def test_codex_delivery_controls(self):
+        good = "\n\n".join((CODEX_BOOT, CODEX_MONITOR, CODEX_RESUME, CODEX_RECOVERY))
+        self.check_delivery(good)
+        boot = CODEX_BOOT.splitlines()
+        for label, old, new in (
+            ("boot and X6", "Otherwise run", "Instead run"),
+            ("boot and X6", CODEX_BOOT, "\n".join(boot[5:9] + boot[:5] + boot[9:])),
+            ("resume and X4", "compaction:\n  Run", "compaction: Run"),
+            ("recovery", CODEX_RECOVERY, CODEX_RECOVERY.splitlines()[0]),
+            ("resume and X4", "Run adt connect --doorbell", "Run adt connect --list"),
+        ):
+            with self.subTest(change=old), self.assertRaisesRegex(AssertionError, label):
+                self.check_delivery(good.replace(old, new, 1))
+
+
 class TestAuthorityDocs(KitTreeCase):
     def book_sections(self):
         yield BOOK, _section(self.canonical_text(BOOK), BOOK_HEADING)
