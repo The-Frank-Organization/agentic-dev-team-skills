@@ -1700,18 +1700,20 @@ class ConnectTests(unittest.TestCase):
         with (
             patch.object(api_client, "read_key_file", return_value=api_client.SeatKey("id-b", "fixture")),
             patch.object(api_client, "read_ready_file", return_value=ready),
+            patch.object(api_client, "read_ready_record", return_value=(ready, "1" * 64)),
             patch.object(api_client.ApiClient, "open", side_effect=open_client),
             patch.object(module.pending_ends, "drain_share"),
             patch.object(follower_pending_ends, "ReplayWorker", Worker),
             patch.object(monitor, "follow_window", return_value=local_window),
             patch.object(monitor, "NoteStore"),
-            patch.object(monitor, "WindowLock"),
+            patch.object(monitor, "WindowLock") as window_lock,
             patch.object(monitor, "process_start_time", return_value="fixture-start"),
             patch.object(monitor, "leader_record", return_value={"pid": 1, "start_time": "fixture-start",
                                                                    "instance": "old-doorbell"}),
             patch.object(monitor, "FdSink"),
             patch.object(monitor.Path, "home", return_value=self.home),
         ):
+            window_lock.return_value.holder_instance.return_value = "old-doorbell"
             connect(THREAD, HOST_SESSION)
             before = window_record.read(WINDOW, home=self.home)
             with tempfile.TemporaryFile(mode="w+") as output, redirect_stdout(output):
