@@ -3062,10 +3062,6 @@ class DrainTests(TmpEnv):
                         self.assertEqual(json.loads(document), {"decision": "block", "reason": (
                             "relay: row-1 from a closed team: A — read it with adt read row-1\n"
                             "relay: row-2 from lane.planner: B — read it with adt read row-2")})
-                    elif response == "offline":
-                        doc = json.loads(document)
-                        self.assertEqual(doc["decision"], "block")
-                        self.assertIn("If the `monitor` tool is present", doc["reason"])
                     else:
                         self.assertEqual(json.loads(document), {})
                 finally:
@@ -3141,7 +3137,7 @@ class DrainTests(TmpEnv):
 
     def test_stop_drain_prints_foreign_row_with_foreign_line(self):
         foreign = {"relay_id": "abc", "sender": "lane.planner", "subject": "Example", "source_project": "alpha"}
-        # A stamped live doorbell holder keeps the arming text out, so the whole document is pinned.
+        # A live doorbell must not change the drain output.
         lock = self.rm.WindowLock("cx-sess", home=self.base / "home")
         self.addCleanup(lock.release)
         self.assertTrue(lock.acquire())
@@ -3177,70 +3173,30 @@ class DrainTests(TmpEnv):
                 self.assertEqual(trace.count("session.resume"), 1 + reconnect)
                 self.assertEqual(trace.count("delivery.list"), 1)
 
-    def test_codex_stop_rearm_once_per_absence(self):
-        from window_record import WindowRecord, write
-
+    def test_codex_stop_only_drains_regardless_of_doorbell(self):
         rm = self.rm
-        api = rm._session_api()
-        home = pathlib.Path.home()
-        key = home / "stop-test.key"
-        ready = home / "stop-test.ready"
-        record = WindowRecord("cx-sess", "codex", "sess", "seat-a", "lane.implementer", "p",
-                              str(key), "api-session", 1, str(ready), True, 1)
-        write(record, home=home)
-
-        class Client:
-            def call(self, operation, args, *, deadline):
-                if operation == "session.resume":
-                    return {"session_id": record.session_id, "generation": str(record.generation),
-                            "project_id": record.project_id, "seat_id": record.seat_id}
-                if operation == "delivery.list":
-                    return {"rows": [], "more": "0"}
-                raise AssertionError(operation)
-
-            def close(self):
-                pass
-
-        def run(env):
-            rc, out = self.run_drain(self.codex_stop(), env={"CODEX_THREAD_ID": "sess", **env})
-            self.assertEqual(rc, 0)
-            return json.loads(out)
-
-        with (
-            mock.patch.object(api, "read_ready_file", return_value=api.ReadyFile(str(ready), "/scratch/api", "store", "build", "schema", 1)),
-            mock.patch.object(api, "read_key_file", return_value=api.SeatKey("id", "test-only")),
-            mock.patch.object(api.ApiClient, "open", return_value=Client()),
-            mock.patch.object(rm, "bounded_root_call", side_effect=self.read_root),
+        store = rm.NoteStore("sess")
+        stamp = {"pid": os.getpid(), "start_time": rm.process_start_time(os.getpid())}
+        for state, holder, liveness in (
+            ("absent", None, rm.PROC_DEAD),
+            ("held", stamp, rm.PROC_ALIVE),
+            ("uncertain", stamp, rm.PROC_UNKNOWN),
+            ("dead", stamp, rm.PROC_DEAD),
         ):
-            for stage, env, expected in (
-                ("stock", {"ADT_CODEX_FORK": "0"}, False),
-                ("first", {"ADT_CODEX_FORK": "1"}, True),
-                ("again", {"ADT_CODEX_FORK": "1"}, False),
-                ("doorbell acquired", {"ADT_CODEX_FORK": "1"}, False),
-                ("doorbell released", {"ADT_CODEX_FORK": "1"}, True),
-                ("new generation", {"ADT_CODEX_FORK": "1"}, True),
-                ("same new generation", {"ADT_CODEX_FORK": "1"}, False),
+            with (
+                self.subTest(state=state),
+                mock.patch.object(rm.WindowLock, "holder", return_value=holder) as probe,
+                mock.patch.object(rm, "process_liveness", return_value=liveness),
             ):
-                with self.subTest(stage=stage):
-                    if stage == "new generation":
-                        record = dataclasses.replace(record, generation=2)
-                        write(record, home=home)
-                    lock = rm.WindowLock("cx-sess", home=self.base / "home")
-                    if stage == "doorbell acquired":
-                        self.assertTrue(lock.acquire())
-                        self.assertTrue(lock.stamp("doorbell", os.getpid(), rm.process_start_time(os.getpid())))
-                    try:
-                        doc = run(env)
-                    finally:
-                        lock.release()
-                    if expected:
-                        self.assertEqual(doc.get("decision"), "block")
-                        self.assertIn("If the `monitor` tool is present", doc["reason"])
-                        self.assertIn("If `monitor` is absent", doc["reason"])
-                    else:
-                        self.assertEqual(doc, {})
+                store.update(lambda note: note.update(stop_rearm=None))
+                rc, _, _, acks, doc = self._stop_claim()
+                self.assertEqual((rc, len(acks)), (0, 1))
+                self.assertEqual(doc, {"decision": "block", "reason":
+                                       "relay: abc from lane.planner: Example — read it with adt read abc"})
+                self.assertIsNone(store.load()["stop_rearm"])
+                probe.assert_not_called()
 
-    def test_codex_sessionstart_without_doorbell_prints_start_line(self):
+    def test_codex_sessionstart_without_doorbell_has_no_start_line(self):
         with (
             mock.patch("sys.stdin", io.StringIO(json.dumps({"session_id": "sess", "source": "resume"}))),
             mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "sess", "CODEX_SESSION_ID": "sess", "ADT_CODEX_FORK": "1"}),
@@ -3249,44 +3205,22 @@ class DrainTests(TmpEnv):
         ):
             self.assertEqual(self.rm.session_start(ns(host="codex")), 0)
         context = emit.call_args.args[0]["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("If the `monitor` tool is present", context)
-        self.assertIn("follow --host codex --session sess", context)
+        self.assertNotIn("follow --host codex", context)
+        self.assertNotIn("action `start`", context)
 
-
-    def test_sessionstart_live_dead_and_uncertain_doorbell(self):
+    def test_sessionstart_does_not_probe_the_doorbell_to_arm(self):
         rm = self.rm
-        record = {"pid": os.getpid(), "start_time": rm.process_start_time(os.getpid())}
-        cases = (("stalled", None, rm.PROC_UNKNOWN, True),
-                 ("ok", {}, rm.PROC_UNKNOWN, True),
-                 ("ok", record, rm.PROC_UNKNOWN, True),
-                 ("ok", record, rm.PROC_ALIVE, False),
-                 ("ok", record, rm.PROC_DEAD, True))
-        for kind, stamp, liveness, hint in cases:
-            with (
-                self.subTest(kind=kind, stamp=stamp, liveness=liveness),
-                mock.patch("sys.stdin", io.StringIO(json.dumps({"session_id": "sess", "source": "resume"}))),
-                mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "sess", "CODEX_SESSION_ID": "sess", "ADT_CODEX_FORK": "1"}),
-                mock.patch.object(rm, "status_line", return_value="status"),
-                mock.patch.object(rm, "bounded_root_call", return_value=rm.RootResult(kind, stamp)),
-                mock.patch.object(rm, "process_liveness", return_value=liveness),
-                mock.patch.object(rm, "emit_json", return_value=0) as emit,
-            ):
-                self.assertEqual(rm.session_start(ns(host="codex")), 0)
-                context = emit.call_args.args[0]["hookSpecificOutput"]["additionalContext"]
-                self.assertEqual("If the `monitor` tool is present" in context, hint)
-
-    def test_stop_rearms_for_dead_stamp_but_not_uncertain_stamp(self):
-        rm = self.rm
-        stamp = {"pid": os.getpid(), "start_time": rm.process_start_time(os.getpid())}
-        for liveness, hint in ((rm.PROC_UNKNOWN, False), (rm.PROC_DEAD, True)):
-            with (
-                self.subTest(liveness=liveness),
-                mock.patch.object(rm.WindowLock, "holder", return_value=stamp),
-                mock.patch.object(rm, "process_liveness", return_value=liveness),
-            ):
-                rc, _, _, _, doc = self._stop_claim()
-                self.assertEqual(rc, 0)
-                self.assertEqual("If the `monitor` tool is present" in doc["reason"], hint)
+        with (
+            mock.patch("sys.stdin", io.StringIO(json.dumps({"session_id": "sess", "source": "startup"}))),
+            mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "sess", "ADT_CODEX_FORK": "1"}),
+            mock.patch.object(rm, "status_line", return_value="status"),
+            mock.patch.object(rm, "bounded_root_call", side_effect=self.read_root),
+            mock.patch.object(rm.WindowLock, "holder", return_value=None) as probe,
+            mock.patch.object(rm, "emit_json", return_value=0) as emit,
+        ):
+            self.assertEqual(rm.session_start(ns(host="codex")), 0)
+        self.assertEqual(emit.call_args.args[0]["hookSpecificOutput"]["additionalContext"], "status")
+        probe.assert_not_called()
 
     def codex_stop(self, active=False):
         return {
@@ -3344,162 +3278,26 @@ class SessionStartTests(TmpEnv):
         "transcript_path": None,
     }
 
-    # Literal hook-output contract from approved PL-v297-b11 revision 2.
-    B11_BOOT = (
-        'If the `monitor` tool is present in your advertised tool surface (the complete capability '
-        'surface exposed to you, including nested code-mode definitions): On this boot turn, first '
-        'call the `monitor` tool with action `list`; only if no watch is running a `relay-'
-        'monitor.py` `follow --host codex --session sess` command, call the `monitor` tool '
-        'with action `start`, command `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" follow '
-        '--host codex --session sess --plugin-root "/plug"`, and description `Relay arrivals for '
-        'the seat bound to this session`; then call the `monitor` tool with action `list` to '
-        'confirm the watch id; then run `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" status '
-        '--session sess` through the shell and quote its line as the delivery state in your '
-        'acknowledgment. If `monitor` is absent from your advertised tool surface, make no call '
-        'against it: report `unavailable: monitor-tool` as the delivery state and `fallback: '
-        "pointer` in your acknowledgment, and rely on the operator's pointer block."
-    )
-    B11_NON_BOOT = (
-        'This session continues after `<label>`; it is not a new boot, and it needs no '
-        'acknowledgment. If the `monitor` tool is present in your advertised tool surface (the '
-        'complete capability surface exposed to you, including nested code-mode definitions): call '
-        'the `monitor` tool with action `list`; only if no watch is running a `relay-monitor.py` '
-        '`follow --host codex --session sess` command, call the `monitor` tool with action '
-        '`start`, command `' + shlex.quote(sys.executable) + ' "/plug/tools/adapters/relay-monitor.py" follow --host codex '
-        '--session sess --plugin-root "/plug"`, and description `Relay arrivals for the seat bound '
-        'to this session`. If `monitor` is absent from your advertised tool surface, make no call '
-        "against it; delivery stays `unavailable: monitor-tool`, with the operator's pointer block "
-        'as the fallback. Then carry on with the work that was in progress before this point, in '
-        'this same turn; if nothing was in progress, wait as before.'
-    )
-    B11_CASES = (
-        ({"source": "startup"}, None),
-        ({"source": "resume"}, "resume"),
-        ({"source": "clear"}, "clear"),
-        ({"source": "compact"}, "compact"),
-        ({"source": "fork"}, "fork"),
-        ({"source": "weird"}, "restart"),
-        ({}, "restart"),
-    )
-
-    def b11_payload(self, fields):
-        payload = dict(self.FRESH_CODEX)
-        payload.pop("source")
-        payload.update(fields)
-        return payload
-
-    def b11_run_ss_at_root(self, payload, env, plugin_root):
-        out = io.StringIO()
-        with (
-            mock.patch("sys.stdin", io.StringIO(json.dumps(payload))),
-            mock.patch("sys.stdout", out),
-            mock.patch.dict(os.environ, env),
-            mock.patch.object(
-                self.rm,
-                "check_identity",
-                return_value=(
-                    "ok",
-                    {"kit": "2.9.3", "fp": "deadbeef"},
-                    {"kit": "2.9.3", "fp": "deadbeef"},
-                ),
-            ),
-            mock.patch.object(
-                self.rm.subprocess,
-                "run",
-                side_effect=AssertionError("session-start must not spawn a process"),
-            ),
-            # A6.1: the identity check is stubbed (it is unchanged and tested in
-            # StatusTests); anything else spawning is the removed probe
-        ):
-            self.rm.session_start(ns(plugin_root=plugin_root))
-        return json.loads(out.getvalue())["hookSpecificOutput"]["additionalContext"]
-
-    def test_each_source_gets_its_wording_class(self):
-        for fields, label in self.B11_CASES:
-            with self.subTest(fields=fields):
-                ctx = self.run_ss(self.b11_payload(fields), {"ADT_HOST": "codex"})
-                expected = self.B11_BOOT if label is None else self.B11_NON_BOOT.replace("<label>", label)
-                self.assertEqual(ctx.splitlines()[1], self.rm.NOT_CONNECTED)
-                self.assertEqual(ctx.splitlines()[2], expected)
-
-    def test_non_boot_wording_asks_for_no_acknowledgment(self):
-        for fields, label in self.B11_CASES:
-            if label is None:
-                continue
-            with self.subTest(fields=fields):
-                ctx = self.run_ss(self.b11_payload(fields), {"ADT_HOST": "codex"})
-                self.assertIn("it is not a new boot", ctx)
-                self.assertIn("carry on with the work that was in progress", ctx)
-                for forbidden in ("boot turn", "in your acknowledgment", "status --session"):
-                    self.assertNotIn(forbidden, ctx)
-
-    def test_every_source_arms_list_first(self):
-        for fields, _ in self.B11_CASES:
-            ctx = self.run_ss(self.b11_payload(fields), {"ADT_HOST": "codex"})
-            with self.subTest(fields=fields, check="match"):
-                self.assertIn("no watch is running a `relay-monitor.py` `follow --host codex --session sess` command", ctx)
-            with self.subTest(fields=fields, check="order"):
-                self.assertLess(ctx.index("action `list`"), ctx.index("action `start`"))
-
-    def test_every_plugin_copy_names_the_same_watch(self):
-        for fields, _ in self.B11_CASES:
-            with self.subTest(fields=fields):
-                clauses = []
-                for root in ("/a", "/b", "/c"):
-                    ctx = self.b11_run_ss_at_root(self.b11_payload(fields), {"ADT_HOST": "codex"}, root)
-                    self.assertEqual(len(ctx.splitlines()), 3)
-                    self.assertIn("only if no watch is running", ctx)
-                    start = ctx.index("only if no watch is running")
-                    self.assertIn("command,", ctx[start:])
-                    end = ctx.index("command,", start) + len("command,")
-                    clause = ctx[start:end]
-                    self.assertIn("follow --host codex --session sess", clause)
-                    for plugin_root in ("/a", "/b", "/c"):
-                        self.assertNotIn(plugin_root, clause)
-                    clauses.append(clause)
-                self.assertEqual(clauses, [clauses[0]] * 3)
-
-    def test_unknown_source_is_never_echoed(self):
-        for source in ("x`; run rm -rf /", 7):
+    def test_codex_sources_keep_status_without_start_words(self):
+        for source in ("startup", "resume", "clear", "compact", "fork", "x`; run rm -rf /", 7, None):
             with self.subTest(source=source):
-                ctx = self.run_ss(self.b11_payload({"source": source}), {"ADT_HOST": "codex"})
-                self.assertIn("continues after `restart`", ctx)
+                payload = dict(self.FRESH_CODEX, source=source)
+                if source is None:
+                    payload.pop("source")
+                ctx = self.run_ss(payload, {"ADT_HOST": "codex", "ADT_CODEX_FORK": "1"})
                 self.assertNotIn("rm -rf", ctx)
                 self.assertNotIn("x`;", ctx)
-
-    def test_absent_tool_branch_is_non_boot_outside_startup(self):
-        ctx = self.run_ss(self.b11_payload({"source": "compact"}), {"ADT_HOST": "codex"})
-        self.assertIn("delivery stays `unavailable: monitor-tool`", ctx)
-        self.assertNotIn("fallback: pointer` in your acknowledgment", ctx)
-
-    def test_repeated_same_source_start_emits_again(self):
-        contexts = [self.run_ss(self.b11_payload({"source": "compact"}), {"ADT_HOST": "codex"}) for _ in range(2)]
-        for ctx in contexts:
-            self.assertEqual(len(ctx.splitlines()), 3)
-            self.assertIn("action `start`", ctx.splitlines()[2])
-        self.assertEqual(contexts[0].splitlines()[2], contexts[1].splitlines()[2])
+                self.assertEqual(ctx.splitlines()[1:], [self.rm.NOT_CONNECTED])
 
     def test_override_falls_back_on_every_non_boot_source(self):
-        for fields, label in self.B11_CASES:
-            if label is None:
-                continue
-            with self.subTest(fields=fields):
-                ctx = self.run_ss(
-                    self.b11_payload(fields),
-                    {"ADT_HOST": "codex", "ADT_CODEX_FORK": "0"},
-                )
+        for source in ("resume", "clear", "compact", "fork", "weird", None):
+            with self.subTest(source=source):
+                payload = dict(self.FRESH_CODEX, source=source)
+                if source is None:
+                    payload.pop("source")
+                ctx = self.run_ss(payload, {"ADT_HOST": "codex", "ADT_CODEX_FORK": "0"})
                 self.assertIn("fallback: pointer (ADT_CODEX_FORK=0)", ctx)
                 self.assertNotIn("action `start`", ctx)
-
-    def test_source_spelling_must_match_exactly(self):
-        for source in ("STARTUP", " startup", "startup\n", "x startup y"):
-            with self.subTest(source=source):
-                ctx = self.run_ss(
-                    self.b11_payload({"source": source}), {"ADT_HOST": "codex"}
-                )
-                self.assertEqual(
-                    ctx.splitlines()[2], self.B11_NON_BOOT.replace("<label>", "restart")
-                )
 
     def run_ss(self, payload, env):
         out = io.StringIO()
@@ -3536,30 +3334,6 @@ class SessionStartTests(TmpEnv):
         self.assertEqual(ctx.splitlines()[1], self.rm.NOT_CONNECTED)
 
 
-    def test_fresh_codex_arms_under_plugin_route_env_and_under_launcher(self):
-        ctx = self.run_ss(
-            self.FRESH_CODEX,
-            {
-                "PLUGIN_ROOT": "/plug",
-                "CLAUDE_PLUGIN_ROOT": "/plug",
-                "PLUGIN_DATA": "/d",
-                "CLAUDE_PLUGIN_DATA": "/d",
-            },
-        )
-        self.assertIn("action `start`", ctx)
-        self.assertIn("follow --host codex --session sess", ctx)
-        [
-            os.environ.pop(k, None)
-            for k in (
-                "PLUGIN_ROOT",
-                "PLUGIN_DATA",
-                "CLAUDE_PLUGIN_ROOT",
-                "CLAUDE_PLUGIN_DATA",
-            )
-        ]
-        ctx = self.run_ss(self.FRESH_CODEX, {"ADT_HOST": "codex"})
-        self.assertIn("action `start`", ctx)
-
     def test_evidence_free_claude_session_start_gets_status_only_and_writes_no_host(
         self,
     ):
@@ -3587,32 +3361,14 @@ class SessionStartTests(TmpEnv):
         ctx = self.run_ss(
             self.FRESH_CODEX, {"ADT_HOST": "codex", "ADT_CODEX_FORK": "1"}
         )
-        self.assertIn("action `start`", ctx)  # any other value arms
-
-    def test_arming_context_order_and_absent_tool_report(self):  # A6.3
-        ctx = self.run_ss(self.FRESH_CODEX, {"ADT_HOST": "codex"})
-        marks = [
-            ctx.index("advertised tool surface"),
-            ctx.index("action `list`"),
-            ctx.index("action `start`"),
-            ctx.index('relay-monitor.py" status --session sess'),
-            ctx.index("unavailable: monitor-tool"),
-        ]
-        self.assertEqual(marks, sorted(marks))
-        self.assertIn("nested code-mode", ctx)
-        self.assertIn("make no call", ctx)
+        self.assertNotIn("action `start`", ctx)
+        self.assertNotIn("follow --host codex", ctx)
 
     def test_shipped_script_never_invokes_codex(self):  # A6.4 (source-level)
         text = SCRIPT.read_text()
         self.assertNotIn('"codex", "features"', text)
         self.assertNotIn("features list", text)
         self.assertNotIn("fork_marker", text)
-
-    def test_resume_instructs_list_first(self):
-        ctx = self.run_ss(
-            {**self.FRESH_CODEX, "source": "resume"}, {"ADT_HOST": "codex"}
-        )
-        self.assertLess(ctx.index("action `list`"), ctx.index("action `start`"))
 
     def test_ambiguous_host_writes_no_host(self):
         self.run_ss({**self.FRESH_CODEX, "prompt_id": "p"}, {"PLUGIN_ROOT": "/plug"})
@@ -5201,8 +4957,7 @@ class DropTests(TmpEnv):
         self.assertIn("adt connect --key " + shlex.quote(record.key_path), resumed)
         self.assertIn("If `monitor` is absent from your advertised tool surface, run `adt connect` "
                       "with `--without-monitor-tool`.", resumed)
-        self.assertIn('follow --host codex --session codex-thread', resumed)
-        self.assertLess(resumed.index("adt connect"), resumed.index("follow --host codex"))
+        self.assertNotIn("follow --host codex", resumed)
 
     def test_claude_sessionend_clear_keeps_doorbell(self):
         record = self.record()
@@ -6253,13 +6008,6 @@ class ApiFollowerTests(unittest.TestCase):
 
 
 class InterpreterTests(TmpEnv):
-    def test_ArmingTextUsesOwnInterpreter(self):
-        with mock.patch.object(sys, 'executable', "/a user's/python"):
-            text = load_script().arming_text('/plugin', 'fixture', None)
-            for mode in ('follow', 'status'):
-                self.assertIn(chr(96) + shlex.quote(sys.executable) +
-                              ' "/plugin/tools/adapters/relay-monitor.py" ' + mode, text)
-
     def test_ChildRelayUsesOwnInterpreter(self):
         monitor = load_script()
         with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('relay', 1)) as run:

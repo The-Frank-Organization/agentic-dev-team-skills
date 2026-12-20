@@ -369,7 +369,7 @@ class ReleaseNotes(unittest.TestCase):
         ordered(ENGINE / 'console_page/page.js', "element('h2', 'Allowed always')")
         ordered(ROOT / 'README.md', '### Migrating existing installs')
         ordered(ADAPTERS / 'relay-monitor.py', 'def _reconcile_ambiguous_ack(', 'self.emit(overflow_line(int(held)))',
-                'def _emit_stop(', 'note.get("stop_rearm") != marker', 'def drain(',
+                'def drain(',
                 'os.environ.get("ADT_CODEX_FORK") == "0"', 'return emit_json({})')
         ordered(ADAPTERS / 'tests/test_relay_monitor.py', 'def test_ambiguous_ack_held_elsewhere_counts_in_held(')
         ordered(ENGINE / 'submit.py', 'r.sender_seat_id', 'recipient.seat_id != seat',

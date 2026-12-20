@@ -440,7 +440,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/connect.py",
-    "sha256": "b05c65ae680f23b3cc5a5aa91da492db9662014fb426aaeb35fd41697cdee293",
+    "sha256": "f43f2ae19f3f949911fd06ffc7564d57cf50d8727ea07da32e68344e589965dc",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -518,7 +518,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1748,7 +1748,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/connect.py",
-    "sha256": "b05c65ae680f23b3cc5a5aa91da492db9662014fb426aaeb35fd41697cdee293",
+    "sha256": "f43f2ae19f3f949911fd06ffc7564d57cf50d8727ea07da32e68344e589965dc",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -1826,7 +1826,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -2960,7 +2960,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/connect.py",
-    "sha256": "b05c65ae680f23b3cc5a5aa91da492db9662014fb426aaeb35fd41697cdee293",
+    "sha256": "f43f2ae19f3f949911fd06ffc7564d57cf50d8727ea07da32e68344e589965dc",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -3038,7 +3038,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
     "source": "tools/adapters/relay-monitor.py"
   },
   {

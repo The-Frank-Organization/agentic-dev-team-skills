@@ -1,6 +1,7 @@
 """Connect a host window using the seat-record transaction and one deadline."""
 import os
 from pathlib import Path
+import shlex
 import sys
 import time
 import uuid
@@ -26,8 +27,11 @@ MACOS_START_MISMATCH = (
 BUSY = "adt connect: another connect is running on this machine; run this again when it has finished"
 WRITE_FAILED = "adt connect: the seat record for this window could not be written"
 RESTORE_FAILED = "adt connect: the seat record for this window could not be put back; run adt connect again"
-NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool; relays reach you "
-              "at your turn end and when the operator pastes a pointer")
+NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox {seat} "
+              "and read each relay with adt read <relay_id>. The operator may also paste a pointer.")
+CLAUDE_HINT = ('If your role skill is not loaded, load it now. It starts the doorbell. '
+               'Until you see "relay-monitor: armed for {seat}" with your own address, '
+               'check with adt inbox and read each relay with adt read <relay_id>.')
 
 
 SEAT_CHANGED_LINES = {
@@ -138,6 +142,26 @@ def _foreign_more(page):
     """Engine's optional Flag: unsettled foreign arrivals remain past this read."""
     value = page.get("foreign_more")
     return value == "true" or value is True
+
+
+def _codex_hint(seat, thread):
+    # The list check must match the same watch from any installed plugin copy.
+    follow = f"follow --host codex --session {shlex.quote(thread)}"
+    root = str(Path(__file__).resolve().parents[2])
+    for char in ('\\', '"', '$', '`'):
+        root = root.replace(char, "\\" + char)
+    command = (f'{shlex.quote(sys.executable)} "{root}/tools/adapters/relay-monitor.py" '
+               f'{follow} --plugin-root "{root}"')
+    return (
+        "To start the doorbell, call the monitor tool with action list. "
+        f"Only if no watch runs relay-monitor.py {follow}, call the monitor tool with action start, "
+        f'command {command}, and description "Relay arrivals for the seat bound to this session".\n'
+        f'Until you see "relay-monitor: armed for {seat}" with your own address, '
+        f'check with adt inbox {seat} and read each relay with adt read <relay_id>.\n'
+        'If the monitor tool is absent, make no call against it. No doorbell starts in this chat. '
+        f'Check with adt inbox {seat} and read each relay with adt read <relay_id>. '
+        'Do not run adt connect again.'
+    )
 
 
 def run_connect(args, environ, *, open_client, home, clock=time):
@@ -354,10 +378,14 @@ def run_connect(args, environ, *, open_client, home, clock=time):
         count_cell = f"at least {count[0]} deliverable now"
     else:
         count_cell = f"{count[0]} deliverable now"
-    doorbell_cell = "doorbell unavailable" if without_monitor_tool else "doorbell starts with the host's monitor"
+    doorbell_cell = "doorbell unavailable" if without_monitor_tool else "doorbell not confirmed"
     print(f"connected as {seat} in {project}: {count_cell}; {doorbell_cell}")
     if without_monitor_tool:
-        print(NO_MONITOR)
+        print(NO_MONITOR.format(seat=seat))
+    elif host == "codex":
+        print(_codex_hint(seat, environ["CODEX_THREAD_ID"]))
+    else:
+        print(CLAUDE_HINT.format(seat=seat))
     return 0
 
 
