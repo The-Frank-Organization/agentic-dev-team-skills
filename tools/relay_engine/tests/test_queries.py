@@ -1157,6 +1157,29 @@ class TestRecords(Store):
                 first.close()
 
 
+def _seed_addressed(conn, rid, handle, sender, *, project=PROJECT, parent=None,
+                    created=None, imported=False):
+    """Seed a relay without submit's implicit answered_by update on a reply."""
+    sha = "a" * 64
+    conn.execute(
+        "INSERT INTO relays (id, handle, project_id, kind, needs, subject, sender_seat_id,"
+        " sender_special, created_at, body_sha256, meta_sha256, body_bytes, header_bytes,"
+        " parent_id, submission_key, draft_sha256)"
+        " VALUES (?, ?, ?, 'SITREP', 'none', 'subject', ?, ?, ?, ?, ?, 0, 10, ?, ?, ?)",
+        (rid, handle, project, sender, None if sender else "system",
+         handle if created is None else created, sha, sha, parent,
+         None if imported else rid, None if imported else sha))
+
+
+def _check_addressed(case, page, expected):
+    case.assertEqual([(r.relay_id, r.state) for r in page.rows], expected)
+    states = [state for _, state in expected]
+    case.assertEqual((page.total, page.answered, page.unanswered, page.imported),
+                     (len(states), states.count("answered"), states.count("unanswered"),
+                      states.count("imported")))
+    case.assertFalse(page.truncated)
+
+
 class TestAddressedTo(Store):
     def _import(self, conn=None, *, sender=PLANNER, to=IMPL, parent=None):
         from relay_engine import imports
@@ -1182,6 +1205,56 @@ class TestAddressedTo(Store):
                 seen.append((action, table, column))
             return sqlite3.SQLITE_OK
         return authorize
+
+    def test_addressed_parent_set_oracle(self):
+        seat = IMPL.seat_id
+        # Parent rows in handle order, with the independently expected state.
+        # None means the row is outside the TO window.
+        parents = [
+            ("old", None),
+            ("duplicate", "answered"),
+            ("outside-reply", "answered"),
+            ("other-sender", "unanswered"),
+            ("cc", None),
+            ("other-project", "unanswered"),
+            ("explicit", "answered"),
+            ("imported", "imported"),
+            ("system", "unanswered"),
+            ("plain", "unanswered"),
+        ]
+        for handle, (rid, _) in enumerate(parents, 1):
+            _seed_addressed(self.conn, rid, handle, None if rid == "system" else PLANNER.seat_id,
+                            created=100 + handle, imported=rid in ("imported", "system"))
+            self.conn.execute("INSERT INTO recipients (relay_id, seat_id, role) VALUES (?, ?, ?)",
+                              (rid, seat, "cc" if rid == "cc" else "to"))
+
+        # The reply with handle 21 precedes since_ms and exceeds before_handle.
+        children = [
+            ("one", "duplicate", seat),
+            ("two", "duplicate", seat),
+            ("late", "outside-reply", seat),
+            ("unrelated", "old", seat),
+            ("other", "other-sender", OTHER.seat_id),
+            ("copy", "cc", seat),
+            ("parentless", None, seat),
+            ("marker", None, seat),
+        ]
+        for handle, (rid, parent, sender) in enumerate(children, 19):
+            _seed_addressed(self.conn, rid, handle, sender, parent=parent,
+                            created=99 if rid == "late" else 100 + handle, imported=True)
+        # The parent foreign key references just the relay ID.
+        _seed_addressed(self.conn, "foreign", 1, seat, project=PROJECT_Q,
+                        parent="other-project", imported=True)
+        self.conn.execute("UPDATE recipients SET answered_by='marker' WHERE relay_id='explicit'")
+        self.conn.commit()
+        marks = dict(self.conn.execute("SELECT relay_id, answered_by FROM recipients WHERE seat_id=?",
+                                       (seat,)))
+        self.assertEqual(marks, {rid: "marker" if rid == "explicit" else None for rid, _ in parents})
+        page = queries.addressed_to(self.conn, PROJECT, seat, limit=20, since_ms=102,
+                                    before_handle=20)
+        expected = [(rid, state) for rid, state in reversed(parents) if state is not None]
+        _check_addressed(self, page, expected)
+        retain_query_evidence("addressed-parents", {"markers": marks, "page": asdict(page)})
 
     def test_addressed_lists_to_only(self):
         try:
@@ -3122,6 +3195,55 @@ class TestQueryCost(unittest.TestCase):
             call()
             best = min(best, time.perf_counter() - start)
         return best * 1000
+
+    def test_addressed_count_linear(self):
+        class CountProbe:
+            """Count only the aggregate, including retrieval of its single row."""
+            def __init__(self, conn):
+                self.conn = conn
+                self.steps = []
+
+            @property
+            def in_transaction(self):
+                return self.conn.in_transaction
+
+            def execute(self, sql, parameters=()):
+                if not sql.startswith("SELECT count("):
+                    return self.conn.execute(sql, parameters)
+
+                def fetch():
+                    self.row = self.conn.execute(sql, parameters).fetchone()
+
+                self.steps.append(vm_steps(self.conn, fetch))
+                return self
+
+            def fetchone(self):
+                return self.row
+
+        steps = {}
+        for size in (200, 400):
+            conn, _ = self.store(0)
+            expected = []
+            for handle in range(1, size + 1):
+                rid = f"parent-{handle}"
+                _seed_addressed(conn, rid, handle, "s")
+                conn.execute("INSERT INTO recipients (relay_id, seat_id, role) VALUES (?, 's2', 'to')",
+                             (rid,))
+                if handle % 2 == 0:
+                    _seed_addressed(conn, f"reply-{handle}", size + handle, "s2",
+                                    parent=rid, imported=True)
+                expected.append((rid, "answered" if handle % 2 == 0 else "unanswered"))
+            conn.commit()
+            self.assertEqual(conn.execute("SELECT count(*) FROM recipients WHERE answered_by IS NULL")
+                             .fetchone(), (size,))
+            probe = CountProbe(conn)
+            page = queries.addressed_to(probe, PROJECT, "s2", limit=size)
+            _check_addressed(self, page, expected[::-1])
+            self.assertEqual(len(probe.steps), 1)
+            steps[size] = probe.steps[0]
+            self.assertGreater(steps[size], 0)
+        retain_query_evidence("addressed-count-steps", steps)
+        self.assertLess(steps[400], 3 * steps[200], steps)
 
     def test_query_cost_flat(self):
         record = {}
