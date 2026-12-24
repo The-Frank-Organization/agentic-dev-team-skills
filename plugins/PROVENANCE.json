@@ -1370,7 +1370,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/store_join.py",
-    "sha256": "b648875d8865238d9cfc86ebc4b1ca84d839757323fd958f215f8b597f340503",
+    "sha256": "75a613080059a9c1521d34ad7e824585fdd8f3194e0042d01dbfd04f8f27dc63",
     "source": "tools/relay_engine/store_join.py"
   },
   {
@@ -2678,7 +2678,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/store_join.py",
-    "sha256": "b648875d8865238d9cfc86ebc4b1ca84d839757323fd958f215f8b597f340503",
+    "sha256": "75a613080059a9c1521d34ad7e824585fdd8f3194e0042d01dbfd04f8f27dc63",
     "source": "tools/relay_engine/store_join.py"
   },
   {
@@ -3890,7 +3890,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/store_join.py",
-    "sha256": "b648875d8865238d9cfc86ebc4b1ca84d839757323fd958f215f8b597f340503",
+    "sha256": "75a613080059a9c1521d34ad7e824585fdd8f3194e0042d01dbfd04f8f27dc63",
     "source": "tools/relay_engine/store_join.py"
   },
   {
