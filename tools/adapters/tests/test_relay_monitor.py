@@ -2884,14 +2884,22 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
 
     def test_replaced_follower_preserves_its_exit_with_full_pipe(self):
         proc = self.spawn_api_follower(os.getpid(), full_pipe=True)
-        # Keep the sink full until the follower has attempted its exit line.
+        # No drain until termination. A full sink must not hold the owner in its write.
+        note = self.wait_note(lambda n: (n.get("exit") or {}).get("reason") == "replaced")
+        self.assertIsNone(proc.poll())
+        self.assertEqual(note["leader"]["pid"], proc.pid)
+        self.assertFalse(note["leader"]["doorbell_armed"])
+        self.assertEqual(note["exit"]["instance"], note["leader"]["instance"])
+        self.assertEqual(note["exit"]["window_key"], note["window"])
+        self.assertEqual((note["exit"]["session_id"], note["exit"]["generation"]), ("api-session", 1))
+        proc.terminate()
         code = proc.wait(timeout=60)
         output, error = proc.communicate()
         self.assertTrue(output and set(output) == {ord("x")}, output[-100:])
         self.assertEqual(code, 0, error)
         note = self.rm.NoteStore("psess").load()
         self.assertIsNone(note.get("leader"))
-        self.assertEqual(note["exit"]["reason"], "replaced")
+        self.assertEqual(note["exit"]["reason"], "terminated")
 
     def test_doorbell_starts_when_kernel_start_time_refused(self):
         marker = self.base / "follower-ps"
@@ -5998,9 +6006,24 @@ class ApiDoorbellTests(unittest.TestCase):
 
 class FollowerDriver:
     def run_follower(self, responses, *, read_record=None, on_reply=None, on_pause=None, open_fault=None,
-                     on_retry=None, on_disarmed=None, on_armed=None, on_first_wait=None):
+                     on_retry=None, on_disarmed=None, on_armed=None, on_first_wait=None,
+                     lose_window_on_off=False):
         trace = self.trace
         replies = iter(responses)
+        exits = []
+        idle = []
+        pauses = []
+
+        def refused(record, reason, line):
+            self.assertFalse(exits)
+            exits.append((reason, line))
+            return True
+
+        def stop():
+            if lose_window_on_off and any(t[0] == "session.doorbell-state" and t[1]["state"] == "off"
+                                          for t in trace):
+                return "window-gone"
+            return "terminated" if len(idle) >= 3 else None
 
         class Worker:
             def __init__(self, *, client_factory, home, clock):
@@ -6032,6 +6055,11 @@ class FollowerDriver:
             return Client()
 
         def pause():
+            pauses.append(None)
+            self.assertLess(len(pauses), 16, "unbounded retry")
+            if exits:
+                idle.append(len(trace))
+                return
             trace.append(("pause",))
             if on_pause is not None:
                 on_pause()
@@ -6044,11 +6072,23 @@ class FollowerDriver:
             mock.patch.object(self.api.ApiClient, "open", side_effect=open_client),
             mock.patch.object(pending_ends, "ReplayWorker", Worker),
         ):
-            return self.m._serve_api_doorbell(
+            result = self.m._serve_api_doorbell(
                 self.record, "instance", lambda line: trace.append(("line", line)),
-                lambda: None, home=pathlib.Path("."), pause=pause, read_record=read_record,
+                stop, home=pathlib.Path("."), pause=pause, read_record=read_record,
                 on_retry=on_retry, on_disarmed=on_disarmed, on_armed=on_armed,
-                on_first_wait=on_first_wait)
+                on_first_wait=on_first_wait, on_refused=refused)
+        if not exits:
+            # A mismatched resume is local. Only that case can return without a test stop.
+            self.assertEqual([event[0] for event in trace], ["open", "session.resume", "close"])
+            return result
+        if lose_window_on_off:
+            self.assertEqual(result[0], "window-gone")
+            self.assertEqual(idle, [])
+        else:
+            self.assertEqual(result, ("terminated", None))
+            self.assertEqual(idle, [len(trace)] * 3)
+        return exits[0]
+
 
 class ArmedLineTests(FollowerDriver, TmpEnv):
     def setUp(self):
@@ -6237,6 +6277,9 @@ class ArmedLineTests(FollowerDriver, TmpEnv):
         self.assertEqual(self.store.load()["u3"], successor)
 
 
+F1 = "relay: session not current. Follow the reconnect section of your role instructions."
+
+
 class ApiFollowerTests(FollowerDriver, unittest.TestCase):
     def setUp(self):
         self.m = load_script()
@@ -6249,6 +6292,171 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
         self.resumed = dict(session_id="session", generation="1", seat_id="seat", project_id="project")
         self.replaced = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_replaced"}, "retry")
         self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
+
+    def _idle_case(self, cause, reason, line, *, operation="wait", reconnect=False, host="codex"):
+        import itertools
+        import pending_ends
+        import window_record
+
+        m, api = self.m, self.api
+        home = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        use_account(self, home)
+        win = m.window.Window(host, "cx-psess", None, None, "psess", "thread")
+        old = window_record.WindowRecord(
+            window_key=win.key, host=host, host_session_id="psess", seat_id="seat",
+            seat_address="seat@project", project_id="project", key_path="key", session_id="session",
+            generation=1, ready_path="ready", connected=True, written_at_ms=1)
+        new = dataclasses.replace(old, session_id="next", generation=2)
+        current = old
+        empty = dict(rows=[], more="0", held="0", newest_handle="0")
+        refused = api.ApiErrorValue("E_API_AUTH", "auth", {"kind": cause}, "retry")
+        calls, workers, polls, reports = [], [], [], []
+        displaced = operation == "resume"
+        prior_waits = 0
+        next_waits = 0
+        store = None
+
+        class Worker:
+            def __init__(inner, **kwargs):
+                workers.append(inner)
+                inner.events = []
+
+            def start(inner):
+                inner.events.append("start")
+
+            def cancel(inner):
+                inner.events.append("cancel")
+
+        class Client:
+            def call(inner, op, args, *, deadline):
+                nonlocal prior_waits, next_waits, displaced
+                calls.append(op)
+                if op == "session.resume":
+                    self.assertEqual(args["session_id"], current.session_id)
+                    if operation == "resume":
+                        return refused
+                    return dict(self.resumed, session_id=current.session_id, generation=str(current.generation))
+                if op == "session.doorbell-state":
+                    reports.append((args["state"], args.get("reason")))
+                    return refused if args["state"] == "off" else {}
+                self.assertEqual(op, "delivery.wait")
+                if current == new:
+                    next_waits += 1
+                    if next_waits == 1:
+                        self.assertEqual(store.load()["exit"]["session_id"], "session")
+                    else:
+                        self.assertIsNone(store.load()["exit"])
+                        self.assertTrue(store.load()["leader"]["doorbell_armed"])
+                        m._STOP_SIGNAL.append(signal.SIGTERM)
+                    return empty
+                prior_waits += 1
+                if prior_waits == 1 and (reconnect or operation == "later"):
+                    return empty
+                if operation == "parked":
+                    self.assertFalse(displaced)
+                    displaced = True  # The successor signs in during this wait.
+                if operation == "later":
+                    self.assertTrue(displaced)
+                return refused
+
+            def close(inner):
+                calls.append("close")
+
+        def read_record(key, *, home):
+            nonlocal displaced
+            self.assertEqual(key, win.key)
+            if operation == "later" and prior_waits == 1:
+                displaced = True  # The successor signs in before the next wait.
+            return current
+
+        # Drive one wake per pause without sleeping. A refusal must survive each
+        # non-connection and every return to the original connected record.
+        sequence = [old, window_record.Unreadable(), old, window_record.Absent(),
+                    dataclasses.replace(old, connected=False), old]
+
+        def wake(_delay):
+            nonlocal current
+            lock.return_value.release.assert_not_called()
+            polls.append((store.load(), calls.copy(), [w.events.copy() for w in workers],
+                          read_key.call_count, read_ready.call_count, opened.call_count))
+            if len(polls) <= len(sequence):
+                current = sequence[len(polls) - 1]
+            elif reconnect and len(polls) == len(sequence) + 1:
+                current = new
+            else:
+                m._STOP_SIGNAL.append(signal.SIGTERM)
+
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        with (
+            os.fdopen(writer, "w") as stream, contextlib.redirect_stdout(stream),
+            mock.patch.object(m, "note_dir", return_value=home),
+            mock.patch.object(m, "follow_window", return_value=win),
+            mock.patch.object(m, "WindowLock") as lock,
+            mock.patch.object(m, "process_start_time", return_value="fixture"),
+            mock.patch.object(m, "leader_record", return_value=dict(pid=1, start_time="fixture", instance="owner")),
+            mock.patch.object(m, "time", wraps=time) as clock,
+            mock.patch.object(m, "_follow_wait", wake),
+            mock.patch.object(m, "_STOP_SIGNAL", []),
+            mock.patch.object(pending_ends, "ReplayWorker", Worker),
+            mock.patch.object(window_record, "read_checked", read_record),
+            mock.patch.object(window_record, "write", side_effect=AssertionError("follower wrote window")),
+            mock.patch.object(api, "read_key_file", return_value=api.SeatKey("fixture", "secret")) as read_key,
+            mock.patch.object(api, "read_ready_file", return_value="ready") as read_ready,
+            mock.patch.object(api.ApiClient, "open", side_effect=lambda *a, **kw: Client()) as opened,
+        ):
+            clock.monotonic.side_effect = itertools.count(0, 3)
+            store = m.NoteStore("psess")
+            result = m._follow(types.SimpleNamespace(host=host), "psess")
+            self.assertTrue(polls, "missing idle poll after engine refusal")
+            self.assertEqual(result, 0)
+            self.assertEqual(len(polls), len(sequence) + 1)
+            self.assertEqual(opened.call_count, 2 if reconnect else 1)
+            self.assertEqual(read_key.call_count, opened.call_count)
+            self.assertEqual(read_ready.call_count, opened.call_count)
+            self.assertTrue(lock.return_value.release.called)
+        expected = [] if operation == "resume" else [["start", "cancel"]]
+        for note, history, replay, keys, ready, opens in polls:
+            self.assertEqual(note["leader"]["instance"], "owner")
+            self.assertFalse(note["leader"]["doorbell_armed"])
+            self.assertEqual({k: note["exit"][k] for k in ("instance", "window_key", "session_id", "generation", "reason")},
+                             dict(instance="owner", window_key=win.key, session_id="session", generation=1, reason=reason))
+            self.assertEqual(history, polls[0][1])
+            self.assertEqual(history[-1], "close")
+            self.assertEqual(replay, expected)
+            self.assertEqual((keys, ready, opens), (1, 1, 1))
+        self.assertEqual([w.events for w in workers], expected + ([["start", "cancel"]] if reconnect else []))
+        self.assertEqual(reports, ([] if operation == "resume" else [("armed", None)]) +
+                         [("off", reason)] + ([("armed", None)] if reconnect else []))
+        armed = "relay-monitor: armed for seat@project"
+        before = [armed] if reconnect or operation == "later" else []
+        after = [armed] if reconnect else []
+        self.assertEqual(os.read(reader, 65536).decode().splitlines(),
+                         before + [line] + after + ["relay-monitor: stopped: terminated"])
+        if reconnect:
+            self.assertEqual(next_waits, 2)
+            self.assertEqual(store.load()["u3"]["session_id"], "next")
+
+    def test_idle_sign_out_then_reconnect(self):
+        self._idle_case("session_not_current", "session-not-current", F1, reconnect=True)
+
+    def test_idle_parked_wait_replaced(self):
+        self._idle_case("session_replaced", "replaced", "relay: replaced by another window", operation="parked")
+
+    def test_idle_later_wait_replaced(self):
+        self._idle_case("session_replaced", "replaced", "relay: replaced by another window", operation="later")
+
+    def test_idle_displaced_resume(self):
+        self._idle_case("session_not_current", "session-not-current", F1, operation="resume", host="claude-code")
+
+    def test_idle_key_replaced(self):
+        self._idle_case("key_replaced", "replaced", "relay: seat key was replaced")
+
+    def test_idle_seat_stood_down(self):
+        self._idle_case("seat_stood_down", "stood-down", "relay: seat stood down")
+
+    def test_idle_team_closed(self):
+        self._idle_case("team_closed", "stood-down", "relay: your team was closed")
 
     def test_matching_resume_confirms_only_after_first_wait_answer(self):
         empty = {"rows": [], "more": "0", "newest_handle": "0", "held": "0"}
@@ -6270,7 +6478,7 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
                     self.trace.clear()
                     result = self.run_follower([reply, {}], on_armed=lambda: self.fail("confirmed"),
                                                on_first_wait=lambda _: self.fail("unexpected U3"))
-                    self.assertEqual(result[0], "session-not-current")
+                    self.assertEqual(result, ("session-not-current", F1))
                     self.assertEqual([op for op, *_ in self.trace], ["open", "session.resume", "close"])
 
     def test_accepted_report_and_failed_first_wait_do_not_confirm(self):
@@ -6354,12 +6562,12 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
                    if op == "session.doorbell-state" for args in rest]
         self.assertEqual(reports, [("armed", None), ("armed", "backlog"),
                                    ("armed", None), ("off", "session-not-current")])
-        self.assertEqual(result, ("session-not-current", "relay: session not current; run adt connect --key PATH again"))
+        self.assertEqual(result, ("session-not-current", F1))
         self.assertEqual(self.trace[-2:], [("close",), ("replay-cancel",)])
 
     def test_terminal_session_refusal_reports_off_once_and_ends_output_turn(self):
         for refusal, reason, line in (
-            (self.ended, "session-not-current", "relay: session not current; run adt connect --key PATH again"),
+            (self.ended, "session-not-current", F1),
             (self.replaced, "replaced", "relay: replaced by another window"),
         ):
             with self.subTest(reason=reason):
@@ -6396,6 +6604,13 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
                 self.assertEqual(result, ("stood-down", line))
                 reports = [item[1] for item in self.trace if item[0] == "session.doorbell-state"]
                 self.assertEqual([args.get("reason") for args in reports], [None, "stood-down"])
+                # Loss during the off attempt must not report off again in finally.
+                self.trace.clear()
+                self.assertEqual(self.run_follower([self.resumed, {}, refused, self.ended],
+                                                   lose_window_on_off=True), ("stood-down", line))
+                self.assertEqual([t[1]["state"] for t in self.trace if t[0] == "session.doorbell-state"],
+                                 ["armed", "off"])
+                self.assertEqual(self.trace[-2:], [("close",), ("replay-cancel",)])
 
 
     def test_interrupted_claim_reoffered_after_drop_on_the_same_follower(self):

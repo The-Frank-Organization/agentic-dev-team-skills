@@ -1803,7 +1803,7 @@ class ConnectTests(unittest.TestCase):
             wire = api_error(registry, "session_not_current")
             refusal = api_client.ApiErrorValue(wire["code"], wire["class"], wire["cause"], wire["remedy"])
             reason = "session-not-current"
-            line = "relay: session not current; run adt connect --key PATH again"
+            line = "relay: session not current. Follow the reconnect section of your role instructions."
         else:
             # This delivery-specific arm is supplied by the stand-in on this base.
             refusal = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "session_replaced"}, "retry")
@@ -1878,6 +1878,14 @@ class ConnectTests(unittest.TestCase):
                                                     home=self.home, clock=clock), 0)
 
         local_window = monitor.window.Window(HOST, WINDOW, None, None, THREAD, "thread")
+        with patch.object(monitor, "note_dir", return_value=self.home):
+            store = monitor.NoteStore(HOST_SESSION)
+        idle = []
+
+        def stop_after_refusal(_delay):
+            idle.append(store.load())
+            monitor._STOP_SIGNAL.append(signal.SIGTERM)
+
         with (
             patch.object(api_client, "read_key_file", return_value=api_client.SeatKey("id-b", "fixture")),
             patch.object(api_client, "read_ready_file", return_value=ready),
@@ -1885,7 +1893,9 @@ class ConnectTests(unittest.TestCase):
             patch.object(module.pending_ends, "drain_share"),
             patch.object(follower_pending_ends, "ReplayWorker", Worker),
             patch.object(monitor, "follow_window", return_value=local_window),
-            patch.object(monitor, "NoteStore"),
+            patch.object(monitor, "NoteStore", return_value=store),
+            patch.object(monitor, "_STOP_SIGNAL", []),
+            patch.object(monitor, "_follow_wait", stop_after_refusal),
             patch.object(monitor, "WindowLock"),
             patch.object(monitor, "process_start_time", return_value="fixture-start"),
             patch.object(monitor, "leader_record", return_value={"pid": 1, "start_time": "fixture-start",
@@ -1898,7 +1908,10 @@ class ConnectTests(unittest.TestCase):
             with tempfile.TemporaryFile(mode="w+") as output, redirect_stdout(output):
                 self.assertEqual(monitor._follow(argparse.Namespace(host=HOST), HOST_SESSION), 0)
                 output.seek(0)
-                self.assertEqual(output.read().splitlines(), [line])
+                self.assertEqual(output.read().splitlines(), [line, "relay-monitor: stopped: terminated"])
+            self.assertEqual(len(idle), 1)
+            self.assertEqual(idle[0]["leader"]["instance"], "old-doorbell")
+            self.assertEqual(idle[0]["exit"]["reason"], reason)
         self.assertEqual(window_record.read(WINDOW, home=self.home), before)
         self.assertEqual(current, "signed-2")
         if not hand_sign_in:

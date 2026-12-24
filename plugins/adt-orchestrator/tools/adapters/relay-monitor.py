@@ -1227,7 +1227,7 @@ class _DoorbellStopped(Exception):
 _DELIVERY_EXITS = {
     "session_replaced": ("replaced", "relay: replaced by another window"),
     "key_replaced": ("replaced", "relay: seat key was replaced"),
-    "session_not_current": ("session-not-current", "relay: session not current; run adt connect --key PATH again"),
+    "session_not_current": ("session-not-current", "relay: session not current. Follow the reconnect section of your role instructions."),
     "seat_stood_down": ("stood-down", "relay: seat stood down"),
     "team_closed": ("stood-down", "relay: your team was closed"),
 }
@@ -1304,15 +1304,15 @@ def _announce_armed(store, sink, record, instance, stop_reason, *, home):
 
 
 def _serve_api_doorbell(
-    record, instance_id, emit, stop_reason, *, home, pause, read_record=None, on_armed=None,
-    on_retry=None, on_disarmed=None, on_first_wait=None,
+    record, instance_id, emit, stop_reason, *, home, pause, on_refused, read_record=None,
+    on_armed=None, on_retry=None, on_disarmed=None, on_first_wait=None,
 ):
     import pending_ends
     from adapters.connect import delivery_session_matches
 
     api = _session_api()
-    worker = pending_ends.ReplayWorker(client_factory=api.ApiClient.open, home=home, clock=time)
-    worker_started = False
+    worker = None
+    refused = None
     initial = record
     current_record = read_record if read_record is not None else lambda: initial
 
@@ -1356,6 +1356,12 @@ def _serve_api_doorbell(
     try:
         while stop_reason() is None:
             candidate = current_record()
+            if refused is not None:
+                # Missing and unreadable records give no evidence of a new connection.
+                if candidate is None or candidate == record:
+                    pause()
+                    continue
+                refused = None
             if candidate != record or disarm_pending:
                 disarm()
             if disarm_pending or candidate is None:
@@ -1365,6 +1371,7 @@ def _serve_api_doorbell(
                 record = candidate
                 loop = new_loop()
             client = None
+            mismatch = False
             try:
                 key = api.read_key_file(record.key_path)
                 ready = api.read_ready_file(record.ready_path)
@@ -1380,19 +1387,22 @@ def _serve_api_doorbell(
                     except KeyError:
                         matches = False
                     if not matches:
+                        mismatch = True
                         return _DELIVERY_EXITS["session_not_current"]
                     loop.arm()
-                    if not worker_started:
+                    if worker is None:
+                        worker = pending_ends.ReplayWorker(client_factory=api.ApiClient.open, home=home, clock=time)
                         worker.start()
-                        worker_started = True
                     while current():
                         loop.ring()
             except _DeliveryRefused as error:
-                if current() and (exit_info := _DELIVERY_EXITS.get(error.reason)):
+                if error.reason in _DELIVERY_EXITS and current_record() in (None, record):
+                    # Claim the single off attempt before the call. Window loss
+                    # during that call must not send a second report in finally.
+                    refused = _DELIVERY_EXITS[error.reason]
                     with contextlib.suppress(_DeliveryRefused, api.EndpointUnavailable, api.LocalRefusal):
-                        loop.report("off", exit_info[0])
-                    return exit_info
-                if current():
+                        loop.report("off", refused[0])
+                elif current():
                     reason = error.reason
                     retry(reason if isinstance(reason, str) and reason else error.value.code)
             except api.EndpointUnavailable as error:
@@ -1405,16 +1415,26 @@ def _serve_api_doorbell(
                 pass
             finally:
                 if client is not None:
-                    if stop_reason() == "window-gone":
+                    if not mismatch and refused is None and stop_reason() == "window-gone":
                         with contextlib.suppress(_DeliveryRefused, api.EndpointUnavailable, api.LocalRefusal):
                             loop.report("off", "window-gone")
                     client.close()
+            if refused is not None:
+                if worker is not None:
+                    worker.cancel()
+                    worker = None
+                retry_reason = None
+                # Retry a busy note without contacting the engine.
+                while not on_refused(record, *refused):
+                    if stop_reason() is not None:
+                        break
+                    pause()
             if stop_reason() is None:
                 pause()
         reason = stop_reason()
         return reason, "relay: window gone" if reason == "window-gone" else None
     finally:
-        if worker_started:
+        if worker is not None:
             worker.cancel()
 
 
@@ -1514,6 +1534,7 @@ def _follow(args, session: str) -> int:
 
     sink = FdSink(sys.stdout.fileno())
     partial_write = False
+    published_armed = False
 
     def emit(line):
         nonlocal partial_write
@@ -1531,6 +1552,35 @@ def _follow(args, session: str) -> int:
             partial_write = 0 < offset < len(frame)
         sink.flush()
 
+    def write_exit(line):
+        # One attempt, even if a full pipe cannot take the frame.
+        prefix = "\n" if partial_write else ""
+        with contextlib.suppress(OSError):
+            fd = sys.stdout.fileno()
+            if stat.S_ISFIFO(os.fstat(fd).st_mode) and os.get_blocking(fd):
+                return
+            os.write(fd, f"{prefix}{line}\n".encode("utf-8"))
+
+    def publish_refusal(record, reason, line):
+        nonlocal published_armed
+
+        def update(note):
+            holder = note.get("leader") or {}
+            if holder.get("instance") == me["instance"]:
+                holder["doorbell_armed"] = False
+                note.pop("delivery_retry", None)
+                note["exit"] = dict(reason=reason, detail=None, at=now_stamp(), instance=me["instance"],
+                                    window_key=record.window_key, session_id=record.session_id,
+                                    generation=record.generation)
+        try:
+            saved = store.update(update, timeout=WRITE_BUDGET)
+        except LockTimeout:
+            return False
+        published_armed = False
+        if (saved.get("leader") or {}).get("instance") == me["instance"]:
+            write_exit(line)
+        return True
+
     try:
         reason, exit_line = stop_reason(), None
         if reason is None:
@@ -1547,8 +1597,6 @@ def _follow(args, session: str) -> int:
                 except LockTimeout:
                     return False
                 return True
-
-            published_armed = False
 
             def publish_armed(armed):
                 nonlocal published_armed
@@ -1575,7 +1623,7 @@ def _follow(args, session: str) -> int:
                 connected_record(), me["instance"], emit, stop_reason, home=home, pause=pause,
                 read_record=connected_record, on_armed=lambda: publish_armed(True),
                 on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False),
-                on_first_wait=first_wait)
+                on_first_wait=first_wait, on_refused=publish_refusal)
         if reason == "terminated":
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):
@@ -1585,9 +1633,7 @@ def _follow(args, session: str) -> int:
         if reason in ("terminated", "window-gone"):
             stop_line(sys.stdout.fileno(), reason.replace("-", " "), end_partial=partial_write)
         elif exit_line is not None:
-            prefix = "\n" if partial_write else ""
-            with contextlib.suppress(OSError):
-                os.write(sys.stdout.fileno(), f"{prefix}{exit_line}\n".encode("utf-8"))
+            write_exit(exit_line)
         return 0
     except (TransportFailed, BrokenPipeError) as exc:
         store.update(
