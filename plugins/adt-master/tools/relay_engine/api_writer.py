@@ -630,6 +630,74 @@ class Hold:
 
 _RESTORE = Hold('other', 'restore_held')
 _RESERVATION = Hold('other', 'reservation_unresolved')
+_NEW_FOLDER = Hold('other', 'new_folder')
+
+
+class PassHoldRefused(Exception):
+    def __init__(self, cause: str):
+        self.cause = cause
+        super().__init__(cause)
+
+
+class WriterHoldLost(Exception):
+    def __init__(self, project_id: str, job_id: str, cause: str):
+        self.project_id, self.job_id, self.cause = project_id, job_id, cause
+        super().__init__(cause)
+
+
+@dataclass
+class PassBinding:
+    job_id: str
+    epoch: int
+    stop_epoch: int
+    owner: object
+    state: Literal['draining', 'ready'] = 'draining'
+    exit_unproven: bool = False
+
+
+@dataclass(frozen=True)
+class WriterHold:
+    project_id: str
+    job_id: str
+    _epoch: int
+    _owner: object = field(repr=False)
+    _writer: 'StoreWriter' = field(repr=False)
+
+    def _binding(self) -> PassBinding | None:
+        # The caller holds the writer lock. Even a retry of the same job has a new owner.
+        binding = self._writer._pass_jobs.get(self.project_id)
+        if (binding is not None and binding.job_id == self.job_id
+                and binding.epoch == self._epoch and binding.owner is self._owner):
+            return binding
+        return None
+
+    def check(self) -> None:
+        writer, project = self._writer, self.project_id
+        with writer._lock:
+            binding = self._binding()
+            if (binding is None or binding.state != 'ready'
+                    or writer._hold_epochs.get(project) != self._epoch):
+                raise WriterHoldLost(project, self.job_id, 'hold_replaced')
+            if (project not in writer._pass_fence or writer._held.get(project) != _NEW_FOLDER
+                    or writer._stop_epochs.get(project, 0) != binding.stop_epoch):
+                raise WriterHoldLost(project, self.job_id, 'hold_ended')
+            if not writer._pass_drained(project):
+                raise WriterHoldLost(project, self.job_id, 'hold_replaced')
+            if writer._join_stopped():
+                raise WriterHoldLost(project, self.job_id, 'writer_stopped')
+
+    def relinquish(self, *, exit_proven: bool) -> str:
+        """Retire only this owner. The fence lasts for the lifetime of the writer."""
+        with self._writer._changed:
+            binding = self._binding()
+            if binding is None or binding.state != 'ready':
+                return 'stale_relinquish'
+            if binding.exit_unproven or exit_proven is not True:
+                binding.exit_unproven = True
+                return 'exit_unproven'
+            del self._writer._pass_jobs[self.project_id]
+            self._writer._changed.notify_all()
+            return 'relinquished'
 
 
 class ProjectHeld(Exception):
@@ -800,6 +868,7 @@ class StoreWriter:
         self._checkpoint_only = False
         self._checkpoint_reentry = False
         self._readers = {}
+        self._reader_labels: dict[object, str] = {}
         self._reader_work: dict[object, AbandonedWork] = {}
         self._next_request_id = 0
         self._abandoned_job: AbandonedWork | None = None
@@ -848,6 +917,8 @@ class StoreWriter:
         self._startup_join_waits: dict[str, threading.Event] = {}
         self._startup_join_cancelled = False
         self._held = {}
+        self._pass_fence: set[str] = set()
+        self._pass_jobs: dict[str, PassBinding] = {}
         self._seal_clear_seq = {}
         self._release_intent = {}
         self._hold_epochs = {}
@@ -1022,14 +1093,18 @@ class StoreWriter:
         with self._changed:
             check()
             self._readers[reader] = None
+            self._reader_labels[reader] = label
         conn = None
         try:
             try:
                 self._check_store_open()
                 conn = open_connection()
             except store_layout.LayoutFault as error:
-                if error.cause == 'no-writer' and self._stop_attempt() is not None:
-                    raise WriterUnavailable('stopped') from error
+                if error.cause == 'no-writer':
+                    if self._stop_attempt() is not None:
+                        raise WriterUnavailable('stopped') from error
+                    with self._changed:
+                        check()
                 raise
             with self._changed:
                 self._readers[reader] = conn
@@ -1051,13 +1126,14 @@ class StoreWriter:
             finally:
                 with self._changed:
                     del self._readers[reader]
+                    del self._reader_labels[reader]
                     self._reader_work.pop(reader, None)
                     self._changed.notify_all()
 
     def read(self, project_id: str, fn: Callable[[sqlite3.Connection], T]) -> T:
         if not self._nested():
             self._await_startup_join(project_id)
-        if self._epoch is None and self._store_guard is None:
+        if self._epoch is None and self._store_guard is None and self._startup_state is None:
             with self._lock:
                 self._require_served(project_id)
             conn = store_layout.open_ledger_readonly(self._root, project_id)
@@ -1298,6 +1374,8 @@ class StoreWriter:
                     self._check_job_file(self._file_path(request.project_id), request.job)
                 elif request.kind == 'open':
                     self._require_project_startup()
+                    if request.project_id in self._pass_fence:
+                        raise WriterUnavailable('project_not_served')
                 elif request.kind == 'declared':
                     if request.job.declared.ledgers:
                         self._require_project_startup()
@@ -1437,8 +1515,93 @@ class StoreWriter:
                 diagnostic = 'not_seal_held'
         self._report_hook('seal_cleared', project_id, diagnostic)
 
+    def hold_for_job(self, project_id: str, job_id: str) -> WriterHold:
+        """Fence one project and wait for its readers, writer and renderer to leave."""
+        try:
+            project_lock = self._project_request_lock(project_id)
+        except WriterUnavailable as error:
+            raise PassHoldRefused('writer_stopped') from error
+
+        hold = None
+        try:
+            with project_lock, self._changed:
+                if self._join_stopped() or self._startup_state != 'serving':
+                    raise PassHoldRefused('writer_stopped')
+                if self._project_admission.get(project_id) == 'stopping':
+                    raise PassHoldRefused('project_stopping')
+                binding = self._pass_jobs.get(project_id)
+                if binding is not None:
+                    raise PassHoldRefused('pass_owner_active:' + binding.job_id)
+                previous = self._held.get(project_id)
+                if previous is not None and previous != _NEW_FOLDER:
+                    raise PassHoldRefused('project_held_other:' + previous.cause)
+
+                epochs = self._join_epochs(project_id)
+                hold = WriterHold(project_id, job_id, epochs.hold_epoch + 1, object(), self)
+                self._pass_fence.add(project_id)
+                self._held[project_id] = _NEW_FOLDER
+                self._hold_epochs[project_id] = hold._epoch
+                self._pass_jobs[project_id] = PassBinding(job_id, hold._epoch, epochs.stop_epoch, hold._owner)
+                self._release_intent.pop(project_id, None)
+                slot = self._join_slot.get(project_id)
+                if slot is not None:
+                    if slot.successor is not None:
+                        slot.successor.ticket._resolve(JoinOutcome('not_served'))
+                        slot.successor = None
+                    self._release_queued_join(slot, JoinOutcome('not_served'))
+                self._fence_project(project_id)
+                if self._pass_needs_close(project_id):
+                    self._post_project_request('pass_close', project_id)
+                self._changed.notify_all()
+
+            # A project stop must be able to acquire the project lock during the drain.
+            with self._changed:
+                while True:
+                    binding = hold._binding()
+                    if binding is None:
+                        raise PassHoldRefused('hold_replaced')
+                    if self._join_stopped():
+                        raise PassHoldRefused('writer_stopped')
+                    if self._stop_epochs.get(project_id, 0) != binding.stop_epoch:
+                        raise PassHoldRefused('hold_ended')
+                    if self._pass_drain_failed(project_id):
+                        raise PassHoldRefused('drain_failed')
+                    if self._pass_drained(project_id):
+                        binding.state = 'ready'
+                        self._changed.notify_all()
+                        return hold
+                    self._changed.wait()
+        except BaseException:
+            with self._changed:
+                if hold is not None and hold._binding() is not None:
+                    del self._pass_jobs[project_id]
+                    self._changed.notify_all()
+            raise
+
+    def _pass_needs_close(self, project):
+        # A running join owns its handle until the worker finishes the join.
+        return (project in self._pass_fence and project in self._served
+                and project not in self._joining and project not in self._closing_projects)
+
+    def _pass_drain_failed(self, project):
+        return project in self._late_closes or project in self._rollback_errors
+
+    def _pass_drained(self, project):
+        # _close_ledger confirms the renderer before retiring the handle. An
+        # unconfirmed close retains a rollback error even if a later close succeeds.
+        if self._pass_drain_failed(project) or project in self._reader_labels.values():
+            return False
+        if any(project in group for group in (self._served, self._connections, self._bindings,
+                                              self._ledger_files, self._join_slot, self._joining,
+                                              self._closing_projects, self._ledger_hook_handles)):
+            return False
+        return not any(request.project_id == project or request.receiver_project == project
+                       or project in request.bindings for request in self._requests.values())
+
     def end_hold(self, project_id: str, *, rejoin: bool = False) -> Hold | None:
         with self._lock:
+            if project_id in self._pass_fence:
+                raise WriterUnavailable('pass_fenced')
             previous = self._held.pop(project_id, None)
             self._hold_epochs[project_id] = self._hold_epochs.get(project_id, 0) + 1
             self._release_intent.pop(project_id, None)
@@ -1673,6 +1836,8 @@ class StoreWriter:
                 outcome = None
             elif isinstance(error, ProjectHeld) and error.project_id == project:
                 self._held[project] = Hold(error.kind, error.cause)
+                if self._held[project] == _NEW_FOLDER:
+                    self._pass_fence.add(project)
                 self._release_intent.pop(project, None)
                 outcome = JoinOutcome('held', error.kind, error.cause)
             else:
@@ -1761,9 +1926,10 @@ class StoreWriter:
         return True
 
     def _defer_close(self, project, conn):
-        self._late_closes[project] = conn
-        with self._lock:
+        with self._changed:
+            self._late_closes[project] = conn
             self._rollback_errors.setdefault(project, RuntimeError('ledger close unconfirmed'))
+            self._changed.notify_all()
 
     def _close_ledger(self, project, conn, *, opened=False):
         with self._lock:
@@ -1943,6 +2109,8 @@ class StoreWriter:
     def _declared_read_route(self, project):
         if project is None:
             return 'served'
+        if project in self._pass_fence:
+            raise WriterUnavailable('project_not_served')
         if project in self._rollback_errors:
             raise _unavailable('rollback_failed', self._rollback_errors[project])
         if project in self._served and self._project_available(project):
@@ -1955,7 +2123,8 @@ class StoreWriter:
         raise WriterUnavailable('project_not_served')
 
     def _project_available(self, project):
-        return (self._project_admission.get(project, 'open') == 'open'
+        return (project not in self._pass_fence
+                and self._project_admission.get(project, 'open') == 'open'
                 and project not in self._closing_projects)
 
     def _project_request_lock(self, project):
@@ -1979,6 +2148,8 @@ class StoreWriter:
                 request.ready.set()
 
     def _post_project_request(self, kind, project):
+        if kind == 'open' and project in self._pass_fence:
+            return
         request = _Request(kind, project)
         request.ready.set()
         self._requests[id(request)] = request
@@ -2013,6 +2184,7 @@ class StoreWriter:
                 self._project_admission[project_id] = 'stopping'
                 self._release_intent.pop(project_id, None)
                 self._fence_project(project_id)
+                self._changed.notify_all()
             try:
                 outcome = self._record_project(store_layout.record_stop, project_id, principal)
             except sqlite3.IntegrityError as error:
@@ -2092,8 +2264,14 @@ class StoreWriter:
 
     def _project_stop(self, project):
         self._phase('project_stop')
+        self._close_project(project, for_pass=False)
+
+    def _close_project(self, project, *, for_pass):
         with self._changed:
-            if self._project_admission.get(project) != 'stopping':
+            if for_pass:
+                if not self._pass_needs_close(project):
+                    return
+            elif self._project_admission.get(project) != 'stopping':
                 return
             conn = self._connections.get(project)
             if conn is None:
@@ -2103,7 +2281,8 @@ class StoreWriter:
             self._close_ledger(project, conn)
         except BaseException as error:
             with self._changed:
-                self._rollback_errors[project] = error
+                self._rollback_errors.setdefault(project, error)
+                self._changed.notify_all()
             raise
         finally:
             with self._changed:
@@ -2111,7 +2290,9 @@ class StoreWriter:
                 self._connections.pop(project, None)
                 self._bindings.pop(project, None)
                 self._ledger_files.pop(project, None)
+                self._project_members.pop(project, None)
                 self._closing_projects.discard(project)
+                self._changed.notify_all()
 
     def _request_close(self):
         if not self._closed:
@@ -3357,6 +3538,8 @@ class StoreWriter:
                         self._require_transfer_running()
                         if self._transfer_receiver_route(project) != route:
                             raise WriterUnavailable('project_not_served')
+                        # A pass must also wait for the interval before the guarded open returns.
+                        request.receiver_project = project
                     # G-GUARD owns its transaction and sees a later snapshot
                     # than the one pinned by this turn.
                     try:
@@ -3378,7 +3561,7 @@ class StoreWriter:
                         binding = self._bindings[project]
                         self._check_binding(project, binding)
                         conn = request.receiver = binding.conn
-                    request.receiver_project = project
+                        request.receiver_project = project
             except _StoppedReceiverRestoreHeld:
                 return ReceiverUnavailable(project, 'held')
             except (store_layout.ReceiverLedgerUnproved, FileIdentityUnproved):
@@ -3421,6 +3604,7 @@ class StoreWriter:
                         request.receiver = None
                     request.receiver_project = None
                     turn._reading = False
+                    self._changed.notify_all()
                     if callback_returned and self._stop_attempt() is not None:
                         raise WriterUnavailable('stopped')
 
@@ -3586,6 +3770,8 @@ class StoreWriter:
                     self._open(request.project_id)
                 elif request.kind == 'project_stop':
                     self._project_stop(request.project_id)
+                elif request.kind == 'pass_close':
+                    self._close_project(request.project_id, for_pass=True)
                 elif request.kind == 'declared':
                     result = self._run_declared(request)
                 elif request.kind == 'hold_release':
@@ -3603,6 +3789,9 @@ class StoreWriter:
                 error = caught
                 if request.kind == 'close':
                     return
+                if request.kind == 'pass_close':
+                    with self._changed:
+                        self._rollback_errors.setdefault(request.project_id, caught)
             finally:
                 with self._changed:
                     if self._active_request is request:

@@ -4337,6 +4337,437 @@ class JoinRetryTests(ProjectWriterFixture):
         self.assertNotIn(P, writer.served_projects())
 
 
+class PassHoldTests(ProjectWriterFixture):
+    join_writer = JoinTests.join_writer
+    wait_join = JoinTests.wait_join
+    block = JoinTests.block
+
+    def served(self, hooks=None):
+        writer = self.join_writer(hooks=hooks, join=mock.Mock())
+        self.wait_join(writer.join_project(P), 'served')
+        return writer
+
+    def acquire(self, writer):
+        self.assertTrue(callable(getattr(writer, 'hold_for_job', None)))
+        return writer.hold_for_job
+
+    def refused(self, cause, fn, *args):
+        self.assertTrue(hasattr(api_writer, 'PassHoldRefused'))
+        with self.assertRaises(api_writer.PassHoldRefused) as caught:
+            fn(*args)
+        self.assertEqual(caught.exception.cause, cause)
+
+    def lost(self, owner, cause):
+        with self.assertRaises(api_writer.WriterHoldLost) as caught:
+            owner.check()
+        error = caught.exception
+        self.assertEqual((error.project_id, error.job_id, error.cause), (P, 'J', cause))
+
+    def fenced(self, writer):
+        self.assertIn(P, writer._pass_fence)
+        self.assertEqual(writer._held[P], api_writer.Hold('other', 'new_folder'))
+        self.assertFalse(writer._project_available(P))
+
+    def drained(self, writer):
+        with writer._lock:
+            self.fenced(writer)
+            for group in (writer._served, writer._connections, writer._bindings, writer._ledger_files,
+                          writer._joining, writer._join_slot, writer._closing_projects, writer._late_closes,
+                          writer._rollback_errors, writer._release_intent):
+                self.assertNotIn(P, group)
+            for request in writer._requests.values():
+                self.assertNotIn(P, (request.project_id, request.receiver_project))
+                self.assertNotIn(P, request.bindings)
+
+    def test_hold_for_job_closes_served_project(self):
+        hooks = mock.Mock()
+        writer = self.served(hooks)
+        handle = writer._connections[P]
+        with mock.patch.object(approvals, 'void_own_open') as void, \
+                mock.patch.object(store_layout, 'record_stop') as stop, \
+                mock.patch.object(writer, '_final_close', wraps=writer._final_close) as close:
+            owner = self.acquire(writer)(P, 'J')
+            self.assertEqual((owner.project_id, owner.job_id), (P, 'J'))
+            self.assertIsNone(owner.check())
+            self.drained(writer)
+            self.assert_unavailable(lambda: writer.submit(P, self.job(self.success)), 'project_not_served')
+            self.assert_unavailable(lambda: writer.read(P, self.fail), 'project_not_served')
+            self.assert_unavailable(lambda: writer.open_project(P), 'project_not_served')
+            self.wait_join(writer.join_project(P), 'held', kind='other', cause='new_folder')
+            self.assertEqual(writer._invalid_successor(P, writer._join_epochs(P)),
+                             api_writer.JoinOutcome('not_served'))
+            self.assertEqual(writer._project_join.call_count, 1)
+            close.assert_called_once_with(handle, label=P)
+            hooks.ledger_closing.assert_called_once()
+            void.assert_not_called()
+            stop.assert_not_called()
+        self.assertFalse(self.stops(writer))
+
+    def test_queued_join_without_epochs_not_served(self):
+        callback = mock.Mock()
+        writer = self.join_writer(join=callback)
+        acquire = self.acquire(writer)
+        entered, release, pause = self.block()
+        run = writer._run_join
+        finished = threading.Event()
+
+        def queued(slot):
+            pause()
+            run(slot)
+            finished.set()
+
+        with mock.patch.object(writer, '_run_join', side_effect=queued):
+            ticket = writer.join_project(P)
+            try:
+                self.assertTrue(entered.wait(TEST_PROGRESS_S))
+                with writer._lock:
+                    slot = writer._join_slot[P]
+                    self.assertIsNone(slot.issued_epochs)
+                    successor = api_writer.JoinTicket()
+                    slot.successor = api_writer._JoinSlot(P, successor, issued_epochs=writer._join_epochs(P))
+                    writer._release_intent[P] = writer._join_epochs(P)
+                owner = acquire(P, 'J')
+                self.wait_join(ticket, 'not_served')
+                self.wait_join(successor, 'not_served')
+                self.drained(writer)
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(TEST_PROGRESS_S))
+        callback.assert_not_called()
+        self.assertIsNone(owner.check())
+
+    def test_paused_join_keeps_its_handle(self):
+        entered, release, pause = self.block()
+        hooks = mock.Mock()
+        writer = self.join_writer(hooks=hooks, join=pause)
+        acquire = self.acquire(writer)
+        with self.pool(1, release) as pool, mock.patch.object(
+                writer, '_final_close', wraps=writer._final_close) as close:
+            ticket = writer.join_project(P)
+            self.assertTrue(entered.wait(TEST_PROGRESS_S))
+            handle = writer._connections[P]
+            pending = pool.submit(acquire, P, 'J')
+            with writer._changed:
+                self.assertTrue(writer._changed.wait_for(lambda: P in writer._pass_jobs, TEST_PROGRESS_S))
+                self.assertEqual(writer._pass_jobs[P].state, 'draining')
+            self.flush(writer)
+            self.assertFalse(pending.done())
+            self.assertIs(writer._connections[P], handle)
+            close.assert_not_called()
+            hooks.ledger_closing.assert_not_called()
+            release.set()
+            self.wait_join(ticket, 'not_served')
+            owner = pending.result(TEST_PROGRESS_S)
+            close.assert_called_once_with(handle, label=P)
+            hooks.ledger_closing.assert_called_once()
+            self.assertIsNone(owner.check())
+            self.drained(writer)
+
+    def test_one_close_per_handle(self):
+        self.assertTrue(hasattr(api_writer.StoreWriter, 'hold_for_job'))
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                hooks = mock.Mock()
+                hooks.ledger_closing.side_effect = [False, True] if deferred else [True]
+                writer = self.served(hooks)
+                handle = writer._connections[P]
+                with mock.patch.object(writer, '_final_close', wraps=writer._final_close) as close:
+                    if deferred:
+                        self.refused('drain_failed', self.acquire(writer), P, 'J')
+                        self.assertIs(writer._late_closes[P], handle)
+                        close.assert_not_called()
+                    else:
+                        self.acquire(writer)(P, 'J').check()
+                    writer.close()
+                    self.assertEqual([c for c in close.call_args_list if c.args[0] is handle],
+                                     [mock.call(handle, label=P)])
+                    self.assertEqual([c.args[0] for c in hooks.ledger_closing.call_args_list],
+                                     [P, P] if deferred else [P])
+                    self.assertNotIn(P, writer._late_closes)
+                    self.assertEqual(P in writer._rollback_errors, deferred)
+
+    def test_stop_during_close_post(self):
+        self.assertTrue(hasattr(api_writer.StoreWriter, 'hold_for_job'))
+        for fail in (False, True):
+            with self.subTest(record_fails=fail):
+                hooks = mock.Mock()
+                writer = self.served(hooks)
+                handle = writer._connections[P]
+                entered, release, pause = self.block()
+                record = writer._record_project
+                close = writer._close_ledger
+                stopping = threading.Event()
+
+                def before_close(*args, **kwargs):
+                    pause()
+                    return close(*args, **kwargs)
+
+                def record_stop(*args):
+                    stopping.set()
+                    if fail:
+                        raise ValueError('stop record failed')
+                    return record(*args)
+
+                with self.pool(2, release) as pool, \
+                        mock.patch.object(writer, '_record_project', side_effect=record_stop), \
+                        mock.patch.object(writer, '_close_ledger', side_effect=before_close), \
+                        mock.patch.object(writer, '_final_close', wraps=writer._final_close) as final:
+                    pending = pool.submit(writer.hold_for_job, P, 'J')
+                    self.assertTrue(entered.wait(TEST_PROGRESS_S))
+                    stop = pool.submit(writer.request_project_stop, P, self.principal)
+                    self.assertTrue(stopping.wait(TEST_PROGRESS_S))
+                    self.refused('hold_ended', pending.result, TEST_PROGRESS_S)
+                    self.assertNotIn(P, writer._pass_jobs)
+                    release.set()
+                    self.assertEqual(stop.result(TEST_PROGRESS_S), 'not_recorded' if fail else 'stopped')
+                    self.flush(writer)
+                    final.assert_called_once_with(handle, label=P)
+                    hooks.ledger_closing.assert_called_once()
+                self.drained(writer)
+                self.assertEqual(writer.request_project_start(P, self.principal),
+                                 'not_stopped' if fail else 'started')
+                self.flush(writer)
+                self.drained(writer)
+                writer.close()
+
+    def test_failed_drain_refuses_at_once(self):
+        self.assertTrue(hasattr(api_writer.StoreWriter, 'hold_for_job'))
+        for fault in ('deferred', 'rollback', 'raised'):
+            with self.subTest(fault=fault):
+                hooks = mock.Mock()
+                hooks.ledger_closing.return_value = fault != 'deferred'
+                writer = self.served(hooks)
+                original = writer._close_ledger
+                failure = RuntimeError(fault)
+
+                def close(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if fault == 'raised':
+                        raise failure
+                    return result
+
+                if fault == 'rollback':
+                    with writer._lock:
+                        writer._rollback_errors[P] = failure
+                with mock.patch.object(writer, '_close_ledger', side_effect=close):
+                    self.refused('drain_failed', writer.hold_for_job, P, 'J')
+                    self.flush(writer)
+                self.assertNotIn(P, writer._pass_jobs)
+                self.fenced(writer)
+                self.assertEqual(P in writer._late_closes, fault == 'deferred')
+                self.assertIn(P, writer._rollback_errors)
+                if fault == 'rollback':
+                    self.assertIs(writer._rollback_errors[P], failure)
+                hooks.ledger_closing.return_value = True
+                writer.close()
+
+    def test_fresh_attempt_under_kept_error_refuses(self):
+        hooks = mock.Mock()
+        hooks.ledger_closing.side_effect = [False, True]
+        writer = self.served(hooks)
+        acquire = self.acquire(writer)
+        self.refused('drain_failed', acquire, P, 'J')
+        failure = writer._rollback_errors[P]
+        first = writer._hold_epochs[P]
+        self.refused('drain_failed', acquire, P, 'J')
+        self.assertGreater(writer._hold_epochs[P], first)
+        self.assertIs(writer._rollback_errors[P], failure)
+        self.assertNotIn(P, writer._pass_jobs)
+        self.fenced(writer)
+
+    @contextmanager
+    def waiting_owner(self, writer):
+        acquire = self.acquire(writer)
+        # Keep the drain open while the test changes ownership or the stop epoch.
+        with self.pool(1) as pool, writer._reader(
+                lambda: store_layout.open_ledger_readonly(self.root, P), lambda: None, P):
+            future = pool.submit(acquire, P, 'J')
+            with writer._changed:
+                self.assertTrue(writer._changed.wait_for(lambda: P in writer._pass_jobs, TEST_PROGRESS_S))
+                self.assertEqual(writer._pass_jobs[P].state, 'draining')
+            yield future
+
+    def test_stop_epoch_change_refuses_in_one_decision(self):
+        writer = self.served()
+        with self.waiting_owner(writer) as pending:
+            with writer._changed:
+                writer._stop_epochs[P] = writer._pass_jobs[P].stop_epoch + 1
+                writer._rollback_errors[P] = RuntimeError('later check')
+                writer._changed.notify_all()
+            self.refused('hold_ended', pending.result, TEST_PROGRESS_S)
+            self.assertNotIn(P, writer._pass_jobs)
+            self.assertIn(P, writer._rollback_errors)
+            self.fenced(writer)
+
+    def test_never_started_owner_counts_closed(self):
+        from relay_engine import seal_renderer
+
+        renderer = seal_renderer.SealRenderer(None, store_root=self.root, open_reader=None,
+                                              events_after=None, clock_ms=None, tick=None, wait=None, bound_s=1)
+        generation = seal_renderer._Owner(P, 1, state='never_started')
+        renderer._owners[P] = [generation]
+        hooks = mock.Mock()
+        hooks.ledger_closing.side_effect = renderer.ledger_closing
+        writer = self.served(hooks)
+        owner = self.acquire(writer)(P, 'J')
+        hooks.ledger_closing.assert_called_once()
+        self.assertFalse(generation.closed_ok)
+        self.assertIsNone(owner.check())
+        self.drained(writer)
+
+    def test_second_owner_refused(self):
+        writer = self.served()
+        with self.waiting_owner(writer) as pending:
+            for job in ('J', 'J2'):
+                self.refused('pass_owner_active:J', writer.hold_for_job, P, job)
+        owner = pending.result(TEST_PROGRESS_S)
+        for job in ('J', 'J2'):
+            self.refused('pass_owner_active:J', writer.hold_for_job, P, job)
+        self.assertIsNone(owner.check())
+
+    def test_close_step_refusals_keep_other_holds(self):
+        from dataclasses import replace
+
+        hooks = mock.Mock()
+        _, release, pause = self.block()
+        hooks.ledger_closing.side_effect = pause
+        writer = self.served(hooks)
+        acquire = self.acquire(writer)
+        other = api_writer.Hold('seal', 'unrelated')
+        writer._held[Q] = other
+        writer._held[P] = api_writer.Hold('other', 'restore_held')
+        self.refused('project_held_other:restore_held', acquire, P, 'J')
+        self.assertEqual(writer.end_hold(P), api_writer.Hold('other', 'restore_held'))
+        writer._project_admission[P] = 'stopping'
+        self.refused('project_stopping', acquire, P, 'J')
+        writer._project_admission[P] = 'open'
+        self.assertNotIn(P, writer._pass_fence)
+        # Keep the ledger open for the second reader after the first owner fails.
+        try:
+            with self.waiting_owner(writer) as pending:
+                with writer._changed:
+                    writer._stop_epochs[P] = writer._pass_jobs[P].stop_epoch + 1
+                    writer._changed.notify_all()
+                self.refused('hold_ended', pending.result, TEST_PROGRESS_S)
+            self.assertIs(writer._held[Q], other)
+            with self.waiting_owner(writer) as pending:
+                with writer._changed:
+                    replacement = replace(writer._pass_jobs[P], owner=object())
+                    writer._pass_jobs[P] = replacement
+                    writer._changed.notify_all()
+                self.refused('hold_replaced', pending.result, TEST_PROGRESS_S)
+                self.assertIs(writer._pass_jobs[P], replacement)
+                self.assertIs(writer._held[Q], other)
+        finally:
+            release.set()
+        writer.close()
+        self.refused('writer_stopped', acquire, P, 'J')
+        self.assertIs(writer._held[Q], other)
+
+    def test_check_raises_each_cause(self):
+        writer = self.join_writer()
+        owner = self.acquire(writer)(P, 'J')
+        with writer._lock:
+            epoch = writer._hold_epochs[P]
+            writer._hold_epochs[P] += 1
+            self.lost(owner, 'hold_replaced')
+            writer._hold_epochs[P] = epoch
+            held = writer._held.pop(P)
+            self.lost(owner, 'hold_ended')
+            writer._held[P] = held
+            writer._closing_projects.add(P)
+            self.lost(owner, 'hold_replaced')
+            writer._closing_projects.remove(P)
+        self.assertIsNone(owner.check())
+        writer.close()
+        self.lost(owner, 'writer_stopped')
+
+    def test_stop_while_pending_then_reacquire(self):
+        writer = self.served()
+        acquire = self.acquire(writer)
+        first = acquire(P, 'J')
+        binding = writer._pass_jobs[P]
+        self.assertEqual(writer.request_project_stop(P, self.principal), 'stopped')
+        self.lost(first, 'hold_ended')
+        self.assertEqual(first.relinquish(exit_proven=True), 'relinquished')
+        self.refused('project_stopping', acquire, P, 'J')
+        self.assertEqual(writer.request_project_start(P, self.principal), 'started')
+        fresh = acquire(P, 'J')
+        self.assertGreater(writer._pass_jobs[P].epoch, binding.epoch)
+        self.assertIsNot(writer._pass_jobs[P].owner, binding.owner)
+        self.assertEqual(first.relinquish(exit_proven=True), 'stale_relinquish')
+        self.lost(first, 'hold_replaced')
+        self.assertIsNone(fresh.check())
+        self.assertEqual(fresh.relinquish(exit_proven=True), 'relinquished')
+        self.drained(writer)
+
+    def unproven_exit(self, retry):
+        writer = self.served()
+        acquire = self.acquire(writer)
+        owner = acquire(P, 'J')
+        token = writer._pass_jobs[P].owner
+        self.assertEqual(owner.relinquish(exit_proven=False), 'exit_unproven')
+        if retry:
+            self.assertEqual(owner.relinquish(exit_proven=True), 'exit_unproven')
+        self.assertIs(writer._pass_jobs[P].owner, token)
+        self.refused('pass_owner_active:J', acquire, P, 'J')
+        self.refused('pass_owner_active:J', acquire, P, 'J2')
+        self.drained(writer)
+        writer.close()
+        restarted = self.join_writer(join=mock.Mock(side_effect=api_writer.ProjectHeld(P, 'other', 'new_folder')))
+        self.wait_join(restarted.join_project(P), 'held', kind='other', cause='new_folder')
+        self.assertNotIn(P, restarted._pass_jobs)
+        self.fenced(restarted)
+        self.assertIsNone(restarted.hold_for_job(P, 'J').check())
+
+    def test_unproven_exit_keeps_binding(self):
+        self.unproven_exit(False)
+
+    def test_late_true_after_unproven_exit_stays_blocked(self):
+        self.unproven_exit(True)
+
+    def test_end_hold_refuses_while_fenced(self):
+        writer = self.served()
+        owner = self.acquire(writer)(P, 'J')
+        for bound in (True, False):
+            if not bound:
+                self.assertEqual(owner.relinquish(exit_proven=True), 'relinquished')
+            epoch = writer._hold_epochs[P]
+            for rejoin in (False, True):
+                self.assert_unavailable(lambda: writer.end_hold(P, rejoin=rejoin), 'pass_fenced')
+            writer.seal_cleared(P, 'old_seal')
+            self.flush(writer)
+            self.assertEqual(P in writer._pass_jobs, bound)
+            self.assertEqual(writer._hold_epochs[P], epoch)
+            self.assertEqual(writer._project_join.call_count, 1)
+            self.drained(writer)
+
+    def test_new_folder_join_refusal_sets_fence(self):
+        join = mock.Mock(side_effect=api_writer.ProjectHeld(P, 'other', 'new_folder'))
+        writer = self.join_writer(join=join)
+        self.wait_join(writer.join_project(P), 'held', kind='other', cause='new_folder')
+        self.flush(writer)
+        self.assertIn(P, getattr(writer, '_pass_fence', ()))
+        self.drained(writer)
+        self.assertNotIn(P, writer._pass_jobs)
+        self.assertIsNone(writer.hold_for_job(P, 'J').check())
+        self.assertEqual(writer._pass_jobs[P].state, 'ready')
+        self.assertEqual(join.call_count, 1)
+
+    def test_startup_ingest_failure_holds_joins(self):
+        from relay_engine.operator_queue.ingest import StartupIngestIncomplete
+
+        join = mock.Mock()
+        ingest = mock.Mock(side_effect=StartupIngestIncomplete('store_items', 'failed'))
+        writer = StartHookTests.service_writer(self, before_joins=ingest, project_join=join)
+        result = writer.wait_started()
+        self.assertEqual((result.state, result.causes), ('held', ('ingest_fault',)))
+        ingest.assert_called_once_with(writer)
+        self.wait_join(writer.join_project(P), 'not_served')
+        self.assertFalse(writer._join_slot)
+        join.assert_not_called()
+
+
 class GuardedWriterFixture(unittest.TestCase):
     writer_mode = None
 
@@ -4437,6 +4868,44 @@ class GuardedWriterFixture(unittest.TestCase):
             yield handles, closed
 
 
+class PassReaderTests(GuardedWriterFixture):
+    writer_mode = 'service'
+
+    def test_reader_registered_before_open_delays_ready(self):
+        writer = self.writer
+        self.assertTrue(hasattr(writer, 'hold_for_job'))
+        self.admit_second()
+        self.assertEqual(writer.join_project(Q).wait(time.monotonic() + TEST_PROGRESS_S).state, 'served')
+        entered = {project: threading.Event() for project in (P, Q)}
+        release = {project: threading.Event() for project in (P, Q)}
+        real = store_layout.open_ledger_readonly
+
+        def paused(root, project):
+            entered[project].set()
+            self.assertTrue(release[project].wait(TEST_PROGRESS_S))
+            return real(root, project)
+
+        with ProjectWriterFixture.pool(self, 3, *release.values()) as pool, \
+                mock.patch.object(store_layout, 'open_ledger_readonly', side_effect=paused):
+            reads = {project: pool.submit(writer.read, project, lambda _: 'read') for project in (P, Q)}
+            for event in entered.values():
+                self.assertTrue(event.wait(TEST_PROGRESS_S))
+            pending = pool.submit(writer.hold_for_job, P, 'J')
+            with writer._changed:
+                def closed():
+                    return P in writer._pass_fence and P not in writer._connections
+
+                self.assertTrue(writer._changed.wait_for(closed, TEST_PROGRESS_S))
+                self.assertEqual(writer._pass_jobs[P].state, 'draining')
+                self.assertFalse(pending.done())
+            release[P].set()
+            self.unavailable('project_not_served', lambda: reads[P].result(TEST_PROGRESS_S))
+            self.assertIsNone(pending.result(TEST_PROGRESS_S).check())
+            self.assertFalse(reads[Q].done())
+            release[Q].set()
+            self.assertEqual(reads[Q].result(TEST_PROGRESS_S), 'read')
+
+
 class HoldReleaseTests(GuardedWriterFixture):
     writer_mode = 'service'
 
@@ -4503,6 +4972,28 @@ class HoldReleaseTests(GuardedWriterFixture):
                          lambda: self.writer.submit_hold_release(Q, self.job(run), hold=hold))
         self.unavailable('project_not_reservation_held', lambda: self.writer.hold_release_file(Q, hold=hold))
         run.assert_not_called()
+
+    def test_other_join_refusal_sets_no_fence(self):
+        writer = self.writer
+        self.assertEqual(writer._held[Q], api_writer.Hold('other', 'restore_held'))
+        self.assertFalse(getattr(writer, '_pass_fence', set()))
+        report = 'report_unconfirmed:J'
+        entered = threading.Event()
+
+        def on_join(_port, project):
+            if project == Q:
+                self.assertIsNone(self.persisted_hold())
+                entered.set()
+                raise api_writer.ProjectHeld(Q, 'other', report)
+
+        writer._project_join = on_join
+        self.assertEqual(writer.submit_hold_release(Q, self.job(self.release)),
+                         api_writer.JobOutcome(True, 'released'))
+        self.assertTrue(entered.wait(TEST_PROGRESS_S))
+        self.assertEqual(writer.join_project(Q).wait(time.monotonic() + TEST_PROGRESS_S),
+                         api_writer.JoinOutcome('held', 'other', report))
+        self.assertEqual(writer._held[Q], api_writer.Hold('other', report))
+        self.assertFalse(getattr(writer, '_pass_fence', set()))
 
     def test_committed_release_rejoins(self):
         entered = threading.Event()
