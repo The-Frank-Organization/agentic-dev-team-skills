@@ -552,6 +552,45 @@ class SessionIdentityTests(TmpEnv):
 
 
 class NoteStoreTests(TmpEnv):
+    def test_strict_note_read_distinguishes_absence_damage_and_io_failure(self):
+        reader = getattr(self.rm, "doorbell_note", None)
+        self.assertIsNotNone(reader, "the monitor must use the strict note reader")
+        store = self.rm.NoteStore("sess-1")
+        path = store.path
+        self.assertIsInstance(reader.read_note(path), reader.Missing)
+        for data in (b"", b"{", b"\xff", b"null", b"[]", b'{"u3":1,"u3":2}', b'{"n":NaN}'):
+            with self.subTest(data=data):
+                path.write_bytes(data)
+                self.assertIsInstance(reader.read_note(path), reader.Malformed)
+                self.assertEqual(path.read_bytes(), data)
+
+        path.write_bytes(b'{"seat":"a.planner"}')
+        self.assertEqual(reader.read_note(path), {"seat": "a.planner"})
+        with mock.patch.object(os, "open", side_effect=PermissionError(errno.EACCES, "denied")):
+            self.assertIsInstance(reader.read_note(path), reader.Unreadable)
+        # ENOENT after a successful open is not a fresh window.
+        with mock.patch.object(os, "fstat", side_effect=FileNotFoundError(errno.ENOENT, "late")):
+            self.assertIsInstance(reader.read_note(path), reader.Unreadable)
+        with mock.patch.object(reader, "read_note", return_value=reader.Unreadable(PermissionError())):
+            with self.assertRaises(PermissionError):
+                store.update(lambda note: note.update(host="codex"))
+        self.assertEqual(path.read_bytes(), b'{"seat":"a.planner"}')
+
+    def test_unrelated_update_preserves_u3_and_the_original_wait_time(self):
+        store = self.rm.NoteStore("sess-1")
+        identity = dict(window_key="cx-sess-1", session_id="seat-session", generation=7, instance="first")
+        wait = dict(identity, at_ms=123)
+        for state in ("reserved", "printed", "suppressed"):
+            with self.subTest(state=state):
+                entry = dict(identity, state=state)
+                store.update(lambda n: n.update(u3=entry, last_wait=wait))
+                store.update(lambda n: n.update(reason_detail="unrelated"))
+                saved = self.rm.NoteStore("sess-1").load()
+                self.assertEqual(saved.get("u3"), entry)
+                self.assertEqual(saved.get("last_wait"), wait)
+                self.assertEqual(saved["reason_detail"], "unrelated")
+                self.assertEqual(self.rm.doorbell_note.read_note(store.path)["last_wait"]["at_ms"], 123)
+
     def test_note_dir_is_private_and_under_tmpdir(self):
         d = self.rm.note_dir()
         self.assertEqual(d, self.base / "adt-relay-monitor")
@@ -2619,6 +2658,42 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
                 return
             time.sleep(0.03)
         self.fail(assertion)
+
+    def test_malformed_startup_suppresses_only_the_attached_session_across_restart(self):
+        self.store.path.write_bytes(b"{")
+        proc = self.spawn_api_follower(os.getpid())
+        first = self.store.load()
+        expected = dict(state="suppressed", window_key=first["window"], session_id="api-session",
+                        generation=1, instance=first["leader"]["instance"])
+        self.assertEqual(first.get("u3"), expected)
+        self.store.update(lambda n: n.update(reason_detail="unrelated"))
+        proc.terminate()
+        _, error = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, error)
+
+        successor = self.spawn_api_follower(os.getpid())
+        restarted = self.wait_for_own_leader(successor)
+        self.assertNotEqual(restarted["leader"]["instance"], expected["instance"])
+        self.assertEqual(restarted.get("u3"), expected)
+
+    def test_malformed_startup_before_connect_suppresses_first_attachment(self):
+        self.store.path.write_bytes(b"[]")
+        proc = self.spawn_api_follower(os.getpid(), wait=False, connected=False)
+        waiting = self.wait_for_own_leader(proc)
+        self.assertEqual(waiting.get("u3"), {"state": "suppressed"})
+        self.assertNotIn("last_wait", waiting)
+        self.store.update(lambda n: n.update(reason_detail="unrelated"))
+        self.connect_api_fixture(os.getpid())
+        attached = self.wait_note(lambda n: (n.get("u3") or {}).get("session_id") == "api-session")
+        self.assertEqual(attached["u3"], dict(state="suppressed", window_key=waiting["window"],
+                                               session_id="api-session", generation=1,
+                                               instance=waiting["leader"]["instance"]))
+
+    def test_absent_startup_has_no_suppression(self):
+        self.assertFalse(self.store.path.exists())
+        proc = self.spawn_api_follower(os.getpid())
+        note = self.wait_for_own_leader(proc)
+        self.assertNotEqual((note.get("u3") or {}).get("state"), "suppressed")
 
     def test_connected_follower_stays_armed_after_first_empty_wait(self):
         state_path = self.base / "empty-wait-state"

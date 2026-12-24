@@ -457,6 +457,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-master/tools/adapters/doorbell_note.py",
+    "sha256": "d8699cd310c0853dc2d2579319c17ecfb3f97c395482d968f574766edd41f088",
+    "source": "tools/adapters/doorbell_note.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hook_files.py",
     "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
     "source": "tools/adapters/hook_files.py"
@@ -518,7 +524,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
+    "sha256": "f9ac83b52b115c8e3d823f5d25a07aa519d3d1e82f682890e98c6af575ddd1aa",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1765,6 +1771,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-orchestrator/tools/adapters/doorbell_note.py",
+    "sha256": "d8699cd310c0853dc2d2579319c17ecfb3f97c395482d968f574766edd41f088",
+    "source": "tools/adapters/doorbell_note.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hook_files.py",
     "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
     "source": "tools/adapters/hook_files.py"
@@ -1826,7 +1838,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
+    "sha256": "f9ac83b52b115c8e3d823f5d25a07aa519d3d1e82f682890e98c6af575ddd1aa",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -2977,6 +2989,12 @@
   },
   {
     "kit_version": "3.0.0-alpha.1",
+    "path": "adt-pair/tools/adapters/doorbell_note.py",
+    "sha256": "d8699cd310c0853dc2d2579319c17ecfb3f97c395482d968f574766edd41f088",
+    "source": "tools/adapters/doorbell_note.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hook_files.py",
     "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
     "source": "tools/adapters/hook_files.py"
@@ -3038,7 +3056,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "118fcb6edb920cfff22b4adfa91f7cf206c5e0399719d8ad59c7ec91eaa77ad7",
+    "sha256": "f9ac83b52b115c8e3d823f5d25a07aa519d3d1e82f682890e98c6af575ddd1aa",
     "source": "tools/adapters/relay-monitor.py"
   },
   {

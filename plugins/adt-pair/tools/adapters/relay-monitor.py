@@ -67,6 +67,7 @@ if _TOOLS_DIR not in sys.path:
 if _ADAPTERS_DIR not in sys.path:
     sys.path.insert(0, _ADAPTERS_DIR)
 from relay_engine import account_layout  # noqa: E402
+import doorbell_note  # noqa: E402
 import window  # noqa: E402  (tools/adapters/window.py, shipped beside this file)
 
 ROOT_BUDGET = 1.0
@@ -241,13 +242,15 @@ class NoteStore:
 
     def load(self) -> dict:
         note = default_note()
-        optional = {"identity_cache", "delivery_retry", "codex_fork_override"}
-        try:
-            stored = json.loads(self.path.read_text(encoding="utf-8"))
-            if isinstance(stored, dict):
-                note.update((key, value) for key, value in stored.items() if key in note or key in optional)
-        except (FileNotFoundError, ValueError):
-            pass
+        optional = {"identity_cache", "delivery_retry", "codex_fork_override", "u3", "last_wait"}
+        stored = doorbell_note.read_note(self.path)
+        if isinstance(stored, doorbell_note.Unreadable):
+            raise stored.error  # Never overwrite evidence on a failed read.
+        if isinstance(stored, doorbell_note.Malformed):
+            # An unrelated locked update may precede the first attachment.
+            note["u3"] = {"state": "suppressed"}
+        elif isinstance(stored, dict):
+            note.update((key, value) for key, value in stored.items() if key in note or key in optional)
         note["session"] = self.session
         return note
 
@@ -1376,21 +1379,48 @@ def _follow(args, session: str) -> int:
         if isinstance(win, window.Window) and win.host == "claude-code" and win.pid is not None
         else None
     )  # window liveness without a process per poll (fold F6)
-    store.update(
-        lambda n: (
-            n.pop("standbys", None),
-            n.pop("delivery_retry", None),
-            set_reason(n, None) if n.get("reason") == "window-identity-unreadable" else None,
-            n.update({
-                "leader": me,
-                "window": window_key,
-                "host": host if host in ("claude-code", "codex") else n.get("host"),
-                "phase": "waiting-for-binding",
-                "frame": None,
-                "stop_rearm": None,
-            }),
-        )
-    )  # a new leader's stream starts at byte zero
+
+    home = Path.home()
+
+    def read_binding():
+        if not isinstance(win, window.Window):
+            return None
+        # Follow identifies the window by thread, not the host session
+        # identifier that adt connect recorded for that window.
+        return resolve_binding(window_key, host, home=home)
+
+    def needs_identity(note):
+        return note.get("u3") == {"state": "suppressed"}
+
+    def bind_suppression(note, record):
+        # Only the owner may turn the pending marker into a session entry.
+        if (record is not None and needs_identity(note)
+                and (note.get("leader") or {}).get("instance") == me["instance"]):
+            note["u3"] = dict(state="suppressed", window_key=window_key, session_id=record.session_id,
+                              generation=record.generation, instance=me["instance"])
+
+    def start_owner(note):
+        note.pop("standbys", None)
+        note.pop("delivery_retry", None)
+        if note.get("reason") == "window-identity-unreadable":
+            set_reason(note, None)
+        note.update(leader=me, window=window_key, phase="waiting-for-binding",
+                    frame=None, stop_rearm=None)
+        if host in ("claude-code", "codex"):
+            note["host"] = host
+        if needs_identity(note):
+            bind_suppression(note, read_binding())
+
+    pending_suppression = needs_identity(store.update(start_owner))
+
+    def connected_record():
+        nonlocal pending_suppression
+        record = read_binding()
+        if pending_suppression and record is not None:
+            store.update(lambda note: bind_suppression(note, record))
+            pending_suppression = False
+        return record
+
     def stop_reason():
         if _STOP_SIGNAL:
             return "terminated"
@@ -1425,15 +1455,6 @@ def _follow(args, session: str) -> int:
     try:
         reason, exit_line = stop_reason(), None
         if reason is None:
-            home = Path.home()
-
-            def connected_record():
-                if not isinstance(win, window.Window):
-                    return None
-                # Follow identifies the window by thread, not the host session
-                # identifier that adt connect recorded for that window.
-                return resolve_binding(window_key, host, home=home)
-
             def delivery_retry(retry):
                 def update(note):
                     if (note.get("leader") or {}).get("instance") != me["instance"]:
