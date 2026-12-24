@@ -920,7 +920,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/console_page/page.js",
-    "sha256": "9b9026bf2a0df9b44d44dfc438db6c10414545c774d93cb5f095f6f9c7cd89b4",
+    "sha256": "716a94ce0d0225b769c687a320c2f073fca611edff222cfeda45eba009f4f002",
     "source": "tools/relay_engine/console_page/page.js"
   },
   {
@@ -2228,7 +2228,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/console_page/page.js",
-    "sha256": "9b9026bf2a0df9b44d44dfc438db6c10414545c774d93cb5f095f6f9c7cd89b4",
+    "sha256": "716a94ce0d0225b769c687a320c2f073fca611edff222cfeda45eba009f4f002",
     "source": "tools/relay_engine/console_page/page.js"
   },
   {
@@ -3440,7 +3440,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/console_page/page.js",
-    "sha256": "9b9026bf2a0df9b44d44dfc438db6c10414545c774d93cb5f095f6f9c7cd89b4",
+    "sha256": "716a94ce0d0225b769c687a320c2f073fca611edff222cfeda45eba009f4f002",
     "source": "tools/relay_engine/console_page/page.js"
   },
   {

@@ -2162,24 +2162,85 @@ const projectWalks = {
     assert.ok(await copy(area).evaluate(node => node === document.activeElement));
   },
   async projects_b13(page, requests) {
-    const poll = await projectQueue(page, 'two');
-    await openWithStatus(page, requests);
+    const errors = [];
+    page.on('pageerror', error => {
+      errors.push(error.message);
+      console.error('Projects page error:', error);
+    });
+    const poll = await projectView(page, requests, 'mixed');
     const selector = page.locator('#folder-project');
-    await selector.selectOption('two');
     const repo = page.locator('#folder-repository');
     const folder = page.locator('#folder-folder');
-    await repo.fill('sample');
-    await folder.fill('/tmp/sample');
-    for (const value of [failedStatus, 'two']) {
-      await poll(value);
-      assert.equal(await selector.inputValue(), '');
-      assert.deepEqual(await selector.locator('option').allTextContents(),
-        value === failedStatus ? [''] : ['', 'one', 'two']);
+    const mixed = ['south', 'east', 'west', 'north'];
+    const four = ['east', 'north', 'south', 'west'];
+    const checkForm = async (names, selected) => {
+      assert.deepEqual(await selector.locator('option').allTextContents(), ['', ...names]);
+      assert.equal(await selector.inputValue(), selected);
       assert.equal(await repo.inputValue(), 'sample');
       assert.equal(await folder.inputValue(), '/tmp/sample');
-    }
-  },
-};
+    };
+    await repo.fill('sample');
+    await folder.fill('/tmp/sample');
+    await selector.selectOption('east');
+    await checkForm(mixed, 'east');
+    await poll('four');
+    await checkForm(four, 'east');
+
+    // A null HTTP body reaches the envelope reader before project validation.
+    const folderReads = () => readOperations(requests, 'checkout.list').length;
+    const before = folderReads();
+    const sessionCount = sessions(requests).length;
+    const checkReads = (lists, rechecks) => {
+      assert.equal(folderReads(), before + lists);
+      assert.equal(sessions(requests).length, sessionCount + rechecks);
+      assert.equal(readSessions(requests).length, rechecks);
+    };
+    const [reply] = await Promise.all([
+      page.waitForResponse(statusRoute),
+      poll({ status: 200, contentType: 'application/json', body: 'null' }),
+    ]);
+    assert.equal(reply.status(), 200);
+    assert.equal(await reply.text(), 'null');
+    assert.deepEqual(await projectsArea(page).locator('p').allTextContents(), [staleRows],
+      'A null status answer must show the last successful read time');
+    await checkProjects(page, null, four.flatMap(name => [name, 'served']), [staleRows]);
+    await checkForm([], '');
+    checkReads(0, 0);
+
+    await poll('mixed');
+    assert.deepEqual(await statusCount(page), ['Projects: 4']);
+    const time = isLA ? '2026-10-31 17:00' : '2026-11-01 00:00';
+    assert.deepEqual(await statusCells(page),
+      ['south', 'not served yet', 'east', 'served', 'west', 'held', 'north', 'stopped since ' + time]);
+    assert.deepEqual(await projectsArea(page).locator('p').allTextContents(),
+      ['A held project is not served. To see why, run adt engine status.Copy command']);
+    await checkForm(mixed, '');
+    checkReads(0, 0);
+
+    // Keep the original 503 and recovery checks with a selected project.
+    await poll('two');
+    await selector.selectOption('two');
+    await poll(failedStatus);
+    await checkForm([], '');
+    await poll('two');
+    await checkForm(['one', 'two'], '');
+    checkReads(0, 0);
+
+    // A refused status schedules a folder read. Only its refusal rechecks the session.
+    await poll(refusedRead);
+    await checkProjects(page, null, twoRows, [staleRows]);
+    assert.equal(await lostList(page).count(), 1);
+    checkReads(0, 0);
+    await once(page, listRoute, refusedRead);
+    await Promise.all([sessionHandled(page), foldersHandled(page), poll(failedStatus)]);
+    assert.equal(await lostList(page).count(), 1);
+    checkReads(1, 1);
+    await Promise.all([foldersHandled(page), poll('one')]);
+    assert.equal(await lostList(page).count(), 0);
+    assert.ok(await selector.isEnabled());
+    checkReads(2, 1);
+    assert.deepEqual(errors, [], 'Projects must not throw or leave a rejected promise unhandled');
+  },};
 
 const sessionRoute = '**/api/session';
 const readSessions = requests => sessions(requests).filter(r => r.method() === 'GET');

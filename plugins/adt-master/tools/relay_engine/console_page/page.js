@@ -1366,7 +1366,7 @@ async function readProjectStatus() {
     result = await api.read('engine.status');
     if (!Array.isArray(result?.projects)) failure = 'malformed';
   } catch (error) {
-    failure = error.kind;
+    failure = error?.kind ?? 'malformed';
   }
   const entries = failure ? [] : result.projects
     .filter(project => typeof project?.project_id === 'string'
