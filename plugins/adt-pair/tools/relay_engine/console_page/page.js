@@ -142,6 +142,7 @@ async function recheckSession(owner = null) {
   if (state.sessionRechecked) return false;
   state.sessionRechecked = true;
   state.csrf = null;
+  if (contextRecord) render();
   try {
     await session(undefined, owner);
     return true;
@@ -497,39 +498,66 @@ function waiverAction(item, label, choice, description) {
 let contextRecord = null;
 let contextAttempt = 0;
 
-async function readContext(item) {
-  const owner = contextRecord;
+// A replacement for the same item waits here, even across Back and another open.
+const contextFlights = new Set();
+
+async function readContext(owner) {
   try {
-    const result = await api.act('queue.context', { item_id: item.item_id });
-    if (!result) return { owner, result: null, failure: 'not_sent' };
+    const result = await api.act('queue.context', { item_id: owner.itemId });
+    if (!result) return { result: null, failure: 'not_sent' };
     if (result.reviewer) flagValue(result.reviewer.can_answer);
-    return { owner, result, failure: null };
+    return { result, failure: null };
   } catch (error) {
-    return { owner, result: null, failure: error.kind ?? 'typed',
+    return { result: null, failure: error.kind ?? 'typed',
       changed: error.error?.cause?.kind === 'context_changed' };
   }
 }
 
-async function beginContext(item) {
+function beginContext(item, mismatches = 0) {
   contextRecord = { itemId: item.item_id, revision: item.revision, token: state.csrf,
-    attempt: ++contextAttempt, state: 'loading', result: null, mismatches: 0 };
-  const { owner, result, failure, changed } = await readContext(item);
-  if (owner !== contextRecord || state.csrf !== owner.token || state.itemId !== owner.itemId) return;
-  const mismatch = result && (result.item_id !== owner.itemId || result.item_revision !== owner.revision);
-  const status = changed || mismatch ? 'changed' : failure ? 'unavailable' : 'ready';
-  contextRecord = { ...owner, state: status, result: status === 'ready' ? result : null };
+    attempt: ++contextAttempt, state: 'loading', result: null, mismatches };
+  void runContext(contextRecord);
+}
+
+async function runContext(owner) {
+  if (contextFlights.has(owner.itemId)) return;
+  contextFlights.add(owner.itemId);
+  const { result, failure, changed } = await readContext(owner);
+  contextFlights.delete(owner.itemId);
+
+  const item = state.snapshot?.item;
+  if (state.lost || state.signedOut || state.itemId !== owner.itemId || item?.item_id !== owner.itemId) return;
+  if (owner !== contextRecord) {
+    // Only the newest queued read can start. Never apply or retry the obsolete reply.
+    if (contextRecord?.itemId === owner.itemId && contextRecord.state === 'loading' &&
+        contextRecord.revision === item.revision && contextRecord.token === state.csrf) {
+      void runContext(contextRecord);
+    }
+    return;
+  }
+  if (owner.token !== state.csrf || owner.revision !== item.revision) return;
+  const mismatch = result && result.item_revision !== owner.revision;
+  if (mismatch && result.item_id === owner.itemId && !owner.mismatches) {
+    beginContext(item, 1);
+  } else {
+    const stale = changed || mismatch || (result && result.item_id !== owner.itemId);
+    const status = stale ? 'changed' : failure ? 'unavailable' : 'ready';
+    contextRecord = { ...owner, state: status, result: status === 'ready' ? result : null };
+  }
   render();
 }
 
 function syncContext(item) {
-  if (item?.kind !== 'verification_held' || state.itemId !== item.item_id || !authorityPins(item) || !state.csrf) {
+  if (item?.kind !== 'verification_held' || state.itemId !== item.item_id || !authorityPins(item) ||
+      !state.csrf || state.signedOut || state.lost) {
     contextRecord = null;
-  } else if (!state.lost && (contextRecord?.itemId !== item.item_id || contextRecord.revision !== item.revision ||
-      contextRecord.token !== state.csrf)) {
-    beginContext(item);
+  } else if (contextRecord?.itemId !== item.item_id || contextRecord.revision !== item.revision ||
+      contextRecord.token !== state.csrf) {
+    // After a send, wait for the queue detail instead of reading against a partial answer.
+    if (state.loading) contextRecord = null;
+    else beginContext(item);
   }
 }
-
 function flagValue(value) {
   if (value === 'true') return true;
   if (value === 'false') return false;
@@ -667,7 +695,7 @@ function contextSection(item, record) {
   } else {
     const message = element('p', record?.state === 'changed' ? 'This approval changed while the page was reading it.' :
       record?.state === 'unavailable' ? 'v3 could not read what this approval covers.' : 'Reading the files of this approval.');
-    if (!line) message.dataset.verificationState = '';
+    if (!line && item.state !== 'applying') message.dataset.verificationState = '';
     nodes.push(message);
   }
   if (record && record.state !== 'loading') nodes.push(button('Read again', () => {
@@ -895,6 +923,7 @@ function heldDetail(section, item, events, project, status) {
 
 function detailView({ item, events, projectNames, projectStatus }) {
   const section = element('section', undefined, 'detail');
+  if (item.kind === 'verification_held') section.dataset.verificationItem = item.item_id;
   const back = button('Back to the list', () => {
     if (canAct()) views.show('list');
   }, 'back');
@@ -920,6 +949,7 @@ function detailView({ item, events, projectNames, projectStatus }) {
   if (status) {
     const warning = ['refused', 'faulted', 'superseded'].includes(item.state);
     const line = element('p', status, warning ? 'status warning' : 'status');
+    if (item.kind === 'verification_held' && item.state === 'applying') line.dataset.verificationState = '';
     line.setAttribute('role', 'status');
     section.append(line);
   }
@@ -1446,8 +1476,11 @@ function render() {
   const key = JSON.stringify([state.signedOut, state.scope, snapshot, contextRecord?.attempt, contextRecord?.state]);
   if (key !== viewKey) {
     viewKey = key;
-    const focusedAnswer = document.activeElement?.id === 'answer-text';
-    const selection = focusedAnswer ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    const active = document.activeElement;
+    const selection = active?.id === 'answer-text' ? [active.selectionStart, active.selectionEnd] : null;
+    const keepFocus = snapshot?.item?.kind === 'verification_held' && snapshot.item.item_id === state.itemId &&
+      active?.closest('.detail')?.dataset.verificationItem === state.itemId &&
+      active.matches('button, textarea, [data-verification-state]');
     if (state.signedOut) view.replaceChildren();
     else if (!snapshot) view.replaceChildren(element('h1', 'Operator Console'));
     else view.replaceChildren(snapshot.item ? detailView(snapshot) : listView(snapshot));
@@ -1455,6 +1488,14 @@ function render() {
     if (selection && textarea) {
       textarea.focus();
       textarea.setSelectionRange(...selection);
+    } else if (keepFocus) {
+      const control = active.matches('button') &&
+        [...view.querySelectorAll('button')].find(node => node.textContent === active.textContent);
+      const target = control || view.querySelector('[data-verification-state]');
+      if (target) {
+        if (!control) target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
     }
   } else {
     const wait = view.querySelector('[data-waiver-wait]');

@@ -1,0 +1,577 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [
+            {
+              "item_id": "22222222-2222-7222-8222-000000000001",
+              "kind": "verification_held",
+              "state": "pending",
+              "revision": "7",
+              "project_id": "payments",
+              "raised_at_ms": "1793787120000",
+              "raised_position": "1",
+              "answer_to": null,
+              "texts": "{\"subject\":\"Approval 1\",\"body\":\"Question body.\",\"sentence\":\"Approval 1\"}",
+              "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+              "condition_key": "{}",
+              "choices": null,
+              "popup_text": null,
+              "fields": null,
+              "actor_address": "payments.reviewer"
+            },
+            {
+              "item_id": "22222222-2222-7222-8222-000000000002",
+              "kind": "verification_held",
+              "state": "pending",
+              "revision": "7",
+              "project_id": "payments",
+              "raised_at_ms": "1793787120000",
+              "raised_position": "2",
+              "answer_to": null,
+              "texts": "{\"subject\":\"Approval 2\",\"body\":\"Question body.\",\"sentence\":\"Approval 2\"}",
+              "pins": "{\"claim_relay_id\":\"claim-45\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-52\"}",
+              "condition_key": "{}",
+              "choices": null,
+              "popup_text": null,
+              "fields": null,
+              "actor_address": "payments.reviewer"
+            }
+          ],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "queue.get": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001",
+        "history_page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item": {
+            "item_id": "22222222-2222-7222-8222-000000000001",
+            "kind": "verification_held",
+            "state": "pending",
+            "revision": "7",
+            "project_id": "payments",
+            "raised_at_ms": "1793787120000",
+            "raised_position": "1",
+            "answer_to": null,
+            "texts": "{\"subject\":\"Approval 1\",\"body\":\"Question body.\",\"sentence\":\"Approval 1\"}",
+            "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+            "condition_key": "{}",
+            "choices": null,
+            "popup_text": null,
+            "fields": null,
+            "actor_address": "payments.reviewer"
+          },
+          "events": [],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    },
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000002",
+        "history_page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item": {
+            "item_id": "22222222-2222-7222-8222-000000000002",
+            "kind": "verification_held",
+            "state": "pending",
+            "revision": "7",
+            "project_id": "payments",
+            "raised_at_ms": "1793787120000",
+            "raised_position": "2",
+            "answer_to": null,
+            "texts": "{\"subject\":\"Approval 2\",\"body\":\"Question body.\",\"sentence\":\"Approval 2\"}",
+            "pins": "{\"claim_relay_id\":\"claim-45\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-52\"}",
+            "condition_key": "{}",
+            "choices": null,
+            "popup_text": null,
+            "fields": null,
+            "actor_address": "payments.reviewer"
+          },
+          "events": [],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "queue.context": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item_id": "22222222-2222-7222-8222-000000000001",
+          "item_revision": "7",
+          "observed_at_ms": "1793787120000",
+          "observed_handle": "1500",
+          "project": {
+            "project_id": "payments",
+            "name": "Payments"
+          },
+          "claim": {
+            "handle": "44",
+            "kind": "plan",
+            "origin": "review",
+            "subject": "Check <approval> 1",
+            "approver_address": "payments.planner"
+          },
+          "review_request": {
+            "handle": "51"
+          },
+          "reviewer": {
+            "address": "payments.reviewer",
+            "can_answer": "true"
+          },
+          "checks": [
+            "approval names this exact plan digest and lineage",
+            "independent completeness search with a known-positive control"
+          ],
+          "state": "pending",
+          "requests": [
+            {
+              "index": "1",
+              "handle": "31",
+              "subject": "Check <source> 1"
+            }
+          ],
+          "files": [
+            {
+              "number": "1",
+              "lock_ref": "18",
+              "label": "Guide.md",
+              "label_state": "shown",
+              "repository": "payments-repo",
+              "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+              "request_index": "1"
+            }
+          ],
+          "objections_total": "1",
+          "objections": [
+            {
+              "review_handle": "510",
+              "reviewer_address": "payments.reviewer510",
+              "verdict": "must-revise",
+              "claim_handle": "410",
+              "claim_approver_address": "payments.planner",
+              "files": [
+                "1"
+              ]
+            }
+          ],
+          "missing": []
+        }
+      },
+      "after": {
+        "queue.context": [
+          {
+            "args": {
+              "item_id": "22222222-2222-7222-8222-000000000001"
+            },
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "item_id": "22222222-2222-7222-8222-000000000001",
+                "item_revision": "7",
+                "observed_at_ms": "1793787120000",
+                "observed_handle": "1500",
+                "project": {
+                  "project_id": "payments",
+                  "name": "Payments"
+                },
+                "claim": {
+                  "handle": "44",
+                  "kind": "plan",
+                  "origin": "review",
+                  "subject": "Check <approval> 1",
+                  "approver_address": "payments.planner"
+                },
+                "review_request": {
+                  "handle": "51"
+                },
+                "reviewer": {
+                  "address": "payments.reviewer",
+                  "can_answer": "true"
+                },
+                "checks": [
+                  "approval names this exact plan digest and lineage",
+                  "independent completeness search with a known-positive control"
+                ],
+                "state": "pending",
+                "requests": [
+                  {
+                    "index": "1",
+                    "handle": "31",
+                    "subject": "Check <source> 1"
+                  }
+                ],
+                "files": [
+                  {
+                    "number": "1",
+                    "lock_ref": "18",
+                    "label": "Guide.md",
+                    "label_state": "shown",
+                    "repository": "payments-repo",
+                    "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                    "request_index": "1"
+                  }
+                ],
+                "objections_total": "1",
+                "objections": [
+                  {
+                    "review_handle": "510",
+                    "reviewer_address": "payments.reviewer510",
+                    "verdict": "must-revise",
+                    "claim_handle": "410",
+                    "claim_approver_address": "payments.planner",
+                    "files": [
+                      "1"
+                    ]
+                  }
+                ],
+                "missing": []
+              }
+            },
+            "after": {
+              "queue.get": [
+                {
+                  "args": {
+                    "item_id": "22222222-2222-7222-8222-000000000001",
+                    "history_page_size": "100"
+                  },
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "item": {
+                        "item_id": "22222222-2222-7222-8222-000000000001",
+                        "kind": "verification_held",
+                        "state": "pending",
+                        "revision": "8",
+                        "project_id": "payments",
+                        "raised_at_ms": "1793787120000",
+                        "raised_position": "1",
+                        "answer_to": null,
+                        "texts": "{\"sentence\":\"Updated approval\"}",
+                        "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+                        "condition_key": "{}",
+                        "choices": null,
+                        "popup_text": null,
+                        "fields": null,
+                        "actor_address": "payments.reviewer"
+                      },
+                      "events": [],
+                      "store_id": "test-store",
+                      "observed_revision": "999",
+                      "queue_event_position": "999",
+                      "continuation": null
+                    }
+                  }
+                }
+              ],
+              "queue.context": [
+                {
+                  "args": {
+                    "item_id": "22222222-2222-7222-8222-000000000001"
+                  },
+                  "status": 200,
+                  "body": {
+                    "request_id": "1",
+                    "result": {
+                      "item_id": "22222222-2222-7222-8222-000000000001",
+                      "item_revision": "8",
+                      "observed_at_ms": "1793787120000",
+                      "observed_handle": "1500",
+                      "project": {
+                        "project_id": "payments",
+                        "name": "Payments"
+                      },
+                      "claim": {
+                        "handle": "44",
+                        "kind": "plan",
+                        "origin": "review",
+                        "subject": "Revision eight",
+                        "approver_address": "payments.planner"
+                      },
+                      "review_request": {
+                        "handle": "51"
+                      },
+                      "reviewer": {
+                        "address": "payments.reviewer",
+                        "can_answer": "true"
+                      },
+                      "checks": [
+                        "approval names this exact plan digest and lineage",
+                        "independent completeness search with a known-positive control"
+                      ],
+                      "state": "pending",
+                      "requests": [
+                        {
+                          "index": "1",
+                          "handle": "31",
+                          "subject": "Check <source> 1"
+                        }
+                      ],
+                      "files": [
+                        {
+                          "number": "1",
+                          "lock_ref": "18",
+                          "label": "Guide.md",
+                          "label_state": "shown",
+                          "repository": "payments-repo",
+                          "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                          "request_index": "1"
+                        }
+                      ],
+                      "objections_total": "1",
+                      "objections": [
+                        {
+                          "review_handle": "510",
+                          "reviewer_address": "payments.reviewer510",
+                          "verdict": "must-revise",
+                          "claim_handle": "410",
+                          "claim_approver_address": "payments.planner",
+                          "files": [
+                            "1"
+                          ]
+                        }
+                      ],
+                      "missing": []
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000002"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item_id": "22222222-2222-7222-8222-000000000002",
+          "item_revision": "7",
+          "observed_at_ms": "1793787120000",
+          "observed_handle": "1500",
+          "project": {
+            "project_id": "payments",
+            "name": "Payments"
+          },
+          "claim": {
+            "handle": "45",
+            "kind": "plan",
+            "origin": "review",
+            "subject": "Check <approval> 2",
+            "approver_address": "payments.planner"
+          },
+          "review_request": {
+            "handle": "52"
+          },
+          "reviewer": {
+            "address": "payments.reviewer",
+            "can_answer": "true"
+          },
+          "checks": [
+            "approval names this exact plan digest and lineage",
+            "independent completeness search with a known-positive control"
+          ],
+          "state": "pending",
+          "requests": [
+            {
+              "index": "1",
+              "handle": "32",
+              "subject": "Check <source> 2"
+            }
+          ],
+          "files": [
+            {
+              "number": "1",
+              "lock_ref": "18",
+              "label": "Guide.md",
+              "label_state": "shown",
+              "repository": "payments-repo",
+              "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+              "request_index": "1"
+            }
+          ],
+          "objections_total": "0",
+          "objections": [],
+          "missing": []
+        }
+      }
+    }
+  ],
+  "queue.answer": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001",
+        "expected_revision": "8",
+        "operation_key": "00000000000040008000000000000001",
+        "answer": {
+          "choice": "waive",
+          "text": "Keep this revision."
+        }
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item_id": "22222222-2222-7222-8222-000000000001",
+          "revision": "9",
+          "state": "applying",
+          "receipt": "receipt",
+          "replayed": "false",
+          "answer_id": "recorded"
+        }
+      },
+      "after": {
+        "queue.get": [
+          {
+            "args": {
+              "item_id": "22222222-2222-7222-8222-000000000001",
+              "history_page_size": "100"
+            },
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "item": {
+                  "item_id": "22222222-2222-7222-8222-000000000001",
+                  "kind": "verification_held",
+                  "state": "resolved",
+                  "revision": "10",
+                  "project_id": "payments",
+                  "raised_at_ms": "1793787120000",
+                  "raised_position": "1",
+                  "answer_to": null,
+                  "texts": "{\"sentence\":\"Updated approval\"}",
+                  "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+                  "condition_key": "{}",
+                  "choices": null,
+                  "popup_text": null,
+                  "fields": null,
+                  "actor_address": "payments.reviewer"
+                },
+                "events": [],
+                "store_id": "test-store",
+                "observed_revision": "999",
+                "queue_event_position": "999",
+                "continuation": null
+              }
+            }
+          }
+        ],
+        "queue.context": [
+          {
+            "args": {
+              "item_id": "22222222-2222-7222-8222-000000000001"
+            },
+            "status": 200,
+            "body": {
+              "request_id": "1",
+              "result": {
+                "item_id": "22222222-2222-7222-8222-000000000001",
+                "item_revision": "10",
+                "observed_at_ms": "1793787120000",
+                "observed_handle": "1500",
+                "project": {
+                  "project_id": "payments",
+                  "name": "Payments"
+                },
+                "claim": {
+                  "handle": "44",
+                  "kind": "plan",
+                  "origin": "review",
+                  "subject": "Revision eight",
+                  "approver_address": "payments.planner"
+                },
+                "review_request": {
+                  "handle": "51"
+                },
+                "reviewer": {
+                  "address": "payments.reviewer",
+                  "can_answer": "true"
+                },
+                "checks": [
+                  "approval names this exact plan digest and lineage",
+                  "independent completeness search with a known-positive control"
+                ],
+                "state": "waived",
+                "requests": [
+                  {
+                    "index": "1",
+                    "handle": "31",
+                    "subject": "Check <source> 1"
+                  }
+                ],
+                "files": [
+                  {
+                    "number": "1",
+                    "lock_ref": "18",
+                    "label": "Guide.md",
+                    "label_state": "shown",
+                    "repository": "payments-repo",
+                    "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+                    "request_index": "1"
+                  }
+                ],
+                "objections_total": "1",
+                "objections": [
+                  {
+                    "review_handle": "510",
+                    "reviewer_address": "payments.reviewer510",
+                    "verdict": "must-revise",
+                    "claim_handle": "410",
+                    "claim_approver_address": "payments.planner",
+                    "files": [
+                      "1"
+                    ]
+                  }
+                ],
+                "missing": []
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

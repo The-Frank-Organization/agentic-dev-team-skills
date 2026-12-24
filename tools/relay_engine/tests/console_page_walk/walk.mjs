@@ -757,6 +757,328 @@ const waiverWalks = {
   },
 };
 
+const contextReady = 'Approval #44 by payments.planner: Check <approval> 1';
+const contextReading = 'Reading the files of this approval.';
+const reasonBox = page => page.getByLabel('Why, optional');
+const reRead = page => button(page, 'Read again');
+const queueListRoute = '**/api/read/queue.list?*';
+
+async function startVerification(page, n = 1) {
+  await manualQueueClock(page);
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.contextStarts = 0;
+    window.fetch = (input, options) => {
+      if (input === '/api/op/queue.context') window.contextStarts++;
+      return fetch(input, options);
+    };
+  });
+  await task4OperationKeys(page);
+  await Promise.all([handledPath(page, contextPath), waiverOpen(page, n)]);
+  await exactLine(page, waiverWords.asked);
+}
+async function contextBack(page) {
+  await button(page, 'Back to the list').click();
+  await queueReady(page, 2);
+}
+async function contextOpen(page, n) {
+  await button(page, 'Open: Approval ' + n).click();
+  await heading(page, 'Approval ' + n).waitFor();
+}
+async function releaseRead(page, held, response) {
+  await Promise.all([handledPath(page, contextPath), held.release(response)]);
+}
+async function readCounts(requests, expected) {
+  const browser = requests.map(r => new URL(r.url()).pathname)
+    .filter(path => path.startsWith('/api/op/')).map(path => path.slice(8));
+  const fixture = (await evidence()).requests.map(row => row.operation);
+  for (const ops of [browser, fixture]) {
+    const counts = {};
+    for (const op of ops) counts[op] = (counts[op] ?? 0) + 1;
+    assert.equal(counts['queue.context'], expected);
+    assert.ok(counts['queue.allows'] > 0);
+    assert.deepEqual(Object.keys(counts).sort(), ['queue.allows', 'queue.context']);
+  }
+  assert.equal(browser.filter(op => op === 'queue.allows').length, fixture.filter(op => op === 'queue.allows').length);
+}
+
+const verificationWalks = {
+  async waiver_retry(page, requests) {
+    await startVerification(page);
+    const gets = readOperations(requests, 'queue.get').length;
+    const first = await holdContext(page);
+    await reRead(page).click();
+    await first.arrived;
+    await exactLine(page, contextReading);
+    const reason = reasonBox(page);
+    await reason.fill('Typed during the read.');
+    const next = await holdContext(page);
+    await releaseRead(page, first);
+    assert.equal(await task4Finding(page, waiverWords.changed).count(), 0, 'C-12: retry the first mismatch');
+    await next.arrived;
+    await releaseRead(page, next);
+    await exactLine(page, waiverWords.changed);
+    assert.equal(await task4Finding(page, contextReady).count(), 0);
+    assert.equal(await reason.inputValue(), 'Typed during the read.');
+    assert.equal(await reason.evaluate(el => el === document.activeElement), true);
+    await readCounts(requests, 3);
+    const fresh = await holdContext(page);
+    await reRead(page).click();
+    await fresh.arrived;
+    await button(page, task4Choices.waive).focus();
+    await releaseRead(page, fresh);
+    await exactLine(page, contextReady);
+    assert.ok(await button(page, task4Choices.waive).evaluate(el => el === document.activeElement));
+    assert.equal(await reason.inputValue(), 'Typed during the read.');
+    const failure = await holdContext(page);
+    await reRead(page).click();
+    await failure.arrived;
+    await releaseRead(page, failure, refusedRead);
+    await exactLine(page, waiverWords.failed);
+    assert.equal(await task4Finding(page, contextReady).count(), 0);
+    await waiverControls(page, true, waiverWords.incomplete);
+    assert.equal(await button(page, task4Choices.waive).isEnabled(), true);
+    assert.equal(sessions(requests).length, 1);
+    assert.equal(readOperations(requests, 'queue.get').length, gets);
+    await readCounts(requests, 5);
+    await once(page, queueListRoute, refusedRead);
+    await once(page, sessionRoute, refusedRead);
+    await Promise.all([sessionHandled(page), nextPoll(page)]);
+    await status(page, signedOut).waitFor();
+    assert.equal(sessions(requests).length, 2);
+    await readCounts(requests, 5);
+  },
+  async waiver_revision(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    await exactLine(page, contextReady);
+    const prior = await holdReply(page);
+    await reRead(page).click();
+    await prior.arrived;
+    await reasonBox(page).fill('Keep this revision.');
+    const replacement = await holdReply(page);
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await heading(page, 'Updated approval').waitFor();
+    const before = await page.evaluate(() => window.contextStarts);
+    const facts = await verification(page).innerText();
+    await prior.release();
+    await replacement.arrived;
+    await replacement.release();
+    assert.equal(before, 2, 'C-12: wait for the old revision to settle before another read');
+    assert.ok(facts.includes(contextReading));
+    assert.doesNotMatch(facts, /Check <approval>|#510/);
+    await exactLine(page, 'Approval #44 by payments.planner: Revision eight');
+    assert.equal(await reasonBox(page).inputValue(), 'Keep this revision.');
+    await readCounts(requests, 3);
+    await task4Click(page, task4Choices.waive);
+    await exactLine(page, 'This verification is already waived.');
+    await task4Acts(requests, [{ operation: 'queue.answer', body: {
+      ...task4Body(1, 1, { choice: 'waive', text: 'Keep this revision.' }), expected_revision: '8',
+    } }]);
+  },
+  async waiver_navigation(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    for (const response of [undefined, refusedRead]) {
+      await exactLine(page, contextReady);
+      await reasonBox(page).fill('Belongs to A.');
+      const a = await holdReply(page);
+      await reRead(page).click();
+      await a.arrived;
+      await contextBack(page);
+      const b = await holdReply(page);
+      await contextOpen(page, 2);
+      await b.arrived;
+      await a.release(response);
+      await exactLine(page, contextReading);
+      assert.equal(await reasonBox(page).inputValue(), '');
+      assert.doesNotMatch(await verification(page).innerText(), /Check <approval> 1|#510|could not read/);
+      await b.release();
+      await exactLine(page, 'Approval #45 by payments.planner: Check <approval> 2');
+      await contextBack(page);
+      await contextOpen(page, 1);
+    }
+    await exactLine(page, contextReady);
+    const old = await holdReply(page);
+    await reRead(page).click();
+    await old.arrived;
+    await contextBack(page);
+    const fresh = await holdReply(page);
+    await contextOpen(page, 1);
+    const before = await page.evaluate(() => window.contextStarts);
+    await old.release(refusedRead);
+    await fresh.arrived;
+    const after = await page.evaluate(() => window.contextStarts);
+    await exactLine(page, contextReading);
+    await fresh.release();
+    assert.equal(after, before + 1, 'C-12: reopening the same item cannot overlap the earlier attempt');
+    await exactLine(page, contextReady);
+    assert.equal(sessions(requests).length, 1);
+    await readCounts(requests, 9);
+  },
+  async waiver_recovery(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    await exactLine(page, contextReady);
+    const down = { status: 503, json: { error: { code: 'offline', message: 'Try later.' } } };
+    await once(page, queueListRoute, down);
+    await Promise.all([handledRead(page, 'queue.list'), nextPoll(page)]);
+    await status(page, 'Cannot reach the engine').waitFor();
+    const stale = await task4Finding(page, contextReady).count();
+    assert.equal(stale, 0, 'C-12: do not keep prior facts through a lost queue session');
+    await Promise.all([handledPath(page, contextPath), nextPoll(page)]);
+    await exactLine(page, contextReady);
+    await readCounts(requests, 2);
+    const sample = await (await contextRequests(requests).at(-1).response()).json();
+    for (const [index, response] of [undefined, refusedRead].entries()) {
+      const earlier = await holdReply(page);
+      await reRead(page).click();
+      await earlier.arrived;
+      await once(page, queueListRoute, refusedRead);
+      const token = 'test-recovery-' + index;
+      await once(page, sessionRoute, { json: { csrf_token: token } });
+      await Promise.all([sessionHandled(page), nextPoll(page)]);
+      const replacement = await holdReply(page);
+      await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+      await earlier.release(response ?? { json: sample });
+      await replacement.arrived;
+      await exactLine(page, contextReading);
+      assert.equal(contextRequests(requests).at(-1).headers()['x-adt-csrf'], token);
+      await replacement.release({ json: sample });
+      await exactLine(page, contextReady);
+    }
+    const pending = await holdReply(page);
+    await reRead(page).click();
+    await pending.arrived;
+    await once(page, queueListRoute, refusedRead);
+    await once(page, sessionRoute, refusedRead);
+    await Promise.all([sessionHandled(page), nextPoll(page)]);
+    await status(page, signedOut).waitFor();
+    await pending.release({ json: sample });
+    assert.equal(await verification(page).count(), 0);
+    assert.equal(sessions(requests).length, 4);
+    await readCounts(requests, 7);
+  },
+  async waiver_lost_answer(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page, 2);
+    await reasonBox(page).fill('Still unsent.');
+    await button(page, task4Choices.waive).focus();
+    const terminal = await holdReply(page);
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await terminal.arrived;
+    await terminal.release();
+    await exactLine(page, 'The reviewer checked this approval and agreed.');
+    await exactLine(page, 'Still unsent.');
+    const focused = await page.evaluate(() => document.activeElement?.textContent.slice(0, 120));
+    assert.equal(focused, 'The reviewer checked this approval and agreed.',
+      'C-21: the state line takes focus when the action disappears');
+    await readCounts(requests, 2);
+    await contextBack(page);
+    await contextOpen(page, 1);
+    await exactLine(page, contextReady);
+    assert.equal(await reasonBox(page).inputValue(), '');
+    await reasonBox(page).fill('Only A.');
+    await page.route('**/api/op/queue.answer', async route => {
+      await route.fetch();
+      await route.abort('connectionfailed');
+    }, { times: 1 });
+    await Promise.all([handledRead(page, 'queue.get'), button(page, task4Choices.waive).click()]);
+    await status(page, 'Could not tell whether your answer was recorded').waitFor();
+    await status(page, 'verification_resolved').waitFor();
+    await exactLine(page, 'Recorded answer');
+    await exactLine(page, 'The reviewer checked this approval and agreed.');
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await task4Acts(requests, [{ operation: 'queue.answer',
+      body: task4Body(1, 1, { choice: 'waive', text: 'Only A.' }) }]);
+  },
+};
+
+// Hold individual fixture replies after the network read. The completion marker
+// runs in a new task after the page has resumed from this particular json().
+async function installReplyHolds(page) {
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    const queue = [];
+    const holds = new Map();
+    let ordinal = 0;
+    window.replyHolds = {
+      add() {
+        const id = ++ordinal;
+        const hold = { id, phase: 'waiting', gate: Promise.withResolvers() };
+        queue.push(hold);
+        holds.set(id, hold);
+        return id;
+      },
+      progress(id) {
+        const { phase, item, error } = holds.get(id);
+        return { id, phase, item, error };
+      },
+      release(id, options) {
+        const hold = holds.get(id);
+        if (hold.phase !== 'arrived') throw new Error('Unexpected release of reply ' + id + ': ' + hold.phase);
+        hold.phase = 'released';
+        hold.gate.resolve(options);
+      },
+    };
+    window.fetch = async (input, options) => {
+      const hold = input === '/api/op/queue.context' ? queue.shift() : null;
+      if (!hold) return send(input, options);
+      hold.item = JSON.parse(options.body).item_id;
+      hold.phase = 'fetching';
+      try {
+        const reply = await send(input, options);
+        const bytes = await reply.text();
+        hold.phase = 'arrived';
+        const delivered = await hold.gate.promise;
+        const result = new Response(delivered ? JSON.stringify(delivered.json) : bytes, {
+          status: delivered ? delivered.status ?? 200 : reply.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+        result.json = async () => {
+          const data = JSON.parse(await result.text());
+          hold.phase = 'consumed';
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => {
+            port1.close();
+            port2.close();
+            hold.phase = 'complete';
+          };
+          port2.postMessage(null);
+          return data;
+        };
+        return result;
+      } catch (error) {
+        hold.error = String(error);
+        throw error;
+      }
+    };
+  });
+}
+
+async function holdReply(page) {
+  const id = await page.evaluate(() => window.replyHolds.add());
+  async function waitForPhase(phase) {
+    const deadline = performance.now() + 60000;
+    let last;
+    do {
+      last = await page.evaluate(n => window.replyHolds.progress(n), id);
+      if (last.error) throw new Error(JSON.stringify(last));
+      if (last.phase === phase) return last;
+      await delay(25);
+    } while (performance.now() < deadline);
+    assert.fail('Waiting for ' + phase + ', last state: ' + JSON.stringify(last));
+  }
+  return {
+    get arrived() { return waitForPhase('arrived'); },
+    async release(response) {
+      await page.evaluate(([n, options]) => window.replyHolds.release(n, options), [id, response]);
+      const last = await waitForPhase('complete');
+      console.log('Consumed context reply ' + id + ' for ' + last.item);
+    },
+  };
+}
+
 const firstMinute = 'In the queue for less than 1 minute';
 const testAndFix = {
   async waiver_wait_forms(page, requests) {
@@ -1251,7 +1573,7 @@ const namesAnswer = (...names) => {
   return { json: { result } };
 };
 
-async function fixedQueue(page) {
+async function manualQueueClock(page) {
   page.setDefaultTimeout(60000);
   await page.clock.install({ time: new Date('2026-11-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-11-01T00:00:01Z'));
@@ -1271,6 +1593,9 @@ async function fixedQueue(page) {
       return body;
     };
   });
+}
+async function fixedQueue(page) {
+  await manualQueueClock(page);
   await page.goto(launchUrl());
   await page.getByText('No pending items.', { exact: true }).waitFor();
 }
@@ -2124,6 +2449,7 @@ const walks = new Map(Object.entries({
   ...permissionWalks,
   ...task4,
   ...waiverWalks,
+  ...verificationWalks,
   ...testAndFix,
   ...task5,
   ...task3,
