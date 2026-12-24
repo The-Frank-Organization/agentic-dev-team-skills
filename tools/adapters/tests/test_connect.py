@@ -1833,7 +1833,7 @@ class ConnectTests(unittest.TestCase):
                     self.assertEqual(args["session_id"], current)
                     inner.bound = current
                     trace.append((op, inner.bound))
-                    return {}
+                    return {**SIGNED, "session_id": inner.bound, "generation": generation}
                 if op == "session.doorbell-state":
                     trace.append((op, inner.bound, args["state"], args.get("reason")))
                     return {}

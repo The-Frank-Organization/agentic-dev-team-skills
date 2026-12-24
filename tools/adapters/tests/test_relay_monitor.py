@@ -1400,6 +1400,9 @@ class Client:
             attempted_fault = True
             Path({str(marker)!r}).touch()
             return api_client.ApiErrorValue("E_API", "refused", {{"kind": resume_fault}}, "retry")
+        if operation == "session.resume":
+            return {{"session_id": args["session_id"], "generation": "1",
+                    "seat_id": "seat", "project_id": "project"}}
         if operation == "delivery.wait":
             if {full_pipe!r}:
                 for chunk in (b"x" * 4096, b"x"):
@@ -1478,7 +1481,7 @@ class Client:
             if ack:
                 Path(ack).touch()
             return {{"outcome": "first"}}
-        if operation not in ("session.resume", "session.doorbell-state", "session.end"):
+        if operation not in ("session.doorbell-state", "session.end"):
             raise AssertionError(operation)
         return {{}}
 
@@ -1531,6 +1534,13 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     def wait_for_own_leader(self, proc, *, session="psess"):
         return self.wait_note(
             lambda note: (note.get("leader") or {}).get("pid") == proc.pid, session=session
+        )
+
+    def wait_for_armed(self, proc, *, session="psess"):
+        # The subprocess marker records entry to delivery.wait, before the reply.
+        return self.wait_note(
+            lambda note: (note.get("leader") or {}).get("pid") == proc.pid
+            and note["leader"].get("doorbell_armed") is True, session=session
         )
 
     def bound(self, note):
@@ -1639,8 +1649,8 @@ class WindowDoorbellTests(FollowProcessMixin, TmpEnv):
         self.assertIsNone(nxt.poll())
 
     def test_status_reports_window_holder(self):
-        self.spawn_api_follower(os.getpid())
-        self.wait_note(lambda n: n.get("leader") and n.get("window"))
+        proc = self.spawn_api_follower(os.getpid())
+        self.assertTrue(self.wait_for_armed(proc).get("window"))
         state, note = bounded(lambda: self.rm.readiness(self.rm.NoteStore("psess")))
         self.assertEqual(state, "armed")
         line = bounded(lambda: self.rm.status_line(self.rm.NoteStore("psess"), None)).splitlines()[0]
@@ -1655,7 +1665,8 @@ class WindowDoorbellTests(FollowProcessMixin, TmpEnv):
 
     def test_readiness_never_takes_the_window_lock(self):
         # fold F2: a probe that takes the lock, even briefly, makes a doorbell starting then exit silently
-        self.spawn_api_follower(os.getpid())
+        proc = self.spawn_api_follower(os.getpid())
+        self.wait_for_armed(proc)
 
         def refuse(_lock):
             raise AssertionError("readiness took the window lock")
@@ -2300,6 +2311,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
         self.assertIsNone(second.poll(), "replacement exited after taking over during shutdown")
         note = self.rm.NoteStore("psess").load()
         self.assertEqual((note.get("leader") or {}).get("pid"), second.pid)
+        note = self.wait_for_armed(second)
         self.assertIsNone(note.get("exit"))
 
     def test_stop_then_start_hands_the_window_over(self):
@@ -2315,6 +2327,7 @@ class DoorbellExitTests(FollowProcessMixin, TmpEnv):
         self.assertIsNone(second.poll(), "the replacement doorbell exited: the window has no doorbell")
         note = self.rm.NoteStore("psess").load()
         self.assertEqual((note.get("leader") or {}).get("pid"), second.pid)  # the old exit did not clear it
+        note = self.wait_for_armed(second)
         self.assertIsNone(note.get("exit"))
 
     def test_sigint_stops_like_sigterm(self):
@@ -2704,7 +2717,7 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
                                        first_wait_completed=completed)
         self._await(proc, completed.exists, "follower did not complete its first wait")
         state = json.loads(state_path.read_text())
-        instance = self.wait_note(lambda n: n.get("leader"))["leader"]["instance"]
+        instance = self.wait_for_armed(proc)["leader"]["instance"]
         self.assertEqual(state["current"], instance)
         self.assertEqual(state["trace"], [["armed", instance], ["wait", instance]])
         self.assertEqual(state["claims"], {})
@@ -2738,6 +2751,7 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         })
         self.assertIsNone(proc.poll())
         self.assertEqual(json.loads(resume_trace.read_text()), ["b.implementer", "api-session"])
+        self.wait_for_armed(proc)
         status = self.rm.status_line(self.store, None, host="claude-code")
         self.assertIn("relay-monitor: armed ", status)
         self.assertIn("seat=b.implementer", status)
@@ -2808,6 +2822,8 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.assertIsNone(proc.poll())
 
     def _replacement_after_stop(self, signum, *, skip_armed, root):
+        from .window_follow_fixture import fixed_window
+
         shared, gate = root / "claims", root / "row"
         shared.write_text(json.dumps({
             "current": None, "claims": {
@@ -2816,6 +2832,11 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
             }, "marks": [], "trace": [],
         }))
         read = lambda: json.loads(shared.read_text())
+        # Reserve U3 for this session so the arrival gets all seven sink bytes.
+        key = fixed_window(self.rm.window, os.getpid(), utc_lstart(os.getpid())).key
+        self.store.update(lambda n: n.update(u3=dict(
+            window_key=key, session_id="api-session", generation=1,
+            instance="prior-owner", state="reserved")))
         gate.touch()
         first = self.spawn_api_follower(os.getpid(), release_row=gate, claims_path=shared,
                                         accept_bytes=7)
@@ -4306,6 +4327,7 @@ finally:
         self.assertIn("Broken pipe", self.store.load()["exit"]["detail"] or "")
         # A successful API arm, even with no rows, clears the old exit.
         q = self.spawn_api_follower(os.getpid())
+        self.wait_for_armed(q)
         self.assertIsNone(self.store.load()["exit"])
         q.kill()
         q.wait(timeout=10)
@@ -4314,7 +4336,8 @@ finally:
         self.assertIn("ValueError: original-loop-error", failed.stderr)
         self.assertEqual(self.store.load()["exit"]["detail"], "ValueError")
         self.assertIn("relay-monitor: unavailable: follower-error", self._status())
-        self.spawn_api_follower(os.getpid())
+        final = self.spawn_api_follower(os.getpid())
+        self.wait_for_armed(final)
         self.assertIsNone(self.store.load()["exit"])
         self.assertIsNone(self.store.load().get("reason"))
 
@@ -5876,12 +5899,14 @@ class ApiFollowerTests(unittest.TestCase):
         from relay_engine import api_client
         self.api = api_client
         self.trace = []
-        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session")
+        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session",
+                                            generation=1, seat_id="seat", project_id="project")
+        self.resumed = dict(session_id="session", generation="1", seat_id="seat", project_id="project")
         self.replaced = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_replaced"}, "retry")
         self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
 
     def run_follower(self, responses, *, read_record=None, on_reply=None, on_pause=None, open_fault=None,
-                     on_retry=None, on_disarmed=None):
+                     on_retry=None, on_disarmed=None, on_armed=None):
         trace = self.trace
         replies = iter(responses)
 
@@ -5930,7 +5955,37 @@ class ApiFollowerTests(unittest.TestCase):
             return self.m._serve_api_doorbell(
                 self.record, "instance", lambda line: trace.append(("line", line)),
                 lambda: None, home=pathlib.Path("."), pause=pause, read_record=read_record,
-                on_retry=on_retry, on_disarmed=on_disarmed)
+                on_retry=on_retry, on_disarmed=on_disarmed, on_armed=on_armed)
+
+    def test_matching_resume_confirms_only_after_first_wait_answer(self):
+        empty = {"rows": [], "more": "0", "newest_handle": "0", "held": "0"}
+        self.run_follower(
+            [self.resumed, {}, empty, self.ended, {}],
+            on_reply=lambda op, reply: self.trace.append(("answered",)) if reply is empty else None,
+            on_armed=lambda: self.trace.append(("confirmed",)))
+        self.assertEqual([op for op, *_ in self.trace], [
+            "open", "session.resume", "session.doorbell-state", "replay-start",
+            "delivery.wait", "answered", "confirmed", "delivery.wait",
+            "session.doorbell-state", "close", "replay-cancel"])
+
+    def test_wrong_or_missing_resume_field_prevents_arming(self):
+        for field in self.resumed:
+            wrong = {**self.resumed, field: "2" if field == "generation" else "other"}
+            missing = {k: v for k, v in self.resumed.items() if k != field}
+            for reply in (wrong, missing):
+                with self.subTest(field=field, missing=field not in reply):
+                    self.trace.clear()
+                    result = self.run_follower([reply, {}], on_armed=lambda: self.fail("confirmed"))
+                    self.assertEqual(result[0], "session-not-current")
+                    self.assertEqual([op for op, *_ in self.trace], ["open", "session.resume", "close"])
+
+    def test_accepted_report_and_failed_first_wait_do_not_confirm(self):
+        result = self.run_follower([self.resumed, {}, self.ended, {}],
+                                   on_armed=lambda: self.fail("confirmed before a wait answer"))
+        self.assertEqual(result[0], "session-not-current")
+        self.assertEqual([entry[1]["state"] for entry in self.trace
+                          if entry[0] == "session.doorbell-state"], ["armed", "off"])
+        self.assertEqual(sum(op == "delivery.wait" for op, *_ in self.trace), 1)
 
     def test_ambiguous_ack_wait_retry_disarms_and_preserves_backlog(self):
         row = {"relay_id": "r1", "sender": "operator", "subject": "notice", "reoffer": "false"}
@@ -5950,9 +6005,9 @@ class ApiFollowerTests(unittest.TestCase):
             return True
 
         result = self.run_follower([
-            {}, {}, first, {"claimed": "true"}, lost,
-            {}, {}, refusal, self.api.EndpointUnavailable("endpoint_mismatch"),
-            {}, {}, held, {}, self.ended, self.ended,
+            self.resumed, {}, first, {"claimed": "true"}, lost,
+            self.resumed, {}, refusal, self.api.EndpointUnavailable("endpoint_mismatch"),
+            self.resumed, {}, held, {}, self.ended, self.ended,
         ], on_disarmed=disarm, on_retry=retry)
         self.assertEqual(result[0], "session-not-current")
         self.assertEqual([args.get("after_handle") for op, *values in self.trace
@@ -5969,10 +6024,12 @@ class ApiFollowerTests(unittest.TestCase):
         row = {"relay_id": "recovered", "sender": "operator", "subject": "notice"}
         answer = {"rows": [row], "more": "0", "newest_handle": "1", "held": "0"}
         result = self.run_follower([
-            {}, {}, self.api.EndpointUnavailable("unknown"),
-            {}, {}, answer, {"claimed": "true"}, {"outcome": "first"},
+            self.resumed, {}, self.api.EndpointUnavailable("unknown"),
+            self.resumed, {}, answer, {"claimed": "true"}, {"outcome": "first"},
             self.ended, {},
-        ])
+        ], on_armed=lambda: self.trace.append(("confirmed",)))
+        self.assertEqual([op for op, *_ in self.trace if op in ("delivery.wait", "confirmed")],
+                         ["delivery.wait", "delivery.wait", "confirmed", "delivery.wait"])
         self.assertEqual(result[0], "session-not-current")
         self.assertIn(("line", "relay: recovered from operator: notice — read it with adt read recovered"),
                       self.trace)
@@ -5981,8 +6038,8 @@ class ApiFollowerTests(unittest.TestCase):
 
     def test_reports_armed_again_after_reconnect_and_cancels_worker_before_exit(self):
         result = self.run_follower([
-            {}, {}, self.api.EndpointUnavailable("unknown"), {},
-            {}, self.replaced, self.ended,
+            self.resumed, {}, self.api.EndpointUnavailable("unknown"),
+            self.resumed, {}, self.replaced, self.ended,
         ])
         ops = [entry[0] for entry in self.trace]
         self.assertEqual(ops, ["open", "session.resume", "session.doorbell-state", "replay-start",
@@ -5997,7 +6054,7 @@ class ApiFollowerTests(unittest.TestCase):
     def test_doorbell_reports_state_changes(self):
         page = {"rows": [], "more": "2", "newest_handle": "1", "held": "2"}
         clear = {"rows": [], "more": "0", "newest_handle": "1", "held": "0"}
-        result = self.run_follower([{}, {}, page, {}, clear, {}, self.ended, {}])
+        result = self.run_follower([self.resumed, {}, page, {}, clear, {}, self.ended, {}])
         reports = [(args["state"], args.get("reason")) for op, *rest in self.trace
                    if op == "session.doorbell-state" for args in rest]
         self.assertEqual(reports, [("armed", None), ("armed", "backlog"),
@@ -6012,7 +6069,7 @@ class ApiFollowerTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason):
                 self.trace.clear()
-                result = self.run_follower([{}, {}, refusal, {}])
+                result = self.run_follower([self.resumed, {}, refusal, {}])
                 self.assertEqual(result, (reason, line))
                 self.assertEqual([op[0] for op in self.trace],
                                  ["open", "session.resume", "session.doorbell-state", "replay-start",
@@ -6027,7 +6084,7 @@ class ApiFollowerTests(unittest.TestCase):
         refused = self.api.ApiErrorValue(
             wire["code"], wire["class"], wire["cause"], wire["remedy"]
         )
-        result = self.run_follower([{}, {}, refused, {}])
+        result = self.run_follower([self.resumed, {}, refused, {}])
         self.assertEqual(result, ("stood-down", "relay: seat stood down"))
         self.assertEqual(
             [item[1]["state"] for item in self.trace if item[0] == "session.doorbell-state"],
@@ -6040,7 +6097,7 @@ class ApiFollowerTests(unittest.TestCase):
             with self.subTest(cause=cause):
                 self.trace.clear()
                 refused = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": cause}, "retry")
-                result = self.run_follower([{}, {}, refused, self.ended])
+                result = self.run_follower([self.resumed, {}, refused, self.ended])
                 self.assertEqual(result, ("stood-down", line))
                 reports = [item[1] for item in self.trace if item[0] == "session.doorbell-state"]
                 self.assertEqual([args.get("reason") for args in reports], [None, "stood-down"])
@@ -6048,7 +6105,9 @@ class ApiFollowerTests(unittest.TestCase):
 
     def test_interrupted_claim_reoffered_after_drop_on_the_same_follower(self):
         current = [self.record]
-        next_record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="next")
+        next_record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="next",
+                                            generation=2, seat_id="seat", project_id="project")
+        next_resume = dict(self.resumed, session_id="next", generation="2")
         row = {"relay_id": "r1", "sender": "operator", "subject": "moved", "reoffer": "false"}
         page = {"rows": [row], "more": "0", "newest_handle": "1", "held": None}
 
@@ -6061,8 +6120,8 @@ class ApiFollowerTests(unittest.TestCase):
                 current[0] = next_record
 
         result = self.run_follower([
-            {}, {}, page, {"claimed": "true"},  # Drop interrupts after claim and before write.
-            {}, {}, page, {"claimed": "true"}, {"outcome": "first"},
+            self.resumed, {}, page, {"claimed": "true"},  # Drop interrupts after claim and before write.
+            next_resume, {}, page, {"claimed": "true"}, {"outcome": "first"},
             self.ended, self.ended,
         ], read_record=lambda: current[0], on_reply=after_reply, on_pause=after_pause)
         self.assertEqual(result[0], "session-not-current")
@@ -6073,7 +6132,7 @@ class ApiFollowerTests(unittest.TestCase):
         self.assertEqual(sum(t[0] == "replay-start" for t in self.trace), 1)
 
     def test_endpoint_identity_mismatch_retries_without_version_off(self):
-        result = self.run_follower([{}, {}, self.ended, self.ended],
+        result = self.run_follower([self.resumed, {}, self.ended, self.ended],
                                    open_fault=self.api.EndpointUnavailable("endpoint_mismatch"))
         self.assertEqual(result[0], "session-not-current")
         self.assertEqual([item[0] for item in self.trace[:3]], ["open", "pause", "open"])

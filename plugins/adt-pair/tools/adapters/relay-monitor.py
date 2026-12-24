@@ -1238,6 +1238,7 @@ def _serve_api_doorbell(
     on_retry=None, on_disarmed=None,
 ):
     import pending_ends
+    from adapters.connect import delivery_session_matches
 
     api = _session_api()
     worker = pending_ends.ReplayWorker(client_factory=api.ApiClient.open, home=home, clock=time)
@@ -1270,8 +1271,9 @@ def _serve_api_doorbell(
         update_retry(reason)
 
     def on_wait():
+        # Only an answered wait confirms local readiness. Retry if the note was busy.
         if on_armed is not None and current():
-            on_armed()  # retry a publication that met a busy note lock
+            on_armed()
         update_retry(None)
 
     def new_loop():
@@ -1295,14 +1297,18 @@ def _serve_api_doorbell(
                 ready = api.read_ready_file(record.ready_path)
                 client = api.ApiClient.open(ready, deadline=time.monotonic() + 5.0)
                 loop.client = client
-                loop._call("session.resume", {
+                resumed = loop._call("session.resume", {
                     "key_id": key.key_id, "key_secret": key.key_secret,
                     "session_id": record.session_id,
                 })
                 if current():
+                    try:
+                        matches = delivery_session_matches(record, resumed)
+                    except KeyError:
+                        matches = False
+                    if not matches:
+                        return _DELIVERY_EXITS["session_not_current"]
                     loop.arm()
-                    if on_armed is not None:
-                        on_armed()
                     if not worker_started:
                         worker.start()
                         worker_started = True
