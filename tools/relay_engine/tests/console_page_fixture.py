@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 READS = {'queue.list', 'queue.get', 'engine.status', 'checkout.list', 'seat.list',
          'project.settings.get', 'authority.team_reviewer', 'authority.live_slips', 'authority.events'}
-ACTS = {'queue.allows', 'queue.revoke', 'queue.answer', 'queue.open', 'queue.dismiss', 'queue.dismiss-all',
+ACTS = {'queue.context', 'queue.allows', 'queue.revoke', 'queue.answer', 'queue.open', 'queue.dismiss', 'queue.dismiss-all',
         'engine.stop', 'engine.project_stop', 'engine.project_start',
         'checkout.register', 'checkout.unregister', 'checkout.forget', 'seat.unseat',
         'project.settings.set', 'authority.assign_reviewer', 'slip.revoke'}
