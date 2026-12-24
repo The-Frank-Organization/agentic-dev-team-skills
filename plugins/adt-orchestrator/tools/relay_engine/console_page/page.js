@@ -655,20 +655,23 @@ function verificationState(item, data) {
   if (!pending) return { line: data?.state === 'pending'
     ? 'This item is closed. v3 has no verdict for this approval yet.'
     : 'v3 could not read the verification result.' };
-  const effect = !data || data.missing.length ? incompleteEffect : waiverEffect;
-  if (data?.state !== 'pending') return { effect };
+  if (data?.state !== 'pending') return { effect: incompleteEffect };
+  // Missing optional fields do not change the consequence of a known pending state.
+  const effect = waiverEffect;
   const wait = 'If you wait: this approval stays held until you waive it.';
   if (!data.review_request) return { line: "No reviewer was asked to check this approval when it was filed. A reviewer assigned now is not asked.", wait, effect };
   const name = data.reviewer?.address;
   const canAnswer = flagValue(data.reviewer?.can_answer ?? null);
-  if (!name || canAnswer === null) return { line: 'v3 could not read whether the reviewer can answer.', effect };
-  if (canAnswer === false) return {
-    line: 'The recorded reviewer, ' + name + ', can no longer answer. A reviewer assigned now is not asked.',
+  if (canAnswer === null) return { line: 'v3 could not read whether the reviewer can answer.', effect };
+  if (!canAnswer) return {
+    line: (name ? 'The recorded reviewer, ' + name + ',' : 'The recorded reviewer') +
+      ' can no longer answer. A reviewer assigned now is not asked.',
     wait, effect,
   };
   return {
-    line: name + ' was asked to check this approval and has not answered yet.',
-    wait: 'If you wait: this approval stays held until ' + name + ' answers or you waive it.',
+    line: name ? name + ' was asked to check this approval and has not answered yet.' :
+      'The recorded reviewer has not answered yet.',
+    wait: 'If you wait: this approval stays held until ' + (name || 'the reviewer') + ' answers or you waive it.',
     effect,
   };
 }
@@ -676,9 +679,16 @@ function verificationState(item, data) {
 function contextSection(item, record) {
   const data = record?.result;
   const nodes = [element('h2', 'What this approval covers')];
-  if (data) nodes.push(...coverage(data));
-  else nodes.push(authorityRecord([['Kind', authorityPins(item).claim_kind]]));
-  const reviewer = data?.reviewer?.address ?? (data && !data.review_request ? 'no reviewer' : 'reviewer unavailable');
+  let reviewer;
+  if (data) {
+    nodes.push(...coverage(data));
+    reviewer = data.review_request ? data.reviewer?.address ?? 'reviewer unavailable' : 'no reviewer';
+  } else {
+    const pins = authorityPins(item);
+    nodes.push(authorityRecord([['Claim', pins.claim_relay_id], ['Kind', pins.claim_kind]]));
+    reviewer = pins.expected_request_relay_id === null ? 'no reviewer' :
+      (typeof item.actor_address === 'string' && item.actor_address || 'reviewer unavailable');
+  }
   const facts = authorityRecord([['Reviewer', reviewer], ['Wait', waiverWait(item.raised_at_ms)]]);
   facts.lastElementChild.dataset.waiverWait = '';
   nodes.push(element('h2', 'State'), facts);

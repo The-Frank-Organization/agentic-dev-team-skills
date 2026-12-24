@@ -368,8 +368,9 @@ const task4 = {
     await page.clock.setFixedTime(new Date(raisedAt + 3 * 60 * 60 * 1000));
     await task4OperationKeys(page);
     await task4Open(page, 2, 'Held verification', true);
-    await exactLine(page, waiverWords.absent);
+    await checkLegacyVerification(page, waiverWords.absent);
     await task4Open(page, 1, 'Held verification');
+    await checkLegacyVerification(page, waiverWords.asked);
     for (const value of ['Approval #44 by payments.planner: Check <approval> 1', 'plan', 'payments.reviewer',
       'At least 3 hours', waiverWords.asked]) {
       await task4Finding(page, value).waitFor({ timeout: 60000 });
@@ -394,7 +395,7 @@ const task4 = {
     ]) {
       await task4Open(page, i, title, i === 1);
       if (i === 1) await task4Record(page);
-      else await exactLine(page, waiverWords.asked);
+      else await checkLegacyVerification(page, waiverWords.asked);
       await page.getByRole('textbox', { name: 'Why, optional' }).fill(text, { timeout: 60000 });
       const received = page.waitForResponse(async r => {
         if (!r.url().startsWith(origin + '/api/read/queue.get?')) return false;
@@ -417,7 +418,7 @@ const task4 = {
       await task4Open(page, i, title, i === 1);
       const control = button(page, label);
       await control.waitFor({ timeout: 60000 });
-      if (i === 2) await exactLine(page, waiverWords.asked);
+      if (i === 2) await checkLegacyVerification(page, waiverWords.asked);
       const sameGroup = control.locator('..');
       assert.equal(await sameGroup.getByText(task4Limit + '. ' + task4Advice + '.',
         { exact: true }).count(), 1);
@@ -498,7 +499,9 @@ async function waiverControls(page, shown, consequence = null, wait = null) {
   assert.deepEqual(await area.locator('p').filter({ hasText: /^If you waive/ }).allTextContents(),
     consequence ? [consequence] : []);
   assert.deepEqual(await area.locator('p').filter({ hasText: /^If you wait/ }).allTextContents(), wait ? [wait] : []);
-  assert.doesNotMatch(await area.textContent(), /No verification result yet\.|Work can continue without|Only this approval is waived/);
+  const text = await page.locator('.detail').textContent();
+  assert.doesNotMatch(text, /No verification result yet\.|Work can continue without/);
+  noOldLimit(text);
 }
 async function waiverHistory(requests, expected = []) {
   await task4Acts(requests, expected);
@@ -572,7 +575,91 @@ async function checkRenderedLine(page, label, expected, wrong) {
   console.log('Rejected altered detail: ' + label);
 }
 
+const oldLimit = 'Only this approval gets a waiver. Earlier objections to these same file versions can stop blocking other approvals.';
+const closedPending = 'This item is closed. v3 has no verdict for this approval yet.';
+
+function rejectWrongFact(label, check, actual, altered) {
+  check(actual);
+  assert.throws(() => check(altered), { code: 'ERR_ASSERTION' }, label);
+  console.log('Rejected wrong fact: ' + label);
+}
+
+function noOldLimit(text) {
+  assert.ok(!text.includes(oldLimit), 'C-27: the r6 limit must not appear');
+}
+
+async function checkApplying(page, controls = false) {
+  const detail = await page.locator('.detail').textContent();
+  assert.equal(await task4Finding(page, waiverWords.applying).count(), 1);
+  const check = text => {
+    for (const line of [closedPending, waiverWords.closed]) assert.ok(!text.includes(line), line);
+  };
+  check(detail);
+  if (controls) for (const line of [closedPending, waiverWords.closed]) {
+    rejectWrongFact('T3 applying with ' + line, check, detail, detail + line);
+  }
+  await waiverControls(page, false);
+}
+
+async function checkLegacyVerification(page, expected) {
+  await exactLine(page, expected);
+  const detail = await page.locator('.detail').textContent();
+  assert.ok(!detail.includes('No verification result yet.'));
+  noOldLimit(detail);
+}
+
+async function baseFacts(page) {
+  return verification(page).locator('dl dt').evaluateAll(terms =>
+    terms.map(term => [term.textContent, term.nextElementSibling.textContent]));
+}
+
+async function checkFallback(page, claim, reviewer) {
+  const gate = await holdContext(page);
+  await button(page, 'Read again').click();
+  await gate.arrived;
+  await exactLine(page, contextReading);
+  const reading = await baseFacts(page);
+  await gate.release(refusedRead);
+  await exactLine(page, waiverWords.failed);
+  for (const rows of [reading, await baseFacts(page)]) {
+    assert.deepEqual(rows.slice(0, 3), [['Claim', claim], ['Kind', 'plan'], ['Reviewer', reviewer]]);
+    assert.equal(rows[3][0], 'Wait');
+    assert.ok(rows[3][1]);
+  }
+  await waiverControls(page, true, waiverWords.incomplete);
+}
+
+async function unnamedReviewer(page, requests, available) {
+  await waiverOpen(page);
+  const area = verification(page);
+  await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+  const missing = 'v3 could not read part of this approval: the reviewer name' +
+    (available ? ', the approval subject, the subject of request #31.' : '.');
+  assert.equal(await area.getByText(missing, { exact: true }).count(), 1);
+  if (available) {
+    assert.equal(await area.getByText('Approval #44 by payments.planner: subject unavailable', { exact: true }).count(), 1);
+    assert.deepEqual(await area.getByRole('list', { name: 'Files', exact: true }).locator('li').allTextContents(),
+      ['File 1 · Guide.md · payments-repo · from #31: subject unavailable · version abcdef012345 · ' +
+        'abcdef0123456789'.repeat(4)]);
+  }
+  const line = available ? 'The recorded reviewer has not answered yet.' :
+    'The recorded reviewer can no longer answer. A reviewer assigned now is not asked.';
+  assert.deepEqual(await area.locator('[data-verification-state]').allTextContents(), [line],
+    'P3: missing address, can_answer ' + available);
+  assert.doesNotMatch(await area.innerText(), /payments\.reviewer\b|could not read whether|\bnull\b/);
+  await waiverControls(page, true, waiverWords.covered, available
+    ? 'If you wait: this approval stays held until the reviewer answers or you waive it.' : waiverWords.waiting);
+  if (!available) await checkFallback(page, 'claim-44', 'reviewer unavailable');
+  await waiverHistory(requests);
+}
+
 const waiverWalks = {
+  async waiver_unnamed_available(page, requests) {
+    await unnamedReviewer(page, requests, true);
+  },
+  async waiver_unnamed_unavailable(page, requests) {
+    await unnamedReviewer(page, requests, false);
+  },
   async waiver_design(page, requests) {
     await waiverOpen(page);
     await exactLine(page, waiverWords.asked);
@@ -581,6 +668,7 @@ const waiverWalks = {
       'approval names this exact document digest', 'quoted operator answers match the operator relays',
       'One waiver covers all 1 files of this approval, including any not shown.',
     ]) await exactLine(page, text);
+    assert.equal(await verification(page).getByRole('heading', { name: 'What this verification covers', exact: true }).count(), 1);
     const files = verification(page).getByRole('list', { name: 'Files', exact: true });
     const digest = 'abcdef0123456789'.repeat(4);
     assert.deepEqual(await files.getByRole('listitem').allTextContents(), [
@@ -610,7 +698,18 @@ const waiverWalks = {
     for (const [i, text] of texts.entries()) assert.ok(text.startsWith('File ' + (i + 1) + ' · '));
     assert.ok(texts.slice(0, 2).every(t => t.includes('Guide.md') && t.endsWith('abcdef0123456789'.repeat(4))));
     assert.ok(texts.slice(2, 4).every(t => t.includes('name withheld')));
-    assert.doesNotMatch(await area.textContent(), /\/Users\/|repo-id-|other-project|claim-44|request-44/);
+    // The scripted item carries private markers outside its display fields. Producer filtering is a separate check.
+    const get = requests.find(r => new URL(r.url()).pathname === '/api/read/queue.get');
+    const item = (await (await get.response()).json()).result.item;
+    const markers = JSON.parse(item.condition_key);
+    assert.deepEqual(markers, {
+      path: '/Users/synthetic-c9/hidden.txt', repository_id: 'repo-id-synthetic-c9', foreign_claim: 'other-project-c9',
+    });
+    const detail = await page.locator('.detail').textContent();
+    const noDisclosure = text => assert.doesNotMatch(text, /\/Users\/|repo-id-|other-project|claim-44|request-44|request-51/);
+    for (const [field, value] of Object.entries(markers)) {
+      rejectWrongFact('T5 disclosed ' + field, noDisclosure, detail, detail + value);
+    }
     await exactLine(page, 'One waiver covers all 40 files of this approval, including any not shown.');
     await exactLine(page, '70 objections. The newest 64 are listed.');
     await checkRenderedLine(page, 'C-6 total versus shown', '70 objections. The newest 64 are listed.', '64 objections. The newest 64 are listed.');
@@ -627,16 +726,19 @@ const waiverWalks = {
     await exactLine(page, 'Approval #44 (approver unavailable): Check <approval> 1');
     const text = await verification(page).innerText();
     assert.doesNotMatch(text, /\b(null|None|system)\b|payments\.reviewer\b/);
-    for (const fact of ['who filed this approval', 'who filed approval #402', 'who filed approval #401',
-      'who filed objection #503', 'who filed objection #501', 'whether the reviewer can answer',
-      'the subject of request #31', 'the repository of file 1']) assert.ok(text.includes(fact), fact);
+    const partial = 'v3 could not read part of this approval: the reviewer name, whether the reviewer can answer, ' +
+      'who filed this approval, the subject of request #31, the repository of file 1, who filed objection #503, ' +
+      'who filed approval #402, who filed objection #501, who filed approval #401.';
+    const warnings = await verification(page).locator('p').filter({ hasText: /^v3 could not read part/ }).allTextContents();
+    rejectWrongFact('T1 split partial line', rows => assert.deepEqual(rows, [partial]), warnings,
+      partial.split(', the subject').map((part, i) => i ? 'the subject' + part : part));
     for (const row of [
       '#504 must-revise by payments.reviewer504 on approval #404 by payments.planner, for files 1',
       '#503 must-revise (reviewer unavailable) on approval #403 by payments.planner, for files 1',
       '#502 must-revise by payments.reviewer502 on approval #402 (approver unavailable), for files 1',
       '#501 must-revise (reviewer unavailable) on approval #401 (approver unavailable), for files 1',
     ]) await exactLine(page, row);
-    await waiverControls(page, true, waiverWords.incomplete);
+    await waiverControls(page, true, waiverWords.covered);
     await checkRenderedLine(page, 'C-25 missing names', '#501 must-revise (reviewer unavailable) on approval #401 (approver unavailable), for files 1', '#501 must-revise by null on approval #401 by system, for files 1');
     await waiverOpen(page, 2, false);
     await exactLine(page, 'The recorded reviewer, payments.reviewer, can no longer answer. A reviewer assigned now is not asked.');
@@ -644,6 +746,7 @@ const waiverWalks = {
     await waiverOpen(page, 3, false);
     await exactLine(page, waiverWords.absent);
     await waiverControls(page, true, waiverWords.covered, waiverWords.waiting);
+    await checkFallback(page, 'claim-46', 'no reviewer');
     await waiverHistory(requests);
   },
   async waiver_verdicts(page, requests) {
@@ -702,11 +805,10 @@ const waiverWalks = {
     await waiverOpen(page);
     await gate.arrived;
     await exactLine(page, waiverWords.applying);
-    await waiverControls(page, false);
+    await checkApplying(page, true);
     await gate.release();
     await verification(page).getByText(/^Read at /).waitFor();
-    assert.equal(await task4Finding(page, waiverWords.applying).count(), 1);
-    await waiverControls(page, false);
+    await checkApplying(page);
     for (const [options, expected] of [
       [{ status: 409, json: { error: { code: 'E_QUEUE_STATE', cause: { kind: 'context_changed' } } } }, waiverWords.changed],
       ['abort', waiverWords.failed],
@@ -717,8 +819,7 @@ const waiverWalks = {
       await exactLine(page, 'Reading the files of this approval.');
       await retry.release(options);
       await exactLine(page, expected);
-      assert.equal(await task4Finding(page, waiverWords.applying).count(), 1);
-      await waiverControls(page, false);
+      await checkApplying(page);
     }
     for (const [n, line] of [[2, 'This item is closed. v3 has no verdict for this approval yet.'],
       [3, waiverWords.closed], [4, 'This verification is already waived.']]) {
@@ -741,18 +842,26 @@ const waiverWalks = {
     }
   },
   async waiver_context_errors(page, requests) {
+    await page.clock.setFixedTime(new Date(1793787120000));
     const gate = await holdContext(page);
     await waiverOpen(page);
     await gate.arrived;
     await exactLine(page, 'Reading the files of this approval.');
     await waiverControls(page, true, waiverWords.incomplete);
+    const reading = await baseFacts(page);
     await gate.release();
     await exactLine(page, waiverWords.changed);
+    const changed = await baseFacts(page);
+    const detail = await page.locator('.detail').textContent();
+    rejectWrongFact('T2 old limit alongside current limit', noOldLimit, detail, detail + oldLimit);
     await checkRenderedLine(page, 'C-27 changed context', waiverWords.limit, 'Only this approval gets a waiver.');
     await waiverControls(page, true, waiverWords.incomplete);
     await button(page, 'Read again').click();
     await exactLine(page, waiverWords.failed);
     await waiverControls(page, true, waiverWords.incomplete);
+    const expected = [['Claim', 'claim-44'], ['Kind', 'plan'], ['Reviewer', 'payments.reviewer'], ['Wait', firstMinute]];
+    assert.deepEqual([reading, changed, await baseFacts(page)], [expected, expected, expected],
+      'P2: keep the pinned claim and the recorded reviewer through loading, change and refusal');
     await waiverHistory(requests);
   },
 };
@@ -899,22 +1008,25 @@ const verificationWalks = {
       await contextOpen(page, 1);
     }
     await exactLine(page, contextReady);
-    const old = await holdReply(page);
-    await reRead(page).click();
-    await old.arrived;
-    await contextBack(page);
-    const fresh = await holdReply(page);
-    await contextOpen(page, 1);
-    const before = await page.evaluate(() => window.contextStarts);
-    await old.release(refusedRead);
-    await fresh.arrived;
-    const after = await page.evaluate(() => window.contextStarts);
-    await exactLine(page, contextReading);
-    await fresh.release();
-    assert.equal(after, before + 1, 'C-12: reopening the same item cannot overlap the earlier attempt');
-    await exactLine(page, contextReady);
+    for (const reply of [refusedRead, undefined]) {
+      const old = await holdReply(page);
+      await reRead(page).click();
+      await old.arrived;
+      await contextBack(page);
+      const fresh = await holdReply(page);
+      await contextOpen(page, 1);
+      const before = await page.evaluate(() => window.contextStarts);
+      await old.release(reply);
+      await fresh.arrived;
+      const after = await page.evaluate(() => window.contextStarts);
+      await exactLine(page, contextReading);
+      assert.doesNotMatch(await verification(page).innerText(), /Check <approval> 1|#510|could not read/);
+      await fresh.release();
+      assert.equal(after, before + 1, 'C-12: reopening the same item cannot overlap the earlier attempt');
+      await exactLine(page, contextReady);
+    }
     assert.equal(sessions(requests).length, 1);
-    await readCounts(requests, 9);
+    await readCounts(requests, 11);
   },
   async waiver_recovery(page, requests) {
     await installReplyHolds(page);
@@ -947,6 +1059,9 @@ const verificationWalks = {
       await replacement.release({ json: sample });
       await exactLine(page, contextReady);
     }
+    const readyRecord = await page.evaluate(() => contextRecord);
+    assert.equal(readyRecord.state, 'ready');
+    assert.equal(readyRecord.result.item_id, task4Id(1));
     const pending = await holdReply(page);
     await reRead(page).click();
     await pending.arrived;
@@ -954,7 +1069,10 @@ const verificationWalks = {
     await once(page, sessionRoute, refusedRead);
     await Promise.all([sessionHandled(page), nextPoll(page)]);
     await status(page, signedOut).waitFor();
+    assert.equal(await page.evaluate(() => contextRecord), null, 'sign-out clears the pending record');
     await pending.release({ json: sample });
+    rejectWrongFact('T4 obsolete success after sign-out', record => assert.equal(record, null),
+      await page.evaluate(() => contextRecord), readyRecord);
     assert.equal(await verification(page).count(), 0);
     assert.equal(sessions(requests).length, 4);
     await readCounts(requests, 7);
@@ -1101,7 +1219,7 @@ const testAndFix = {
       malformed = i === forms.length - 1;
       await page.clock.setFixedTime(new Date(raisedAt + seconds * 1000));
       await task4Open(page, 1, 'Held verification', i === 0);
-      await exactLine(page, waiverWords.asked);
+      await checkLegacyVerification(page, waiverWords.asked);
       observed.push(await waitRow(page).textContent());
     }
     assert.deepEqual(observed, forms.map(([, text]) => text));
@@ -1115,7 +1233,7 @@ const testAndFix = {
     for (const item of [1, 2]) {
       if (item === 2) await page.clock.setSystemTime(new Date(raisedAt));
       await task4Open(page, item, 'Held verification', item === 1);
-      await exactLine(page, item === 1 ? waiverWords.asked : waiverWords.absent);
+      await checkLegacyVerification(page, item === 1 ? waiverWords.asked : waiverWords.absent);
       const waive = button(page, task4Choices.waive);
       await waive.focus();
       const original = await waive.elementHandle();
@@ -1132,7 +1250,7 @@ const testAndFix = {
     const raisedAt = 1793787120000;
     await page.clock.install({ time: new Date(raisedAt) });
     await task4Open(page, 1, 'Held verification', true);
-    await exactLine(page, waiverWords.asked);
+    await checkLegacyVerification(page, waiverWords.asked);
     const waive = button(page, task4Choices.waive);
     const original = await waive.elementHandle();
     await waive.focus();

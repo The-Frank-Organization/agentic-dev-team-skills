@@ -58,7 +58,7 @@
             "answer_to": null,
             "texts": "{\"subject\":\"Approval 1\",\"body\":\"Question body.\",\"sentence\":\"Approval 1\"}",
             "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
-            "condition_key": "{}",
+            "condition_key": "{\"path\":\"/Users/synthetic-c9/hidden.txt\",\"repository_id\":\"repo-id-synthetic-c9\",\"foreign_claim\":\"other-project-c9\"}",
             "choices": null,
             "popup_text": null,
             "fields": null,
