@@ -1054,6 +1054,10 @@ class _DeliveryPage:
     answer: dict
     first: bool
     wait_number: int
+    record: object
+    at_ms: int
+    claimed: bool = False
+    acknowledged: int = 0
     offset: int = 0
     awaiting_ack: bool = False
     overflow_emitted: bool = False
@@ -1061,17 +1065,54 @@ class _DeliveryPage:
     ambiguous_overflow_emitted: bool = False
 
 
+class _LastWaitWriter:
+    """One write budget per owner, including across changes of binding."""
+
+    def __init__(self, store, instance, read_binding, stop_reason):
+        self.store = store
+        self.instance = instance
+        self.read_binding = read_binding
+        self.stop_reason = stop_reason
+        self.last_save = None
+
+    def __call__(self, record, at_ms):
+        if self.last_save is not None and time.monotonic() - self.last_save < 2.0:
+            return
+        try:
+            # Read the binding outside the note lock. Never wait for a busy note.
+            deadline = time.monotonic() + WRITE_BUDGET
+            if self.stop_reason() is not None or self.read_binding() != record:
+                return
+            with self.store.state_lock(timeout=0):
+                note = self.store.load()
+                holder = note.get("leader")
+                if (not isinstance(holder, dict) or holder.get("instance") != self.instance
+                        or note.get("window") != record.window_key
+                        or self.stop_reason() is not None or time.monotonic() >= deadline):
+                    return
+                note["last_wait"] = dict(instance=self.instance, window_key=record.window_key,
+                                         session_id=record.session_id, generation=record.generation,
+                                         at_ms=at_ms)
+                self.store.save(note)
+                self.last_save = time.monotonic()
+        except (LockTimeout, OSError, ValueError):
+            # Do not retry a missed stamp or consume the next slot.
+            return
+
+
 class _ApiDoorbell:
     """This instance owns both the service beat and the output turn."""
 
     def __init__(self, client, instance_id, emit, *, now=time.monotonic, can_deliver=lambda: True,
-                 on_wait=lambda: None):
+                 on_wait=lambda: None, record=None, on_complete=None):
         from delivery_interface import DOORBELL_POLL_INTERVAL_S
 
         self.client, self.instance_id, self.emit = client, instance_id, emit
         self.now, self.interval = now, DOORBELL_POLL_INTERVAL_S
         self.can_deliver = can_deliver
         self.on_wait = on_wait
+        self.record = record
+        self.on_complete = on_complete
         self.first = True
         self.after_handle = None
         self.backlog = False
@@ -1112,20 +1153,25 @@ class _ApiDoorbell:
         self.last_wait = self.now()
         # Leave time to receive a reply after the server's full long poll.
         answer = self._call("delivery.wait", args, timeout=max(5.0, timeout + 1.0))
+        # The first-wait callback may block on output. Capture the reply first.
+        page = _DeliveryPage(answer, self.first, self.wait_number + 1, self.record,
+                             time.time_ns() // 1_000_000)
         self.on_wait()
-        return answer
+        return page
 
     def _read_page(self, timeout):
-        first = self.first
-        answer = self._wait(timeout)
-        if first:
+        page = self._wait(timeout)
+        if page.first:
             self.first = False
-            self.after_handle = answer["newest_handle"]
-        self.wait_number += 1
-        self.pages.append(_DeliveryPage(answer, first, self.wait_number))
+            self.after_handle = page.answer["newest_handle"]
+        self.wait_number = page.wait_number
+        self.pages.append(page)
 
-    def _acknowledge(self, args):
-        self._call("delivery.acknowledge", args, skip=("not_a_recipient",))
+    def _acknowledge(self, args, page):
+        answer = self._call("delivery.acknowledge", args, skip=("not_a_recipient",))
+        if (page.claimed and isinstance(answer, dict)
+                and answer.get("outcome") in ("first", "reoffer", "repeat")):
+            page.acknowledged += 1
 
     def _ring_row(self, row, page):
         from delivery_lines import arrival_line
@@ -1134,7 +1180,7 @@ class _ApiDoorbell:
         args = {"relay_id": row["relay_id"], "holder_id": self.instance_id}
         if page.awaiting_ack:
             try:
-                self._acknowledge(args)
+                self._acknowledge(args, page)
             except _DeliveryRefused as error:
                 if error.reason != "claim_not_held":
                     raise
@@ -1147,12 +1193,14 @@ class _ApiDoorbell:
             else:
                 return True
         self._check_current()
-        if self._call("delivery.claim", {**args, "holder_kind": "doorbell"},
-                      skip=("claim_held",)) is None:
+        claim = self._call("delivery.claim", {**args, "holder_kind": "doorbell"},
+                           skip=("claim_held",))
+        if claim is None:
             return True
+        page.claimed = isinstance(claim, dict) and claim.get("claimed") == "true"
         self.emit(arrival_line(row))
         page.awaiting_ack = True
-        self._acknowledge(args)
+        self._acknowledge(args, page)
         return True
 
     def _reconcile_ambiguous_ack(self, page):
@@ -1203,6 +1251,7 @@ class _ApiDoorbell:
                     self.attempted.add(relay_id)
                 page.offset += 1
                 page.awaiting_ack = False
+                page.claimed = False
             if page.ambiguous_ack:
                 # A buffered heartbeat may still count this page's unrung rows.
                 self.ambiguous_ack_after = self.wait_number
@@ -1218,6 +1267,9 @@ class _ApiDoorbell:
                     self.report("armed", "backlog")
                     self.backlog = True
             self.pages.popleft()
+            # Skipped, duplicate and ambiguous rows can reach the pop too.
+            if self.on_complete is not None and page.acknowledged == len(rows):
+                self.on_complete(page.record, page.at_ms)
 
 
 class _DoorbellStopped(Exception):
@@ -1305,7 +1357,7 @@ def _announce_armed(store, sink, record, instance, stop_reason, *, home):
 
 def _serve_api_doorbell(
     record, instance_id, emit, stop_reason, *, home, pause, on_refused, read_record=None,
-    on_armed=None, on_retry=None, on_disarmed=None, on_first_wait=None,
+    on_armed=None, on_retry=None, on_disarmed=None, on_first_wait=None, on_complete=None,
 ):
     import pending_ends
     from adapters.connect import delivery_session_matches
@@ -1350,7 +1402,8 @@ def _serve_api_doorbell(
         update_retry(None)
 
     def new_loop():
-        return _ApiDoorbell(None, instance_id, emit_current, can_deliver=current, on_wait=on_wait)
+        return _ApiDoorbell(None, instance_id, emit_current, can_deliver=current, on_wait=on_wait,
+                            record=record, on_complete=on_complete)
 
     loop = new_loop()
     try:
@@ -1623,7 +1676,8 @@ def _follow(args, session: str) -> int:
                 connected_record(), me["instance"], emit, stop_reason, home=home, pause=pause,
                 read_record=connected_record, on_armed=lambda: publish_armed(True),
                 on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False),
-                on_first_wait=first_wait, on_refused=publish_refusal)
+                on_first_wait=first_wait, on_refused=publish_refusal,
+                on_complete=_LastWaitWriter(store, me["instance"], read_binding, stop_reason))
         if reason == "terminated":
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):

@@ -6004,6 +6004,332 @@ class ApiDoorbellTests(unittest.TestCase):
             future.result(timeout=60)
 
 
+class CompletedPageTests(TmpEnv):
+    def setUp(self):
+        super().setUp()
+        import window_record
+        from relay_engine import api_client
+
+        self.api = api_client
+        self.win = self.rm.window.Window("codex", "cx-psess", None, None, "psess", "thread")
+        self.record = window_record.WindowRecord(
+            window_key=self.win.key, host="codex", host_session_id="psess", seat_id="seat",
+            seat_address="seat@project", project_id="project", key_path="key", session_id="session",
+            generation=1, ready_path="ready", connected=True, written_at_ms=1)
+        self.store = self.rm.NoteStore("psess")
+        self.tick, self.wall = 100.0, 10000
+        self.clock = self.enterContext(mock.patch.object(self.rm, "time", wraps=time))
+        self.clock.monotonic.side_effect = lambda: self.tick
+        self.clock.time_ns.side_effect = lambda: self.wall * 1_000_000
+        self.clock.sleep.side_effect = AssertionError("unexpected sleep")
+
+    def _read(self):
+        return self.rm.doorbell_note.read_note(self.store.path).get("last_wait")
+
+    def _stamp(self, at_ms):
+        return dict(instance="owner", window_key=self.win.key, session_id=self.record.session_id,
+                    generation=self.record.generation, at_ms=at_ms)
+
+    def _drive(self, buffered):
+        """Use the public turn of the actual owner, including its output and note file."""
+        import pending_ends
+        import window_record
+
+        m = self.rm
+        events, loops, saves = [], [], []
+        started = time.perf_counter_ns()
+        waits = 0
+
+        def event(name):
+            events.append((name, time.perf_counter_ns() - started, self._read()))
+
+        class Client:
+            def call(inner, op, args, *, deadline):
+                nonlocal waits
+                if op == "session.resume":
+                    return dict(session_id="session", generation="1", seat_id="seat", project_id="project")
+                if op == "session.doorbell-state":
+                    return {}
+                if op == "delivery.wait":
+                    waits += 1
+                    if waits == 1:
+                        self.wall = 11000
+                        event("answer-A")
+                        rows = [ApiDoorbellTests.row(i) for i in (1, 2)] if buffered else []
+                        return ApiDoorbellTests.answer(rows, bound="2")
+                    if buffered and waits == 2:
+                        self.assertEqual(args["timeout_ms"], "0")
+                        self.wall = 18000
+                        event("answer-B")
+                        return ApiDoorbellTests.answer([ApiDoorbellTests.row(3)], bound="3", held="0")
+                    event("next")
+                    m._STOP_SIGNAL.append(signal.SIGTERM)
+                    return ApiDoorbellTests.answer()
+                row = args["relay_id"]
+                if op == "delivery.claim":
+                    event("claim-" + row)
+                    if row == "relay-3":
+                        self.tick += 2
+                        self.wall = 20000
+                    return {"claimed": "true"}
+                self.assertEqual(op, "delivery.acknowledge")
+                event("ack-" + row)
+                return {"outcome": "first"}
+
+            def close(inner):
+                pass
+
+        def first(*args, **kwargs):
+            self.wall = 14000
+            event("callback")
+
+        class Sink(m.FdSink):
+            frames = 0
+
+            def write(inner, data):
+                if inner.frames == 0 and data.startswith(b"relay:"):
+                    count = super().write(data[:7])
+                    event("partial")
+                    return count
+                return super().write(data)
+
+            def flush(inner):
+                inner.frames += 1
+                event("flush-" + str(inner.frames))
+                if inner.frames == 1:
+                    self.tick += 5.5
+
+        original, save = m._ApiDoorbell, m.NoteStore.save
+
+        def loop(*args, **kwargs):
+            item = original(*args, **kwargs)
+            item.now = lambda: self.tick
+            loops.append(item)
+            return item
+
+        def record_save(store, note):
+            previous = self._read() if store.path.exists() else None
+            save(store, note)
+            if note.get("last_wait") != previous:
+                saves.append([page.wait_number for page in loops[-1].pages])
+                event("saved")
+
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        with (
+            os.fdopen(writer, "w") as stream, contextlib.redirect_stdout(stream),
+            mock.patch.object(m, "follow_window", return_value=self.win),
+            mock.patch.object(m, "WindowLock"),
+            mock.patch.object(m, "process_start_time", return_value="fixture"),
+            mock.patch.object(m, "leader_record", return_value=dict(pid=1, start_time="fixture", instance="owner")),
+            mock.patch.object(m, "_STOP_SIGNAL", []),
+            mock.patch.object(m, "_follow_wait", side_effect=AssertionError("unexpected retry")),
+            mock.patch.object(m, "_ApiDoorbell", side_effect=loop),
+            mock.patch.object(m, "_announce_armed", side_effect=first),
+            mock.patch.object(m, "FdSink", Sink),
+            mock.patch.object(m.NoteStore, "save", record_save),
+            mock.patch.object(pending_ends, "ReplayWorker"),
+            mock.patch.object(window_record, "read_checked", return_value=self.record),
+            mock.patch.object(window_record, "write", side_effect=AssertionError("unexpected binding write")),
+            mock.patch.object(self.api, "read_key_file", return_value=self.api.SeatKey("fixture", "secret")),
+            mock.patch.object(self.api, "read_ready_file", return_value="ready"),
+            mock.patch.object(self.api.ApiClient, "open", return_value=Client()),
+        ):
+            self.assertEqual(m._follow(types.SimpleNamespace(host="codex"), "psess"), 0)
+        return events, saves
+
+    def test_empty_page_records_reply_before_next_wait(self):
+        events, saves = self._drive(False)
+        self.assertIsNotNone(events[-1][2], "missing last_wait for completed empty page")
+        self.assertEqual(events[-1][2], self._stamp(11000))
+        self.assertEqual([name for name, _, _ in events], ["answer-A", "callback", "saved", "next"])
+        self.assertEqual(saves, [[]])
+
+    def test_queued_read_keeps_first_page_time(self):
+        events, saves = self._drive(True)
+        observed = {name: stamp for name, _, stamp in events}
+        self.assertIsNotNone(observed["claim-relay-3"], "missing last_wait at queued page claim")
+        self.assertEqual(saves, [[2], []])
+        self.assertEqual([name for name, _, _ in events], [
+            "answer-A", "callback", "claim-relay-1", "partial", "flush-1", "ack-relay-1",
+            "answer-B", "claim-relay-2", "flush-2", "ack-relay-2", "saved",
+            "claim-relay-3", "flush-3", "ack-relay-3", "saved", "next"])
+        self.assertEqual([stamp for _, _, stamp in events],
+                         [None] * 10 + [self._stamp(11000)] * 4 + [self._stamp(18000)] * 2)
+        print("A7 completed writes", len(saves), "elapsed_ns", [(k, t) for k, t, _ in events])
+
+    def _owner(self):
+        self.store.update(lambda n: n.update(window=self.win.key, leader={"instance": "owner"}))
+        self.binding = self.record
+        self.stopped = False
+        self.writer = self.rm._LastWaitWriter(self.store, "owner", lambda: self.binding, lambda: "terminated" if self.stopped else None)
+        self.save = self.enterContext(mock.patch.object(self.store, "save", wraps=self.store.save))
+        self.lines = []
+        self.replies = []
+        self.answers = []
+
+        def call(op, args, *, deadline):
+            if op == "delivery.wait":
+                return self.answers.pop(0)
+            expected, reply = self.replies.pop(0)
+            self.assertEqual(op, "delivery." + expected)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        self.client = types.SimpleNamespace(call=call)
+        self.loop = self._attach()
+        self._page()
+        self.assertEqual(self._read(), self._stamp(10000))
+        self.tick += 5
+        self.wall += 5000
+        self.save.reset_mock()
+
+    def _attach(self):
+        return self.rm._ApiDoorbell(self.client, "owner", self.lines.append, now=lambda: self.tick,
+                                    record=self.binding, on_complete=self.writer)
+
+    def _page(self, *ids):
+        self.answers.append(ApiDoorbellTests.answer([ApiDoorbellTests.row(i) for i in ids], bound="9"))
+        self.loop.ring()
+
+    def _refusal(self, kind):
+        return self.api.ApiErrorValue("E_API_CONFLICT", "conflict", {"kind": kind}, "retry")
+
+    def test_idle_burst_and_reattach_share_one_success_clock(self):
+        self._owner()
+        original = self.store.save
+
+        def slow(note):
+            original(note)
+            self.tick += 0.5
+
+        with mock.patch.object(self.store, "save", side_effect=slow):
+            self._page()
+        self.assertEqual(self._read(), self._stamp(15000))
+        self.assertEqual(self.save.call_count, 1)
+        self.binding = dataclasses.replace(self.record, session_id="second", generation=2)
+        self.loop = self._attach()
+        for tick, wall in ((105.5, 16000), (107.499, 90000), (107.5, 14000)):
+            self.tick, self.wall = tick, wall
+            self.replies.extend([("claim", {"claimed": "true"}), ("acknowledge", {"outcome": "first"})])
+            self._page(1)
+            if tick < 107.5:
+                self.assertEqual(self._read(), self._stamp(15000))
+                self.assertEqual(self.save.call_count, 1)
+        self.assertEqual(self._read(), dict(self._stamp(14000), session_id="second", generation=2))
+        self.assertEqual((len(self.lines), self.save.call_count), (3, 2))
+
+    def test_busy_and_failed_saves_do_not_move_the_cap(self):
+        self._owner()
+        before = self.store.path.read_bytes()
+        files = set(self.store.path.parent.iterdir())
+        with self.rm.NoteStore("psess").state_lock():
+            self._page()
+        self.save.assert_not_called()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.wall += 1
+        with mock.patch.object(self.rm.os, "replace", side_effect=OSError("cannot replace")) as replace:
+            self._page()
+        replace.assert_called_once()
+        self.assertEqual(self.store.path.read_bytes(), before)
+        self.assertEqual(set(self.store.path.parent.iterdir()), files)
+        self.wall += 1
+        self._page()
+        self.assertEqual(self.save.call_count, 2)
+        self.assertEqual(self._read(), self._stamp(15002))
+
+    def test_completed_page_rechecks_binding_window_and_leader(self):
+        self._owner()
+        for change in ("other", "lost", "stop", "window", "leader"):
+            with self.subTest(change=change):
+                self.binding, self.stopped = self.record, False
+                self.answers.append(ApiDoorbellTests.answer())
+                self.loop._read_page(0)
+                if change == "other":
+                    self.binding = dataclasses.replace(self.record, generation=2)
+                elif change == "lost":
+                    self.binding = None
+                elif change == "stop":
+                    self.stopped = True
+                else:
+                    self.rm.NoteStore("psess").update(lambda n: n.update(
+                        window="other" if change == "window" else self.win.key,
+                        leader={"instance": "next" if change == "leader" else "owner"}))
+                before = self.store.path.read_bytes()
+                self.loop.ring()
+                self.save.assert_not_called()
+                self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_interrupted_flush_never_publishes(self):
+        self._owner()
+        self.replies.append(("claim", {"claimed": "true"}))
+
+        def partial(line):
+            self.lines.append(line[:7])
+            raise self.rm._DoorbellStopped()
+
+        self.loop.emit = partial
+        with self.assertRaises(self.rm._DoorbellStopped):
+            self._page(1)
+        self.assertFalse(self.loop.pages[0].awaiting_ack)
+        self.assertEqual(len(self.lines[0]), 7)
+        self.save.assert_not_called()
+        self.assertEqual(self._read(), self._stamp(10000))
+
+    def test_retry_confirms_original_stamp_without_reprinting(self):
+        self._owner()
+        self.replies.extend([("claim", {"claimed": "true"}),
+                             ("acknowledge", self.api.EndpointUnavailable("unknown")),
+                             ("acknowledge", {"outcome": "repeat"})])
+        with self.assertRaises(self.api.EndpointUnavailable):
+            self._page(1)
+        self.save.assert_not_called()
+        self.wall += 800
+        self.loop.ring()
+        self.assertEqual(len(self.lines), 1)
+        self.assertEqual(self._read(), self._stamp(15000))
+        self.save.assert_called_once()
+
+    def test_unproved_pages_can_outlast_the_heard_interval(self):
+        self._owner()
+        claimed = ("claim", {"claimed": "true"})
+        for ids, attempts in (
+            ([1], [("claim", self._refusal("claim_held"))]),
+            ([1], [claimed, ("acknowledge", self._refusal("not_a_recipient"))]),
+            ([1], [claimed, ("acknowledge", {"outcome": "stale"})]),
+            ([1, 1], [claimed, ("acknowledge", {"outcome": "first"})]),
+        ):
+            self.replies.extend(attempts)
+            self._page(*ids)
+            self.tick += 5
+            self.wall += 5000
+            self.assertFalse(self.loop.pages)
+            self.assertFalse(self.replies)
+            self.save.assert_not_called()
+        self.assertEqual(len(self.lines), 3)
+        self.assertGreater(self.wall - self._read()["at_ms"], 10000)
+        self.assertEqual(self._read(), self._stamp(10000))
+
+    def test_ambiguous_first_page_and_abandoned_queue_do_not_publish(self):
+        self._owner()
+        for first in (True, False):
+            if first:
+                self.loop = self._attach()
+            self.replies.extend([("claim", {"claimed": "true"}),
+                                 ("acknowledge", self.api.EndpointUnavailable("unknown")),
+                                 ("acknowledge", self._refusal("claim_not_held"))])
+            with self.assertRaises(self.api.EndpointUnavailable):
+                self._page(1)
+            if not first:
+                self.answers.append(ApiDoorbellTests.answer())
+                self.loop._read_page(0)
+            self.loop.ring()
+            self.assertFalse(self.loop.pages)
+            self.save.assert_not_called()
+        self.assertEqual(self._read(), self._stamp(10000))
+
+
 class FollowerDriver:
     def run_follower(self, responses, *, read_record=None, on_reply=None, on_pause=None, open_fault=None,
                      on_retry=None, on_disarmed=None, on_armed=None, on_first_wait=None,
@@ -6294,7 +6620,6 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
         self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
 
     def _idle_case(self, cause, reason, line, *, operation="wait", reconnect=False, host="codex"):
-        import itertools
         import pending_ends
         import window_record
 
@@ -6374,8 +6699,11 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
         sequence = [old, window_record.Unreadable(), old, window_record.Absent(),
                     dataclasses.replace(old, connected=False), old]
 
+        tick = 0.0
+
         def wake(_delay):
-            nonlocal current
+            nonlocal current, tick
+            tick += m.BACKOFF
             lock.return_value.release.assert_not_called()
             polls.append((store.load(), calls.copy(), [w.events.copy() for w in workers],
                           read_key.call_count, read_ready.call_count, opened.call_count))
@@ -6405,7 +6733,8 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
             mock.patch.object(api, "read_ready_file", return_value="ready") as read_ready,
             mock.patch.object(api.ApiClient, "open", side_effect=lambda *a, **kw: Client()) as opened,
         ):
-            clock.monotonic.side_effect = itertools.count(0, 3)
+            clock.monotonic.side_effect = lambda: tick
+            clock.time_ns.side_effect = lambda: (20 if current == new else 10) * 1_000_000_000
             store = m.NoteStore("psess")
             result = m._follow(types.SimpleNamespace(host=host), "psess")
             self.assertTrue(polls, "missing idle poll after engine refusal")
@@ -6417,6 +6746,11 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
             self.assertTrue(lock.return_value.release.called)
         expected = [] if operation == "resume" else [["start", "cancel"]]
         for note, history, replay, keys, ready, opens in polls:
+            if reconnect or operation == "later":
+                self.assertEqual(note.get("last_wait"), dict(instance="owner", window_key=win.key,
+                                                            session_id="session", generation=1, at_ms=10000))
+            else:
+                self.assertNotIn("last_wait", note)
             self.assertEqual(note["leader"]["instance"], "owner")
             self.assertFalse(note["leader"]["doorbell_armed"])
             self.assertEqual({k: note["exit"][k] for k in ("instance", "window_key", "session_id", "generation", "reason")},
@@ -6436,6 +6770,8 @@ class ApiFollowerTests(FollowerDriver, unittest.TestCase):
         if reconnect:
             self.assertEqual(next_waits, 2)
             self.assertEqual(store.load()["u3"]["session_id"], "next")
+            self.assertEqual(m.doorbell_note.read_note(store.path)["last_wait"], dict(
+                instance="owner", window_key=win.key, session_id="next", generation=2, at_ms=20000))
 
     def test_idle_sign_out_then_reconnect(self):
         self._idle_case("session_not_current", "session-not-current", F1, reconnect=True)
