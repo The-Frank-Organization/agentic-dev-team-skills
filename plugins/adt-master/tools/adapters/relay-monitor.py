@@ -81,7 +81,7 @@ PS_BUDGET = 0.25  # one process start-time read on the status path, used only wh
 WRITE_BUDGET = 0.1  # a note write on the status path; a busy note is skipped, never waited on (G2)
 IDENTITY_TTL = 60.0
 INDEX_MAX_BYTES = 16 * 1024 * 1024
-FOLLOWER_EXIT = frozenset({"transport-failed", "follower-error", "window-gone", "terminated"})
+FOLLOWER_EXIT = doorbell_note.LOCAL_EXITS
 INDEX_UNAVAILABLE = frozenset({"index-missing", "index-malformed", "index-unreadable", "root-stalled"})
 SIGNATURE_STALLED = object()
 NOTE_VERSION = 1
@@ -125,16 +125,11 @@ class TransportFailed(Exception):
     pass
 
 
-def valid_session_id(session) -> bool:
-    return (
-        isinstance(session, str)
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", session) is not None
-        and ".." not in session
-    )
+valid_session_id = doorbell_note.valid_session_id
 
 
 def note_dir() -> Path:
-    d = Path(os.environ.get("TMPDIR") or "/tmp") / "adt-relay-monitor"
+    d = doorbell_note.note_folder()
     d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
     return d
@@ -170,26 +165,33 @@ def now_stamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.localtime())
 
 
+def bound_refusal(entry) -> bool:
+    return (doorbell_note.bound(entry)
+            and any(reason == entry.get("reason") for reason, _ in _DELIVERY_EXITS.values()))
+
+
 def set_reason(note: dict, reason: str | None, detail: str | None = None) -> None:
     previous = note.get("exit")
     current = note.get("reason")
-    if previous and current in FOLLOWER_EXIT and current != previous.get("reason"):
+    if (previous and not bound_refusal(previous)
+            and current in FOLLOWER_EXIT and current != previous.get("reason")):
         note["exit"] = dict(reason=current, detail=None, at=None, instance=None, inferred=True)
     note["reason"] = reason
     note["reason_detail"] = detail
 
 
-def record_exit(note: dict, *, reason: str, detail: str | None, instance: str) -> None:
-    # Only follow originates an exit; this bypasses legacy-reason inference.
-    note["exit"] = dict(reason=reason, detail=detail, at=now_stamp(), instance=instance)
-    note.pop("delivery_retry", None)
-    note.update(phase="unavailable", reason=reason, reason_detail=None, leader=None)
+def connection_identity(record, instance):
+    return dict(instance=instance, window_key=record.window_key,
+                session_id=record.session_id, generation=record.generation)
+
 
 
 def clear_exit(note: dict) -> None:
     # Only the follower that has armed clears its prior exit.
+    previous = note.get("exit")
     note["exit"] = None
-    if note.get("reason") in FOLLOWER_EXIT | INDEX_UNAVAILABLE:
+    if (note.get("reason") in FOLLOWER_EXIT | INDEX_UNAVAILABLE
+            or (bound_refusal(previous) and note.get("reason") == previous["reason"])):
         note["reason"] = None
         note["reason_detail"] = None
 
@@ -341,55 +343,19 @@ def leader_record(
     }
 
 
-PROC_ALIVE, PROC_DEAD, PROC_UNKNOWN = "alive", "dead", "unknown"
+PROC_ALIVE = doorbell_note.PROC_ALIVE
+PROC_DEAD = doorbell_note.PROC_DEAD
+PROC_UNKNOWN = doorbell_note.PROC_UNKNOWN
 
 
 def process_probe(pid: int) -> str:
-    try:
-        os.kill(pid, 0)
-    except OverflowError:
-        return PROC_DEAD
-    except OSError as exc:
-        if exc.errno == errno.ESRCH:
-            return PROC_DEAD
-        if exc.errno == errno.EPERM:
-            return PROC_ALIVE
-        return PROC_UNKNOWN
-    return PROC_ALIVE
+    return doorbell_note.process_probe(pid)
 
 
 def process_liveness(record: dict | None, timeout: float = 5.0) -> str:
-    if not isinstance(record, dict):
-        return PROC_DEAD
-    pid = record.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return PROC_DEAD
-    probe = process_probe(pid)
-    if probe == PROC_DEAD:
-        return PROC_DEAD
-    recorded_id = record.get("start_id")
-    if isinstance(recorded_id, str) and recorded_id:
-        observed_id = window.process_start_id(pid)
-        if observed_id is not None:
-            return PROC_DEAD if recorded_id != observed_id else probe
-        linux_id = re.fullmatch(r"linux:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:([0-9]+)", recorded_id)
-        if linux_id:
-            ticks = window.linux_partial_start_ticks(pid)
-            if ticks is not None and str(ticks) != linux_id[1]:
-                return PROC_DEAD
-        elif sys.platform == "darwin" and re.fullmatch(r"darwin:[0-9]+\.[0-9]{6}", recorded_id):
-            recorded = record.get("start_time")
-            if recorded:
-                row = window.ps_process_table(pid, timeout)
-                # An unknown start leaves the process probe as the only liveness evidence.
-                if row is not None and window._within_a_second(recorded, row[2]) is False:
-                    return PROC_DEAD
-        return probe
-    recorded = record.get("start_time")
-    observed = process_start_time(pid, timeout)
-    if recorded is not None and observed is not None:
-        return PROC_ALIVE if recorded == observed else PROC_DEAD
-    return probe
+    return doorbell_note.process_liveness(record, timeout, window=window, probe_pid=process_probe,
+                                          start_time=process_start_time)
+
 
 
 WINDOW_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}")
@@ -482,19 +448,7 @@ class WindowLock:
 
     def holder(self) -> dict | None:
         """The stamp the holder wrote, read without taking the lock (fold F2); a released lock reads None."""
-        try:
-            text = self._path.read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        if not text:
-            return None
-        try:
-            stamp = json.loads(text)
-        except ValueError:
-            return {"instance": text, "pid": None, "start_time": None}
-        if not isinstance(stamp, dict) or not isinstance(stamp.get("instance"), (str, type(None))):
-            return None
-        return stamp  # instance None: taken, leader record not yet made
+        return doorbell_note.read_holder(self._path)
 
     def holder_instance(self) -> str | None:
         stamp = self.holder()
@@ -550,11 +504,22 @@ def _follow_wait(delay: float):
         select.select([_STOP_WAKE[0]], [], [], delay)
 
 
-def record_own_exit(note: dict, *, reason: str, instance: str) -> None:
-    """Record a stop exit unless a successor already took the window and wrote its own leader record."""
-    holder = (note.get("leader") or {}).get("instance")
-    if holder in (None, instance):
-        record_exit(note, reason=reason, detail=None, instance=instance)
+def record_own_exit(store, *, reason, instance, served, detail=None, timeout=2.0):
+    """A late stop must not even resave a successor's note, including after its exit."""
+    with store.state_lock(timeout):
+        note = store.load()
+        if (note.get("leader") or {}).get("instance") != instance:
+            return
+        previous = note.get("exit")
+        if bound_refusal(previous) and previous["instance"] == instance:
+            reason = previous["reason"]
+        else:
+            identity = served if served and reason in FOLLOWER_EXIT else {}
+            note["exit"] = dict(reason=reason, detail=detail, at=now_stamp(), **identity)
+        note.pop("delivery_retry", None)
+        note.update(phase="unavailable", reason=reason, reason_detail=None, leader=None)
+        store.save(note)
+
 
 
 def stop_line(fd: int, reason: str, *, end_partial: bool = False) -> None:
@@ -1357,7 +1322,7 @@ def _announce_armed(store, sink, record, instance, stop_reason, *, home):
 
 def _serve_api_doorbell(
     record, instance_id, emit, stop_reason, *, home, pause, on_refused, read_record=None,
-    on_armed=None, on_retry=None, on_disarmed=None, on_first_wait=None, on_complete=None,
+    on_armed=None, on_retry=None, on_disarmed=None, on_first_wait=None, on_complete=None, on_served=None,
 ):
     import pending_ends
     from adapters.connect import delivery_session_matches
@@ -1443,6 +1408,8 @@ def _serve_api_doorbell(
                         mismatch = True
                         return _DELIVERY_EXITS["session_not_current"]
                     loop.arm()
+                    if on_served is not None:
+                        on_served(record)
                     if worker is None:
                         worker = pending_ends.ReplayWorker(client_factory=api.ApiClient.open, home=home, clock=time)
                         worker.start()
@@ -1498,10 +1465,12 @@ def _follow(args, session: str) -> int:
     win = follow_window(host, session)
     store = NoteStore(session)
     if isinstance(win, window.Unresolved):
-        store.update(lambda n: (
-            n.update(phase="unavailable", window=None, leader=None, exit=None),
-            set_reason(n, "window-identity-unreadable", win.reason),
-        ))
+        def unresolved(note):
+            if not bound_refusal(note.get("exit")):
+                note["exit"] = None
+            note.update(phase="unavailable", window=None, leader=None)
+            set_reason(note, "window-identity-unreadable", win.reason)
+        store.update(unresolved)
         return 0
     window_key = win.key if isinstance(win, window.Window) else session_window_key(session)
     leader = WindowLock(window_key)
@@ -1622,9 +1591,8 @@ def _follow(args, session: str) -> int:
             if holder.get("instance") == me["instance"]:
                 holder["doorbell_armed"] = False
                 note.pop("delivery_retry", None)
-                note["exit"] = dict(reason=reason, detail=None, at=now_stamp(), instance=me["instance"],
-                                    window_key=record.window_key, session_id=record.session_id,
-                                    generation=record.generation)
+                note["exit"] = dict(reason=reason, detail=None, at=now_stamp(),
+                                    **connection_identity(record, me["instance"]))
         try:
             saved = store.update(update, timeout=WRITE_BUDGET)
         except LockTimeout:
@@ -1633,6 +1601,12 @@ def _follow(args, session: str) -> int:
         if (saved.get("leader") or {}).get("instance") == me["instance"]:
             write_exit(line)
         return True
+
+    served = None
+
+    def remember_service(record):
+        nonlocal served
+        served = connection_identity(record, me["instance"])
 
     try:
         reason, exit_line = stop_reason(), None
@@ -1676,13 +1650,13 @@ def _follow(args, session: str) -> int:
                 connected_record(), me["instance"], emit, stop_reason, home=home, pause=pause,
                 read_record=connected_record, on_armed=lambda: publish_armed(True),
                 on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False),
-                on_first_wait=first_wait, on_refused=publish_refusal,
+                on_first_wait=first_wait, on_refused=publish_refusal, on_served=remember_service,
                 on_complete=_LastWaitWriter(store, me["instance"], read_binding, stop_reason))
         if reason == "terminated":
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):
             _finish_window_session(win.key, "claude-code", end=time.monotonic() + STATUS_BUDGET)
-        store.update(lambda n: record_own_exit(n, reason=reason, instance=me["instance"]), timeout=2.0)
+        record_own_exit(store, reason=reason, instance=me["instance"], served=served)
         leader.release()
         if reason in ("terminated", "window-gone"):
             stop_line(sys.stdout.fileno(), reason.replace("-", " "), end_partial=partial_write)
@@ -1690,17 +1664,14 @@ def _follow(args, session: str) -> int:
             write_exit(exit_line)
         return 0
     except (TransportFailed, BrokenPipeError) as exc:
-        store.update(
-            lambda n: record_exit(n, reason="transport-failed", detail=str(exc), instance=me["instance"])
-        )
+        record_own_exit(store, reason="transport-failed", instance=me["instance"], served=served,
+                        detail=str(exc), timeout=None)
         print(f"relay-monitor: transport failed: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:
-        def record_failure(note):
-            if (note.get("leader") or {}).get("instance") == me["instance"]:
-                record_exit(note, reason="follower-error", detail=type(exc).__name__, instance=me["instance"])
         try:
-            store.update(record_failure, timeout=2.0)
+            record_own_exit(store, reason="follower-error", instance=me["instance"], served=served,
+                            detail=type(exc).__name__)
         except Exception as failure:
             print(f"relay-monitor: follower error: {type(exc).__name__} (not recorded: {type(failure).__name__})",
                   file=sys.stderr)
@@ -1940,10 +1911,7 @@ def readiness(store: NoteStore, _between=None, *, ps_timeout: float = 5.0):
         _between()
     note = store.load()
     leader = note.get("leader") or {}
-    process = stamp if stamp is not None and stamp.get("pid") is not None else (
-        leader if stamp is not None and leader.get("instance") == stamp["instance"] else None
-    )  # a stamp without its pid (written before this fold) names the leader record's process
-    held = process is not None and process_liveness(process, ps_timeout) != PROC_DEAD
+    held = doorbell_note.live_holder(stamp, leader, process_liveness, ps_timeout)
     if not held:
         return (
             "unavailable" if note.get("leader") is None and (
@@ -1951,7 +1919,7 @@ def readiness(store: NoteStore, _between=None, *, ps_timeout: float = 5.0):
             ) else "not-started"
         ), note
     leader = note.get("leader")
-    if not leader or leader.get("instance") != stamp["instance"]:
+    if not stamp["instance"] or not leader or leader.get("instance") != stamp["instance"]:
         return "starting", note
     if leader.get("doorbell_armed") is True:
         return "armed", note

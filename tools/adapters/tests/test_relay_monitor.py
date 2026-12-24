@@ -2892,6 +2892,7 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.assertEqual(note["exit"]["instance"], note["leader"]["instance"])
         self.assertEqual(note["exit"]["window_key"], note["window"])
         self.assertEqual((note["exit"]["session_id"], note["exit"]["generation"]), ("api-session", 1))
+        refusal = note["exit"]
         proc.terminate()
         code = proc.wait(timeout=60)
         output, error = proc.communicate()
@@ -2899,7 +2900,8 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.assertEqual(code, 0, error)
         note = self.rm.NoteStore("psess").load()
         self.assertIsNone(note.get("leader"))
-        self.assertEqual(note["exit"]["reason"], "terminated")
+        self.assertEqual(note["exit"]["reason"], "replaced")
+        self.assertEqual(note["exit"], refusal)
 
     def test_doorbell_starts_when_kernel_start_time_refused(self):
         marker = self.base / "follower-ps"
@@ -7007,3 +7009,362 @@ class InterpreterTests(TmpEnv):
                 self.assertIn('adt.python-too-old', result.stderr)
                 self.assertIn('next:', result.stderr)
                 self.assertEqual(result.returncode, int(mode in ('follow', 'status', 'operator')))
+
+
+class DoorbellOwner:
+    """Drive the real owner against on-disk records, with scripted service answers."""
+
+    def __init__(self, rm, host="codex"):
+        from adapters import window_record
+        self.rm, self.home = rm, pathlib.Path.home()
+        self.follow = "stable-thread" if host == "codex" else "root-session"
+        key = "cx-" + self.follow if host == "codex" else "cc-fixture"
+        pid = None if host == "codex" else os.getpid()
+        self.win = rm.window.Window(host, key, pid, None, self.follow, "thread")
+        self.a = window_record.WindowRecord(
+            key, host, "root-session", "seat", "lane-b.implementer", "project",
+            str(self.home / "private-key"), "A", 1, str(self.home / "private-ready"), True, 1000)
+        self.b = dataclasses.replace(self.a, session_id="B", generation=2)
+        self.store = rm.NoteStore(self.follow)
+        self.write(self.a)
+
+    def write(self, record):
+        from adapters import window_record
+        window_record.write(record, home=self.home)
+        self.current = record
+
+    def state(self, now=12000):
+        from .test_connect import local_observation
+        with local_observation(self.rm, self.a):
+            return self.rm.doorbell_note.doorbell_state(
+                self.win.key, self.follow, self.win.host, self.a.host_session_id, home=self.home, now_ms=now)
+
+    def lines(self, now=12000):
+        from .test_connect import doorbell_command
+        return doorbell_command(self.rm, self.a, now)[1]
+
+    def run(self, action="terminated", observe=None):
+        import pending_ends
+        from relay_engine import api_client as api
+
+        m = self.rm
+        stopped, reports, calls = [], [], []
+        self.reports, self.calls = reports, calls
+        refused = api.ApiErrorValue("E_API_AUTH", "auth", {"kind": "session_replaced"}, "retry")
+        waits = 0
+        watch = mock.Mock()
+        watch.gone.return_value = False
+
+        def pause(_delay):
+            if action == "refuse-B" and calls[-1] == ("delivery.wait", "A"):
+                pass
+            elif action == "rearm" and self.current == self.a:
+                self.write(self.b)
+                clock.monotonic.return_value += 3
+                clock.time_ns.return_value = 20_000_000_000
+            elif action in ("refuse-first", "refuse-B", "refuse-wait"):
+                if observe:
+                    observe()
+                stopped.append(signal.SIGTERM)
+            elif action not in ("stop-B", "arm-B", "failed-arm"):
+                raise AssertionError("unexpected retry")
+            # End the backoff without a real sleep.
+            clock.monotonic.return_value += m.BACKOFF + 1
+
+        class Client:
+            def call(inner, op, args, *, deadline):
+                nonlocal waits
+                calls.append((op, self.current.session_id))
+                if len(calls) > 24:
+                    raise AssertionError(calls)
+                rec = self.current
+                if op == "session.resume":
+                    if action == "refuse-first" or (action == "refuse-B" and rec == self.b):
+                        return refused
+                    if action == "before" or (action == "stop-B" and rec == self.b):
+                        stopped.append(signal.SIGTERM)
+                    return dict(session_id=rec.session_id, generation=str(rec.generation),
+                                seat_id=rec.seat_id, project_id=rec.project_id)
+                if op == "session.doorbell-state":
+                    reports.append((args["state"], args.get("reason")))
+                    if action == "failed-arm" and rec == self.b:
+                        stopped.append(signal.SIGTERM)
+                        raise api.EndpointUnavailable("unknown")
+                    if rec == self.b and args["state"] == "armed" and action == "arm-B":
+                        stopped.append(signal.SIGTERM)
+                    return {}
+                if op == "delivery.claim":
+                    return {"claimed": "true"}
+                if op == "delivery.acknowledge":
+                    return {"outcome": "first"}
+                if op != "delivery.wait":
+                    raise AssertionError(op)
+                waits += 1
+                if waits == 1:
+                    return ApiDoorbellTests.answer([ApiDoorbellTests.row(1)], bound="1", held="0")
+                if waits == 2 and action in ("stop-B", "arm-B", "refuse-B", "failed-arm"):
+                    self.write(self.b)
+                elif waits == 2 and action in ("refuse-wait", "rearm"):
+                    return refused
+                elif action == "rearm" and waits == 3:
+                    if not self.store.load()["exit"]:
+                        raise AssertionError("exit cleared before answered wait")
+                else:
+                    if observe:
+                        observe()
+                    if action == "transport-failed":
+                        raise m.TransportFailed("blocked")
+                    if action == "follower-error":
+                        raise ValueError("fixture")
+                    if action == "window-gone":
+                        watch.gone.return_value = True
+                    else:
+                        stopped.append(signal.SIGTERM)
+                return ApiDoorbellTests.answer(bound="1", held="0")
+
+            def close(inner):
+                pass
+
+        leader = dict(instance="owner", pid=os.getpid(), start_time=m.process_start_time(os.getpid()))
+        with (
+            tempfile.TemporaryFile(mode="w+") as output, contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(io.StringIO()), mock.patch.object(m, "_STOP_SIGNAL", stopped),
+            mock.patch.object(m, "_STOP_RELEASE", []), mock.patch.object(m, "time", wraps=time) as clock,
+            mock.patch.object(m, "follow_window", return_value=self.win),
+            mock.patch.object(m, "leader_record", return_value=leader),
+            mock.patch.object(m.window, "ExitWatch", return_value=watch),
+            mock.patch.object(m, "_finish_window_session"),
+            mock.patch.object(m, "_follow_wait", side_effect=pause),
+            mock.patch.object(pending_ends, "ReplayWorker"),
+            mock.patch.object(api, "read_key_file", return_value=api.SeatKey("fixture", "secret")),
+            mock.patch.object(api, "read_ready_file", return_value="ready"),
+            mock.patch.object(api.ApiClient, "open", return_value=Client()),
+        ):
+            clock.monotonic.return_value = 100.0
+            clock.time_ns.return_value = 11_000_000_000
+            clock.sleep.side_effect = AssertionError("unexpected sleep")
+            try:
+                code = m._follow(types.SimpleNamespace(host=self.win.host), self.follow)
+            except ValueError as error:
+                if action != "follower-error" or str(error) != "fixture":
+                    raise
+            else:
+                if code != int(action == "transport-failed") or action == "follower-error":
+                    raise AssertionError((action, code))
+            output.seek(0)
+            self.output = output.read().splitlines()
+        return self.store.load()
+
+
+class LocalDoorbellTests(TmpEnv):
+    def identity(self, owner, entry, record):
+        self.assertEqual((entry["instance"], entry["window_key"], entry["session_id"], entry["generation"]),
+                         ("owner", owner.win.key, record.session_id, record.generation))
+
+    def test_completed_page_is_armed(self):
+        owner = DoorbellOwner(self.rm)
+        seen = []
+
+        def live():
+            note = owner.store.load()
+            self.assertEqual(note["leader"]["instance"], "owner")
+            self.identity(owner, note["last_wait"], owner.a)
+            self.assertEqual(note["last_wait"]["at_ms"], 11000)
+            reader = getattr(self.rm.doorbell_note, "doorbell_state", None)
+            self.assertTrue(callable(reader), "completed page lacks doorbell_state")
+            seen.append(owner.state().kind)
+
+        owner.run(observe=live)
+        self.assertEqual(seen, ["armed"])
+
+    def test_stopped_owner_names_served_window(self):
+        owner = DoorbellOwner(self.rm)
+        entry = owner.run()["exit"]
+        self.assertEqual((entry["reason"], entry["instance"]), ("terminated", "owner"))
+        self.assertTrue("window_key" in entry, "terminated exit lacks served window_key")
+        self.identity(owner, entry, owner.a)
+        self.assertEqual(owner.lines()[0], "doorbell: off (terminated)")
+
+    def test_local_reasons(self):
+        from .test_connect import CLAUDE_HINT, codex_success
+        for action, detail in (("terminated", None), ("window-gone", None),
+                               ("transport-failed", "blocked"), ("follower-error", "ValueError")):
+            host = "claude-code" if action == "window-gone" else "codex"
+            owner = DoorbellOwner(self.rm, host)
+            note = owner.run(action)
+            self.assertIsNone(note["leader"])
+            self.identity(owner, note["exit"], owner.a)
+            self.assertEqual((note["exit"]["reason"], note["exit"]["detail"]), (action, detail))
+            self.assertEqual((owner.state().kind, owner.state().reason), ("off", action))
+            hints = [CLAUDE_HINT] if host == "claude-code" else codex_success().splitlines()[1:]
+            self.assertEqual(owner.lines(), [f"doorbell: off ({action})", *hints])
+
+    def test_stop_before_service_and_legacy_exits(self):
+        from .test_connect import codex_success
+        owner = DoorbellOwner(self.rm)
+        entry = owner.run("before")["exit"]
+        self.assertEqual(entry["reason"], "terminated")
+        self.assertFalse(set(entry) & {"instance", "window_key", "session_id", "generation"})
+        self.assertEqual(owner.state().kind, "not running")
+        self.assertEqual(owner.lines(), ["doorbell: not heard for 11 s", *codex_success().splitlines()[1:]])
+        bound = owner.run()["exit"]
+        for field in ("instance", "window_key", "session_id", "generation", "inferred"):
+            old = dict(bound)
+            if field == "inferred":
+                old[field] = True
+            else:
+                del old[field]
+            owner.store.update(lambda n: n.update(exit=old))
+            self.assertEqual(owner.state().kind, "not running")
+            self.assertEqual(owner.store.load()["exit"], old)
+
+    def test_reattach_boundaries(self):
+        for action in ("terminated", "stop-B", "failed-arm", "arm-B"):
+            owner = DoorbellOwner(self.rm)
+            note = owner.run(action)
+            self.identity(owner, note["exit"], owner.b if action == "arm-B" else owner.a)
+            self.identity(owner, note["last_wait"], owner.a)
+            self.assertNotIn(("delivery.wait", "B"), owner.calls)
+            if action != "terminated":
+                self.assertIn(("session.resume", "B"), owner.calls)
+            if action in ("stop-B", "failed-arm"):
+                self.assertEqual((owner.state().kind, owner.state().seconds), ("not running", 11))
+            else:
+                self.assertEqual(owner.state().kind, "off")
+
+    def test_late_final_save_is_forbidden(self):
+        for successor in ({"instance": "successor"}, None):
+            for reason in self.rm.FOLLOWER_EXIT:
+                owner = DoorbellOwner(self.rm)
+
+                def change_owner():
+                    nonlocal snapshot
+                    owner.store.update(lambda n: n.update(leader=successor,
+                                                          exit=dict(instance="successor", reason="replaced")))
+                    snapshot = owner.store.path.read_bytes(), owner.store.path.stat().st_ino
+
+                snapshot = None
+                if reason == "window-gone":
+                    owner = DoorbellOwner(self.rm, "claude-code")
+                with mock.patch.object(self.rm.NoteStore, "save", autospec=True,
+                                       side_effect=self.rm.NoteStore.save) as saves:
+                    owner.run(reason, change_owner)
+                    self.assertEqual(saves.call_args.args[1]["leader"], successor)
+                self.assertEqual((owner.store.path.read_bytes(), owner.store.path.stat().st_ino), snapshot)
+
+    def test_retained_refusal_and_conflicting_legacy_reason(self):
+        from .test_connect import RECONNECT
+        for action in ("refuse-first", "refuse-B", "refuse-wait"):
+            owner = DoorbellOwner(self.rm)
+            prior = []
+
+            def idle():
+                prior.append(owner.store.load())
+                for now in (12000, 22000):
+                    self.assertEqual(owner.state(now).reason, "replaced")
+                    self.assertEqual(owner.lines(now), ["doorbell: off (replaced)" + RECONNECT])
+
+            saved = owner.run(action, idle)
+            self.assertEqual(len(prior), 1)
+            self.assertEqual(saved["reason"], "replaced")
+            self.assertEqual(saved["exit"], prior[0]["exit"])
+            self.identity(owner, saved["exit"], owner.b if action == "refuse-B" else owner.a)
+            self.assertEqual(owner.reports.count(("off", "replaced")), 1)
+            self.assertEqual(owner.output.count("relay-monitor: stopped: terminated"), 1)
+            self.assertIsNone(saved["leader"])
+            self.assertEqual(owner.lines(), ["doorbell: off (replaced)" + RECONNECT])
+            owner.store.update(lambda n: n.update(reason="terminated"))
+            owner.store.update(lambda n: self.rm.set_reason(n, None))
+            self.assertEqual(owner.store.load()["exit"], saved["exit"])
+            with mock.patch.object(self.rm, "follow_window", return_value=self.rm.window.Unresolved("lost")):
+                self.assertEqual(self.rm._follow(types.SimpleNamespace(host="codex"), owner.follow), 0)
+            restart = owner.store.load()
+            self.assertEqual((restart["phase"], restart["reason"]), ("unavailable", "window-identity-unreadable"))
+            self.assertEqual(restart["exit"], saved["exit"])
+            owner.store.update(lambda n: n.update(reason="follower-error"))
+            owner.store.update(lambda n: self.rm.set_reason(n, "unrelated"))
+            self.assertEqual(owner.store.load()["exit"], saved["exit"])
+            self.assertEqual(owner.lines(), ["doorbell: off (replaced)" + RECONNECT])
+            owner.write(owner.a)
+            owner.run(observe=lambda: self.assertIsNone(owner.store.load()["exit"]))
+
+    def test_confirmed_rearm_clears_refusal(self):
+        owner = DoorbellOwner(self.rm)
+        heard = []
+
+        def live():
+            note = owner.store.load()
+            self.assertIsNone(note["exit"])
+            self.identity(owner, note["last_wait"], owner.b)
+            heard.append(owner.state(20000).kind)
+
+        owner.run("rearm", live)
+        self.assertEqual(heard, ["armed"])
+
+    def test_wait_age_and_locked_updates(self):
+        owner = DoorbellOwner(self.rm)
+        observations = []
+
+        def live():
+            for now, kind, seconds in ((10999, "not heard", 0), (11000, "armed", 0),
+                                       (21000, "armed", 0), (21001, "not heard", 10)):
+                state = owner.state(now)
+                self.assertEqual((state.kind, state.seconds), (kind, seconds))
+            before = owner.state()
+            owner.store.update(lambda n: n.update(reason_detail="unrelated"))
+            self.assertEqual(owner.state(), before)
+            observations.append(before)
+            owner.store.update(lambda n: n.pop("last_wait"))
+            self.assertEqual((owner.state().kind, owner.state().seconds), ("not heard", 11))
+
+        owner.run(observe=live)
+        normal = owner.output
+        owner.store.update(lambda n: n.update(u3={"state": "suppressed"}))
+        note = owner.run(observe=live)
+        self.assertEqual(note["u3"]["state"], "suppressed")
+        self.assertEqual(len(observations), 2)
+        self.assertEqual(observations[0], observations[1])
+        self.assertEqual(owner.output, normal)
+        self.assertEqual(sum(line.startswith("relay: relay-1 ") for line in normal), 1)
+
+    def test_predecessor_wait_and_exit(self):
+        from .test_connect import codex_success
+        owner = DoorbellOwner(self.rm)
+        previous = owner.run()
+        self.assertEqual(owner.state().kind, "off")
+        lock = self.rm.WindowLock(owner.win.key)
+        self.assertTrue(lock.acquire())
+        self.addCleanup(lock.release)
+        for instance in (None, "next"):
+            self.assertTrue(lock.stamp(instance, os.getpid()))
+            self.assertEqual((owner.state().kind, owner.state().seconds), ("starting", 11))
+            self.assertEqual(owner.lines(), ["doorbell: not heard for 11 s", *codex_success().splitlines()[1:]])
+        owner.store.update(lambda n: n.update(leader={"instance": "next"}))
+        self.assertEqual((owner.state().kind, owner.state().seconds), ("not heard", 11))
+        owner.store.update(lambda n: n.update(exit=None))
+        lock.release()
+        self.assertEqual((owner.state().kind, owner.state().seconds), ("not running", 1))
+        owner.store.update(lambda n: n.update(exit=previous["exit"]))
+        for change in (dict(session_id="next"), dict(generation=2)):
+            owner.write(dataclasses.replace(owner.a, **change))
+            self.assertEqual((owner.state().kind, owner.state().seconds), ("not running", 11))
+
+    def test_invalid_files(self):
+        from relay_engine import account_layout
+        owner = DoorbellOwner(self.rm)
+        self.assertEqual(owner.state().kind, "not started")
+        owner.store.path.write_bytes(b"{")
+        self.assertEqual(owner.state().kind, "unknown")
+        owner.store.path.unlink()
+        owner.store.path.mkdir()
+        self.assertEqual(owner.state().kind, "unknown")
+        path = account_layout.windows(owner.home) / (owner.win.key + ".json")
+        path.chmod(0o644)
+        self.assertEqual(owner.state().kind, "unknown")
+        path.chmod(0o600)
+        owner.write(dataclasses.replace(owner.a, host_session_id="departed", connected=False))
+        self.assertEqual(owner.state().kind, "unknown")
+        owner.write(dataclasses.replace(owner.a, connected=False))
+        self.assertEqual(owner.state().kind, "not connected")
+        path.unlink()
+        self.assertEqual(owner.state().kind, "not connected")
