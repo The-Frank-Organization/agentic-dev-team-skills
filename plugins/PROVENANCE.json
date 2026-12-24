@@ -1124,7 +1124,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/operator_queue/ingest.py",
-    "sha256": "04ede5e2328d37f7ad389b5b6c667fbc95ce98da623b3a0effdb0c570b0447cf",
+    "sha256": "9a4335c8804a1c8558cab65f0fc81ca9258ed8f19d6427520df461965f70a434",
     "source": "tools/relay_engine/operator_queue/ingest.py"
   },
   {
@@ -1142,7 +1142,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "82f606b2286bd6c9d01aa9367fa4e5489ff9f16455870db4ebdc53e968ff114a",
+    "sha256": "0a81ab490578455e4e7b399ca0327dd9531210cb989187b977e7cf70954bcb9a",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
@@ -2432,7 +2432,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/operator_queue/ingest.py",
-    "sha256": "04ede5e2328d37f7ad389b5b6c667fbc95ce98da623b3a0effdb0c570b0447cf",
+    "sha256": "9a4335c8804a1c8558cab65f0fc81ca9258ed8f19d6427520df461965f70a434",
     "source": "tools/relay_engine/operator_queue/ingest.py"
   },
   {
@@ -2450,7 +2450,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "82f606b2286bd6c9d01aa9367fa4e5489ff9f16455870db4ebdc53e968ff114a",
+    "sha256": "0a81ab490578455e4e7b399ca0327dd9531210cb989187b977e7cf70954bcb9a",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
@@ -3644,7 +3644,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/operator_queue/ingest.py",
-    "sha256": "04ede5e2328d37f7ad389b5b6c667fbc95ce98da623b3a0effdb0c570b0447cf",
+    "sha256": "9a4335c8804a1c8558cab65f0fc81ca9258ed8f19d6427520df461965f70a434",
     "source": "tools/relay_engine/operator_queue/ingest.py"
   },
   {
@@ -3662,7 +3662,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/operator_queue/notice_text.py",
-    "sha256": "82f606b2286bd6c9d01aa9367fa4e5489ff9f16455870db4ebdc53e968ff114a",
+    "sha256": "0a81ab490578455e4e7b399ca0327dd9531210cb989187b977e7cf70954bcb9a",
     "source": "tools/relay_engine/operator_queue/notice_text.py"
   },
   {
