@@ -2,6 +2,8 @@
 
 from contextlib import ExitStack, closing, contextmanager, redirect_stderr
 from dataclasses import asdict
+import hashlib
+import importlib.util
 from io import StringIO
 import json
 import os
@@ -492,6 +494,12 @@ class SupervisionServiceTests(unittest.TestCase):
             self.service.stop()
 
     def test_supervisor_stop_inside_landed_attempt(self):
+        module = os.path.realpath(__file__)
+        parent = ['parent-module', module, hashlib.sha256(Path(module).read_bytes()).hexdigest(),
+                  sys.dont_write_bytecode, sys.pycache_prefix,
+                  os.path.exists(importlib.util.cache_from_source(module))]
+        # Keep the records separate from unittest progress in a combined log.
+        print('\n' + json.dumps(parent), flush=True)
         for mode in ('blocked', 'idle'):
             with _stop_scratch(self) as (root, identity), self.subTest(mode=mode):
                 child = subprocess.run(
@@ -506,8 +514,11 @@ class SupervisionServiceTests(unittest.TestCase):
                 observed = dict((event[0], event[1:]) for event in events)
                 failure = (child.returncode, child.stdout, child.stderr)
                 self.assertIn('scratch-base', observed, failure)
-                name, device, inode, size = observed['scratch-base']
+                event = observed['scratch-base']
+                name, device, inode, size = event[:4]
                 self.assertLessEqual(size, 104 if sys.platform == 'darwin' else 108, failure)
+                _check_module_origin(self, event, parent)
+                print('\n' + json.dumps(['child-module', mode, *event[4:]]), flush=True)
                 if mode == 'blocked':
                     _check_blocked_base(self, root, name, device, inode)
                 else:
@@ -713,6 +724,13 @@ def _setup_stop_witness(case, root):
     case.assertTrue(case.base.name.startswith('as-'))
 
 
+def _check_module_origin(case, event, parent_record):
+    module, digest, no_write, _, _ = event[4:]
+    case.assertEqual(module, parent_record[1])
+    case.assertEqual(digest, parent_record[2])
+    case.assertIs(no_write, True)
+
+
 def run_stop_witness():
     # Blocked mode deliberately exits through the product hard observer in its own process.
     case = SupervisionServiceTests('test_supervisor_stop_inside_landed_attempt')
@@ -723,7 +741,11 @@ def run_stop_witness():
         path = lifecycle_paths.socket_path(store_layout.read_store_id(case.root), platform=sys.platform,
                                            environ=os.environ, home=str(case.home))
         size = len(os.fsencode(path)) + 1
-        print(json.dumps(['scratch-base', case.base.name, device, inode, size]), flush=True)
+        module = os.path.realpath(__file__)
+        event = ['scratch-base', case.base.name, device, inode, size, module,
+                 hashlib.sha256(Path(module).read_bytes()).hexdigest(), sys.dont_write_bytecode,
+                 sys.pycache_prefix, os.path.exists(importlib.util.cache_from_source(module))]
+        print(json.dumps(event), flush=True)
         case.stop_witness(os.environ['RELAY_7A_STOP_MODE'])
     finally:
         case.doCleanups()
