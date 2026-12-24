@@ -1325,7 +1325,7 @@ class FollowProcessMixin:
                            skip_armed=False, accept_bytes=None, wait_fault=None,
                            session="psess", first_wait_completed=None, resume_fault=None,
                            unavailable_socket=None, full_pipe=False, fallback_marker=None,
-                           extra_env=None, resume_trace=None):
+                           extra_env=None, resume_trace=None, interrupt_u3=None):
         window_start = utc_lstart(pid)
         env = {**os.environ, **(extra_env or {})}
         if connected:
@@ -1500,6 +1500,20 @@ if missing_socket:
 else:
     api_client.read_ready_file = lambda path: object()
     api_client.ApiClient.open = lambda *args, **kwargs: Client()
+interrupt = {interrupt_u3!r}
+if interrupt:
+    write = os.write
+    stdout = sys.stdout.fileno()
+
+    def at_u3(fd, data):
+        if fd != stdout or data != b"relay-monitor: armed for b.implementer\\n":
+            return write(fd, data)
+        if interrupt == "before":
+            os._exit(81)
+        count = write(fd, data)
+        os._exit(82 if count == len(data) else 83)
+
+    os.write = at_u3
 sys.argv = {follow_argv(pid, window_start, session=session)[1:]!r}
 runpy.run_path(sys.argv[0], run_name="__main__")
 '''
@@ -2672,6 +2686,72 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
             time.sleep(0.03)
         self.fail(assertion)
 
+    ARMED = b"relay-monitor: armed for b.implementer\n"
+
+    def ring_after_start(self):
+        gate = self.base / "offer"
+        ack = self.base / "ack"
+        gate.touch()
+        ack.unlink(missing_ok=True)
+        proc = self.spawn_api_follower(os.getpid(), connected=False, release_row=gate, ack_marker=ack)
+        self._await(proc, ack.exists, "first answer was not acknowledged")
+        self.wait_for_armed(proc)
+        proc.terminate()
+        output, error = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, error)
+        arrival = "relay: fixture-row from operator: transport test — read it with adt read fixture-row\n".encode()
+        tail = arrival + b"relay-monitor: stopped: terminated\n"
+        self.assertTrue(output.endswith(tail), output)
+        return output[:-len(tail)]
+
+    def check_interruption(self, point, code, expected):
+        proc = self.spawn_api_follower(os.getpid(), interrupt_u3=point)
+        output, error = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, code, error)
+        self.assertEqual(output, expected)
+        note = self.store.load()
+        reserved = dict(window_key=note["window"], session_id="api-session", generation=1,
+                        instance=note["leader"]["instance"], state="reserved")
+        self.assertEqual(note["u3"], reserved)
+        for i in range(3):
+            self.store.update(lambda n: n.update(reason_detail=str(i)))
+            self.assertEqual(self.ring_after_start(), b"")
+            self.assertEqual(self.store.load()["u3"], reserved)
+
+    def test_stop_before_u3_leaves_only_the_reservation(self):
+        self.check_interruption("before", 81, b"")
+
+    def test_stop_after_u3_leaves_one_frame_and_the_reservation(self):
+        self.check_interruption("after", 82, self.ARMED)
+
+    def test_first_answer_orders_u3_before_arrival_and_restart_depends_on_the_entry(self):
+        self.connect_api_fixture(os.getpid())
+        self.assertEqual(self.ring_after_start(), self.ARMED)
+        entry = self.store.load()["u3"]
+        self.assertEqual(entry["state"], "printed")
+        self.assertEqual(self.ring_after_start(), b"")
+        self.assertEqual(self.store.load()["u3"], entry)
+        self.store.update(lambda n: n.pop("u3"))
+        self.assertEqual(self.ring_after_start(), self.ARMED)
+        self.store.path.unlink()
+        self.assertEqual(self.ring_after_start(), self.ARMED)
+
+    def test_suppressed_session_still_rings_first_and_later_arrivals(self):
+        self.store.path.write_bytes(b"{")
+        gate = self.base / "offer"
+        ack = self.base / "ack"
+        gate.touch()
+        proc = self.spawn_api_follower(os.getpid(), release_row=gate, ack_marker=ack)
+        self._await(proc, ack.exists, "first arrival missing")
+        self.assertEqual(self.store.load()["u3"]["state"], "suppressed")
+        ack.unlink()
+        self._await(proc, ack.exists, "later arrival missing")
+        proc.terminate()
+        output, error = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, error)
+        self.assertEqual(output.count(b"relay: fixture-row from operator:"), 2)
+        self.assertNotIn(b"armed for ", output)
+
     def test_malformed_startup_suppresses_only_the_attached_session_across_restart(self):
         self.store.path.write_bytes(b"{")
         proc = self.spawn_api_follower(os.getpid())
@@ -2722,6 +2802,8 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.assertEqual(state["trace"], [["armed", instance], ["wait", instance]])
         self.assertEqual(state["claims"], {})
         self.assertEqual(state["marks"], [])
+        os.set_blocking(proc.stdout.fileno(), False)
+        self.assertEqual(os.read(proc.stdout.fileno(), 4096), self.ARMED)
         self.assertFalse(select.select([proc.stdout], [], [], 0)[0])
 
     def test_unconnected_window_rings_nothing_and_says_so(self):
@@ -2754,6 +2836,7 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         self.wait_for_armed(proc)
         status = self.rm.status_line(self.store, None, host="claude-code")
         self.assertIn("relay-monitor: armed ", status)
+        self.assertNotIn("armed for ", status)
         self.assertIn("seat=b.implementer", status)
         self.assertIn("binding=window", status)
         self.assertNotIn("legacy.planner", status)
@@ -2901,6 +2984,8 @@ class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
         gate = self.base / "offer-row"
         acknowledged = self.base / "acknowledged"
         proc = self.spawn_api_follower(os.getpid(), release_row=gate, ack_marker=acknowledged)
+        # Close only after U3. The failed write must belong to the arrival.
+        self.wait_note(lambda n: (n.get("u3") or {}).get("state") == "printed")
         proc.stdout.close()
         gate.touch()
         proc.wait(timeout=STARTUP_WAIT_SECONDS)
@@ -4319,6 +4404,8 @@ finally:
     def test_recorded_exit_is_shown_and_cleared(self):
         gate = self.base / "offer-row"
         p = self.spawn_api_follower(os.getpid(), release_row=gate)
+        # Close only after U3. The failed write must belong to the arrival.
+        self.wait_note(lambda n: (n.get("u3") or {}).get("state") == "printed")
         p.stdout.close()
         gate.touch()
         p.wait(timeout=60)
@@ -5171,6 +5258,11 @@ def _legacy_index_consumers(source, *, note_keys=True):
         if use in {"read_index", "deliver_once"} or (note_keys and use in {"progress", "printed"}):
             uses.add((scope, use))
         for child in ast.iter_child_nodes(node):
+            # Count legacy keys, not this exact value of the nested U3 state.
+            if (isinstance(node, ast.Assign) and child is node.value
+                    and isinstance(child, ast.Constant) and child.value == "printed"
+                    and len(node.targets) == 1 and ast.unparse(node.targets[0]) == "note['u3']['state']"):
+                continue
             walk(child, scope)
 
     walk(ast.parse(source))
@@ -5337,10 +5429,15 @@ class LandedWindowBindingTests(TmpEnv):
         cc_only = submit(1, "platform.planner", cc="platform.implementer")
         addressed = submit(2, "platform.implementer")
         command = [sys.executable, str(SCRIPT), "follow", "--host", "codex", "--session", session]
-        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as follower:
+        with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              bufsize=0) as follower:
             try:
                 self.assertTrue(select.select([follower.stdout], [], [], 60)[0],
                                 "positive control never reached the doorbell")
+                self.assertEqual(follower.stdout.readline().decode(),
+                                 f"relay-monitor: armed for {recipient.seat_address}\n")
+                self.assertTrue(select.select([follower.stdout], [], [], 60)[0],
+                                "addressed relay missing after U3")
                 line = follower.stdout.readline().decode()
                 self.assertIn(f"adt read {addressed}", line)
                 self.assertNotIn(cc_only, line)
@@ -5375,6 +5472,13 @@ class ApiIndexBoundaryTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(_legacy_index_consumers(
                     path.read_text(encoding="utf-8"), note_keys=False))
+
+    def test_u3_state_does_not_exempt_a_legacy_key_in_the_same_function(self):
+        source = "def writer(note):\n    note['u3']['state'] = 'printed'\n"
+        self.assertEqual(_legacy_index_consumers(source), set())
+        for statement in ("note['printed']", "note['u3']['state'] = note.get('printed')"):
+            self.assertEqual(_legacy_index_consumers(source + "    " + statement + "\n"),
+                             {("writer", "printed")})
 
     def test_task7_census_rejects_each_new_consumer(self):
         source = SCRIPT.read_text(encoding="utf-8")
@@ -5892,21 +5996,9 @@ class ApiDoorbellTests(unittest.TestCase):
             future.result(timeout=60)
 
 
-class ApiFollowerTests(unittest.TestCase):
-    def setUp(self):
-        self.m = load_script()
-        self.assertTrue(hasattr(self.m, "_serve_api_doorbell"), "API follower is absent")
-        from relay_engine import api_client
-        self.api = api_client
-        self.trace = []
-        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session",
-                                            generation=1, seat_id="seat", project_id="project")
-        self.resumed = dict(session_id="session", generation="1", seat_id="seat", project_id="project")
-        self.replaced = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_replaced"}, "retry")
-        self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
-
+class FollowerDriver:
     def run_follower(self, responses, *, read_record=None, on_reply=None, on_pause=None, open_fault=None,
-                     on_retry=None, on_disarmed=None, on_armed=None):
+                     on_retry=None, on_disarmed=None, on_armed=None, on_first_wait=None):
         trace = self.trace
         replies = iter(responses)
 
@@ -5955,7 +6047,208 @@ class ApiFollowerTests(unittest.TestCase):
             return self.m._serve_api_doorbell(
                 self.record, "instance", lambda line: trace.append(("line", line)),
                 lambda: None, home=pathlib.Path("."), pause=pause, read_record=read_record,
-                on_retry=on_retry, on_disarmed=on_disarmed, on_armed=on_armed)
+                on_retry=on_retry, on_disarmed=on_disarmed, on_armed=on_armed,
+                on_first_wait=on_first_wait)
+
+class ArmedLineTests(FollowerDriver, TmpEnv):
+    def setUp(self):
+        super().setUp()
+        import window_record
+        from relay_engine import api_client
+
+        self.m = self.rm
+        self.api = api_client
+        self.trace = []
+        self.home = pathlib.Path.home()
+        self.store = self.m.NoteStore("psess")
+        self.record = window_record.WindowRecord(
+            window_key="cx-psess", host="codex", host_session_id="psess", seat_id="seat",
+            seat_address="seat@project", project_id="project", key_path="key", session_id="session",
+            generation=1, ready_path="ready", connected=True, written_at_ms=1)
+        self.store.update(lambda n: n.update(window=self.record.window_key, leader={"instance": "instance"}))
+        self.publish(self.record)
+        self.reader, writer = os.pipe()
+        self.addCleanup(os.close, self.reader)
+        self.addCleanup(os.close, writer)
+        os.set_blocking(self.reader, False)
+        self.sink = self.m.FdSink(writer)
+
+    def publish(self, record):
+        import store_lock
+        import window_record
+
+        with store_lock.held(store_lock.WINDOWS, home=self.home, deadline=None):
+            window_record.write(record, home=self.home)
+
+    def serve(self, *, on_reply=None, arrivals=False):
+        record = self.record
+        resumed = dict(session_id=record.session_id, generation=str(record.generation),
+                       seat_id=record.seat_id, project_id=record.project_id)
+        ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
+        replies = [resumed, {}]
+        for handle in ("1", "2"):
+            row = dict(relay_id=handle, sender="operator", subject="notice")
+            replies.append(dict(rows=[row] if arrivals else [], more="0", newest_handle=handle, held="0"))
+            if arrivals:
+                replies.extend([{"claimed": "true"}, {"outcome": "first"}])
+        replies.extend([ended, {}])
+
+        def confirm(served):
+            self.assertEqual(served, record)
+            self.trace.append(("first",))
+            self.m._announce_armed(self.store, self.sink, served, "instance", lambda: None, home=self.home)
+
+        self.trace.clear()
+        self.run_follower(replies, on_reply=on_reply, on_first_wait=confirm)
+        self.assertEqual(self.trace.count(("first",)), 1)
+        if arrivals:
+            order = [item[0] for item in self.trace if item[0] in
+                     ("first", "delivery.claim", "line", "delivery.acknowledge")]
+            self.assertEqual(order, ["first"] + ["delivery.claim", "line", "delivery.acknowledge"] * 2)
+            self.assertEqual([x[1]["relay_id"] for x in self.trace if x[0] == "delivery.acknowledge"],
+                             ["1", "2"])
+
+    def no_frame(self):
+        with self.assertRaises(BlockingIOError):
+            os.read(self.reader, 65536)
+
+    def one_frame(self):
+        expected = f"relay-monitor: armed for {self.record.seat_address}\n".encode()
+        self.assertEqual(os.read(self.reader, 65536), expected)
+        self.no_frame()
+        self.assertEqual(self.store.load()["u3"]["state"], "printed")
+
+    def test_changed_during_arm_is_not_confirmed(self):
+        def change(op, reply):
+            if op == "session.doorbell-state" and reply == {}:
+                self.publish(dataclasses.replace(self.record, written_at_ms=2))
+
+        self.serve(on_reply=change)
+        self.no_frame()
+
+    def check_retry(self, replace):
+        import fcntl
+        import window_record
+        from relay_engine import account_layout
+
+        next_record = dataclasses.replace(self.record, session_id="next", generation=2)
+        directory = os.open(account_layout.windows(self.home), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory)
+        wait = self.sink.wait_writable
+        write = os.write
+        attempts = []
+        turns = []
+        reads = []
+        read = window_record.read
+
+        def writable(seconds):
+            # Each wait, including the retry, must be outside both locks.
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(directory, fcntl.LOCK_UN)
+            with self.store.state_lock(timeout=60):
+                self.assertEqual(self.store.load()["u3"]["state"], "reserved")
+            turns.append(len(attempts))
+            if replace and attempts:
+                self.publish(next_record)
+            return wait(seconds)
+
+        def current(key, *, home):
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            reads.append(len(turns))
+            return read(key, home=home)
+
+        def blocked(fd, data):
+            if fd != self.sink.fd:
+                return write(fd, data)
+            # A parallel connect cannot enter WINDOWS between the read and this write.
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(reads[-1], len(turns))
+            attempts.append(data)
+            if len(attempts) == 1:
+                raise BlockingIOError(errno.EAGAIN, "not writable")
+            return write(fd, data)
+
+        with (mock.patch.object(self.sink, "wait_writable", writable),
+              mock.patch.object(window_record, "read", current),
+              mock.patch.object(os, "write", blocked)):
+            self.serve()
+        self.assertEqual(turns, [0, 1])
+        self.assertEqual(reads, [1, 2])
+        self.assertEqual(attempts, [b"relay-monitor: armed for seat@project\n"] * (1 if replace else 2))
+        if replace:
+            self.no_frame()
+            self.record = next_record
+            self.serve()
+        self.one_frame()
+        self.serve()
+        self.no_frame()
+
+    def test_zero_write_retries_only_for_unchanged_record(self):
+        self.check_retry(False)
+
+    def test_record_change_between_attempts_drops_old_line_until_new_answer(self):
+        self.check_retry(True)
+
+    def test_encoded_limit_includes_lf(self):
+        length = select.PIPE_BUF - len("relay-monitor: armed for é\n".encode())
+        for delta in (0, -1):
+            self.record = dataclasses.replace(self.record, generation=1 - delta,
+                                              seat_address="é" + "s" * (length + delta))
+            self.publish(self.record)
+            self.serve(arrivals=True)
+            if delta == 0:
+                self.no_frame()
+            else:
+                self.one_frame()
+
+    def test_blocking_pipe_keeps_arrivals(self):
+        os.set_blocking(self.sink.fd, True)
+        self.serve(arrivals=True)
+        self.no_frame()
+
+    def test_regular_file_keeps_arrivals(self):
+        with tempfile.TemporaryFile(dir=self.base) as stream:
+            self.sink = self.m.FdSink(stream.fileno())
+            self.serve(arrivals=True)
+            self.assertEqual(stream.tell(), 0)
+
+    def test_failed_reservation_keeps_arrivals_and_does_not_try_a_later_page(self):
+        with mock.patch.object(self.store, "save", side_effect=OSError("save failed")) as save:
+            self.serve(arrivals=True)
+        save.assert_called_once()
+        self.no_frame()
+        self.assertNotIn("u3", self.store.load())
+
+    def test_successor_entry_survives_a_late_printed_update(self):
+        successor = dict(instance="next", state="reserved", window_key=self.record.window_key,
+                         session_id="next", generation=2)
+        update = self.store.update
+
+        def take_over(fn, *args, **kwargs):
+            if self.store.load().get("u3"):
+                update(lambda n: n.update(leader={"instance": "next"}, u3=successor))
+            return update(fn, *args, **kwargs)
+
+        with mock.patch.object(self.store, "update", take_over):
+            self.serve()
+        self.assertEqual(os.read(self.reader, 65536), b"relay-monitor: armed for seat@project\n")
+        self.assertEqual(self.store.load()["u3"], successor)
+
+
+class ApiFollowerTests(FollowerDriver, unittest.TestCase):
+    def setUp(self):
+        self.m = load_script()
+        self.assertTrue(hasattr(self.m, "_serve_api_doorbell"), "API follower is absent")
+        from relay_engine import api_client
+        self.api = api_client
+        self.trace = []
+        self.record = types.SimpleNamespace(key_path="key", ready_path="ready", session_id="session",
+                                            generation=1, seat_id="seat", project_id="project")
+        self.resumed = dict(session_id="session", generation="1", seat_id="seat", project_id="project")
+        self.replaced = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_replaced"}, "retry")
+        self.ended = self.api.ApiErrorValue("E_API_AUTH", "refused", {"kind": "session_not_current"}, "retry")
 
     def test_matching_resume_confirms_only_after_first_wait_answer(self):
         empty = {"rows": [], "more": "0", "newest_handle": "0", "held": "0"}
@@ -5975,13 +6268,15 @@ class ApiFollowerTests(unittest.TestCase):
             for reply in (wrong, missing):
                 with self.subTest(field=field, missing=field not in reply):
                     self.trace.clear()
-                    result = self.run_follower([reply, {}], on_armed=lambda: self.fail("confirmed"))
+                    result = self.run_follower([reply, {}], on_armed=lambda: self.fail("confirmed"),
+                                               on_first_wait=lambda _: self.fail("unexpected U3"))
                     self.assertEqual(result[0], "session-not-current")
                     self.assertEqual([op for op, *_ in self.trace], ["open", "session.resume", "close"])
 
     def test_accepted_report_and_failed_first_wait_do_not_confirm(self):
         result = self.run_follower([self.resumed, {}, self.ended, {}],
-                                   on_armed=lambda: self.fail("confirmed before a wait answer"))
+                                   on_armed=lambda: self.fail("confirmed before a wait answer"),
+                                   on_first_wait=lambda _: self.fail("U3 before a wait answer"))
         self.assertEqual(result[0], "session-not-current")
         self.assertEqual([entry[1]["state"] for entry in self.trace
                           if entry[0] == "session.doorbell-state"], ["armed", "off"])

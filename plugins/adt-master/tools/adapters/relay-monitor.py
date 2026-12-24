@@ -1233,9 +1233,79 @@ _DELIVERY_EXITS = {
 }
 
 
+def _announce_armed(store, sink, record, instance, stop_reason, *, home):
+    """Reserve once, then try one complete U3 per writable turn before the first page."""
+    import store_lock
+    import window_record
+
+    identity = dict(window_key=record.window_key, session_id=record.session_id,
+                    generation=record.generation)
+    reservation = dict(identity, instance=instance, state="reserved")
+
+    def owner(note):
+        return (note.get("leader") or {}).get("instance") == instance
+
+    def reserve(note):
+        if not owner(note):
+            return
+        previous = note.get("u3")
+        if previous is not None:
+            if not isinstance(previous, dict) or previous == {"state": "suppressed"}:
+                return
+            if all(previous.get(key) == value for key, value in identity.items()):
+                return
+        note["u3"] = reservation
+
+    def mark_printed(note):
+        if owner(note) and note.get("u3") == reservation:
+            note["u3"]["state"] = "printed"
+
+    def usable_pipe():
+        return (stat.S_ISFIFO(os.fstat(sink.fd).st_mode)
+                and fcntl.fcntl(sink.fd, fcntl.F_GETFL) & os.O_NONBLOCK)
+
+    try:
+        saved = store.update(reserve, timeout=WRITE_BUDGET)
+        # Only this invocation installed the reservation. A restart cannot retry it.
+        if saved.get("u3") is not reservation:
+            return
+        address = record.seat_address
+        frame = f"relay-monitor: armed for {address}\n".encode("utf-8")
+        if not address.isprintable() or len(frame) >= select.PIPE_BUF or not usable_pipe():
+            return
+
+        while stop_reason() is None:
+            if not sink.wait_writable(WRITE_BUDGET):
+                if window_record.read(record.window_key, home=home) != record:
+                    return
+                continue
+            # Neither the note lock nor WINDOWS spans a pipe wait. Do not call
+            # connected_record here: it can itself take the note lock.
+            if stop_reason() is not None:
+                return
+            with store_lock.held(store_lock.WINDOWS, home=home, deadline=None):
+                if window_record.read(record.window_key, home=home) != record:
+                    return
+                if _STOP_SIGNAL or not usable_pipe():
+                    return
+                count = sink.write(frame)
+            if count:
+                if count == len(frame):
+                    store.update(mark_printed, timeout=WRITE_BUDGET)
+                return
+            # A zero-byte attempt is safe to retry only for the original owner.
+            with store.state_lock(timeout=WRITE_BUDGET):
+                note = store.load()
+                if not owner(note) or note.get("u3") != reservation:
+                    return
+    except (LockTimeout, store_lock.StoreLockBusy, OSError, ValueError):
+        # U3 is optional. Keep any saved reservation and still serve the page.
+        return
+
+
 def _serve_api_doorbell(
     record, instance_id, emit, stop_reason, *, home, pause, read_record=None, on_armed=None,
-    on_retry=None, on_disarmed=None,
+    on_retry=None, on_disarmed=None, on_first_wait=None,
 ):
     import pending_ends
     from adapters.connect import delivery_session_matches
@@ -1272,8 +1342,11 @@ def _serve_api_doorbell(
 
     def on_wait():
         # Only an answered wait confirms local readiness. Retry if the note was busy.
-        if on_armed is not None and current():
-            on_armed()
+        if (on_armed is not None or on_first_wait is not None) and current():
+            if on_armed is not None:
+                on_armed()
+            if loop.first and on_first_wait is not None:
+                on_first_wait(record)
         update_retry(None)
 
     def new_loop():
@@ -1495,10 +1568,14 @@ def _follow(args, session: str) -> int:
                 published_armed = armed
                 return True
 
+            def first_wait(record):
+                _announce_armed(store, sink, record, me["instance"], stop_reason, home=home)
+
             reason, exit_line = _serve_api_doorbell(
                 connected_record(), me["instance"], emit, stop_reason, home=home, pause=pause,
                 read_record=connected_record, on_armed=lambda: publish_armed(True),
-                on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False))
+                on_retry=delivery_retry, on_disarmed=lambda: publish_armed(False),
+                on_first_wait=first_wait)
         if reason == "terminated":
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):
