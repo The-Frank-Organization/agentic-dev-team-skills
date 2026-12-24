@@ -1875,11 +1875,27 @@ const statusCount = page => projectsArea(page).locator('h2').allTextContents();
 const missingStatus = 'v3 could not read the projects. It tries again while Projects is visible.';
 const incomplete = 'Some projects could not be shown.';
 const emptyStore = 'This store has no active projects.';
-const readTime = isLA ? '17:00' : '00:00';
-const staleRows = 'v3 could not read the projects this time. The states above were read at ' + readTime +
-  '. It tries again while Projects is visible.';
-const staleEmpty = 'v3 could not read the projects this time. At ' + readTime +
+const readTime = minute => (isLA ? '17:' : '00:') + String(minute).padStart(2, '0');
+const staleRowsAt = minute => 'v3 could not read the projects this time. The states above were read at ' +
+  readTime(minute) + '. It tries again while Projects is visible.';
+const staleEmptyAt = minute => 'v3 could not read the projects this time. At ' + readTime(minute) +
   ' this store had no active projects. It tries again while Projects is visible.';
+const staleRows = staleRowsAt(0);
+const staleTimeMessage = 'The stale line must use the last successful status time';
+
+// Change wall time without running the poll interval or expiring a held request.
+async function setProjectMinute(page, requests, minute) {
+  const counts = () => [readOperations(requests, 'engine.status').length, sessions(requests).length];
+  const before = counts();
+  const instant = Date.UTC(2026, 10, 1, 0, minute, 1);
+  await page.clock.setSystemTime(new Date(instant));
+  assert.equal(await page.evaluate(() => Date.now()), instant);
+  assert.deepEqual(counts(), before);
+  for (const request of requests) {
+    if (request.url() === origin + '/api/read/engine.status') assert.equal(request.failure(), null);
+  }
+}
+
 const failedStatus = { status: 503, json: { error: { code: 'unavailable' } } };
 const refusedRead = { status: 403, json: { error: 'refused' } };
 const projectReply = name => {
@@ -1919,12 +1935,12 @@ async function projectView(page, requests, initial) {
   return poll;
 }
 
-async function checkProjects(page, count, cells, lines = []) {
+async function checkProjects(page, count, cells, lines = [], message) {
   const area = projectsArea(page);
   assert.deepEqual(await statusCount(page), [count === null ? 'Projects' : 'Projects: ' + count]);
   assert.equal(await area.getByRole('table').count(), Number(cells.length > 0));
   assert.deepEqual(await statusCells(page), cells);
-  assert.deepEqual(await area.locator('p').allTextContents(), lines);
+  assert.deepEqual(await area.locator('p').allTextContents(), lines, message);
 }
 
 // Delay one response without blocking the next poll. Observe the page processing it on release.
@@ -1999,16 +2015,18 @@ const projectWalks = {
   async projects_b5(page, requests) {
     const poll = await projectView(page, requests, 'two');
     await checkProjects(page, 2, twoRows);
+    await setProjectMinute(page, requests, 1);
     await poll(failedStatus);
-    await checkProjects(page, null, twoRows, [staleRows]);
+    await checkProjects(page, null, twoRows, [staleRows], staleTimeMessage);
     await poll('one');
     await checkProjects(page, 1, oneRow);
   },
   async projects_b5e(page, requests) {
     const poll = await projectView(page, requests, 'empty');
     await checkProjects(page, 0, [], [emptyStore]);
+    await setProjectMinute(page, requests, 1);
     await poll(failedStatus);
-    await checkProjects(page, null, [], [staleEmpty]);
+    await checkProjects(page, null, [], [staleEmptyAt(0)], staleTimeMessage);
   },
   async projects_b5m(page, requests) {
     await projectView(page, requests, 'B-5m');
@@ -2018,8 +2036,9 @@ const projectWalks = {
     const poll = await projectView(page, requests, 'B-5p');
     const cells = ['east', 'served', 'west', 'served'];
     await checkProjects(page, null, cells, [incomplete]);
+    await setProjectMinute(page, requests, 1);
     await poll(failedStatus);
-    await checkProjects(page, null, cells, [incomplete, staleRows]);
+    await checkProjects(page, null, cells, [incomplete, staleRows], staleTimeMessage);
   },
   async projects_b5z(page, requests) {
     const poll = await projectView(page, requests, 'B-5z');
@@ -2066,10 +2085,12 @@ const projectWalks = {
     const poll = await projectView(page, requests, 'one');
     await checkProjects(page, 1, oneRow);
     const older = await holdStatus(page, 'two', () => page.clock.runFor(5000));
+    await setProjectMinute(page, requests, 1);
     await poll(failedStatus);
-    await checkProjects(page, null, oneRow, [staleRows]);
+    await checkProjects(page, null, oneRow, [staleRows], staleTimeMessage);
+    await setProjectMinute(page, requests, 2);
     await older();
-    await checkProjects(page, null, twoRows, [staleRows]);
+    await checkProjects(page, null, twoRows, [staleRowsAt(2)], staleTimeMessage);
   },
   async projects_b7d(page, requests) {
     const poll = await projectView(page, requests, 'one');
@@ -2077,12 +2098,12 @@ const projectWalks = {
     for (const signOut of [false, true]) {
       const late = await holdStatus(page, 'four', () => page.clock.runFor(5000));
       await Promise.all([handledRead(page, 'engine.status'), backToQueue(page, requests)]);
-      await page.route(listRoute, route => route.fulfill(refusedRead), { times: 1 });
       await page.route('**/api/session', route => route.fulfill(signOut
         ? refusedRead : { json: { csrf_token: 'new-test-token' } }), { times: 1 });
-      await Promise.all([handledPath(page, '/api/session'), handledRead(page, 'engine.status'),
-        button(page, 'Projects').click()]);
       if (signOut) {
+        await page.route(listRoute, route => route.fulfill(refusedRead), { times: 1 });
+        await Promise.all([handledPath(page, '/api/session'), handledRead(page, 'engine.status'),
+          button(page, 'Projects').click()]);
         assert.ok((await page.locator('body').innerText()).includes(signedOut));
         await late();
         assert.ok((await page.locator('body').innerText()).includes(signedOut));
@@ -2091,10 +2112,33 @@ const projectWalks = {
         assert.ok(await page.evaluate(() => projectRecord.kept === null && projectRecord.failedAfter === 0),
           'A late reply must not restore project data after sign-out');
       } else {
+        // Finish the opening status under the old token before the refusal changes it.
+        const gate = Promise.withResolvers();
+        await page.route(listRoute, async route => {
+          await gate.promise;
+          await route.fulfill(refusedRead);
+        }, { times: 1 });
+        try {
+          await Promise.all([page.waitForRequest(listRoute), handledRead(page, 'engine.status'),
+            button(page, 'Projects').click()]);
+          await checkProjects(page, 1, oneRow);
+          const changed = sessionHandled(page);
+          gate.resolve();
+          await changed;
+        } finally {
+          gate.resolve();
+        }
+        assert.ok(await page.evaluate(() => state.csrf === 'new-test-token' &&
+          projectRecord.kept === null && projectRecord.failedAfter === 0));
         assert.deepEqual(await statusCells(page), []);
-        await Promise.all([handledRead(page, 'checkout.list'), poll('two')]);
-        await checkProjects(page, 2, twoRows);
+
+        // With no newer success, only the token check can reject this old response.
+        const before = readOperations(requests, 'engine.status').length;
         await late();
+        assert.equal(readOperations(requests, 'engine.status').length, before);
+        assert.deepEqual(await statusCells(page), [], 'The old token must not restore project rows');
+        assert.ok(await page.evaluate(() => projectRecord.kept === null));
+        await Promise.all([handledRead(page, 'checkout.list'), poll('two')]);
         await checkProjects(page, 2, twoRows);
       }
     }
