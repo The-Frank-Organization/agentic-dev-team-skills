@@ -1,5 +1,6 @@
 """Unit 3 seat documentation checks for relay reads and submissions."""
 
+import ast
 from collections import Counter
 import re
 import runpy
@@ -59,6 +60,57 @@ def expected_role_paths() -> list[str]:
         for tier, plugin in generator["PLUGINS"].items()
         for role in plugin["skills"] if role in generator["ROLE_SKILLS"]
     ]
+
+
+class TestReturningChat(KitTreeCase):
+    """Step 2 sends a returning chat to the operator on both hosts."""
+
+    def check_policy(self, source):
+        tree = ast.parse(source)
+        reason = "#1645 step 2"
+        name = "RETURNING_CHAT_PASS"
+        stores = [node for node in ast.walk(tree)
+                  if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)]
+        if not stores:
+            helpers = [node for node in ast.walk(tree)
+                       if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                       and node.name == "_returning_chat_pass"]
+            self.assertFalse(helpers, reason)
+            return
+        self.assertEqual(len(stores), 1, reason)
+        assignments = [node for node in tree.body
+                       if isinstance(node, ast.Assign) and node.targets == stores]
+        self.assertEqual(len(assignments), 1, reason)
+        policy = assignments[0].value
+        self.assertIsInstance(policy, ast.Dict, reason)
+        self.assertEqual(len(policy.keys), 2, reason)
+        for host in ("claude-code", "codex"):
+            values = [value for key, value in zip(policy.keys, policy.values)
+                      if isinstance(key, ast.Constant) and key.value == host]
+            message = f"{reason}: {host}"
+            self.assertEqual(len(values), 1, message)
+            self.assertIsInstance(values[0], ast.Constant, message)
+            self.assertIs(values[0].value, False, message)
+
+    def test_returning_chat(self):
+        self.check_policy(self.canonical_text("tools/adapters/pre_tool_use.py"))
+
+    def test_returning_chat_controls(self):
+        helper = "def _returning_chat_pass(host): return RETURNING_CHAT_PASS[host]\n"
+        valid = {'claude-code': False, 'codex': False}
+        self.check_policy("other = False")
+        self.check_policy(helper + f"RETURNING_CHAT_PASS = {valid!r}")
+        for change, policy in (
+            ("codex", {**valid, "codex": True}),
+            ("claude-code", {**valid, "claude-code": True}),
+            ("missing", {"codex": False}),
+            ("helper alone", None),
+            ("extra", {**valid, "other": False}),
+            ("numeric zero", {**valid, "codex": 0}),
+        ):
+            source = helper if policy is None else helper + f"RETURNING_CHAT_PASS = {policy!r}"
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, "#1645 step 2"):
+                self.check_policy(source)
 
 
 class TestReconnect(KitTreeCase):
