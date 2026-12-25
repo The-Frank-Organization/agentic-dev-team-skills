@@ -1122,7 +1122,7 @@ def _run_pr_view(number, *, cwd):
     env.update(LC_ALL='C', GH_PROMPT_DISABLED='1', NO_COLOR='1')
     try:
         result = subprocess.run(
-            ['gh', 'pr', 'view', number, '--json', 'headRefName,baseRefName,headRefOid'],
+            ['gh', 'pr', 'view', number, '--json', 'headRefName,baseRefName,headRefOid,isCrossRepository'],
             cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=30)
     except FileNotFoundError:
         return ('gh-missing', 'gh is not installed. Install gh and try again.'), None
