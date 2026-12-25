@@ -147,6 +147,7 @@ class InstalledActTests(unittest.TestCase):
         parent_env = dict(os.environ, HOME=str(self.home), TMPDIR=str(scratch_tmp),
                           XDG_RUNTIME_DIR=str(scratch_tmp))
         self.enterContext(patch.dict(os.environ, parent_env, clear=True))
+        self.enterContext(patch.object(tempfile, 'tempdir', str(scratch_tmp)))
         self.keys = {}
         admission = admitted_store_fixture(self.store, P, project_name='served', seed=self.seed)
         ticks = count(1_700_000_000_000)
