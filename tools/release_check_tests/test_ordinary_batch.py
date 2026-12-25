@@ -196,7 +196,7 @@ class OrdinaryBatchTests(unittest.TestCase):
             with patch.object(batch.sys, "platform", "linux"), \
                  patch.object(batch.Path, "home", return_value=self.root), \
                  patch.object(approval_seal, "production_root", return_value=self.root / "fixture-seal"), \
-                 patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(TMP, TMP)), \
+                 patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(self.root, self.root)), \
                  patch.object(batch, "check_ordinary_disk"), patch.object(batch, "check_ordinary_acl"):
                 self.assertEqual(batch.run_ordinary(release, self.repo, output, plan,
                                                     "debianhome", os.environ), 2)
@@ -462,7 +462,7 @@ class FoldContracts(unittest.TestCase):
         with mask(0o022), patch.object(batch.sys, "platform", "darwin" if stage == "mac-witness" else "linux"), \
              patch.object(batch.Path, "home", return_value=self.root), \
              patch.object(approval_seal, "production_root", return_value=self.root / "fixture-seal"), \
-             patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(TMP, TMP)), \
+             patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(self.root, self.root)), \
              patch.object(batch, "check_ordinary_disk"), patch.object(batch, "check_ordinary_acl"), \
              patch.object(batch, "ordinary_power", side_effect=lambda _: batch._without_power()), \
              patch.object(batch, "ordinary_roster", return_value=[("fixture", argv, test_args)]):
