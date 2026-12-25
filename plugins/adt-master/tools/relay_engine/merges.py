@@ -75,7 +75,22 @@ def _orchestrator_serves(conn, project_id, seat_id=None):
     return bool(serving) if seat_id is None else seat_id in serving
 
 
-def _claim_bundle(conn, sender, repository_id, branch):
+def _claim_team(conn, project_id, repository_id, bundle_id, holder_seat_id) -> str | None:
+    # A pair opener owns the claim even when its team can no longer act.
+    opener = _one(conn, "SELECT t.id FROM bundles b JOIN team_instances t ON t.id=b.team_instance_id"
+                  " WHERE b.id=? AND t.level='pair'", (bundle_id,))
+    if opener is not None:
+        return opener[0]
+    holder = _one(conn, "SELECT t.id FROM seats s JOIN team_instances t ON t.id=s.team_instance_id"
+                  " JOIN slips i ON i.seat_id=s.id"
+                  " WHERE s.id=? AND s.state!='stood-down' AND t.project_id=?"
+                  " AND t.level='pair' AND t.closed_at IS NULL"
+                  " AND i.kind='implement' AND i.state='live' AND i.bundle_id=? AND i.repository_id=?",
+                  (holder_seat_id, project_id, bundle_id, repository_id))
+    return holder[0] if holder else None
+
+
+def _claim_bundle(conn, sender, repository_id, branch) -> tuple[str, str, str, str]:
     project = sender.project_id
     if not _one(conn, 'SELECT 1 FROM repositories WHERE id = ? AND project_id = ?',
                 (repository_id, project)):
@@ -91,7 +106,7 @@ def _claim_bundle(conn, sender, repository_id, branch):
         short = branch.removeprefix('refs/heads/')
         if short != 'HEAD' and not short.startswith('refs/'):
             sibling = short
-    lookup = ('SELECT b.id, b.name, b.team_instance_id FROM branch_bindings bb'
+    lookup = ('SELECT b.id, b.name, bb.seat_id FROM branch_bindings bb'
               ' JOIN bundles b ON b.id = bb.bundle_id'
               ' WHERE bb.repository_id = ? AND bb.branch = ? AND b.project_id = ?'
               ' AND b.closed_at IS NULL')
@@ -99,16 +114,25 @@ def _claim_bundle(conn, sender, repository_id, branch):
     other = _one(conn, lookup, (repository_id, sibling, project)) if sibling is not None else None
     if bundle is None or (other is not None and other[0] != bundle[0]):
         raise MergeClaimRefused('head-branch-unbound')
-    if sender.team_instance_id != bundle[2] or not _one(
+    bundle_id, name, holder = bundle
+    team = _claim_team(conn, project, repository_id, bundle_id, holder)
+    if team is None or sender.team_instance_id != team or not _one(
         conn, 'SELECT 1 FROM seats s JOIN team_instances t ON t.id = s.team_instance_id'
               " WHERE s.id = ? AND t.id = ? AND t.project_id = ? AND s.role = 'planner'"
               " AND t.closed_at IS NULL AND s.state != 'stood-down'",
-        (sender.seat_id, bundle[2], project),
+        (sender.seat_id, team, project),
     ):
         raise MergeClaimRefused('not-planner')
     if not _orchestrator_serves(conn, project):
         raise MergeClaimRefused('no-orchestrator')
-    return bundle
+    return bundle_id, name, team, holder
+
+
+def _same_claim_owner(conn, claim_id, sender_seat_id, bundle_id, holder_seat_id) -> bool:
+    owner = _one(conn, 'SELECT c.claimer_seat_id, c.bundle_id, bb.seat_id FROM merge_claims c'
+                 ' JOIN branch_bindings bb ON bb.repository_id=c.repository_id AND bb.branch=c.head_branch'
+                 ' WHERE c.id=?', (claim_id,))
+    return owner is not None and tuple(owner) == (sender_seat_id, bundle_id, holder_seat_id)
 
 
 def _review_route(conn, ctx, team_id, restore_authorizer):
@@ -209,13 +233,15 @@ def _claim_step(conn, ctx, repository_id, pr, head, head_branch, target_branch,
         raise ValueError('merge identity fields must be nonempty single-line text')
     sender = ctx.sender
     submit.run_sender_check(conn, ctx, restore_authorizer=restore_authorizer)
-    bundle, name, team_id = _claim_bundle(conn, sender, repository_id, head_branch)
+    bundle, name, team_id, holder = _claim_bundle(conn, sender, repository_id, head_branch)
     route = _review_route(conn, ctx, team_id, restore_authorizer)
     existing = _one(conn, 'SELECT c.id,c.head,r.handle FROM merge_claims c'
                           ' JOIN relays r ON r.id=c.id WHERE c.project_id=?'
                           " AND c.repository_id=? AND c.pr=? AND c.state='open'",
                     (sender.project_id, repository_id, pr))
     if existing is not None:
+        if not _same_claim_owner(conn, existing[0], sender.seat_id, bundle, holder):
+            raise MergeClaimRefused('not-planner')
         reason = 'head-moved'
         if existing[1] == head:
             if not _is_cut(conn, sender.project_id, existing[2], restore_authorizer=restore_authorizer):
@@ -421,6 +447,38 @@ def _verification_hold(conn, claim, kind, slip, planner):
                          unblocker, slip)
 
 
+def _implementation_report(conn, claim_id) -> tuple[str | None, bool]:
+    """Select evidence for this holder before checking its verification state."""
+    binding = _one(conn, 'SELECT c.bundle_id, c.repository_id, c.head, bb.seat_id FROM merge_claims c'
+                   ' JOIN branch_bindings bb ON bb.repository_id=c.repository_id AND bb.branch=c.head_branch'
+                   ' WHERE c.id=?', (claim_id,))
+    if binding is None:
+        return None, False
+    bundle, repository, head, holder = binding
+    count, = _one(conn, 'SELECT count(*) FROM branch_bindings'
+                  ' WHERE bundle_id=? AND repository_id=? AND seat_id=?', (bundle, repository, holder))
+    reports = ("SELECT r.id FROM relays r JOIN verification_requests v ON v.claim_relay_id=r.id"
+               " JOIN relays dispatch ON dispatch.id=r.parent_id"
+               " WHERE v.kind='implementation' AND r.bundle_id=? AND r.sender_seat_id=?"
+               " AND dispatch.repository_id=? ORDER BY r.created_at DESC, r.id DESC")
+    with closing(conn.execute(reports, (bundle, holder, repository))) as rows:
+        for report, in rows:
+            if count == 1:
+                return report, False
+            # Skip only reports that unambiguously concern other commits.
+            with closing(conn.execute(
+                "SELECT target_commit FROM edges WHERE from_relay_id=?"
+                " AND kind='ref' AND target_type='git' AND target_repository_id=?",
+                (report, repository),
+            )) as refs:
+                commits = {row[0] for row in refs}
+            if not commits:
+                return None, True
+            if head in commits:
+                return (report if len(commits) == 1 else None), True
+    return None, count > 1
+
+
 def _act_merge(conn, seat_id, project, effect, *, slip_id=None):
     root = slips._orchestrator(conn, project)
     if not _orchestrator_serves(conn, project, seat_id):
@@ -433,10 +491,11 @@ def _act_merge(conn, seat_id, project, effect, *, slip_id=None):
         return _catalogue_answer('merge-target-unmeasured', 'operator')
     args = [seat_id, project, effect.repository_id, effect.pr]
     sql = ('SELECT ' + ', '.join('s.' + name for name in slips._SLIP_FIELDS) +
-           ', s.end_reason, i.source, i.waive, c.head, c.target_branch, t.name'
+           ', s.end_reason, i.source, i.waive, c.head, c.target_branch, t.name, p.name'
            ' FROM merge_intents i JOIN merge_claims c ON c.id=i.claim_id'
-           ' JOIN slips s ON s.id=i.slip_id JOIN bundles b ON b.id=c.bundle_id'
-           ' JOIN team_instances t ON t.id=b.team_instance_id'
+           ' JOIN slips s ON s.id=i.slip_id JOIN seats owner ON owner.id=c.claimer_seat_id'
+           ' JOIN team_instances t ON t.id=owner.team_instance_id'
+           ' JOIN repositories p ON p.id=c.repository_id'
            " WHERE s.seat_id=? AND c.project_id=? AND c.repository_id=? AND c.pr=? AND s.kind='merge'")
     if slip_id is not None:
         sql += ' AND i.slip_id=?'
@@ -446,7 +505,7 @@ def _act_merge(conn, seat_id, project, effect, *, slip_id=None):
         return slips._answer('slip-missing', strings.render('authority-missing-landing'), root)
     n = len(slips._SLIP_FIELDS)
     slip = slips._slip(row[:n])
-    ending, source, waive, head, target, team = row[n:]
+    ending, source, waive, head, target, team, repository = row[n:]
     planner = team + '.planner'
     if slip['state'] != 'live':
         reason = strings.render('authority-state', state=slip['state'])
@@ -464,10 +523,11 @@ def _act_merge(conn, seat_id, project, effect, *, slip_id=None):
         hold = _verification_hold(conn, claim, 'merge', slip, planner)
         if hold is not None:
             return hold
-        report = _one(conn, "SELECT r.id FROM relays r JOIN verification_requests v ON v.claim_relay_id=r.id"
-                      " WHERE r.bundle_id=? AND v.kind='implementation'"
-                      ' ORDER BY r.created_at DESC, r.id DESC LIMIT 1', (slip['bundle_id'],))
-        hold = _verification_hold(conn, report[0] if report else None, 'implementation', slip, planner)
+        report, several = _implementation_report(conn, claim)
+        if report is None and several:
+            reason = strings.render('authority-report-unclear', repository=repository, head=head)
+            return slips._answer('verification-pending', reason, planner, slip)
+        hold = _verification_hold(conn, report, 'implementation', slip, planner)
         if hold is not None:
             return hold
     shown = {row[0] for row in conn.execute("SELECT finding_id FROM waiver_findings"
@@ -595,10 +655,8 @@ def _operator_apply(conn, call, args, by_principal, surface, now_ms):
             if shown_state != claims.verification_state(conn, claim_id):
                 return 'verification_changed'
             if shown_state == 'approved':
-                report = _one(conn, "SELECT r.id FROM relays r JOIN verification_requests v ON v.claim_relay_id=r.id"
-                              " WHERE r.bundle_id=? AND v.kind='implementation'"
-                              " ORDER BY r.created_at DESC, r.id DESC LIMIT 1", (bundle,))
-                if report is not None and claims.verification_state(conn, report[0]) == 'approved':
+                report, _ = _implementation_report(conn, claim_id)
+                if report is not None and claims.verification_state(conn, report) == 'approved':
                     return 'verification_changed'
             if any(row.id not in args['shown_findings'] for row in queries.blocking_findings(conn, bundle)):
                 return 'findings_changed'
