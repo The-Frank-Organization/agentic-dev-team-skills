@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import fixture_receipt
+
 TOOLS = Path(__file__).resolve().parents[1]
 ROWS = ("R1", "R3", "R4", "R5", "R7", "R8", "R9", "R10", "R11", "R12", "R14")
 RUN_TIME = "2026-12-03T08:00:00+00:00"
@@ -1127,7 +1129,7 @@ class DeclaredRestart(unittest.TestCase):
         head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
         # Use a short path for AF_UNIX, including on hosts with long temporary paths.
         scratch = next((p for p in repo.parents if p.name == 'remote-work'), Path('/tmp'))
-        with tempfile.TemporaryDirectory(dir=scratch, prefix='r') as temp:
+        with fixture_receipt.temp_context(dir=scratch, prefix='r', test=self.id(), case=case) as temp:
             base = Path(temp).resolve()
             clone = base / 'c'
             subprocess.run(['git', 'clone', '-q', '--no-checkout', '--local', str(repo), str(clone)], check=True)
