@@ -3920,6 +3920,16 @@
     "class": "D"
   },
   {
+    "file": "tools/relay_engine/tests/test_store_rechain.py",
+    "function": "TestNewFolderPass.run_pass",
+    "call": "17",
+    "value": 17,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
     "file": "tools/relay_engine/tests/test_submit.py",
     "function": "TestConcurrency.test_busy_store_answers_store_busy",
     "call": "sqlite3.connect(path, timeout=0.05)",
