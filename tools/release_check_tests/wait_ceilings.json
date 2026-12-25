@@ -4410,6 +4410,16 @@
     "class": "D"
   },
   {
+    "file": "tools/release_check_tests/fixture_receipt.py",
+    "function": "_peek",
+    "call": "sock.settimeout(0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "nonblocking MSG_PEEK checks for early data without extending the exchange deadline",
+    "class": "E"
+  },
+  {
     "file": "tools/release_check_tests/test_operator_acts.py",
     "function": "OperatorActsTests._terminal_answer",
     "call": "time.sleep(1.2)",
