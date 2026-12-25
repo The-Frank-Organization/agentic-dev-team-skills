@@ -280,12 +280,28 @@ def _pr_claim_args(args, client, *, resolve_checkout, run_gh):
     failure, reply = run_gh(args.pr, cwd=cwd)
     if failure is not None:
         return _pr_refusal(*failure)
+    cross_repository = reply.get('isCrossRepository')
+    if cross_repository is not False:
+        if cross_repository is True:
+            return _pr_refusal('pr-cross-repository',
+                               "The PR's source branch is in another repository, for example a fork. "
+                               "ADT can claim a PR only when its source and target branches are in the same repository.")
+        return _pr_refusal('pr-cross-repository',
+                           "ADT could not confirm that the PR's source and target branches are in the same repository. "
+                           "Check what gh pr view returns for isCrossRepository, then try again.")
     if reply['headRefOid'] != args.head:
         return _pr_refusal('pr-head-mismatch',
                            f'PR head {reply["headRefOid"]} differs from requested head {args.head}. '
                            'The PR may belong to another repository.')
+    if reply['headRefName'] == 'HEAD':
+        return _pr_refusal('pr-head-branch-invalid',
+                           "gh returned HEAD as the PR's source branch name. Check the PR's source branch, then try again.")
+    head_branch = 'refs/heads/' + reply['headRefName']
+    if len(head_branch) > 4096:
+        return _pr_refusal('pr-head-branch-invalid',
+                           "The PR's source branch name is longer than 4085 characters. Use a shorter branch name.")
     return {'repository_id': args.repository, 'pr': args.pr, 'head': args.head,
-            'head_branch': reply['headRefName'], 'target_branch': reply['baseRefName']}
+            'head_branch': head_branch, 'target_branch': reply['baseRefName']}
 
 
 def _pr_command(args, *, resolve_checkout, run_gh, resolver):
