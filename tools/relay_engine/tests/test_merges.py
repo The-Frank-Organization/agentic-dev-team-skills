@@ -164,6 +164,132 @@ class TestMergeClaims(SlipStore):
         self.assertEqual(self.conn.total_changes, before)
         self.assertFalse(self.conn.in_transaction)
 
+    def bind_branch(self, branch, *, seat=IMPL, repo='repo-1'):
+        answer = self.act(seat=seat, repo=repo, branch=branch)
+        self.assertEqual(answer.outcome, 'allow', answer)
+        return self.conn.execute(
+            'SELECT bundle_id FROM branch_bindings WHERE repository_id=? AND branch=? AND seat_id=?',
+            (repo, branch, seat.seat_id)).fetchone()[0]
+
+    def bind_other_bundle(self, branch, *, owner=PLANNER, holder=IMPL, repo='repo-1'):
+        from relay_engine.tests.test_slips import with_repo
+        self.submit(draft(to=ORCH.address, bundle='second-work'), owner)
+        operator = submit.SeatRef('operator', 'operator', 'operator', None, PROJECT)
+        grant = self.submit(with_repo(draft(kind='IMPL', needs='act', bundle='second-work',
+                                            to=holder.address), 'bivpak' if repo == 'repo-1' else 'other'),
+                            operator)
+        other = self.bind_branch(branch, seat=holder, repo=repo)
+        self.assertEqual(other, self.relay(grant.relay_id)['bundle_id'])
+        self.assertNotEqual(other, self.bundle_id)
+        self.assertEqual(self.conn.execute('SELECT team_instance_id FROM bundles WHERE id=?',
+                                           (other,)).fetchone(), (owner.team_instance_id,))
+        return other
+
+    def expect_binding(self, branch, pr, bundle, *, sender=PLANNER):
+        if bundle is None:
+            self.assert_refused('head-branch-unbound', branch=branch, pr=pr, sender=sender)
+            return
+        claim = self.merge_claim(branch=branch, pr=pr, sender=sender)
+        self.assertEqual(self.conn.execute(
+            'SELECT bundle_id, head_branch, pr FROM merge_claims WHERE id=?', (claim,)).fetchone(),
+            (bundle, branch, pr))
+
+    def test_full_ref_binding_full_request(self):
+        self.bind_branch('refs/heads/x')
+        for pr, caller in enumerate(('new', 'api'), 31):
+            with self.subTest(caller=caller):
+                self.expect_binding('refs/heads/x', pr, self.bundle_id)
+
+    def test_full_ref_binding_old_short_request(self):
+        self.bind_branch('refs/heads/x')
+        self.expect_binding('x', 31, None)
+
+    def test_short_binding_cases(self):
+        self.bind_branch('x')
+        self.expect_binding('x', 31, self.bundle_id)
+        self.expect_binding('refs/heads/x', 32, None)
+
+    def test_duplicate_spellings_one_bundle(self):
+        for branch in ('x', 'refs/heads/x'):
+            self.assertEqual(self.bind_branch(branch), self.bundle_id)
+        self.expect_binding('x', 31, self.bundle_id)
+        self.expect_binding('refs/heads/x', 32, self.bundle_id)
+
+    def test_conflicting_spellings_one_team(self):
+        self.bind_branch('x')
+        self.bind_other_bundle('refs/heads/x')
+        for pr, branch in enumerate(('x', 'refs/heads/x'), 31):
+            with self.subTest(branch=branch):
+                self.expect_binding(branch, pr, None)
+
+    def test_conflicting_spellings_two_teams(self):
+        self.bind_branch('x')
+        self.bind_other_bundle('refs/heads/x', owner=OTHER, holder=SECOND)
+        for pr, (branch, sender) in enumerate((('x', PLANNER), ('refs/heads/x', OTHER)), 31):
+            with self.subTest(branch=branch):
+                self.expect_binding(branch, pr, None, sender=sender)
+
+    def test_closed_rows(self):
+        self.bind_branch('x')
+        self.bind_branch('closed-only')
+        other = self.bind_other_bundle('refs/heads/x')
+        with self.conn:
+            self.conn.execute('UPDATE bundles SET closed_at=? WHERE id=?', (self.clock, self.bundle_id))
+        self.expect_binding('x', 31, None)
+        self.expect_binding('refs/heads/x', 32, other)
+        self.expect_binding('closed-only', 33, None)
+
+    def test_literal_names(self):
+        ordinary, literal = 'refs/heads/x', 'refs/heads/refs/heads/x'
+        self.bind_branch(ordinary)
+        for pr, (caller, name, bundle) in enumerate((
+                ('new', literal, None), ('old', ordinary, self.bundle_id),
+                ('api', ordinary, self.bundle_id), ('api', literal, None)), 31):
+            with self.subTest(caller=caller, name=name, both=False):
+                self.expect_binding(name, pr, bundle)
+        other = self.bind_other_bundle(literal)
+        for pr, (caller, name, bundle) in enumerate((
+                ('new', literal, other), ('api', literal, other), ('old', ordinary, self.bundle_id)), 35):
+            with self.subTest(caller=caller, name=name, both=True):
+                self.expect_binding(name, pr, bundle)
+
+    def test_raw_head_refused(self):
+        self.expect_binding('HEAD', 31, None)
+        self.bind_branch('HEAD')
+        self.expect_binding('HEAD', 32, None)
+
+    def test_refs_heads_head_exact(self):
+        self.bind_branch('HEAD')
+        self.expect_binding('refs/heads/HEAD', 31, None)
+        named = self.bind_other_bundle('refs/heads/HEAD')
+        self.expect_binding('refs/heads/HEAD', 32, named)
+
+    def test_repository_order(self):
+        self.assert_refused('repository-unknown', repo='unregistered', branch='HEAD')
+
+    def test_repository_isolation(self):
+        self.bind_branch('x')
+        self.assert_refused('head-branch-unbound', repo='repo-2', branch='x', pr=31)
+        self.bind_other_bundle('refs/heads/x', repo='repo-2')
+        self.expect_binding('x', 32, self.bundle_id)
+
+    def test_wrong_team_not_planner(self):
+        self.assert_refused('not-planner', sender=OTHER)
+
+    def test_conflict_before_reuse(self):
+        claim = self.merge_claim()
+        self.bind_other_bundle('refs/heads/work')
+        self.assert_refused('head-branch-unbound')
+        self.assertEqual(self.conn.execute(
+            'SELECT state, bundle_id FROM merge_claims WHERE id=?', (claim,)).fetchone(),
+            ('open', self.bundle_id))
+
+    def test_identical_retry_reuses(self):
+        claim = self.merge_claim()
+        before = self.conn.total_changes
+        self.assertEqual(self.merge_claim(), claim)
+        self.assertEqual(self.conn.total_changes, before)
+
     def test_merge_claim_files_request(self):
         claims.assign_reviewer(self.conn, PLANNER.team_instance_id, SECOND.seat_id,
                                'operator', self.clock, surface='page')

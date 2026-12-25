@@ -17,6 +17,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import fixture_receipt
 from test_batch import batch, rc
 from relay_engine import approval_seal
 from relay_engine.tests.wait_support import wait_until
@@ -41,9 +42,7 @@ class OrdinaryBatchTests(unittest.TestCase):
     def setUp(self):
         # The fold test classes share this setup. Restore the mask after fixture cleanup.
         self.enterContext(mask(0o022))
-        area = tempfile.TemporaryDirectory(prefix="obh-", dir=TMP)
-        self.addCleanup(area.cleanup)
-        self.root = Path(area.name)
+        self.root = fixture_receipt.temp_root(self, prefix="obh-", dir=TMP)
         self.repo = self.root / "checkout"
         self.repo.mkdir()
 
@@ -96,14 +95,15 @@ class OrdinaryBatchTests(unittest.TestCase):
             self.assert_stop("incomplete-run", batch.check_ordinary_disk, self.root, 101)
 
     def test_long_tmp_root_is_replaced_by_short_owned_folder(self):
-        self.assertTrue(hasattr(batch, "ordinary_scratch"), "no socket path preflight")
-        deep = self.root / ("a" * 100)
-        deep.mkdir()
-        with batch.ordinary_scratch(deep, TMP) as path:
-            self.assertEqual(path.parent, TMP)
-            self.assertTrue(path.is_dir())
-        self.assertFalse(path.exists())
-        self.assertEqual(list(deep.iterdir()), [])
+        with fixture_receipt.s2_patches(self, batch):
+            self.assertTrue(hasattr(batch, "ordinary_scratch"), "no socket path preflight")
+            deep = self.root / ("a" * 100)
+            deep.mkdir()
+            with batch.ordinary_scratch(deep, TMP) as path:
+                self.assertEqual(path.parent, TMP)
+                self.assertTrue(path.is_dir())
+            self.assertFalse(path.exists())
+            self.assertEqual(list(deep.iterdir()), [])
 
     def test_acl_requires_setting_and_reading_the_default_attribute(self):
         self.assertTrue(hasattr(batch, "check_ordinary_acl"), "no ACL preflight")
@@ -196,7 +196,7 @@ class OrdinaryBatchTests(unittest.TestCase):
             with patch.object(batch.sys, "platform", "linux"), \
                  patch.object(batch.Path, "home", return_value=self.root), \
                  patch.object(approval_seal, "production_root", return_value=self.root / "fixture-seal"), \
-                 patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(TMP, TMP)), \
+                 patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(self.root, self.root)), \
                  patch.object(batch, "check_ordinary_disk"), patch.object(batch, "check_ordinary_acl"):
                 self.assertEqual(batch.run_ordinary(release, self.repo, output, plan,
                                                     "debianhome", os.environ), 2)
@@ -462,7 +462,7 @@ class FoldContracts(unittest.TestCase):
         with mask(0o022), patch.object(batch.sys, "platform", "darwin" if stage == "mac-witness" else "linux"), \
              patch.object(batch.Path, "home", return_value=self.root), \
              patch.object(approval_seal, "production_root", return_value=self.root / "fixture-seal"), \
-             patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(TMP, TMP)), \
+             patch.object(batch, "ordinary_scratch", side_effect=lambda *_: scratch(self.root, self.root)), \
              patch.object(batch, "check_ordinary_disk"), patch.object(batch, "check_ordinary_acl"), \
              patch.object(batch, "ordinary_power", side_effect=lambda _: batch._without_power()), \
              patch.object(batch, "ordinary_roster", return_value=[("fixture", argv, test_args)]):
