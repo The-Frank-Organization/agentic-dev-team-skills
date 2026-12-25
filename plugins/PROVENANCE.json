@@ -1082,7 +1082,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/merges.py",
-    "sha256": "17cf368069ae9de68c927964accd2c55e3047ca6585795fca621ceaca6b1c22b",
+    "sha256": "58c47f20e5cfecd97b102ee7ea3d42a9eb08227f7cb17971254d389905e2da33",
     "source": "tools/relay_engine/merges.py"
   },
   {
@@ -1400,7 +1400,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/strings.py",
-    "sha256": "d202d1ec9c4882eac225ddd938d9670919fb20af98d6d019170c854ffc620e8d",
+    "sha256": "e0f05bb8b056d76433df73e34e0fc983a8dbddd40bb393c59dd6e18b9cd2e0e6",
     "source": "tools/relay_engine/strings.py"
   },
   {
@@ -2390,7 +2390,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/merges.py",
-    "sha256": "17cf368069ae9de68c927964accd2c55e3047ca6585795fca621ceaca6b1c22b",
+    "sha256": "58c47f20e5cfecd97b102ee7ea3d42a9eb08227f7cb17971254d389905e2da33",
     "source": "tools/relay_engine/merges.py"
   },
   {
@@ -2708,7 +2708,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/strings.py",
-    "sha256": "d202d1ec9c4882eac225ddd938d9670919fb20af98d6d019170c854ffc620e8d",
+    "sha256": "e0f05bb8b056d76433df73e34e0fc983a8dbddd40bb393c59dd6e18b9cd2e0e6",
     "source": "tools/relay_engine/strings.py"
   },
   {
@@ -3602,7 +3602,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/merges.py",
-    "sha256": "17cf368069ae9de68c927964accd2c55e3047ca6585795fca621ceaca6b1c22b",
+    "sha256": "58c47f20e5cfecd97b102ee7ea3d42a9eb08227f7cb17971254d389905e2da33",
     "source": "tools/relay_engine/merges.py"
   },
   {
@@ -3920,7 +3920,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/strings.py",
-    "sha256": "d202d1ec9c4882eac225ddd938d9670919fb20af98d6d019170c854ffc620e8d",
+    "sha256": "e0f05bb8b056d76433df73e34e0fc983a8dbddd40bb393c59dd6e18b9cd2e0e6",
     "source": "tools/relay_engine/strings.py"
   },
   {

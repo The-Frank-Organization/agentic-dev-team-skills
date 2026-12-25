@@ -505,14 +505,27 @@ class HookClaimTests(unittest.TestCase):
     def seed_implementation(self, conn, project):
         from relay_engine import slips
         relay = '00000000-0003-7000-8000-000000000002'
-        conn.execute(
-            "INSERT INTO bundles (id,project_id,team_instance_id,name,opened_by_special)"
-            " VALUES ('work-bundle',?,'pair','fixture-work','operator')", (project,)).close()
+        if self._testMethodName == 'test_root_opened_bundle_reaches_claim':
+            from relay_engine import submit
+            conn.commit()
+            sender = submit.SeatRef('orchestrator-planner', 'fixture.orchestrator-planner',
+                                    'orchestrator-planner', 'root', project)
+            ctx = submit.SubmitContext(sender, None, lambda: 2, submit.TableDirectory(conn, project),
+                                       submission_key='open-work')
+            opening = submit.submit(conn, ctx, draft(to='pair.implementer', bundle='root-work'))
+            self.root_bundle, = conn.execute('SELECT bundle_id FROM relays WHERE id=?',
+                                             (opening.relay_id,)).fetchone()
+            bundle, handle = self.root_bundle, 2
+        else:
+            conn.execute(
+                "INSERT INTO bundles (id,project_id,team_instance_id,name,opened_by_special)"
+                " VALUES ('work-bundle',?,'pair','fixture-work','operator')", (project,)).close()
+            bundle, handle = 'work-bundle', 1
         conn.execute(
             "INSERT INTO relays (id,handle,project_id,bundle_id,kind,needs,subject,sender_special,"
             " created_at,body_sha256,meta_sha256,body_bytes,header_bytes,repository_id)"
-            " VALUES (?,1,?,'work-bundle','IMPL','act','fixture work','operator',3,?,?,0,0,'repo')",
-            (relay, project, '0' * 64, '0' * 64)).close()
+            " VALUES (?,?,?,?,'IMPL','act','fixture work','operator',3,?,?,0,0,'repo')",
+            (relay, handle, project, bundle, '0' * 64, '0' * 64)).close()
         conn.execute("INSERT INTO recipients (relay_id,seat_id,role) VALUES (?,'implementer','to')",
                      (relay,)).close()
         failure, binds, _ = slips._evidence(conn, relay, 'operator', 'implementer')
@@ -520,8 +533,8 @@ class HookClaimTests(unittest.TestCase):
         conn.execute(
             "INSERT INTO slips (id,handle,project_id,kind,seat_id,issuer_special,bundle_id,"
             " repository_id,issued_in,binds,state,issued_at,revision)"
-            " VALUES ('work-slip',1,?,'implement','implementer','operator','work-bundle',"
-            " 'repo',?,?,'live',4,1)", (project, relay, json.dumps(binds))).close()
+            " VALUES ('work-slip',1,?,'implement','implementer','operator',?,"
+            " 'repo',?,?,'live',4,1)", (project, bundle, relay, json.dumps(binds))).close()
 
     def rows(self, sql, args=()):
         with closing(store_layout.open_ledger(self.fixture.store, P)) as conn:
@@ -538,6 +551,30 @@ class HookClaimTests(unittest.TestCase):
         with patch.dict(fixture.env, ADT_KEY_FILE=str(file), ADT_SESSION_ID=fixture.session_ids[P, role],
                         ADT_READY_FILE=str(fixture.service.ready_path)):
             return fixture.run_child(str(fixture.launcher), 'pr', *args, check=False)
+
+    def test_root_opened_bundle_reaches_claim(self):
+        fixture = self.fixture
+        self.assertEqual(fixture.installed_hooks(fixture.checkout), (True, True))
+        self.assertEqual(self.rows("SELECT team_instance_id,opened_by_seat_id FROM bundles WHERE id=?",
+                                   (self.root_bundle,)), [('root', 'orchestrator-planner')])
+        self.assertEqual(self.rows('SELECT branch FROM branch_bindings'), [])
+        session = fixture.session(P, 'implementer')
+        seat_record.write('codex', session, 'implementer', 'pair.implementer', P, home=fixture.home)
+        commit = fixture.commit(P, session)
+        self.assertEqual(commit.returncode, 0, commit.stderr)
+        self.assertEqual(self.rows('SELECT repository_id,branch,seat_id,bundle_id FROM branch_bindings'),
+                         [('repo', 'refs/heads/work', 'implementer', self.root_bundle)])
+        oid = fixture.run_child('git', 'rev-parse', 'HEAD').stdout.strip()
+        reply = dict(headRefName='work', headRefOid=oid, baseRefName='v3', isCrossRepository=False)
+        gh = fixture.scratch / 'bin' / 'gh'
+        gh.write_text('#!/bin/sh\n[ "$1 $2 $3 $4" = "pr view 26 --json" ] || exit 1\n'
+                      'echo ' + shlex.quote(json.dumps(reply)) + '\n', encoding='ascii')
+        claim = self.pr('planner', 'claim', '--repository', 'repo', '--pr', '26', '--head', oid)
+        with self.subTest(opener='root'):
+            self.assertEqual(claim.returncode, 0, (claim.stdout, claim.stderr))
+            self.assertEqual(json.loads(claim.stdout)['outcome'], 'claimed')
+            self.assertEqual(self.rows('SELECT bundle_id,claimer_seat_id,head FROM merge_claims'),
+                             [(self.root_bundle, 'planner', oid)])
 
     def test_hook_binding_reaches_claim_review_and_slip(self):
         fixture = self.fixture

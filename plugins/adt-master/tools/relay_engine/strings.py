@@ -189,6 +189,9 @@ INVENTORY.update({
     "authority-blocked": "relay {relay}: review {review} of request {request} was answered other than approve and names no path; a later approval of the plan or design must follow it",
     "authority-artifact": "the working copy changed or cannot be read: {artifact}; re-request review of the current copy, then issue a fresh go",
     "authority-verification": "the {kind} verification is {state}: see {relay}",
+    "authority-report-unclear": ("the implementer of this branch has several branches in this bundle, and the newest report "
+                                 "that may concern it does not name head {head} as its only commit. First file an implementation "
+                                 "report with REF: {repository}@{head}:<path>, naming a file in that commit. Then its recorded reviewer verifies it"),
     "authority-no-reviewer": "the verification of {relay} is pending with no reviewer; the operator can waive it from the queue's held-verification item",
     "authority-claim-lock": "locked bytes for {artifact}: sha256 {digest}",
     "authority-no-merge": "no slip allows a ref write through the API; land the change through its pull request",
