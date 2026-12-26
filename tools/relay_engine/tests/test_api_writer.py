@@ -4379,6 +4379,51 @@ class PassHoldTests(ProjectWriterFixture):
                 self.assertNotIn(P, (request.project_id, request.receiver_project))
                 self.assertNotIn(P, request.bindings)
 
+    def test_fenced_views(self):
+        from relay_engine import api_platform
+
+        hooks = mock.Mock()
+        writer = self.served(hooks)
+        routes, stops = api_platform.project_snapshot(writer)
+        self.assertFalse(stops)
+        entered, release, pause = self.block()
+        hooks.ledger_closing.side_effect = pause
+        with self.pool(1, release) as pool:
+            pending = pool.submit(writer.hold_for_job, P, 'J')
+            self.assertTrue(entered.wait(TEST_PROGRESS_S))
+            # The handle is still present. The fence must take precedence.
+            with writer._lock:
+                self.assertIn(P, writer._served)
+                self.fenced(writer)
+            self.wait_join(writer.join_project(P), 'held', kind='other', cause='new_folder')
+            self.assertNotIn(P, writer.served_projects())
+            view = writer.project_view()
+            self.assertNotIn(P, view[0])
+            self.assertEqual(view[1][P], api_writer.Hold('other', 'new_folder'))
+            held, = api_platform.service_projects(routes, stops, *view)
+            self.assertEqual(held['state'], 'held')
+            self.assertEqual(held['hold'], {'kind': 'other', 'cause': 'new_folder'})
+            stop = SimpleNamespace(scope='project', project_id=P, stopped_at='2001-02-03T04:05:06Z')
+            stopped, = api_platform.service_projects(routes, [stop], *view)
+            self.assertEqual(stopped['state'], 'stopped')
+            self.assertNotIn('hold', stopped)
+            self.assertFalse(pending.done())
+            release.set()
+            self.assertIsNone(pending.result(TEST_PROGRESS_S).check())
+
+    def test_start_branches_unchanged(self):
+        writer = self.served()
+        owner = writer.hold_for_job(P, 'J')
+        start = writer.request_project_start
+        self.assertEqual(start(P, self.principal), 'not_stopped')
+        self.assertEqual(writer.request_project_stop(P, self.principal), 'stopped')
+        self.assertEqual(owner.relinquish(exit_proven=True), 'relinquished')
+        with self.fail_record('record_start'):
+            self.assertEqual(start(P, self.principal), 'still_stopped')
+            with mock.patch.object(store_layout, 'open_stops', side_effect=OSError('unreadable')):
+                self.assertEqual(start(P, self.principal), 'not_known')
+        self.fenced(writer)
+
     def test_hold_for_job_closes_served_project(self):
         hooks = mock.Mock()
         writer = self.served(hooks)

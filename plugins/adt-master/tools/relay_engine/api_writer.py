@@ -1073,12 +1073,13 @@ class StoreWriter:
 
     def served_projects(self) -> frozenset[str]:
         with self._lock:
-            return frozenset(self._served)
+            # A fenced writer can remain open while its requests drain.
+            return frozenset(self._served - self._pass_fence)
 
     def project_view(self) -> tuple[frozenset[str], Mapping[str, Hold]]:
         """Read served projects and holds at the same instant."""
         with self._lock:
-            return frozenset(self._served), self._held.copy()
+            return self.served_projects(), self._held.copy()
 
     def store_id(self) -> str:
         def identity(conn):
@@ -1456,6 +1457,8 @@ class StoreWriter:
                 return JoinTicket(JoinOutcome('stopped'))
             if self._startup_state != 'serving':
                 return JoinTicket(JoinOutcome('not_served'))
+            if project_id in self._pass_fence:
+                return JoinTicket(JoinOutcome('held', _NEW_FOLDER.kind, _NEW_FOLDER.cause))
             if project_id in self._served:
                 return JoinTicket(JoinOutcome('served'))
             if project_id in self._held and project_id not in self._join_slot:
