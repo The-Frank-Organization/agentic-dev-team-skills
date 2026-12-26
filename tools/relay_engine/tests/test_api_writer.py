@@ -3279,8 +3279,104 @@ class JoinTests(ProjectWriterFixture):
         seen = []
         writer = self.join_writer(join=lambda port, _: seen.append(port))
         self.wait_join(writer.join_project(P), 'served')
-        self.assertEqual({attr for attr in dir(seen[0]) if not attr.startswith('_')},
-                         {'read', 'read_catalogue', 'submit', 'submit_catalogue'})
+        operations = {'read', 'read_catalogue', 'submit', 'submit_catalogue'}
+        public = {attr for attr in dir(seen[0]) if not attr.startswith('_')}
+        self.assertEqual(public, operations | {'store_root'})
+        self.assertEqual({attr for attr in public if callable(getattr(seen[0], attr))}, operations)
+
+    def test_join_port_store_root(self):
+        for root in (str(self.root), self.root):
+            with self.subTest(root_type=type(root)):
+                writer = api_writer.StoreWriter(root, runtime_instance_id='join')
+                port = api_writer.JoinPort(writer, mock.sentinel.token)
+                self.assertIsInstance(port.store_root, Path)
+                self.assertEqual(port.store_root, self.root)
+                with self.assertRaises(AttributeError):
+                    port.store_root = self.root.parent
+
+    def test_jobs_lock_before_catalogue_turn(self):
+        from relay_engine import store_backup
+
+        order = []
+
+        def write(conns):
+            self.assertTrue(conns['catalogue'].in_transaction)
+            order.append(('write', threading.current_thread().name))
+            WriterTests.record_receipt(self, conns['catalogue'])
+            return api_writer.JobOutcome(True, 'receipt')
+
+        def gate(port, project):
+            with store_backup.jobs_lock(port.store_root, wait_s=0):
+                order.append(('locked', threading.current_thread().name))
+                self.assertEqual(port.submit_catalogue(self.declared(write)),
+                                 api_writer.JobOutcome(True, 'receipt'))
+
+        writer = self.join_writer(join=gate)
+        self.wait_join(writer.join_project(P), 'served')
+        self.assertEqual(order, [('locked', 'store-writer-join'), ('write', 'store-writer')])
+        self.assertEqual(writer.read_catalogue(WriterTests.receipts), [('receipt', 'result')])
+
+    def check_jobs_refusal(self, gate):
+        writer = self.join_writer(join=gate)
+        with mock.patch.object(writer, '_join_control', wraps=writer._join_control) as control:
+            self.wait_join(writer.join_project(P), 'not_served')
+            self.flush(writer)
+        errors = [call.args[2] for call in control.call_args_list if call.args[0] == 'join_end']
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], api_writer.WriterUnavailable)
+        self.assertEqual(errors[0].reason, 'project_not_served')
+
+    def test_jobs_busy_reaches_join_end_as_not_served(self):
+        from relay_engine import store_backup
+
+        def gate(port, project):
+            with store_backup.jobs_lock(self.root, wait_s=0):
+                self.fail('acquired a held jobs lock')
+
+        with store_backup.jobs_lock(self.root):
+            self.check_jobs_refusal(gate)
+
+    def test_jobs_lock_error_reaches_join_end_as_not_served(self):
+        from relay_engine import store_backup
+
+        def gate(port, project):
+            raise store_backup.JobsLockError('EACCES')
+
+        self.check_jobs_refusal(gate)
+
+    def test_jobs_busy_outer_outcome_and_cleanup(self):
+        from relay_engine import store_backup
+
+        busy, opened = [], []
+
+        def gate(port, project):
+            try:
+                with store_backup.jobs_lock(port.store_root, wait_s=0):
+                    self.fail('acquired a held jobs lock')
+            except store_backup.JobsBusy as error:
+                busy.append(error)
+                raise
+
+        writer = self.join_writer(join=gate)
+        original = writer._open_join_handle
+
+        def capture(*args):
+            result = original(*args)
+            opened.append(result[0].conn)
+            return result
+
+        with (mock.patch.object(writer, '_open_join_handle', side_effect=capture),
+              mock.patch.object(writer, '_close_handle', wraps=writer._close_handle) as close,
+              store_backup.jobs_lock(self.root)):
+            result = self.wait_join(writer.join_project(P), 'not_served')
+            self.flush(writer)
+        self.assertEqual(len(busy), 1)
+        self.assertEqual(result, api_writer.JoinOutcome('not_served'))
+        self.assertNotIn(P, writer._joining)
+        self.assertNotIn(P, writer.served_projects())
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(sum(call.args[0] is opened[0] for call in close.call_args_list), 1)
+        self.assertNotIn(opened[0], writer._failed_closes)
 
     def test_join_catalogue_requires_live_token(self):
         seen = []

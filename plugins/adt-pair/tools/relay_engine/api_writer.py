@@ -764,6 +764,10 @@ class JoinPort:
         self._writer = writer
         self._token = token
 
+    @property
+    def store_root(self) -> Path:
+        return Path(self._writer._root)
+
     def read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         return self._writer._join_port_call('join_read', self._token, fn=fn)
 
@@ -1707,7 +1711,12 @@ class StoreWriter:
                 self._join_control('join_end', slot)
                 return
             if self._project_join is not None:
-                self._project_join(JoinPort(self, token), project)
+                from relay_engine.store_backup import JobsBusy, JobsLockError
+
+                try:
+                    self._project_join(JoinPort(self, token), project)
+                except (JobsBusy, JobsLockError) as error:
+                    raise WriterUnavailable('project_not_served') from error
         except BaseException as error:
             self._join_control('join_end', slot, error)
         else:
