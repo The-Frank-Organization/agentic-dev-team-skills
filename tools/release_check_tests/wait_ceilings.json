@@ -1841,16 +1841,6 @@
   },
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
-    "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint.<script>",
-    "call": "time.sleep(4)",
-    "value": 4,
-    "unit": "s",
-    "count": 1,
-    "reason": "child scenario, held gate or simulated delay for owner review",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_api_service.py",
     "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint",
     "call": "child.wait(timeout=5)",
     "value": 5,
@@ -1868,6 +1858,26 @@
     "count": 1,
     "reason": "child must stay alive beyond the observation window per 025137",
     "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child",
+    "call": "self._wait_for_child_start(child, timeout=1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child",
+    "call": "self.assertLess(elapsed, 6)",
+    "value": 6,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
   },
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
