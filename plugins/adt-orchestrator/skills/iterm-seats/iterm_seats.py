@@ -22,11 +22,15 @@ Each ``--set LINE`` applies one line of the operator's changes, in the grammar t
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
+import selectors
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field, replace
 
 # The v3 engine's role words (relay_engine.addresses.ROLE_WORDS) and its retired aliases.
@@ -49,14 +53,26 @@ RETIRED_ROLE = "retired role word"
 RELATIVE_KEY = "relative key path"
 BOOT_FILE = "boot file, not a key"
 REPEATED = "repeated address"
+REFUSALS: dict[str, str] = {
+    "R10": "iTerm has no session with the iTerm session ID of this session, so the caller's window is not known; "
+           "show the table again with the change line: window new",
+    "R11": "the iTerm session with the ID of this session uses another terminal, so it is not this session's; "
+           "show the table again with the change line: window new",
+    "R12": "more than one iTerm session matches this session, so the caller's window is not known; "
+           "show the table again with the change line: window new",
+    "R15": "the target is now iTerm window ID {observed}, not iTerm window ID {confirmed} that the table showed; "
+           "show the table again",
+    "R18": "a seat, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+}
 
 # The fixed AppleScript source. Every command line, name and title reaches it
 # only as an item of ``on run argv``; no data is ever put into this text.
 APPLESCRIPT = (
     "on run argv",
+    "set nextSeat to 1",
+    "try",
     'tell application "iTerm"',
     "activate",
-    "set w to (create window with default profile)",
     "set i to 1",
     "set firstTab to true",
     "repeat while i is less than or equal to (count of argv)",
@@ -64,12 +80,18 @@ APPLESCRIPT = (
     "set nLeft to (item (i + 1) of argv) as integer",
     "set nRight to (item (i + 2) of argv) as integer",
     "set i to i + 3",
+    # Only the plain shell has a five-character pane name. Even a single-letter
+    # team plus a dot and the shortest role is longer. Tab titles can coincide.
+    "set isShellTab to ((length of (item i of argv)) = 5)",
+    'if isShellTab then log "iterm-seats progress shell attempt"',
     "if firstTab then",
+    "set w to (create window with default profile)",
     "set t to current tab of w",
     "set firstTab to false",
     "else",
     "tell w to set t to (create tab with default profile)",
     "end if",
+    'if isShellTab then log "iterm-seats progress shell created"',
     "set leftTop to current session of t",
     "if nRight > 0 then",
     "tell leftTop to set rightTop to (split vertically with default profile)",
@@ -120,11 +142,20 @@ APPLESCRIPT = (
     "repeat with k from 1 to count of panes",
     "set s to item k of panes",
     "set name of s to (item i of argv)",
+    "if not isShellTab then",
+    'log ("iterm-seats progress attempt " & nextSeat)',
+    "set nextSeat to nextSeat + 1",
+    "end if",
     "tell s to write text (item (i + 1) of argv)",
+    'if not isShellTab then log ("iterm-seats progress written " & (nextSeat - 1))',
     "set i to i + 2",
     "end repeat",
     "end repeat",
     "end tell",
+    'log "iterm-seats progress done"',
+    "on error errText number errNum",
+    'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+    "end try",
     "end run",
 )
 
@@ -360,6 +391,18 @@ def choice_for(plan: Plan, seat: Seat) -> Choice:
     return plan.choices.get(seat.address, Choice())
 
 
+def selection_check(plan: Plan) -> str:
+    """Bind all live rows to their effective choices before filtering by seat or team."""
+    rows = []
+    for seat in sorted(plan.seats, key=lambda s: s.address):
+        choice = choice_for(plan, seat)
+        if not seat.left_out and not choice.out:
+            rows.append(dict(address=seat.address, skill=seat.skill, make=choice.make,
+                             model=choice.model, effort=choice.effort, mode=choice.mode))
+    data = json.dumps({"project": plan.project, "rows": rows}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
+
+
 def team_order(plan: Plan) -> list[str]:
     """Master teams, then orchestrator teams, then the others; the order line orders within each."""
     return sorted(teams(plan), key=lambda g: _group_rank(plan.seats, g, plan.order))
@@ -473,6 +516,142 @@ def osascript_argv(tabs: list[Tab]) -> list[str]:
     return argv
 
 
+# ---------------------------------------------------------------- launch evidence
+
+PROGRESS = "iterm-seats progress "
+
+
+@dataclass(frozen=True)
+class LaunchResult:
+    sent: tuple[str, ...]
+    not_sent: tuple[str, ...]
+    unknown: tuple[str, ...]
+    shell_tab: str
+    refused: str | None
+    observed_window: int | None
+    category: str | None
+    complete: bool
+
+
+def launch_targets(plan: Plan, tabs: list[Tab]) -> list[str]:
+    """Use the same pane order as osascript_argv. Only the plain shell has no seat."""
+    addresses = {s.name: s.address for s in plan.seats if not s.left_out and not choice_for(plan, s).out}
+    return [addresses[pane.address] for tab in tabs for pane in tab.left + tab.right if pane.address != "shell"]
+
+
+def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int | None]:
+    """Keep complete stderr lines, even if the next pane stalls. Never echo diagnostics."""
+    records = []
+    deadline = time.monotonic() + timeout_s
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError:
+        return [], 1
+    with proc, selectors.DefaultSelector() as events:
+        events.register(proc.stderr, selectors.EVENT_READ)
+        pending = b""
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not events.select(remaining):
+                    raise subprocess.TimeoutExpired(argv, timeout_s)
+                block = os.read(proc.stderr.fileno(), 8192)
+                if not block:
+                    break
+                *lines, pending = (pending + block).split(b"\n")
+                for line in lines:
+                    text = line.decode("ascii", errors="replace").removesuffix("\r")
+                    records.append(text if text.startswith(PROGRESS) else "")
+            if pending:
+                records.append("")  # An incomplete final record cannot certify a stop or a write.
+            return records, proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return records, None
+        except OSError:
+            proc.kill()
+            return records + [""], 1
+
+
+def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool) -> LaunchResult:
+    """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
+    if len(records) == 1 and exit_code is not None:
+        refusal = re.fullmatch(PROGRESS + r"refused (?:(R10|R11|R12)|R15 ([1-9][0-9]{0,18}))", records[0])
+        if refusal:
+            code, window = refusal.groups()
+            return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
+                                code or "R15", int(window) if window else None, None, False)
+
+    written = 0
+    attempting = False
+    shell = "outcome unknown" if full_launch else ""
+    shell_started = False
+    category = "no reply in time" if exit_code is None else "lost progress"
+    for i, record in enumerate(records):
+        last = i == len(records) - 1
+        k = written + 1
+        if k <= len(seats) and not attempting and record == f"{PROGRESS}attempt {k}":
+            attempting = True
+        elif attempting and record == f"{PROGRESS}written {k}":
+            written += 1
+            attempting = False
+        elif full_launch and written == len(seats) and not shell_started and record == PROGRESS + "shell attempt":
+            shell_started = True
+        elif shell_started and shell != "created" and record == PROGRESS + "shell created":
+            shell = "created"
+        elif last and record == PROGRESS + "done" and written == len(seats) and shell in ("", "created"):
+            if exit_code == 0:
+                return LaunchResult(tuple(seats), (), (), shell, None, None, None, True)
+            break
+        else:
+            # Once an attempt begins, even its own failure cannot prove it did not send.
+            first_unattempted = written + int(attempting)
+            stop = re.fullmatch(PROGRESS + rf"stop-before {first_unattempted + 1} (-?[0-9]{{1,10}})", record)
+            if stop and last and exit_code is not None:
+                number = stop.group(1)
+                category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time"}.get(
+                    number, f"error number {number}")
+                if full_launch and not shell_started:
+                    shell = "not created"
+                return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
+                                    tuple(seats[written:first_unattempted]), shell, None, None, category, False)
+            if exit_code is not None:
+                category = "invalid progress"
+            break
+    return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, None, category, False)
+
+
+def render_outcome(result: LaunchResult, target: str, seat_tabs: int, confirmed_window: int | None) -> str:
+    if result.refused:
+        reason = REFUSALS[result.refused].format(observed=result.observed_window, confirmed=confirmed_window)
+        return "iterm-seats: refused: " + reason
+    if result.complete:
+        count = len(result.sent)
+        panes = "seat pane" if count == 1 else "seat panes"
+        tabs = "tab" if seat_tabs == 1 else "tabs"
+        shell = ", and the shell tab," if result.shell_tab else ""
+        return f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {target}"
+
+    lines = [
+        f"iterm-seats: stopped after a failure ({result.category})",
+        "commands sent: " + (" ".join(result.sent) or "none"),
+        "not sent: " + (" ".join(result.not_sent) or "none"),
+        "outcome unknown: " + (" ".join(result.unknown) or "none"),
+    ]
+    if result.shell_tab:
+        lines.append("shell tab: " + result.shell_tab)
+    lines.extend([
+        "The tabs that this run created stay open.",
+        'A sent command does not show that its client runs. Look at the pane of each address under "commands sent".',
+        "Do not open a seat again while its pane runs its client.",
+        'A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
+        "The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.",
+        'For seats under "not sent", show a new table and wait for confirmation.',
+        'Use --seat for each address under "not sent", one at a time.',
+    ])
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- output
 
 def _role_label(skill: str) -> str:
@@ -488,6 +667,7 @@ def render_table(plan: Plan) -> str:
     out = [
         f"iterm-seats — project {plan.project} — {len(placed)} seats — window: new",
         "team order: " + " ".join(team_order(plan)),
+        "selection check: " + selection_check(plan),
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
@@ -552,6 +732,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
             p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
             p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--selection-check", metavar="VALUE", help="check the selection from the confirmed table")
             only = p.add_mutually_exclusive_group()
             only.add_argument("--team")
             only.add_argument("--seat")
@@ -563,6 +744,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         repo = os.path.abspath(args.repo)
         tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
+        if args.selection_check is not None and args.selection_check != selection_check(plan):
+            raise Refused(REFUSALS["R18"])
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2
@@ -573,8 +756,15 @@ def main(argv: list[str] | None = None) -> int:
     if not iterm_present():
         print("iTerm is not present on this host: nothing opened")
         return 0
-    result = subprocess.run(osascript_argv(tabs), check=False)
-    return result.returncode
+    full_launch = args.seat is None and args.team is None
+    seats = launch_targets(plan, tabs)
+    records, exit_code = progress_records(osascript_argv(tabs), timeout_s=120)
+    result = classify(records, exit_code, seats, full_launch)
+    report = render_outcome(result, "a new iTerm window", len(tabs) - int(full_launch), None)
+    print(report, file=sys.stdout if result.complete else sys.stderr)
+    if result.refused:
+        return 2
+    return 0 if result.complete else 1
 
 
 if __name__ == "__main__":

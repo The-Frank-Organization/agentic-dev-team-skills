@@ -74,6 +74,43 @@ Tab titles and pane names follow what the shell or client sets, so the confirmat
    Open nothing before the operator confirms.
 6. Report the layout that the script printed.
 
+## Recovery after a partial failure
+
+Keep the tabs open.
+Only full addresses in the original confirmed selection and under "not sent" qualify for recovery.
+Use the original project.
+If an outcome list is missing or an address does not match exactly one row, stop recovery for those seats.
+Tell the operator which seats you excluded and why.
+
+The script keeps no run state.
+Track the exclusions and the addresses you open.
+Keep each "outcome unknown" address out of every later call in this session with `ADDRESS out`.
+Only the operator can determine that its client never started and cannot start later.
+Until then, exclude it even if its pane looks empty.
+Any later launch needs a new confirmed table.
+For "commands sent", check the client in each pane.
+If a client exited, use a separate confirmed table and `--seat ADDRESS` for that seat.
+
+1. Show a recovery table with `ADDRESS out` for every live address outside the eligible set.
+   Put all `ADDRESS out` lines after the other change lines.
+2. Exclude any additional addresses that the operator leaves out.
+   If no eligible address remains, open nothing and tell the operator.
+   Wait for the operator to confirm the recovery table.
+3. Copy `VALUE` from the `selection check` line of that table.
+   Keep the confirmed change lines fixed, including all exclusions, in every dry run and open.
+4. Recover one address at a time.
+   Never use `--team` for recovery.
+   Use `--seat ADDRESS` and `--selection-check VALUE` for each dry run and open.
+   First run `open` with `--dry-run`.
+   Check that the dry run names exactly that address.
+   If the dry run fails or names a different address, stop before opening it.
+   Open each remaining address only once.
+5. On R18, show a new table for the changed selection.
+   R18 means a seat, skill, make, model, effort or mode differs from the confirmed table.
+   Use `ADDRESS out` for every address already opened in this recovery.
+   Keep all earlier exclusions.
+   Wait for confirmation again before you use the new selection check.
+
 ## Change lines
 
 - `N key=value ...` changes row N. `ADDRESS key=value ...` does the same by address.

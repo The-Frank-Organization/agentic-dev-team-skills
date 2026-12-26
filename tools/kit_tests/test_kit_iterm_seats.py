@@ -24,6 +24,19 @@ SECRET = "FIXTURE-KEY-BYTES-7f3a"
 SPECIAL_PROMPT = 'say "hi" \\ back\nnext line $HOME `date` !! it\'s'
 
 
+def progress(*events):
+    return ["iterm-seats progress " + event for event in events]
+
+
+def writes(count):
+    return [event for k in range(1, count + 1) for event in (f"attempt {k}", f"written {k}")]
+
+
+def success(count, full=True):
+    shell = ["shell attempt", "shell created"] if full else []
+    return progress(*writes(count), *shell, "done"), 0
+
+
 def load_script():
     spec = importlib.util.spec_from_file_location("iterm_seats", SCRIPT)
     module = importlib.util.module_from_spec(spec)
@@ -89,6 +102,105 @@ class ItermSeatsCase(KitTreeCase):
 
     def placed(self, plan):
         return [s.name for s in plan.seats if not s.left_out]
+
+
+class TestSelection(ItermSeatsCase):
+    names = ["v3-kit.implementer", "v3-kit.planner"]
+
+    def check(self, plan, *changes):
+        for change in changes:
+            self.m.apply_line(plan, change)
+        return self.m.selection_check(plan)
+
+    def invoke(self, command, text, *args):
+        path = self.temp / "seats.txt"
+        path.write_text(text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.m, "iterm_present", return_value=True), \
+                mock.patch.object(self.m, "progress_records", return_value=success(len(self.names))) as launch, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.m.main([command, str(path), *args])
+        return code, out.getvalue(), err.getvalue(), launch
+
+    def test_selection_check_line_follows_team_order(self):
+        plan = self.plan(self.names)
+        lines = self.m.render_table(plan).splitlines()
+        self.assertTrue(lines[1].startswith("team order:"))
+        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
+        self.assertEqual(lines[2], "selection check: " + self.check(plan))
+
+    def test_selection_check_is_stable(self):
+        def read():
+            return self.check(self.plan(self.names), "all make=codex", "1 effort=high")
+        self.assertEqual(read(), read())
+
+    def test_same_label_skill_swap_after_matching_dry_run(self):
+        text = self.seat_file(self.names)
+        changed = text.replace("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")
+        table = self.invoke("table", text)[1]
+        self.assertIn("pair-implementer", table)
+        args = ("--selection-check", table.splitlines()[2].split()[-1], "--seat", self.names[1] + "@" + PROJECT)
+        code, _, _, launch = self.invoke("open", text, "--dry-run", *args)
+        self.assertEqual(code, 0)
+        launch.assert_not_called()
+        self.assertIn("pair-implementer", self.invoke("table", changed)[1])
+        code, out, err, launch = self.invoke("open", changed, *args)
+        self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: " + self.m.REFUSALS["R18"] + "\n"))
+        launch.assert_not_called()
+
+    def test_each_effective_field_changes_the_value(self):
+        before = self.check(self.plan(self.names))
+        for change in ("make=codex", "model=opus", "effort=high", "mode=bypass"):
+            with self.subTest(change=change):
+                self.assertNotEqual(before, self.check(self.plan(self.names), "1 " + change))
+        text = self.seat_file(self.names)
+        for old, new in (("v3-kit.implementer@", "v3-other.implementer@"),
+                         ("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")):
+            self.assertNotEqual(before, self.check(self.m.parse_seat_file(text.replace(old, new))))
+
+    def test_out_and_left_out_rows_are_not_in_the_value(self):
+        extra = self.plan(self.names + ["other.planner"], ["malformed"])
+        self.assertEqual(self.check(self.plan(self.names)), self.check(extra, f"other.planner@{PROJECT} out"))
+
+    def test_numbered_line_moves_to_another_row(self):
+        names = self.names + ["v3-store.planner"]
+        original, inserted = self.plan(names), self.plan(names + ["aaa.planner"])
+        self.assertNotEqual(original.seats[2].address, inserted.seats[2].address)
+        self.assertNotEqual(self.check(original, "3 make=codex"),
+                            self.check(inserted, "3 make=codex", "aaa.planner out"))
+
+    def test_reorder_control(self):
+        names = self.names + ["v3-store.planner"]
+        self.assertEqual(self.check(self.plan(names)), self.check(self.plan(names[::-1]), "order v3-store"))
+
+    def test_grouped_second_builder_added(self):
+        self.assertNotEqual(self.check(self.plan(self.names)),
+                            self.check(self.plan(self.names + ["v3-kit-b.implementer"])))
+
+    def test_out_after_in_stays_out(self):
+        address = self.names[0] + "@" + PROJECT
+        self.assertEqual(self.check(self.plan(self.names), address + " in", address + " out"),
+                         self.check(self.plan(self.names[1:])))
+        with self.assertRaises(self.m.Refused):
+            self.check(self.plan(self.names[1:]), address + " out")
+
+    def test_dry_run_and_open_give_the_same_r18(self):
+        args = ("--selection-check", "wrong")
+        for flags in [("--dry-run",), ()]:
+            code, out, err, launch = self.invoke("open", self.seat_file(self.names), *args, *flags)
+            self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: " + self.m.REFUSALS["R18"] + "\n"))
+            launch.assert_not_called()
+
+    def test_open_without_selection_check_is_unchanged(self):
+        code, _, _, launch = self.invoke("open", self.seat_file(self.names), "--repo", self.repo)
+        self.assertEqual(code, 0)
+        tabs = self.m.layout(self.plan(self.names), self.repo, [])
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0], self.m.osascript_argv(tabs))
+
+    def test_r18_text_matches_design(self):
+        self.assertEqual(self.m.REFUSALS["R18"], "a seat, skill, make, model, effort or mode is not "
+                         "the one that the table checked; show the table again")
 
 
 class TestLayout(ItermSeatsCase):
@@ -293,8 +405,9 @@ class TestKeysAndPrompts(ItermSeatsCase):
                     mock.patch.object(Path, "read_text", guarded_read(real_read_text)), \
                     mock.patch.object(Path, "read_bytes", guarded_read(real_read_bytes)), \
                     mock.patch.object(self.m, "iterm_present", return_value=True), \
-                    mock.patch.object(self.m.subprocess, "run") as run, contextlib.redirect_stdout(stdout):
-                self.assertEqual(self.m.main(args), 0 if args[0] == "table" else run.return_value.returncode)
+                    mock.patch.object(self.m, "progress_records", return_value=success(len(names))) as run, \
+                    contextlib.redirect_stdout(stdout):
+                self.assertEqual(self.m.main(args), 0)
             outputs.append(stdout.getvalue())
             argvs += [call.args[0] for call in run.call_args_list]
         self.assertEqual(len(argvs), 1)
@@ -343,18 +456,21 @@ class TestKeysAndPrompts(ItermSeatsCase):
         third = plan.seats[2]
         self.assertEqual(self.m.choice_for(plan, third), self.m.Choice("codex", "gpt-5", "high", "bypass"))
         self.assertEqual(self.m.choice_for(plan, plan.seats[0]).model, "opus")
-        self.assertIn("codex", self.m.render_table(plan).splitlines()[6])
+        lines = self.m.render_table(plan).splitlines()
+        row = next(line for line in lines if line.startswith(" 3  v3-adapter.implementer "))
+        self.assertIn("codex", row)
 
     def test_table_matches_mockup_a(self):
         plan = self.plan(self.v3_names())
         lines = self.m.render_table(plan).splitlines()
         self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: new")
         self.assertEqual(lines[1], "team order: v3 " + " ".join(sorted(f"v3-{t}" for t in V3_TEAMS)))
-        self.assertRegex(lines[4], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock$")
-        self.assertRegex(lines[5], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock$")
-        self.assertRegex(lines[6], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[7], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[8], r"^ 5  v3-adapter\.planner +pair-planner +claude")
+        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
+        self.assertRegex(lines[5], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock$")
+        self.assertRegex(lines[6], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock$")
+        self.assertRegex(lines[7], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
+        self.assertRegex(lines[8], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
+        self.assertRegex(lines[9], r"^ 5  v3-adapter\.planner +pair-planner +claude")
         self.assertNotIn("@", "\n".join(lines))
         self.assertIn("Open:          yes", lines)
 
@@ -375,8 +491,29 @@ class TestQuoting(ItermSeatsCase):
         for byte in ("\\", "$HOME", "`", "!", "'", "next line"):
             self.assertNotIn(byte, joined)
         self.assertTrue(all("\n" not in line for line in source))
-        self.assertEqual(joined.count('"'), 2, "only the application name is quoted in the source")
+        self.check_literals(joined)
         self.assertEqual(data, ["t", "1", "0", "a.planner", command])
+
+    def check_literals(self, source):
+        expected = [
+            "iTerm",
+            "iterm-seats progress attempt ",
+            "iterm-seats progress written ",
+            "iterm-seats progress stop-before ",
+            " ",
+            "iterm-seats progress shell attempt",
+            "iterm-seats progress shell created",
+            "iterm-seats progress done",
+        ]
+        self.assertCountEqual(re.findall(r'"([^"\n]*)"', source), expected)
+        self.assertEqual(source.count('"'), 2 * len(expected))
+
+    def test_unexpected_quoted_literal_fails(self):
+        source = "\n".join(self.m.APPLESCRIPT)
+        with self.subTest(change="add"), self.assertRaisesRegex(AssertionError, "prompt fragment"):
+            self.check_literals(source + '\nlog "prompt fragment"')
+        with self.subTest(change="remove"), self.assertRaisesRegex(AssertionError, "iterm-seats progress done"):
+            self.check_literals(source.replace('"iterm-seats progress done"', "", 1))
 
     def test_applescript_addresses_panes_by_list_index(self):
         # iTerm refuses "contents of" a loop reference inside its tell block (live check 033217).
@@ -384,17 +521,19 @@ class TestQuoting(ItermSeatsCase):
         self.assertNotIn("contents", "\n".join(source))
         loop = source.index("set panes to leftPanes & rightPanes")
         self.assertEqual(
-            source[loop:loop + 7],
+            source[loop:loop + 4],
             (
                 "set panes to leftPanes & rightPanes",
                 "repeat with k from 1 to count of panes",
                 "set s to item k of panes",
                 "set name of s to (item i of argv)",
-                "tell s to write text (item (i + 1) of argv)",
-                "set i to i + 2",
-                "end repeat",
             ),
         )
+        write = source.index("tell s to write text (item (i + 1) of argv)")
+        end = source.index("end repeat", loop)
+        self.assertIn("iterm-seats progress attempt ", "\n".join(source[loop:write]))
+        self.assertIn("iterm-seats progress written ", "\n".join(source[write:end]))
+        self.assertIn("set i to i + 2", source[write:end])
 
     def test_prompt_reaches_the_client_unchanged_through_interactive_zsh(self):
         stubs = self.temp / "bin"
@@ -418,12 +557,194 @@ class TestQuoting(ItermSeatsCase):
                 self.assertEqual(out.read_text(encoding="utf-8"), SPECIAL_PROMPT.replace("\n", " "))
 
 
+class TestProgress(ItermSeatsCase):
+    names = ["v3-kit.implementer", "v3-kit.planner", "v3-store.planner"]
+    target = "a new iTerm window"
+
+    def setUp(self):
+        super().setUp()
+        self.seats = [f"{name}@{PROJECT}" for name in self.names]
+        self.file = self.temp / "seats.txt"
+        self.file.write_text(self.seat_file(self.names), encoding="utf-8")
+
+    def launch(self, reply, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.m, "progress_records", return_value=reply) as run, \
+                mock.patch.object(self.m, "iterm_present", return_value=True), \
+                mock.patch.object(self.m.subprocess, "Popen", side_effect=AssertionError("unexpected process")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.m.main(["open", str(self.file), "--repo", self.repo, *args])
+        return code, out.getvalue(), err.getvalue(), run
+
+    def test_mixed_attempt_control(self):
+        reply = progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1
+        code, _, report, run = self.launch(reply)
+        self.assertEqual(code, 1)
+        run.assert_called_once()
+        a, b, c = self.seats
+        self.assertEqual(report.splitlines()[1:5], [
+            f"commands sent: {a}", f"not sent: {c}", f"outcome unknown: {b}", "shell tab: not created"])
+        result = self.m.classify(*reply, self.seats + ["later.planner@p"], True)
+        self.assertEqual(result.not_sent, (c, "later.planner@p"))
+
+    def test_lost_progress_after_a(self):
+        code, _, report, _ = self.launch((progress(*writes(1)), 1))
+        self.assertEqual(code, 1)
+        a, b, c = self.seats
+        self.assertEqual(report.splitlines()[1:4],
+                         [f"commands sent: {a}", "not sent: none", f"outcome unknown: {b} {c}"])
+
+    def test_timeout_and_invalid_records(self):
+        for tail, status in [([], None), (["stop-before 2 -1"], None), (["garbled"], 1),
+                             (["written 2"], 0), (["attempt 3"], 1), (["attempt 2", "stop-before 2 -1"], 1),
+                             (["stop-before 2 -1", "attempt 2"], 1), (["done"], 0),
+                             (["attempt 2", "attempt 3", "stop-before 4 -1"], 1)]:
+            with self.subTest(tail=tail, status=status):
+                code, _, report, _ = self.launch((progress(*writes(1), *tail), status))
+                self.assertEqual(code, 1)
+                self.assertIn("not sent: none\noutcome unknown: " + " ".join(self.seats[1:]), report)
+                self.assertIn("shell tab: outcome unknown", report)
+
+    def test_stop_before_needs_complete_prefix(self):
+        _, _, report, _ = self.launch((progress(*writes(1), "stop-before 3 -1"), 1))
+        self.assertIn("not sent: none\noutcome unknown: " + " ".join(self.seats[1:]), report)
+
+    def test_success_lines(self):
+        for args, count, expected in [
+            ((), 3, "3 seat panes in 2 tabs, and the shell tab,"),
+            (("--team", "v3-kit"), 2, "2 seat panes in 1 tab"),
+            (("--seat", self.seats[0]), 1, "1 seat pane in 1 tab"),
+        ]:
+            with self.subTest(args=args):
+                code, out, err, run = self.launch(success(count, not args), *args)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(out.splitlines()[-1], f"commands sent: {expected} in {self.target}")
+                run.assert_called_once()
+
+    def test_success_requires_done_exit_zero_and_complete_shell(self):
+        for events, status in [(writes(3), 0), ([*writes(3), "done"], 0),
+                               ([*writes(3), "shell attempt", "shell created"], 0),
+                               ([*writes(3), "shell attempt", "shell created", "done"], 1)]:
+            code, _, err, _ = self.launch((progress(*events), status))
+            self.assertEqual(code, 1)
+            self.assertIn("commands sent: " + " ".join(self.seats), err)
+
+    def test_seat_tab_count_control(self):
+        result = self.m.classify(*success(2), self.seats[:2], True)
+        for tabs, label in [(1, "1 tab"), (2, "2 tabs")]:
+            line = self.m.render_outcome(result, self.target, tabs, None)
+            self.assertIn(f"2 seat panes in {label},", line)
+
+    def test_shell_failure_after_all_seats(self):
+        code, _, report, _ = self.launch((progress(*writes(3), "shell attempt"), 1))
+        self.assertEqual(code, 1)
+        self.assertIn("commands sent: " + " ".join(self.seats), report)
+        self.assertIn("shell tab: outcome unknown", report)
+
+    def test_launch_targets_order(self):
+        plan = self.plan([*self.names, "v3-kit-b.implementer", "shell.planner"])
+        self.m.apply_line(plan, "order v3-store v3-kit")
+        tabs = self.m.layout(plan, self.repo, [])
+        data = self.m.osascript_argv(tabs)[1 + 2 * len(self.m.APPLESCRIPT):]
+        ordered = []
+        while data:
+            size = int(data[1]) + int(data[2])
+            ordered.extend(name + "@" + PROJECT for name in data[3:3 + 2 * size:2] if name != "shell")
+            data = data[3 + 2 * size:]
+        self.assertEqual(self.m.launch_targets(plan, tabs), ordered)
+        self.assertEqual(ordered, [self.seats[2], self.seats[0], "v3-kit-b.implementer@" + PROJECT,
+                                   self.seats[1], "shell.planner@" + PROJECT])
+
+    def test_shell_marker_cannot_match_a_seat(self):
+        # A team called shell has the same tab title as the final tab.
+        plan = self.plan(["shell.planner"])
+        team, shell = self.m.layout(plan, self.repo, [])
+        self.assertEqual(team.title, shell.title)
+        self.assertEqual(shell.left[0].address, "shell")
+        self.assertTrue(all(len("a." + role) > len(shell.left[0].address) for role in self.m.ROLE_WORDS))
+        self.assertIn("set isShellTab to ((length of (item i of argv)) = 5)", self.m.APPLESCRIPT)
+        self.assertEqual(self.m.launch_targets(plan, [team, shell]), ["shell.planner@" + PROJECT])
+
+    def test_in_run_refusal(self):
+        code, _, err, run = self.launch((progress("refused R10"), 0))
+        self.assertEqual((code, err), (2, "iterm-seats: refused: " + self.m.REFUSALS["R10"] + "\n"))
+        run.assert_called_once()
+        for reply in [([], 1), (progress("refused R10"), None), (progress("refused R10", "attempt 1"), 1)]:
+            code, _, err, _ = self.launch(reply)
+            self.assertEqual(code, 1)
+            self.assertIn("outcome unknown: " + " ".join(self.seats), err)
+
+    def test_report_text_matches_design(self):
+        code, _, report, _ = self.launch((progress("stop-before 1 -42"), 1))
+        self.assertEqual(code, 1)
+        self.assertEqual(report, f"""iterm-seats: stopped after a failure (error number -42)
+commands sent: none
+not sent: {' '.join(self.seats)}
+outcome unknown: none
+shell tab: not created
+The tabs that this run created stay open.
+A sent command does not show that its client runs. Look at the pane of each address under "commands sent".
+Do not open a seat again while its pane runs its client.
+A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.
+The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.
+For seats under "not sent", show a new table and wait for confirmation.
+Use --seat for each address under "not sent", one at a time.
+""")
+
+    def test_shell_tab_line_only_on_full_launch(self):
+        for args in [(), ("--team", "v3-kit"), ("--seat", self.seats[0])]:
+            _, _, report, _ = self.launch(([], None), *args)
+            self.assertEqual("shell tab:" in report, not args)
+
+    def test_failure_category_hides_raw_error_text(self):
+        raw = "adt connect --key /bad/secret.key"
+        code, out, report, _ = self.launch(([raw], 1))
+        self.assertEqual(code, 1)
+        self.assertNotIn(raw, out + report)
+        self.assertNotIn("secret.key", out + report)
+        self.assertIn("failure (invalid progress)", report)
+
+    def test_refusal_exit_2_and_launch_exit_1(self):
+        code, _, _, run = self.launch(([], 1), "--selection-check", "wrong")
+        self.assertEqual(code, 2)
+        run.assert_not_called()
+        self.assertEqual(self.launch(([], 1))[0], 1)
+
+    def test_each_pane_written_once_in_source(self):
+        script = "\n".join(self.m.APPLESCRIPT)
+        self.assertEqual(script.count("write text"), 1)
+        self.assertLess(script.index("repeat with k from 1 to count of panes"), script.index("write text"))
+        self.assertLess(script.index("write text"), script.index("on error"))
+        for event in ("stop-before ", "shell attempt", "shell created", "done"):
+            self.assertIn("iterm-seats progress " + event, script)
+
+    def test_no_second_launch_call(self):
+        self.launch((progress("attempt 1"), 1))[3].assert_called_once()
+
+    def test_script_never_closes_a_tab(self):
+        self.assertNotRegex("\n".join(self.m.APPLESCRIPT).lower(), r"\bclose\b")
+        for reply in [([], 1), ([], None), (["invalid"], 1), (progress("stop-before 1 -1"), 1)]:
+            code, _, _, run = self.launch(reply)
+            self.assertEqual(code, 1)
+            run.assert_called_once()
+
+    def test_progress_pipe_keeps_only_complete_lines(self):
+        # Exercise stderr framing without an iTerm process.
+        prefix = progress("attempt 1")[0]
+        script = f"import sys; sys.stderr.write({prefix!r} + '\\niterm-seats progress written 1'); sys.exit(1)"
+        records, status = self.m.progress_records([sys.executable, "-B", "-c", script], 60)
+        self.assertEqual(status, 1)
+        self.assertEqual(records[0], prefix)
+        self.assertEqual(self.m.classify(records, status, self.seats, True).unknown, tuple(self.seats))
+
+
 class TestOpen(ItermSeatsCase):
     def run_main(self, *args):
         seat_file = self.temp / "seats.txt"
         seat_file.write_text(self.seat_file(self.v3_names()), encoding="utf-8")
         stdout = io.StringIO()
-        with mock.patch.object(self.m.subprocess, "run") as run, contextlib.redirect_stdout(stdout):
+        with mock.patch.object(self.m, "progress_records", return_value=success(3, False)) as run, \
+                contextlib.redirect_stdout(stdout):
             code = self.m.main(["open", str(seat_file), "--repo", self.repo, *args])
         return code, stdout.getvalue(), run
 
@@ -447,6 +768,7 @@ class TestOpen(ItermSeatsCase):
     def test_with_iterm_the_script_calls_osascript_once_with_left_panes_first(self):
         with mock.patch.object(self.m, "iterm_present", return_value=True):
             code, text, run = self.run_main("--team", "v3-kit")
+        self.assertEqual(code, 0)
         run.assert_called_once()
         argv = run.call_args.args[0]
         self.assertEqual(argv[0], "osascript")
@@ -593,6 +915,29 @@ class TestShipped(KitTreeCase):
                 folder = PLUGINS / tier / "skills" / "iterm-seats"
                 self.assertTrue((folder / "SKILL.md").is_file())
                 self.assertTrue((folder / "iterm_seats.py").is_file())
+
+    def test_skill_recovery_paragraph(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        recovery = text.split("## Recovery after a partial failure\n", 1)[-1].split("\n## ", 1)[0]
+        for rule in (
+            'Only full addresses in the original confirmed selection and under "not sent" qualify for recovery.',
+            "Keep the tabs open.",
+            "The script keeps no run state.",
+            "Put all `ADDRESS out` lines after the other change lines.",
+            "Keep the confirmed change lines fixed",
+            "one address at a time",
+            "Never use `--team` for recovery.",
+            "Use `--seat ADDRESS` and `--selection-check VALUE` for each dry run and open.",
+            "Check that the dry run names exactly that address.",
+            "Open each remaining address only once.",
+            "On R18, show a new table",
+            "Use `ADDRESS out` for every address already opened in this recovery.",
+            'Keep each "outcome unknown" address out of every later call in this session',
+            "never started and cannot start later",
+            "an outcome list is missing",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, recovery)
 
     def test_skill_text_names_the_hold_on_held_seats(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")
