@@ -27,7 +27,7 @@ Replace `<run>` with a new name for each run because the guarded runner refuses 
   On a Linux host, also set `RELAY_ENGINE_ACL_DIR` to a folder on a file system that accepts a default ACL (the release image uses `/var/tmp`); the ACL tests fail, never skip, without it.
 - Regenerate the API schema and bindings after any change to the API registry, its definitions or `tools/generate-api.py`, before regenerating plugin trees: `python3 tools/generate-api.py --write`
 - Verify the generated API files match the registry: `python3 tools/generate-api.py --check`
-- Kit tests: `python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-kit-test-<run>" -- python3 -B -m unittest discover -s tools/kit_tests`
+- Kit tests: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-kit-test-<run>" -- python3 -B -m unittest discover -s tools/kit_tests`
 - Lint one relay: `tools/relay lint <file>`
 
 ## Rules
