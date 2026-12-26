@@ -1161,6 +1161,343 @@ class TestQuoting(ItermSeatsCase):
                 self.assertEqual(out.read_text(encoding="utf-8"), SPECIAL_PROMPT.replace("\n", " "))
 
 
+# Frozen L1 source, independent of the pieces shared by the two launch modes.
+L1_SOURCE = tuple('''on run argv
+set nextSeat to 1
+try
+tell application "iTerm"
+activate
+set i to 1
+set firstTab to true
+repeat while i is less than or equal to (count of argv)
+set tabTitle to item i of argv
+set nLeft to (item (i + 1) of argv) as integer
+set nRight to (item (i + 2) of argv) as integer
+set i to i + 3
+set isShellTab to ((length of (item i of argv)) = 5)
+if isShellTab then log "iterm-seats progress shell attempt"
+if firstTab then
+set w to (create window with default profile)
+set t to current tab of w
+set firstTab to false
+else
+tell w to set t to (create tab with default profile)
+end if
+if isShellTab then log "iterm-seats progress shell created"
+set leftTop to current session of t
+if nRight > 0 then
+tell leftTop to set rightTop to (split vertically with default profile)
+end if
+set leftPanes to {leftTop}
+set lastPane to leftTop
+repeat (nLeft - 1) times
+tell lastPane to set lastPane to (split horizontally with default profile)
+set end of leftPanes to lastPane
+end repeat
+set rightPanes to {}
+if nRight > 0 then
+set rightPanes to {rightTop}
+set lastPane to rightTop
+repeat (nRight - 1) times
+tell lastPane to set lastPane to (split horizontally with default profile)
+set end of rightPanes to lastPane
+end repeat
+end if
+set n to count of leftPanes
+if n > 1 then
+try
+set total to 0
+repeat with k from 1 to n
+set total to total + (rows of (item k of leftPanes))
+end repeat
+repeat with k from 1 to n
+set rows of (item k of leftPanes) to (total div n)
+end repeat
+end try
+end if
+set n to count of rightPanes
+if n > 1 then
+try
+set total to 0
+repeat with k from 1 to n
+set total to total + (rows of (item k of rightPanes))
+end repeat
+repeat with k from 1 to n
+set rows of (item k of rightPanes) to (total div n)
+end repeat
+end try
+end if
+try
+set title of t to tabTitle
+end try
+set panes to leftPanes & rightPanes
+repeat with k from 1 to count of panes
+set s to item k of panes
+set name of s to (item i of argv)
+if not isShellTab then
+log ("iterm-seats progress attempt " & nextSeat)
+set nextSeat to nextSeat + 1
+end if
+tell s to write text (item (i + 1) of argv)
+if not isShellTab then log ("iterm-seats progress written " & (nextSeat - 1))
+set i to i + 2
+end repeat
+end repeat
+end tell
+log "iterm-seats progress done"
+on error errText number errNum
+log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)
+end try
+end run'''.splitlines())
+
+
+def walk_source(source, answers, shell=True, shown=None):
+    """Read the fixed launch language. Only the Apple event answers are fake."""
+    events = []
+    created = []
+    pc = 0
+
+    def take(*lines):
+        nonlocal pc
+        if tuple(source[pc:pc + len(lines)]) != lines:
+            raise AssertionError((pc, lines, source[pc:pc + len(lines)]))
+        pc += len(lines)
+
+    def stop(number):
+        nonlocal pc
+        pc = source.index("on error errText number errNum")
+        take("on error errText number errNum", "if firstTab and errNum is 9021 then")
+        missing = source[pc]
+        take('log "iterm-seats progress refused R21"', "else if firstTab and errNum is 9023 then")
+        changed = source[pc]
+        take('log "iterm-seats progress refused R23"', "else", L1_SOURCE[84], "end if", "end try", "end run")
+        if created:
+            events.append(number)
+        else:
+            record = missing if number == 9021 else changed
+            events.append(record.split("progress ")[1].rstrip('"'))
+        return events
+
+    take("on run argv", "set nextSeat to 1", "set firstTab to true", "set addedTabs to {}",
+         "set processText to item 1 of argv", "set expectedProcess to item 2 of argv",
+         "set wantedID to (item 3 of argv) as integer", "set anchorID to item 4 of argv",
+         "set anchorTTY to item 5 of argv", "set i to 6", "try", L1_SOURCE[7])
+    start = pc
+    for index, fake in enumerate(answers):
+        pc = start
+        is_shell = shell and index == len(answers) - 1
+        take(*L1_SOURCE[8:13])
+        if source[pc] == L1_SOURCE[13]:
+            take(L1_SOURCE[13])
+            if is_shell:
+                events.append("shell attempt")
+        take("try", "set observedProcess to do shell script processText", "on error", "error number 9023",
+             "end try", "considering case", "if observedProcess is not expectedProcess then error number 9023",
+             "end considering")
+        events.append("process")
+        if fake.get("process", "pinned") != "pinned":
+            return stop(9023)
+        take('tell application "iTerm"', "if not (exists window id wantedID) then error number 9021",
+             "set w to window id wantedID")
+        events.append("window")
+        if not fake.get("window", True):
+            return stop(9021)
+        take("try", "set anchorCount to 0", "set observedTTY to missing value", "considering case",
+             "repeat with tabRef in tabs of w", "repeat with sessionRef in sessions of tabRef",
+             "if (unique ID of sessionRef) is anchorID then", "set anchorCount to anchorCount + 1",
+             "set observedTTY to tty of sessionRef", "end if", "end repeat", "end repeat",
+             "if anchorCount is not 1 then error number 9023")
+        events.append("anchor count")
+        if fake.get("count", 1) != 1:
+            return stop(9023)
+        take("if observedTTY is not anchorTTY then error number 9023", "end considering", "on error",
+             "error number 9023", "end try", "if firstTab then set originalTab to current tab of w")
+        events.append("terminal")
+        if not fake.get("terminal", True):
+            return stop(9023)
+        if source[pc] == L1_SOURCE[13]:
+            take(L1_SOURCE[13])
+            if is_shell:
+                events.append("shell attempt")
+        take(L1_SOURCE[19], "set firstTab to false", "set end of addedTabs to t")
+        events.append("create in w")
+        created.append(index)
+        take(*L1_SOURCE[21:80])
+        take("if i > (count of argv) then", "try", "if (current tab of w) is in addedTabs then select originalTab",
+             "end try", "end if", "end tell", "end repeat")
+    if shown in created:
+        events.append("restore")
+    take(L1_SOURCE[82])
+    if pc != source.index("on error errText number errNum") or source.count(L1_SOURCE[19]) != 1:
+        raise AssertionError("unexpected launch statement")
+    return events
+
+
+class TestChosenLaunch(ItermSeatsCase):
+    def setUp(self):
+        super().setUp()
+        self.source = self.m.CHOSEN_APPLESCRIPT
+        self.pin = self.m.Pin(self.m.ItermProcess(99, "stamp"), 7741, "abc", "/dev/ttys002")
+        self.target = self.m.Target("chosen", 7741)
+        self.seats = ["a.planner@p", "b.planner@p", "c.planner@p"]
+
+    def check_lines(self, source):
+        loop = source.index("repeat while i is less than or equal to (count of argv)")
+        body = source[loop + 6:source.index('if isShellTab then log "iterm-seats progress shell attempt"')]
+        self.assertEqual(list(body), [
+            "try",
+            "set observedProcess to do shell script processText",
+            "on error",
+            "error number 9023",
+            "end try",
+            "considering case",
+            "if observedProcess is not expectedProcess then error number 9023",
+            "end considering",
+            'tell application "iTerm"',
+            "if not (exists window id wantedID) then error number 9021",
+            "set w to window id wantedID",
+            "try",
+            "set anchorCount to 0",
+            "set observedTTY to missing value",
+            "considering case",
+            "repeat with tabRef in tabs of w",
+            "repeat with sessionRef in sessions of tabRef",
+            "if (unique ID of sessionRef) is anchorID then",
+            "set anchorCount to anchorCount + 1",
+            "set observedTTY to tty of sessionRef",
+            "end if",
+            "end repeat",
+            "end repeat",
+            "if anchorCount is not 1 then error number 9023",
+            "if observedTTY is not anchorTTY then error number 9023",
+            "end considering",
+            "on error",
+            "error number 9023",
+            "end try",
+            "if firstTab then set originalTab to current tab of w",
+        ])
+        self.assertEqual([line for line in source if "create " in line], [L1_SOURCE[19]])
+        self.assertEqual(source.index(L1_SOURCE[13]) + 1, source.index(L1_SOURCE[19]))
+
+    def test_check_lines(self):
+        self.check_lines(self.source)
+        with self.assertRaises(AssertionError):
+            walk_source(self.source[:12] + ("unknown",) + self.source[12:], [{}])
+        i = self.source.index(L1_SOURCE[19])
+        with self.assertRaises(AssertionError):
+            walk_source(self.source[:i] + self.source[i:i + 1] + self.source[i:], [{}])
+
+    def test_check_order_for_each_tab(self):
+        steps = ["process", "window", "anchor count", "terminal"]
+        self.assertEqual(walk_source(self.source, [{}] * 4),
+                         (steps + ["create in w"]) * 3 + steps + ["shell attempt", "create in w"])
+
+    def test_second_process_between_tabs(self):
+        for process in ("pinned\nsecond", "changed", None):
+            events = walk_source(self.source, [{}, {"process": process}, {}])
+            self.assertEqual(events[-3:], ["create in w", "process", 9023])
+            self.assertEqual(events.count("create in w"), 1)
+
+    def test_each_later_failure(self):
+        for answer, number in (({"window": False}, 9021), ({"count": 0}, 9023),
+                               ({"count": 2}, 9023), ({"terminal": False}, 9023)):
+            for tail in ([], [{}]):
+                events = walk_source(self.source, [{}, answer, *tail])
+                self.assertEqual(events[-1], number)
+                self.assertEqual(events.count("create in w"), 1)
+                self.assertNotIn("shell attempt", events)
+
+    def test_first_tab_failure(self):
+        for answer in ({"process": None}, {"window": False}, {"count": 0}, {"count": 2}, {"terminal": False}):
+            events = walk_source(self.source, [answer, {}])
+            self.assertEqual(events[-1], "refused R21" if "window" in answer else "refused R23")
+            self.assertNotIn("create in w", events)
+
+    def test_shell_boundary(self):
+        def boundary(source):
+            events = walk_source(source, [{}, {"terminal": False}])
+            self.assertNotIn("shell attempt", events)
+            self.assertEqual(events[-1], 9023)
+        boundary(self.source)
+        bad = list(self.source)
+        bad.remove(L1_SOURCE[13])
+        bad.insert(bad.index(L1_SOURCE[12]) + 1, L1_SOURCE[13])
+        for check in (boundary, self.check_lines):
+            with self.assertRaises(AssertionError):
+                check(bad)
+
+    def test_first_check_refusal(self):
+        for code in ("R21", "R23"):
+            records = progress("refused " + code)
+            result = self.m.classify(records, 0, self.seats, True)
+            self.assertEqual(result.refused, code)
+            with mock.patch.object(self.m, "progress_records", return_value=(records, 0)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.m.run_launch(["fake"], self.seats, True, self.target, 3), 2)
+            self.assertEqual(self.m.render_outcome(result, self.target, 3),
+                             "iterm-seats: refused: " + self.m.REFUSALS[code].format(window=7741))
+            self.assertEqual(self.m.classify(records + progress("attempt 1"), 0, self.seats, True).unknown,
+                             tuple(self.seats))
+
+    def test_later_drift(self):
+        for error in (9021, 9023):
+            result = self.m.classify(progress(*writes(1), f"stop-before 2 {error}"), 0, self.seats, True)
+            self.assertEqual(result.category, "the chosen window changed")
+            self.assertEqual((result.sent, result.not_sent, result.unknown),
+                             (tuple(self.seats[:1]), tuple(self.seats[1:]), ()))
+
+    def test_drift_before_the_shell_tab(self):
+        for error in (9021, 9023):
+            for extra, shell in (([], "not created"), (["shell attempt"], "outcome unknown")):
+                events = progress(*writes(3), *extra, f"stop-before 4 {error}")
+                result = self.m.classify(events, 0, self.seats, True)
+                self.assertEqual((result.sent, result.shell_tab), (tuple(self.seats), shell))
+
+    def test_lost_stream_and_timeout_stay_unknown(self):
+        for events, status in (([], 1), (["refused R21"], None), (["stop-before 1 9023"], None),
+                               (["stop-before 1 9021", "attempt 1"], 0)):
+            self.assertEqual(self.m.classify(progress(*events), status, self.seats, True).unknown, tuple(self.seats))
+
+    def test_new_source_is_unchanged(self):
+        self.assertEqual(self.m.APPLESCRIPT, L1_SOURCE)
+        tab = self.m.layout(self.plan(["a.planner"]), self.repo, [], team="a")[0]
+        argv = ["osascript"]
+        for line in L1_SOURCE:
+            argv.extend(["-e", line])
+        self.assertEqual(self.m.osascript_argv([tab]), argv + [tab.title, "1", "0", tab.left[0].address,
+                                                               tab.left[0].command])
+
+    def test_selected_tab_is_restored(self):
+        self.assertEqual(walk_source(self.source, [{}, {}], shown=1)[-1], "restore")
+
+    def test_operator_tab_choice_kept(self):
+        self.assertNotIn("restore", walk_source(self.source, [{}, {}], shown="old"))
+
+    def test_no_existing_pane_touched(self):
+        start = self.source.index(L1_SOURCE[19])
+        self.assertEqual(self.source[start + 3:start + 62], L1_SOURCE[21:80])
+        self.assertFalse(any("split " in line or "write text" in line for line in self.source[:start]))
+        self.assertNotRegex("\n".join(self.source).lower(), r"\b(activate|current window|front window)\b")
+
+    def test_caller_script_never_closes_a_tab(self):
+        self.assertNotRegex("\n".join(self.source).lower(), r"\bclose\b")
+
+    def test_chosen_source_literals(self):
+        joined = "\n".join(self.source)
+        expected = ["iTerm", "iterm-seats progress attempt ", "iterm-seats progress written ",
+                    "iterm-seats progress stop-before ", " ", "iterm-seats progress shell attempt",
+                    "iterm-seats progress shell created", "iterm-seats progress done",
+                    "iterm-seats progress refused R21", "iterm-seats progress refused R23"]
+        self.assertCountEqual(re.findall(r'"([^"\n]*)"', joined), expected)
+        self.assertEqual(joined.count('"'), 2 * len(expected))
+        self.assertTrue(all("\n" not in line for line in self.source))
+        args = self.m.chosen_argv([], self.pin)
+        self.assertEqual(args[1:1 + 2 * len(self.source):2], ["-e"] * len(self.source))
+        self.assertEqual(args[2:1 + 2 * len(self.source):2], list(self.source))
+        self.assertEqual(args[1 + 2 * len(self.source):],
+                         [self.m.ITERM_PROCESSES, "99 stamp", "7741", "abc", "/dev/ttys002"])
+
+
 class TestProgress(ItermSeatsCase):
     names = ["v3-kit.implementer", "v3-kit.planner", "v3-store.planner"]
     target = "a new iTerm window"
@@ -1232,7 +1569,7 @@ class TestProgress(ItermSeatsCase):
             self.assertEqual((code, err), (0, ""))
             self.assertTrue(out.splitlines()[-2].startswith("commands sent: "))
             self.assertEqual(out.splitlines()[-1], notice)
-        for reply, args, expected in [((progress("refused R10"), 0), (), 2),
+        for reply, args, expected in [((progress("refused R23"), 0), (), 2),
                                       (([], 1), (), 1), (success(3), ("--dry-run",), 0)]:
             code, out, err, _ = self.launch(reply, *args)
             self.assertEqual(code, expected)
@@ -1249,7 +1586,7 @@ class TestProgress(ItermSeatsCase):
     def test_seat_tab_count_control(self):
         result = self.m.classify(*success(2), self.seats[:2], True)
         for tabs, label in [(1, "1 tab"), (2, "2 tabs")]:
-            line = self.m.render_outcome(result, self.target, tabs, None)
+            line = self.m.render_outcome(result, self.m.Target("new", None), tabs)
             self.assertIn(f"2 seat panes in {label},", line)
 
     def test_shell_failure_after_all_seats(self):
@@ -1283,10 +1620,14 @@ class TestProgress(ItermSeatsCase):
         self.assertEqual(self.m.launch_targets(plan, [team, shell]), ["shell.planner@" + PROJECT])
 
     def test_in_run_refusal(self):
-        code, _, err, run = self.launch((progress("refused R10"), 0))
-        self.assertEqual((code, err), (2, "iterm-seats: refused: " + self.m.REFUSALS["R10"] + "\n"))
+        err = io.StringIO()
+        with mock.patch.object(self.m, "progress_records", return_value=(progress("refused R23"), 0)) as run, \
+                contextlib.redirect_stderr(err):
+            code = self.m.run_launch(["fake"], self.seats, True, self.m.Target("chosen", 7741), 2)
+        self.assertEqual((code, err.getvalue()), (2, "iterm-seats: refused: " +
+                                                self.m.REFUSALS["R23"].format(window=7741) + "\n"))
         run.assert_called_once()
-        for reply in [([], 1), (progress("refused R10"), None), (progress("refused R10", "attempt 1"), 1)]:
+        for reply in [([], 1), (progress("refused R23"), None), (progress("refused R23", "attempt 1"), 1)]:
             code, _, err, _ = self.launch(reply)
             self.assertEqual(code, 1)
             self.assertIn("outcome unknown: " + " ".join(self.seats), err)

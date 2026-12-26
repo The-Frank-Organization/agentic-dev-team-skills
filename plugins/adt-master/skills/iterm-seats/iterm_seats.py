@@ -62,29 +62,13 @@ REFUSALS: dict[str, str] = {
            "started again; show the table again and choose a window",
     "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm window ID {window} "
            "cannot be checked; show the table again and choose a window",
-    "R10": "iTerm has no session with the iTerm session ID of this session, so the caller's window is not known; "
-           "show the table again with the change line: window new",
-    "R11": "the iTerm session with the ID of this session uses another terminal, so it is not this session's; "
-           "show the table again with the change line: window new",
-    "R12": "more than one iTerm session matches this session, so the caller's window is not known; "
-           "show the table again with the change line: window new",
-    "R15": "the target is now iTerm window ID {observed}, not iTerm window ID {confirmed} that the table showed; "
-           "show the table again",
     "R18": "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
     "R19": "open needs --selection-check with the value that the table showed; show the table again",
 }
 
 # The fixed AppleScript source. Every command line, name and title reaches it
 # only as an item of ``on run argv``; no data is ever put into this text.
-APPLESCRIPT = (
-    "on run argv",
-    "set nextSeat to 1",
-    "try",
-    'tell application "iTerm"',
-    "activate",
-    "set i to 1",
-    "set firstTab to true",
-    "repeat while i is less than or equal to (count of argv)",
+_TAB_HEADER = (
     "set tabTitle to item i of argv",
     "set nLeft to (item (i + 1) of argv) as integer",
     "set nRight to (item (i + 2) of argv) as integer",
@@ -92,14 +76,8 @@ APPLESCRIPT = (
     # Only the plain shell has a five-character pane name. Even a single-letter
     # team plus a dot and the shortest role is longer. Tab titles can coincide.
     "set isShellTab to ((length of (item i of argv)) = 5)",
-    'if isShellTab then log "iterm-seats progress shell attempt"',
-    "if firstTab then",
-    "set w to (create window with default profile)",
-    "set t to current tab of w",
-    "set firstTab to false",
-    "else",
-    "tell w to set t to (create tab with default profile)",
-    "end if",
+)
+_FILL_TAB = (
     'if isShellTab then log "iterm-seats progress shell created"',
     "set leftTop to current session of t",
     "if nRight > 0 then",
@@ -159,11 +137,104 @@ APPLESCRIPT = (
     'if not isShellTab then log ("iterm-seats progress written " & (nextSeat - 1))',
     "set i to i + 2",
     "end repeat",
+)
+
+APPLESCRIPT = (
+    "on run argv",
+    "set nextSeat to 1",
+    "try",
+    'tell application "iTerm"',
+    "activate",
+    "set i to 1",
+    "set firstTab to true",
+    "repeat while i is less than or equal to (count of argv)",
+    *_TAB_HEADER,
+    'if isShellTab then log "iterm-seats progress shell attempt"',
+    "if firstTab then",
+    "set w to (create window with default profile)",
+    "set t to current tab of w",
+    "set firstTab to false",
+    "else",
+    "tell w to set t to (create tab with default profile)",
+    "end if",
+    *_FILL_TAB,
     "end repeat",
     "end tell",
     'log "iterm-seats progress done"',
     "on error errText number errNum",
     'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+    "end try",
+    "end run",
+)
+
+
+# Each create uses the window object that just passed all four checks.
+# Only a successful check permits a shell attempt record.
+CHOSEN_APPLESCRIPT = (
+    "on run argv",
+    "set nextSeat to 1",
+    "set firstTab to true",
+    "set addedTabs to {}",
+    "set processText to item 1 of argv",
+    "set expectedProcess to item 2 of argv",
+    "set wantedID to (item 3 of argv) as integer",
+    "set anchorID to item 4 of argv",
+    "set anchorTTY to item 5 of argv",
+    "set i to 6",
+    "try",
+    "repeat while i is less than or equal to (count of argv)",
+    *_TAB_HEADER,
+    "try",
+    "set observedProcess to do shell script processText",
+    "on error",
+    "error number 9023",
+    "end try",
+    "considering case",
+    "if observedProcess is not expectedProcess then error number 9023",
+    "end considering",
+    'tell application "iTerm"',
+    "if not (exists window id wantedID) then error number 9021",
+    "set w to window id wantedID",
+    "try",
+    "set anchorCount to 0",
+    "set observedTTY to missing value",
+    "considering case",
+    "repeat with tabRef in tabs of w",
+    "repeat with sessionRef in sessions of tabRef",
+    "if (unique ID of sessionRef) is anchorID then",
+    "set anchorCount to anchorCount + 1",
+    "set observedTTY to tty of sessionRef",
+    "end if",
+    "end repeat",
+    "end repeat",
+    "if anchorCount is not 1 then error number 9023",
+    "if observedTTY is not anchorTTY then error number 9023",
+    "end considering",
+    "on error",
+    "error number 9023",
+    "end try",
+    "if firstTab then set originalTab to current tab of w",
+    'if isShellTab then log "iterm-seats progress shell attempt"',
+    "tell w to set t to (create tab with default profile)",
+    "set firstTab to false",
+    "set end of addedTabs to t",
+    *_FILL_TAB,
+    "if i > (count of argv) then",
+    "try",
+    "if (current tab of w) is in addedTabs then select originalTab",
+    "end try",
+    "end if",
+    "end tell",
+    "end repeat",
+    'log "iterm-seats progress done"',
+    "on error errText number errNum",
+    "if firstTab and errNum is 9021 then",
+    'log "iterm-seats progress refused R21"',
+    "else if firstTab and errNum is 9023 then",
+    'log "iterm-seats progress refused R23"',
+    "else",
+    'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+    "end if",
     "end try",
     "end run",
 )
@@ -859,9 +930,19 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
 
 def osascript_argv(tabs: list[Tab]) -> list[str]:
     """The osascript call: fixed source in -e items, all data after it as argv."""
+    return _launch_argv(APPLESCRIPT, [], tabs)
+
+
+def chosen_argv(tabs: list[Tab], pin: Pin) -> list[str]:
+    fields = [ITERM_PROCESSES, pin.process.line(), str(pin.window_id), pin.session_id, pin.terminal]
+    return _launch_argv(CHOSEN_APPLESCRIPT, fields, tabs)
+
+
+def _launch_argv(source: tuple[str, ...], fields: list[str], tabs: list[Tab]) -> list[str]:
     argv = ["osascript"]
-    for line in APPLESCRIPT:
+    for line in source:
         argv += ["-e", line]
+    argv.extend(fields)
     for tab in tabs:
         argv += [tab.title, str(len(tab.left)), str(len(tab.right))]
         for pane in tab.left + tab.right:
@@ -881,7 +962,6 @@ class LaunchResult:
     unknown: tuple[str, ...]
     shell_tab: str
     refused: str | None
-    observed_window: int | None
     category: str | None
     complete: bool
 
@@ -929,11 +1009,10 @@ def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int 
 def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool) -> LaunchResult:
     """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
     if len(records) == 1 and exit_code is not None:
-        refusal = re.fullmatch(PROGRESS + r"refused (?:(R10|R11|R12)|R15 ([1-9][0-9]{0,18}))", records[0])
+        refusal = re.fullmatch(PROGRESS + r"refused (R21|R23)", records[0])
         if refusal:
-            code, window = refusal.groups()
             return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
-                                code or "R15", int(window) if window else None, None, False)
+                                refusal[1], None, False)
 
     written = 0
     attempting = False
@@ -954,7 +1033,7 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
             shell = "created"
         elif last and record == PROGRESS + "done" and written == len(seats) and shell in ("", "created"):
             if exit_code == 0:
-                return LaunchResult(tuple(seats), (), (), shell, None, None, None, True)
+                return LaunchResult(tuple(seats), (), (), shell, None, None, True)
             break
         else:
             # Once an attempt begins, even its own failure cannot prove it did not send.
@@ -962,28 +1041,30 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
             stop = re.fullmatch(PROGRESS + rf"stop-before {first_unattempted + 1} (-?[0-9]{{1,10}})", record)
             if stop and last and exit_code is not None:
                 number = stop.group(1)
-                category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time"}.get(
-                    number, f"error number {number}")
+                category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time",
+                            "9021": "the chosen window changed", "9023": "the chosen window changed"}.get(
+                                number, f"error number {number}")
                 if full_launch and not shell_started:
                     shell = "not created"
                 return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
-                                    tuple(seats[written:first_unattempted]), shell, None, None, category, False)
+                                    tuple(seats[written:first_unattempted]), shell, None, category, False)
             if exit_code is not None:
                 category = "invalid progress"
             break
-    return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, None, category, False)
+    return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, category, False)
 
 
-def render_outcome(result: LaunchResult, target: str, seat_tabs: int, confirmed_window: int | None) -> str:
+def render_outcome(result: LaunchResult, target: Target, seat_tabs: int) -> str:
     if result.refused:
-        reason = REFUSALS[result.refused].format(observed=result.observed_window, confirmed=confirmed_window)
+        reason = REFUSALS[result.refused].format(window=target.window_id)
         return "iterm-seats: refused: " + reason
     if result.complete:
+        destination = "a new iTerm window" if target.mode == "new" else f"iTerm window ID {target.window_id}"
         count = len(result.sent)
         panes = "seat pane" if count == 1 else "seat panes"
         tabs = "tab" if seat_tabs == 1 else "tabs"
         shell = ", and the shell tab," if result.shell_tab else ""
-        return (f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {target}\n"
+        return (f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {destination}\n"
                 "A sent command does not show that a seat is connected. Look at each pane. A new seat also answers its boot relay. A reopened seat does not answer it again.")
 
     lines = [
@@ -1137,9 +1218,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     full_launch = args.seat is None and args.team is None
     seats = launch_targets(plan, tabs)
-    records, exit_code = progress_records(osascript_argv(tabs), timeout_s=120)
+    return run_launch(osascript_argv(tabs), seats, full_launch, Target("new", None), len(tabs) - int(full_launch))
+
+
+def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int) -> int:
+    records, exit_code = progress_records(argv, timeout_s=120)
     result = classify(records, exit_code, seats, full_launch)
-    report = render_outcome(result, "a new iTerm window", len(tabs) - int(full_launch), None)
+    report = render_outcome(result, target, seat_tabs)
     print(report, file=sys.stdout if result.complete else sys.stderr)
     if result.refused:
         return 2
