@@ -53,6 +53,13 @@ RELATIVE_KEY = "relative key path"
 BOOT_FILE = "boot file, not a key"
 REPEATED = "repeated address"
 REFUSALS: dict[str, str] = {
+    "R9": "iTerm did not answer ({category}); check that iTerm runs and that this client may control iTerm in "
+          "System Settings, Privacy & Security, Automation; then show the table again",
+    "R21": "iTerm window ID {window} is not open; show the table again and choose a window",
+    "R23": "iTerm window ID {window} no longer holds the terminal session that the table checked, or iTerm was "
+           "started again; show the table again and choose a window",
+    "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm window ID {window} "
+           "cannot be checked; show the table again and choose a window",
     "R10": "iTerm has no session with the iTerm session ID of this session, so the caller's window is not known; "
            "show the table again with the change line: window new",
     "R11": "the iTerm session with the ID of this session uses another terminal, so it is not this session's; "
@@ -508,6 +515,185 @@ class Pin:
     window_id: int
     session_id: str
     terminal: str
+
+
+# Return a JSON array of text fields. A tab name can contain any delimiter,
+# including a line break. Never parse the name as part of the protocol.
+_READ_BEGIN = '''use framework "Foundation"
+use scripting additions
+on run argv
+if not (application "iTerm" is running) then error number -600
+set fieldsOut to {}
+tell application "iTerm"
+'''
+_READ_END = '''end tell
+set payload to current application's NSJSONSerialization's dataWithJSONObject:fieldsOut options:0 |error|:(missing value)
+set replyText to current application's NSString's alloc()'s initWithData:payload encoding:4
+return replyText as text
+end run'''
+
+LIST_WINDOWS = _READ_BEGIN + '''repeat with w in windows
+set tabsHere to tabs of w
+set anchorSession to first session of first item of tabsHere
+set end of fieldsOut to (id of w as text)
+set end of fieldsOut to (count of tabsHere) as text
+set end of fieldsOut to (unique ID of anchorSession as text)
+set end of fieldsOut to (tty of anchorSession as text)
+set tabCounted to 0
+repeat with t in tabsHere
+set tabCounted to tabCounted + 1
+if tabCounted <= 4 then
+set tabName to title of t
+if tabName is missing value or tabName is "" then set tabName to name of current session of t
+set end of fieldsOut to (tabName as text)
+end if
+end repeat
+end repeat
+''' + _READ_END
+
+WINDOW_SESSIONS = _READ_BEGIN + '''set wantedID to item 1 of argv
+repeat with w in windows
+if (id of w as text) is wantedID then
+set end of fieldsOut to "found"
+repeat with t in tabs of w
+repeat with s in sessions of t
+set end of fieldsOut to (unique ID of s as text)
+set end of fieldsOut to (tty of s as text)
+end repeat
+end repeat
+exit repeat
+end if
+end repeat
+''' + _READ_END
+
+
+class ItermNoAnswer(Exception):
+    """Only a category may reach the table or refusal, never a raw error."""
+
+
+def read_iterm(source: str, argv: list[str], timeout_s: float) -> list[str]:
+    try:
+        result = subprocess.run(["osascript", "-e", source, *argv], capture_output=True,
+                                encoding="utf-8", timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        raise ItermNoAnswer("no reply in time") from None
+    except OSError as error:
+        raise ItermNoAnswer(f"error number {error.errno}") from None
+    except UnicodeError:
+        raise ItermNoAnswer("error number -1700") from None
+    if result.returncode:
+        match = re.search(r"\((-?\d+)\)\s*\Z", result.stderr)
+        number = match[1] if match else str(result.returncode)
+        category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time"}
+        raise ItermNoAnswer(category.get(number, f"error number {number}"))
+    try:
+        fields = json.loads(result.stdout)
+    except (ValueError, RecursionError):
+        raise ItermNoAnswer("error number -1700") from None
+    if not isinstance(fields, list) or not all(isinstance(value, str) for value in fields):
+        raise ItermNoAnswer("error number -1700")
+    return fields
+
+
+@dataclass(frozen=True)
+class WindowEntry:
+    window_id: int
+    tab_count: int
+    names: tuple[str, ...]
+    session_id: str
+    terminal: str
+
+    def line(self) -> str:
+        unit = "tab" if self.tab_count == 1 else "tabs"
+        names = []
+        for name in self.names[:4]:
+            printable = "".join(c for c in name if c.isprintable())
+            names.append(json.dumps(printable[:24], ensure_ascii=False))
+        return f"  window {self.window_id}: {self.tab_count} {unit}, " + ", ".join(names)
+
+
+def _valid_anchor(session_id: str, terminal: str) -> bool:
+    return all(value and value.isprintable() and value != "missing value" for value in (session_id, terminal))
+
+
+def list_windows() -> list[WindowEntry]:
+    fields = read_iterm(LIST_WINDOWS, [], 60)
+    windows = []
+    seen = set()
+    i = 0
+    while i < len(fields):
+        if len(fields) - i < 4:
+            raise ItermNoAnswer("error number -1700")
+        number, count, session_id, terminal = fields[i:i + 4]
+        if (not re.fullmatch("[1-9][0-9]{0,18}", number) or number in seen
+                or not re.fullmatch("[1-9][0-9]{0,8}", count) or not _valid_anchor(session_id, terminal)):
+            raise ItermNoAnswer("error number -1700")
+        seen.add(number)
+        i += 4
+        end = i + min(int(count), 4)
+        if end > len(fields):
+            raise ItermNoAnswer("error number -1700")
+        windows.append(WindowEntry(int(number), int(count), tuple(fields[i:end]), session_id, terminal))
+        i = end
+    return windows
+
+
+def window_sessions(window_id: int) -> list[tuple[str, str]] | None:
+    fields = read_iterm(WINDOW_SESSIONS, [str(window_id)], 60)
+    if not fields:
+        return None
+    if fields[0] != "found" or len(fields) % 2 != 1:
+        raise ItermNoAnswer("error number -1700")
+    sessions = list(zip(fields[1::2], fields[2::2]))
+    if not all(_valid_anchor(*session) for session in sessions):
+        raise ItermNoAnswer("error number -1700")
+    return sessions
+
+
+def window_list(target: Target) -> tuple[list[str], Pin | None]:
+    """Show the list or a reason. A chosen window requires a usable anchor."""
+    try:
+        process = iterm_process()
+        if process is None:
+            if target.mode == "chosen":
+                raise Refused(REFUSALS["R21"].format(window=target.window_id))
+            return ["iTerm is not running, so it has no open window."], None
+        windows = list_windows()
+    except (ProcessUnreadable, ProcessNotUnique) as error:
+        if target.mode == "chosen":
+            raise Refused(REFUSALS["R24"].format(window=target.window_id)) from None
+        reason = ("More than one iTerm process runs" if isinstance(error, ProcessNotUnique)
+                  else "The iTerm process could not be read")
+        return [reason + ", so its windows are not known."], None
+    except ItermNoAnswer as error:
+        if target.mode == "chosen":
+            raise Refused(REFUSALS["R9"].format(category=error)) from None
+        return [f"iTerm did not answer ({error}), so its windows are not known. "
+                "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."], None
+    lines = ["Open iTerm windows:", *(window.line() for window in windows)]
+    if target.mode != "chosen":
+        return lines, None
+    for window in windows:
+        if window.window_id == target.window_id:
+            return lines, Pin(process, window.window_id, window.session_id, window.terminal)
+    raise Refused(REFUSALS["R21"].format(window=target.window_id))
+
+
+def find_pin(window_id: int, part1: str, part2: str) -> Pin:
+    try:
+        process = iterm_process()
+        sessions = window_sessions(window_id) if process is not None else None
+    except (ProcessUnreadable, ProcessNotUnique):
+        raise Refused(REFUSALS["R24"].format(window=window_id)) from None
+    except ItermNoAnswer as error:
+        raise Refused(REFUSALS["R9"].format(category=error)) from None
+    if process is None or sessions is None:
+        raise Refused(REFUSALS["R21"].format(window=window_id))
+    pins = (Pin(process, window_id, session, tty) for session, tty in sessions)
+    matches = [pin for pin in pins if pin_check(part1, pin) == part2]
+    if len(matches) != 1:
+        raise Refused(REFUSALS["R23"].format(window=window_id))
+    return matches[0]
 
 
 def _check_part(fields: dict) -> str:

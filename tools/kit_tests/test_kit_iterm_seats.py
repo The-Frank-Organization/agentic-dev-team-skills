@@ -605,6 +605,147 @@ class TestItermProcess(ItermSeatsCase):
         self.assertNotIn("untrusted", self.m.ITERM_PROCESSES)
 
 
+class TestWindows(ItermSeatsCase):
+    categories = ("not allowed to control iTerm", "no reply in time", "error number -42")
+
+    def setUp(self):
+        super().setUp()
+        self.process = self.m.ItermProcess(101, "Sat Dec  5 12:34:56 2026")
+        self.pin = self.m.Pin(self.process, 7741, "anchor", "/dev/ttys003")
+        self.part1 = "0012abcd"
+        self.part2 = self.m.pin_check(self.part1, self.pin)
+        self.windows = ["7741", "3", "anchor", "/dev/ttys003", "v3", "v3-kit", "shell",
+                        "7742", "1", "other", "/dev/ttys004", "notes"]
+        self.process_read = self.patch("iterm_process", self.process)
+        self.read = self.patch("read_iterm", self.windows)
+        self.patch("iterm_present", True)
+
+    def patch(self, name, reply):
+        patcher = mock.patch.object(self.m, name, return_value=reply)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_window_lines(self):
+        lines, pin = self.m.window_list(self.m.Target("chosen", 7741))
+        self.assertEqual(lines, ["Open iTerm windows:", '  window 7741: 3 tabs, "v3", "v3-kit", "shell"',
+                                 '  window 7742: 1 tab, "notes"'])
+        self.assertEqual(pin, self.pin)
+        self.read.assert_called_once_with(self.m.LIST_WINDOWS, [], 60)
+
+    def test_names_are_cut_and_quoted(self):
+        self.read.return_value = self.windows[:1] + ["5"] + self.windows[2:4] + [
+            "a\x01b", 'a"b', "m" * 40, "shell"]
+        entries = self.m.list_windows()
+        self.assertEqual(entries[0].line(), '  window 7741: 5 tabs, "ab", "a\\"b", "' + "m" * 24 + '", "shell"')
+        self.assertIn("if tabCounted <= 4 then", self.m.LIST_WINDOWS)
+
+    def test_name_cannot_forge_a_window(self):
+        for separator in ("\r", "\n", "\u2028"):
+            self.read.return_value = self.windows[:4] + ["v3" + separator + "window 9999", "two", "three"]
+            lines, _ = self.m.window_list(self.m.Target("not chosen", None))
+            self.assertEqual(len("\n".join(lines).splitlines()), 2)
+            self.assertNotRegex("\n".join(lines), r"(?m)^\s*window 9999")
+
+    def test_list_reasons(self):
+        target = self.m.Target("new", None)
+        self.process_read.return_value = None
+        self.assertEqual(self.m.window_list(target), (["iTerm is not running, so it has no open window."], None))
+        for error, reason in ((self.m.ProcessUnreadable, "The iTerm process could not be read"),
+                              (self.m.ProcessNotUnique, "More than one iTerm process runs")):
+            self.process_read.side_effect = error
+            self.assertEqual(self.m.window_list(target), ([reason + ", so its windows are not known."], None))
+        self.read.assert_not_called()
+        self.process_read.side_effect = None
+        self.process_read.return_value = self.process
+        for category in self.categories:
+            self.read.side_effect = self.m.ItermNoAnswer(category)
+            self.assertEqual(self.m.window_list(target), ([
+                f"iTerm did not answer ({category}), so its windows are not known. "
+                "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."], None))
+
+    def test_read_sources_are_read_only(self):
+        for source in (self.m.LIST_WINDOWS, self.m.WINDOW_SESSIONS):
+            self.assertNotRegex(source.lower(), r"\b(create|split|write|select|activate|current window|front window)\b")
+            self.assertLess(source.index('application "iTerm" is running'), source.index('tell application "iTerm"'))
+            self.assertIn("NSJSONSerialization", source)
+        self.assertIn("item 1 of argv", self.m.WINDOW_SESSIONS)
+
+    def find(self, part2=None):
+        return self.m.find_pin(7741, self.part1, part2 or self.part2)
+
+    def test_anchor_search(self):
+        anchor = ["anchor", "/dev/ttys003"]
+        other = ["other", "/dev/ttys004"]
+        self.read.return_value = ["found", *other, *anchor]
+        self.assertEqual(self.find(), self.pin)
+        self.read.assert_called_once_with(self.m.WINDOW_SESSIONS, ["7741"], 60)
+        for sessions in ([], other, ["anchor", "/dev/ttys004"], [*anchor, *anchor]):
+            self.read.return_value = ["found", *sessions]
+            with self.assertRaisesRegex(self.m.Refused, "no longer holds"):
+                self.find()
+        self.read.return_value = []
+        with self.assertRaisesRegex(self.m.Refused, "is not open"):
+            self.find()
+        self.process_read.return_value = None
+        self.read.reset_mock()
+        with self.assertRaisesRegex(self.m.Refused, "is not open"):
+            self.find()
+        self.read.assert_not_called()
+
+    def test_mixed_value_fails_in_the_lookup(self):
+        self.read.return_value = ["found", "anchor", "/dev/ttys003"]
+        for other in (self.m.pin_check("00000000", self.pin),
+                      self.m.pin_check(self.part1, self.m.replace(self.pin, window_id=7742))):
+            with self.assertRaisesRegex(self.m.Refused, "no longer holds"):
+                self.find(other)
+
+    def test_restarted_iterm_refuses(self):
+        self.read.return_value = ["found", "anchor", "/dev/ttys003"]
+        for change in (dict(pid=102), dict(started="later")):
+            self.process_read.return_value = self.m.replace(self.process, **change)
+            with self.assertRaisesRegex(self.m.Refused, "iTerm was started again"):
+                self.find()
+
+    def test_lookup_failures(self):
+        for error in (self.m.ProcessUnreadable, self.m.ProcessNotUnique):
+            self.process_read.side_effect = error
+            with self.assertRaisesRegex(self.m.Refused, "cannot be checked"):
+                self.find()
+        self.read.assert_not_called()
+        self.process_read.side_effect = None
+        for category in self.categories:
+            self.read.side_effect = self.m.ItermNoAnswer(category)
+            with self.assertRaisesRegex(self.m.Refused, "iTerm did not answer") as caught:
+                self.find()
+            self.assertIn(category, str(caught.exception))
+            self.assertIn("Automation", str(caught.exception))
+
+
+class TestWindowReader(ItermSeatsCase):
+    def test_read_iterm_argv_and_errors(self):
+        source = self.m.WINDOW_SESSIONS
+        with mock.patch.object(self.m.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '["found","id","tty"]', "")
+            self.assertEqual(self.m.read_iterm(source, ["7741"], 60), ["found", "id", "tty"])
+            self.assertEqual(run.call_args.args[0], ["osascript", "-e", source, "7741"])
+            self.assertEqual(run.call_args.kwargs["timeout"], 60)
+            for number, category in ((-1743, "not allowed to control iTerm"), (-1712, "no reply in time"),
+                                     (-42, "error number -42")):
+                run.return_value = subprocess.CompletedProcess([], 1, "", f"{SECRET} ({number})\n")
+                with self.assertRaises(self.m.ItermNoAnswer) as caught:
+                    self.m.read_iterm(source, [], 60)
+                self.assertEqual(str(caught.exception), category)
+            run.side_effect = subprocess.TimeoutExpired("osascript", 60)
+            with self.assertRaisesRegex(self.m.ItermNoAnswer, "no reply in time"):
+                self.m.read_iterm(source, [], 60)
+
+    def test_bad_records_never_make_a_pin(self):
+        for reply in ('["7741"]', '["x","0"]', '[1]', 'not json', '["7741","1","","tty","tab"]'):
+            with mock.patch.object(self.m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, reply, "")):
+                with self.assertRaises(self.m.ItermNoAnswer):
+                    self.m.list_windows()
+
+
 class TestLayout(ItermSeatsCase):
     def test_engine_rendered_line_for_every_role_word_gives_its_pane(self):
         engine = engine_addresses()
