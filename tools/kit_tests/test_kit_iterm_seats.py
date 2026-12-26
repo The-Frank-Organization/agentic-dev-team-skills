@@ -1319,7 +1319,7 @@ class TestShipped(KitTreeCase):
                 "If you save client settings from this table, use the change lines of step 5 of the procedure instead.",
             ),
             "Each pane": (
-                "relay-monitor.py status can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.",
+                "The relay monitor status check can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.",
                 "Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.",
                 "If you deny permission, report the block in the same pane. Do not launch or issue the seat again.",
                 "window opened, command sent, connected, boot relay answered",
