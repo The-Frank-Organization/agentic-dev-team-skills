@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import itertools
 import os
 import re
 import shlex
@@ -22,6 +23,11 @@ V3_TEAMS = ("engine", "platform", "store", "authority", "kit", "console", "adapt
 PROJECT = "adt-skills"
 SECRET = "FIXTURE-KEY-BYTES-7f3a"
 SPECIAL_PROMPT = 'say "hi" \\ back\nnext line $HOME `date` !! it\'s'
+
+
+def table_value(table):
+    return next(line.removeprefix("selection check: ") for line in table.splitlines()
+                if line.startswith("selection check: "))
 
 
 def progress(*events):
@@ -126,8 +132,8 @@ class TestSelection(ItermSeatsCase):
         plan = self.plan(self.names)
         lines = self.m.render_table(plan).splitlines()
         self.assertTrue(lines[1].startswith("team order:"))
-        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
-        self.assertEqual(lines[2], "selection check: " + self.check(plan))
+        self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
+        self.assertEqual(lines[lines.index("team order: v3-kit") + 1], "selection check: " + self.check(plan))
 
     def test_selection_check_is_stable(self):
         def read():
@@ -139,7 +145,7 @@ class TestSelection(ItermSeatsCase):
         changed = text.replace("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")
         table = self.invoke("table", text)[1]
         self.assertIn("pair-implementer", table)
-        args = ("--selection-check", table.splitlines()[2].split()[-1], "--seat", self.names[1] + "@" + PROJECT)
+        args = ("--selection-check", table_value(table), "--seat", self.names[1] + "@" + PROJECT)
         code, _, _, launch = self.invoke("open", text, "--dry-run", *args)
         self.assertEqual(code, 0)
         launch.assert_not_called()
@@ -449,6 +455,62 @@ class TestKeysAndPrompts(ItermSeatsCase):
         with self.assertRaises(self.m.Refused):
             argv(c(effort="hi'gh"), "P")
 
+    def test_table_and_command_use_one_flag(self):
+        for make, mode in itertools.product(("claude", "codex"), ("stock", "bypass")):
+            with self.subTest(make=make, mode=mode):
+                plan = self.plan(["a.planner"])
+                self.m.apply_line(plan, f"1 make={make} mode={mode}")
+                choice = self.m.choice_for(plan, plan.seats[0])
+                flag = self.m.permission_flag(choice)
+                self.assertEqual(flag is None, mode == "stock")
+                self.assertEqual(self.m.client_argv(choice, "P"), [make, *([flag] if flag else []), "P"])
+                row = next(line for line in self.m.render_table(plan).splitlines() if "a.planner " in line)
+                self.assertTrue(row.endswith("stock: no flag" if not flag else f"bypass: {flag}"))
+
+    def test_table_shows_the_flag_of_every_live_row(self):
+        plan = self.plan(["a.planner", "b.planner", "c.planner"], ["malformed"])
+        self.m.apply_line(plan, "all mode=bypass")
+        self.m.apply_line(plan, "b.planner make=codex mode=bypass")
+        self.m.apply_line(plan, "c.planner out")
+        table = self.m.render_table(plan)
+        self.assertEqual(table.count("--dangerously-"), 2)
+        for seat in plan.seats:
+            choice = self.m.choice_for(plan, seat)
+            row = next(line for line in table.splitlines() if line.startswith(f"{seat.number:>2}  "))
+            if seat.left_out or choice.out:
+                self.assertNotIn("--dangerously-", row)
+                self.assertIn("left out:" if seat.left_out else "  out", row)
+            else:
+                self.assertTrue(row.endswith("bypass: " + self.m.permission_flag(choice)))
+
+    def test_stock_codex_warning(self):
+        warning = "Codex in stock mode can stop and ask for permission before it reads its boot relay. After the launch, look at each Codex pane and decide there. The same seat then continues."
+        plan = self.plan(["a.planner", "b.planner"])
+        for change, count in [("all mode=stock", 0), ("all make=codex", 1), ("all mode=bypass", 0),
+                              ("1 mode=stock out", 0), ("1 in", 1)]:
+            self.m.apply_line(plan, change)
+            self.assertEqual(self.m.render_table(plan).splitlines().count(warning), count)
+
+    def test_change_of_make_resets_mode(self):
+        for first, second in [("claude", "codex"), ("codex", "claude")]:
+            for line, mode in [(f"make={second}", "stock"), (f"make={second} mode=bypass", "bypass"),
+                               (f"mode=bypass make={second}", "bypass"), (f"make={first}", "bypass")]:
+                plan = self.plan(["a.planner", "b.planner", "c.planner"])
+                self.m.apply_line(plan, f"all make={first} mode=bypass")
+                self.m.apply_line(plan, "3 " + line)
+                self.assertEqual([self.m.choice_for(plan, s).mode for s in plan.seats], ["bypass", "bypass", mode])
+
+    def test_repeated_key_refuses(self):
+        plan = self.plan(["a.planner"])
+        for words in itertools.permutations(["make=codex", "mode=bypass", "make=claude"]):
+            with self.assertRaisesRegex(self.m.Refused, "make is given twice in one line"):
+                self.m.apply_line(plan, "1 " + " ".join(words))
+        for line in ["mode=stock mode=bypass", "mode=bypass mode=bypass", "make=codex make=codex",
+                     "model=a model=b", "effort=high effort=high", "in out", "out in"]:
+            with self.subTest(line=line), self.assertRaisesRegex(self.m.Refused, "is given twice in one line"):
+                self.m.apply_line(plan, "all " + line)
+        self.assertEqual(plan.choices, {})
+
     def test_change_lines_apply_to_rows(self):
         plan = self.plan(self.v3_names())
         self.m.apply_line(plan, "all model=opus effort=high")
@@ -465,12 +527,13 @@ class TestKeysAndPrompts(ItermSeatsCase):
         lines = self.m.render_table(plan).splitlines()
         self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: new")
         self.assertEqual(lines[1], "team order: v3 " + " ".join(sorted(f"v3-{t}" for t in V3_TEAMS)))
-        self.assertRegex(lines[2], r"^selection check: [0-9a-f]{8}$")
-        self.assertRegex(lines[5], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock$")
-        self.assertRegex(lines[6], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock$")
-        self.assertRegex(lines[7], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[8], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
-        self.assertRegex(lines[9], r"^ 5  v3-adapter\.planner +pair-planner +claude")
+        self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
+        rows = {line.split()[1]: line for line in lines if line.strip() and line.split()[0].isdigit()}
+        self.assertRegex(rows["v3.orchestrator-reviewer"], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock: no flag$")
+        self.assertRegex(rows["v3.orchestrator-planner"], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock: no flag$")
+        self.assertRegex(rows["v3-adapter.implementer"], r"^ 3  v3-adapter\.implementer +pair-implementer +claude")
+        self.assertRegex(rows["v3-adapter-b.implementer"], r"^ 4  v3-adapter-b\.implementer +pair-implementer +claude")
+        self.assertRegex(rows["v3-adapter.planner"], r"^ 5  v3-adapter\.planner +pair-planner +claude")
         self.assertNotIn("@", "\n".join(lines))
         self.assertIn("Open:          yes", lines)
 
@@ -618,8 +681,21 @@ class TestProgress(ItermSeatsCase):
             with self.subTest(args=args):
                 code, out, err, run = self.launch(success(count, not args), *args)
                 self.assertEqual((code, err), (0, ""))
-                self.assertEqual(out.splitlines()[-1], f"commands sent: {expected} in {self.target}")
+                self.assertEqual(out.splitlines()[-2], f"commands sent: {expected} in {self.target}")
                 run.assert_called_once()
+
+    def test_connected_line(self):
+        notice = "A sent command does not show that a seat is connected. Look at each pane. A new seat also answers its boot relay. A reopened seat does not answer it again."
+        for args, count in [((), 3), (("--team", "v3-kit"), 2), (("--seat", self.seats[0]), 1)]:
+            code, out, err, _ = self.launch(success(count, not args), *args)
+            self.assertEqual((code, err), (0, ""))
+            self.assertTrue(out.splitlines()[-2].startswith("commands sent: "))
+            self.assertEqual(out.splitlines()[-1], notice)
+        for reply, args, expected in [((progress("refused R10"), 0), (), 2),
+                                      (([], 1), (), 1), (success(3), ("--dry-run",), 0)]:
+            code, out, err, _ = self.launch(reply, *args)
+            self.assertEqual(code, expected)
+            self.assertNotIn(notice, out + err)
 
     def test_success_requires_done_exit_zero_and_complete_shell(self):
         for events, status in [(writes(3), 0), ([*writes(3), "done"], 0),

@@ -363,28 +363,41 @@ def apply_line(plan: Plan, line: str) -> None:
     targets = _target(plan, words[0])
     if len(words) == 1:
         raise Refused(f"no change given for {words[0]}")
+    changes = _changes(words[1:])
     for seat in targets:
-        choice = plan.choices.get(seat.address, Choice())
-        for word in words[1:]:
-            if word in ("out", "in"):
-                choice = replace(choice, out=(word == "out"))
-                continue
-            key, eq, value = word.partition("=")
-            if not eq:
-                raise Refused(f"{word!r} is not key=value, out or in")
-            if key == "make":
-                if value not in MAKES:
-                    raise Refused(f"make must be one of {', '.join(MAKES)}")
-            elif key == "mode":
-                if value not in MODES:
-                    raise Refused(f"mode must be one of {', '.join(MODES)}")
-            elif key in ("model", "effort"):
-                if not VALUE_SHAPE.match(value):
-                    raise Refused(f"{key} holds only letters, digits, '.', '-' and '_'")
-            else:
-                raise Refused(f"no value {key!r}; the values are make, model, effort and mode")
-            choice = replace(choice, **{key: value})
-        plan.choices[seat.address] = choice
+        choice = choice_for(plan, seat)
+        if changes.get("make", choice.make) != choice.make and "mode" not in changes:
+            choice = replace(choice, mode="stock")
+        plan.choices[seat.address] = replace(choice, **changes)
+
+
+def _changes(words: list[str]) -> dict[str, str | bool]:
+    """Validate the entire line before changing any seat."""
+    changes = {}
+    for word in words:
+        if word in ("out", "in"):
+            if "out" in changes:
+                raise Refused("in/out is given twice in one line")
+            changes["out"] = word == "out"
+            continue
+        key, eq, value = word.partition("=")
+        if not eq:
+            raise Refused(f"{word!r} is not key=value, out or in")
+        if key == "make":
+            if value not in MAKES:
+                raise Refused(f"make must be one of {', '.join(MAKES)}")
+        elif key == "mode":
+            if value not in MODES:
+                raise Refused(f"mode must be one of {', '.join(MODES)}")
+        elif key in ("model", "effort"):
+            if not VALUE_SHAPE.match(value):
+                raise Refused(f"{key} holds only letters, digits, '.', '-' and '_'")
+        else:
+            raise Refused(f"no value {key!r}; the values are make, model, effort and mode")
+        if key in changes:
+            raise Refused(f"{key} is given twice in one line")
+        changes[key] = value
+    return changes
 
 
 def choice_for(plan: Plan, seat: Seat) -> Choice:
@@ -431,6 +444,18 @@ def start_prompt(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
     return " ".join(" ".join(line.split("\n")) for line in lines)
 
 
+def permission_flag(choice: Choice) -> str | None:
+    if choice.mode == "stock":
+        return None
+    if choice.mode != "bypass":
+        raise Refused(f"mode must be one of {', '.join(MODES)}")
+    if choice.make == "claude":
+        return "--dangerously-skip-permissions"
+    if choice.make == "codex":
+        return "--dangerously-bypass-approvals-and-sandbox"
+    raise Refused(f"make must be one of {', '.join(MAKES)}")
+
+
 def client_argv(choice: Choice, prompt: str) -> list[str]:
     for value in (choice.model, choice.effort):
         if not VALUE_SHAPE.match(value):
@@ -441,18 +466,17 @@ def client_argv(choice: Choice, prompt: str) -> list[str]:
             argv += ["--model", choice.model]
         if choice.effort != DEFAULT:
             argv += ["--effort", choice.effort]
-        if choice.mode == "bypass":
-            argv.append("--dangerously-skip-permissions")
     elif choice.make == "codex":
         argv = ["codex"]
         if choice.model != DEFAULT:
             argv += ["-m", choice.model]
         if choice.effort != DEFAULT:
             argv += ["-c", f"model_reasoning_effort={choice.effort}"]
-        if choice.mode == "bypass":
-            argv.append("--dangerously-bypass-approvals-and-sandbox")
     else:
         raise Refused(f"make must be one of {', '.join(MAKES)}")
+    flag = permission_flag(choice)
+    if flag:
+        argv.append(flag)
     return argv + [" ".join(prompt.splitlines())]
 
 
@@ -630,7 +654,8 @@ def render_outcome(result: LaunchResult, target: str, seat_tabs: int, confirmed_
         panes = "seat pane" if count == 1 else "seat panes"
         tabs = "tab" if seat_tabs == 1 else "tabs"
         shell = ", and the shell tab," if result.shell_tab else ""
-        return f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {target}"
+        return (f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {target}\n"
+                "A sent command does not show that a seat is connected. Look at each pane. A new seat also answers its boot relay. A reopened seat does not answer it again.")
 
     lines = [
         f"iterm-seats: stopped after a failure ({result.category})",
@@ -671,15 +696,23 @@ def render_table(plan: Plan) -> str:
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
+    warn = False
     for s in plan.seats:
         if s.left_out:
             out.append(f"{s.number:>2}  {s.name:<{width}}  left out: {s.left_out}")
             continue
         c = choice_for(plan, s)
-        mode = "out" if c.out else c.mode
+        mode = "out"
+        if not c.out:
+            flag = permission_flag(c)
+            mode = f"bypass: {flag}" if flag else "stock: no flag"
+            if c.make == "codex" and not flag:
+                warn = True
         out.append(
             f"{s.number:>2}  {s.name:<{width}}  {_role_label(s.skill):<17}  {c.make:<6}  {c.model:<8}  {c.effort:<7}  {mode}"
         )
+    if warn:
+        out.append("Codex in stock mode can stop and ask for permission before it reads its boot relay. After the launch, look at each Codex pane and decide there. The same seat then continues.")
     out += [
         "",
         "Change a row:  3 make=codex model=gpt-5 effort=high mode=bypass",
