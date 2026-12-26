@@ -93,11 +93,13 @@ Tab titles and pane names follow what the shell or client sets, so the confirmat
    The script writes no file.
    Copy `VALUE` from the confirmed table's `selection check` line.
    Use `--selection-check VALUE` for every dry run and open.
-   Keep the same repository, scope and confirmed changes, including exclusions and team order.
+   Keep the same repository, scope and team order.
+   After you save the client settings, do not repeat them with `--set`.
+   Use one `ADDRESS out` line for each seat with `out` in the mode column of the confirmed table, and repeat the confirmed order line.
    For the full example above, use this command.
-   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set '3 make=codex effort=high' --set '2 out' --selection-check VALUE --read RELAY`
+   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set 'ADDRESS out' --selection-check VALUE --read RELAY`
    Omit `--read RELAY` if there is no common relay.
-   On R18 or R19, stop and get confirmation of a new table before you continue.
+   If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue.
 6. Report the layout that the script printed.
 
 ## Recovery after a partial failure
@@ -126,6 +128,7 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
    Wait for the operator to confirm the recovery table.
 3. Copy `VALUE` from the `selection check` line of that table.
    Keep the confirmed change lines fixed, including all exclusions, in every dry run and open.
+   If you save client settings from this table, use the change lines of step 5 of the procedure instead.
 4. Recover one address at a time.
    Never use `--team` for recovery.
    Use `--seat ADDRESS` and `--selection-check VALUE` for each dry run and open.
@@ -193,7 +196,7 @@ Use `--team TEAM` on the open command.
 For one seat, use `table SEAT_FILE --repo REPO --each-seat`.
 Mark every other live row `out` before confirmation.
 Use `--seat ADDRESS` on the open command.
-In both cases, use `--repo REPO`, the confirmed changes and `--selection-check VALUE` for every dry run and open.
+In both cases, use `--repo REPO`, the change lines of step 5 of the procedure and `--selection-check VALUE` for every dry run and open.
 A seat that a change line left out does not open with `--seat`; put it back with `N in` first.
 One team opens as one tab in a new window.
 One seat opens as a one-pane window.

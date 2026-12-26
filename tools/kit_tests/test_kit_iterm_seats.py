@@ -358,6 +358,46 @@ class TestSelection(ItermSeatsCase):
             self.assertEqual(check, self.confirmed(saved, *table))
             self.opened(saved, 1 if "--seat" in scope else 2, *scope, *check)
 
+    def test_saved_state_keeps_the_value(self):
+        names = ["a.planner", "b.planner", "c.planner"]
+        first, excluded, third = [f"{name}@{PROJECT}" for name in names]
+        invalid = f"d.planner@{PROJECT}"
+        text = self.seat_file(names, [f"{invalid} relative {skill_for('planner')}"])
+        order = ("--set", "order c a")
+        changes = ("--set", "all mode=bypass", "--set", "3 make=codex", "--set", "1 out",
+                   "--set", "1 in", "--set", "2 out", *order)
+        final = ("--set", excluded + " out", *order)
+
+        def table(source, *args):
+            code, out, err, launch = self.invoke("table", source, "--repo", self.repo, *args)
+            self.assertEqual((code, err), (0, ""))
+            launch.assert_not_called()
+            return out
+
+        before = table(text, *changes)
+        self.assertRegex(before, r"(?m)^ 1  a\.planner .*bypass: --dangerously-skip-permissions$")
+        self.assertRegex(before, r"(?m)^ 2  b\.planner .* out$")
+        self.assertRegex(before, r"(?m)^ 3  c\.planner .*codex .*stock: no flag$")
+        self.assertRegex(before, rf"(?m)^ 4  {re.escape(invalid)} +left out: relative key path$")
+        saved = text + (f"choice {first} make=claude mode=bypass\n"
+                        f"choice {third} make=codex mode=stock\n")
+        self.assertEqual(table(saved, *final), before)
+        check = ("--repo", self.repo, "--selection-check", table_value(before))
+        argv = self.opened(saved, 2, *check, *final)
+        data = argv[1 + 2 * len(self.m.APPLESCRIPT):]
+        self.assertEqual(data[::5], ["c", "a", "shell"])
+        self.assertEqual(data[3::5], [names[2], names[0], "shell"])
+        self.assertIn("codex", shlex.split(data[4]))
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", data[4])
+        self.assertIn("--dangerously-skip-permissions", data[9])
+
+        # Repeating the original changes no longer changes the make, so it keeps bypass.
+        self.refuses(self.m.REFUSALS["R18"], saved, *check, *changes)
+        self.assertRegex(table(saved, *changes),
+                         r"(?m)^ 3  c\.planner .*codex .*bypass: --dangerously-bypass-approvals-and-sandbox$")
+        self.refuses(f"seat {invalid} gives no pane: relative key path", saved, *check, *final,
+                     "--set", invalid + " out")
+
     def test_choice_line_refusals(self):
         address = f"{self.names[0]}@{PROJECT}"
         prefix = f"choice {address} "
@@ -1260,6 +1300,11 @@ class TestShipped(KitTreeCase):
                 "Correct the row before",
                 "After confirmation, the keeper saves",
                 "Use `--selection-check VALUE` for every dry run and open.",
+                "Keep the same repository, scope and team order.",
+                "After you save the client settings, do not repeat them with `--set`.",
+                "Use one `ADDRESS out` line for each seat with `out` in the mode column of the confirmed table, and repeat the confirmed order line.",
+                "`python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set 'ADDRESS out' --selection-check VALUE --read RELAY`",
+                "If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue.",
             ),
             "Recovery after a partial failure": (
                 "`table SEAT_FILE --repo REPO --each-seat`",
@@ -1270,6 +1315,8 @@ class TestShipped(KitTreeCase):
                 "team order",
                 "tab",
                 "Use `ADDRESS out` for every address already opened in this recovery.",
+                "Keep the confirmed change lines fixed, including all exclusions, in every dry run and open.",
+                "If you save client settings from this table, use the change lines of step 5 of the procedure instead.",
             ),
             "Each pane": (
                 "relay-monitor.py status can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.",
@@ -1287,7 +1334,7 @@ class TestShipped(KitTreeCase):
                 "`table SEAT_FILE --repo REPO --team TEAM`",
                 "`table SEAT_FILE --repo REPO --each-seat`",
                 "every other live row",
-                "`--selection-check VALUE`",
+                "In both cases, use `--repo REPO`, the change lines of step 5 of the procedure and `--selection-check VALUE` for every dry run and open.",
             ),
         }
         for title, rules_in_section in rules.items():
@@ -1295,6 +1342,14 @@ class TestShipped(KitTreeCase):
             for rule in rules_in_section:
                 with self.subTest(section=title, rule=rule):
                     self.assertIn(rule, section)
+
+        for obsolete in (
+            "Keep the same repository, scope and confirmed changes, including exclusions and team order.",
+            "`python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set '3 make=codex effort=high' --set '2 out' --selection-check VALUE --read RELAY`",
+            "On R18 or R19, stop and get confirmation of a new table before you continue.",
+            "In both cases, use `--repo REPO`, the confirmed changes and `--selection-check VALUE` for every dry run and open.",
+        ):
+            self.assertNotIn(obsolete, text)
 
     def test_skill_recovery_paragraph(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")
