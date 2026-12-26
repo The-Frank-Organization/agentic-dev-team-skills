@@ -339,6 +339,94 @@ class TestSelection(ItermSeatsCase):
             self.assertIn(flag, shlex.split(data[4]))
             self.assertEqual(" ".join(data).count(flag), 1)
 
+    def saved(self):
+        return f"choice {self.names[0]}@{PROJECT} make=codex mode=bypass model=gpt-5 effort=high"
+
+    def test_choice_lines_survive_later_calls(self):
+        text = self.seat_file(self.names, [self.saved()])
+        for table, scope in self.scopes():
+            check = self.confirmed(text, *table)
+            argv = self.opened(text, 1 if "--seat" in scope else 2, *scope, *check)
+            self.assertEqual(" ".join(argv).count("--dangerously-bypass-approvals-and-sandbox"), 1)
+            self.assertEqual((self.temp / "seats.txt").read_text(encoding="utf-8"), text)
+
+    def test_choice_and_set_lines_give_one_value(self):
+        original = self.seat_file(self.names)
+        saved = self.seat_file(self.names, [self.saved()])
+        for table, scope in self.scopes():
+            check = self.confirmed(original, *table, "--set", self.saved().removeprefix("choice "))
+            self.assertEqual(check, self.confirmed(saved, *table))
+            self.opened(saved, 1 if "--seat" in scope else 2, *scope, *check)
+
+    def test_choice_line_refusals(self):
+        address = f"{self.names[0]}@{PROJECT}"
+        prefix = f"choice {address} "
+        cases = [
+            ("choice all make=codex", "no seat all in this file"),
+            ("choice 1 mode=stock", "no seat 1 in this file"),
+            (f"choice {self.names[0]} make=codex", f"no seat {self.names[0]} in this file"),
+            (f"choice x.planner@{PROJECT} mode=stock", f"no seat x.planner@{PROJECT} in this file"),
+            (prefix + "mode=bypass", "a choice line with mode=bypass must name its make"),
+            (prefix + "make=vim", "make must be one of claude, codex"),
+            (prefix + "mode=yolo", "mode must be one of stock, bypass"),
+            (prefix + "skill=x", "no value 'skill'; the values are make, model, effort and mode"),
+            (prefix + "model=$x", "model holds only letters, digits, '.', '-' and '_'"),
+            (prefix + "mode=bypass mode=stock", "mode is given twice"),
+            (prefix + "mode=stock mode=stock", "mode is given twice"),
+            (prefix + "model=a model=a", "model is given twice"),
+            (prefix + "effort=high effort=low", "effort is given twice"),
+            (prefix + "make=codex make=codex", "make is given twice"),
+            (prefix + "out", "a choice line cannot contain in or out"),
+            (prefix + "in", "a choice line cannot contain in or out"),
+            (prefix + "in out", "a choice line cannot contain in or out"),
+            ("choice", "a choice line needs an address"),
+            (prefix, f"no change given for {address}"),
+        ]
+        for words in itertools.permutations(["make=codex", "mode=bypass", "make=claude"]):
+            cases.append((prefix + " ".join(words), "make is given twice"))
+        for line, reason in cases:
+            with self.subTest(line=line):
+                text = self.seat_file(self.names, [line])
+                self.refuses("line 4 of the seat file: " + reason, text, "--set", "bad out")
+        text = self.seat_file(self.names, [self.saved(), prefix + "mode=stock"])
+        self.refuses(f"line 5 of the seat file: a second choice line for {address}", text)
+
+    def test_saved_choice_and_override(self):
+        text = self.seat_file(self.names, [self.saved()])
+        for change, mode in [("mode=stock", "stock"), ("make=codex", "bypass")]:
+            plan = self.m.parse_seat_file(text)
+            self.m.apply_line(plan, self.names[0] + " " + change)
+            self.assertEqual(self.m.choice_for(plan, plan.seats[0]), self.m.Choice("codex", "gpt-5", "high", mode))
+        check = self.confirmed(text)
+        self.refuses(self.m.REFUSALS["R18"], text, "--set", "1 mode=stock", *check)
+
+    def test_choice_line_binds_one_client(self):
+        text = self.seat_file(self.names, [self.saved()])
+        args = ("--set", self.names[0] + " make=claude")
+        argv = self.opened(text, 2, *args, *self.confirmed(text, *args))
+        self.assertNotIn("--dangerously-", " ".join(argv))
+        self.assertIn("claude", shlex.split(argv[1 + 2 * len(self.m.APPLESCRIPT) + 4]))
+
+    def test_added_seat_has_no_bypass(self):
+        text = self.seat_file(self.names, [self.saved()])
+        after = text + self.line("x.planner") + "\n"
+        self.refuses(self.m.REFUSALS["R18"], after, *self.confirmed(text))
+        plan = self.m.parse_seat_file(after)
+        new = next(s for s in plan.seats if s.name == "x.planner")
+        self.assertEqual(self.m.choice_for(plan, new), self.m.Choice())
+
+    def test_choice_line_keeps_seat_lines(self):
+        first = self.line(self.names[0])
+        for extra in [first, first.split()[0], first.replace(first.split()[1], "relative")]:
+            text = self.seat_file(self.names, [extra])
+            before = self.m.parse_seat_file(text)
+            after = self.m.parse_seat_file(text + self.saved() + "\n")
+            self.assertEqual(after.seats, before.seats)
+            self.assertEqual(after.choices, {})
+            self.assertEqual(self.check(before), self.check(after))
+        text = self.seat_file([], [self.saved(), first.replace(first.split()[1], "relative")])
+        self.assertEqual(self.m.parse_seat_file(text).choices, {})
+
     def test_r18_text_matches_design(self):
         self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")

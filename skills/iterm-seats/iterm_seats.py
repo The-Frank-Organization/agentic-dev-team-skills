@@ -3,8 +3,9 @@
 
 The script reads one seat file and nothing else.
 The seat file's first line is ``project PROJECT``.
-Each other line is ``ADDRESS KEY_PATH SKILL``: the address and the absolute key path
+A seat line is ``ADDRESS KEY_PATH SKILL``: the address and the absolute key path
 that the engine printed, as ``TEAM.ROLE@PROJECT KEY_PATH``, then the role skill.
+A choice line saves client settings for one full address: ``choice ADDRESS key=value ...``.
 The script never opens, reads, copies or prints a key file, and it never lists a folder.
 It calls no daemon and no relay command, and it writes no file.
 
@@ -247,8 +248,16 @@ def parse_seat_file(text: str) -> Plan:
         raise Refused(f"line {first} of the seat file must be: project PROJECT")
     project = head[1]
     seats: list[Seat] = []
+    saved = []
+    counts: dict[str, int] = {}
     for number, line in lines[1:]:
         fields = line.split()
+        if fields[0] == "choice":
+            saved.append((number, fields[1:]))
+            continue
+        # Count even malformed replacements so an old key cannot give a pane.
+        address = fields[0]
+        counts[address] = counts.get(address, 0) + 1
         if len(fields) != 3:
             seats.append(Seat(0, f"line {number}", "", "", left_out=f"malformed line {number}", line=number))
             continue
@@ -269,19 +278,35 @@ def parse_seat_file(text: str) -> Plan:
             reason = BOOT_FILE
         seats.append(Seat(0, address, key if not reason else "", skill, role=role, team=team, group=team,
                           left_out=reason, line=number))
-    # The first word of every seat line counts toward a repeat, so that a malformed
-    # replacement line still leaves out the old line of its address.
-    counts: dict[str, int] = {}
-    for _, line in lines[1:]:
-        word = line.split()[0]
-        counts[word] = counts.get(word, 0) + 1
     seats = [replace(s, key="", left_out=REPEATED) if counts.get(s.address, 0) > 1 and not s.left_out.startswith("malformed")
              else s for s in seats]
     seats = _second_builders(seats)
     placed = sorted((s for s in seats if not s.left_out), key=lambda s: (_group_rank(seats, s.group), _column_rank(s), s.name))
     others = [s for s in seats if s.left_out]
     numbered = [replace(s, number=n) for n, s in enumerate(placed + others, 1)]
-    return Plan(project=project, seats=numbered)
+    plan = Plan(project=project, seats=numbered)
+    seen = set()
+    live = {s.address for s in numbered if not s.left_out}
+    for number, words in saved:
+        try:
+            if not words:
+                raise Refused("a choice line needs an address")
+            address, *settings = words
+            if address not in counts or parse_address(address) is None:
+                raise Refused(f"no seat {address} in this file")
+            if address in seen:
+                raise Refused(f"a second choice line for {address}")
+            seen.add(address)
+            if not settings:
+                raise Refused(f"no change given for {address}")
+            changes = _changes(settings, saved=True)
+            if changes.get("mode") == "bypass" and "make" not in changes:
+                raise Refused("a choice line with mode=bypass must name its make")
+            if address in live:
+                plan.choices[address] = Choice(**changes)
+        except Refused as error:
+            raise Refused(f"line {number} of the seat file: {error}") from error
+    return plan
 
 
 def _second_builders(seats: list[Seat]) -> list[Seat]:
@@ -370,11 +395,13 @@ def apply_line(plan: Plan, line: str) -> None:
         plan.choices[seat.address] = replace(choice, **changes)
 
 
-def _changes(words: list[str]) -> dict[str, str | bool]:
+def _changes(words: list[str], *, saved: bool = False) -> dict[str, str | bool]:
     """Validate the entire line before changing any seat."""
     changes = {}
     for word in words:
         if word in ("out", "in"):
+            if saved:
+                raise Refused("a choice line cannot contain in or out")
             if "out" in changes:
                 raise Refused("in/out is given twice in one line")
             changes["out"] = word == "out"
@@ -394,7 +421,7 @@ def _changes(words: list[str]) -> dict[str, str | bool]:
         else:
             raise Refused(f"no value {key!r}; the values are make, model, effort and mode")
         if key in changes:
-            raise Refused(f"{key} is given twice in one line")
+            raise Refused(f"{key} is given twice" + ("" if saved else " in one line"))
         changes[key] = value
     return changes
 
