@@ -8,6 +8,10 @@ This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other
 
 ## Everyday
 
+Aim for five minutes of command time for the checks of one edit.
+If the checks take longer, run them all.
+Report which checks took the most time and why you needed them.
+
 Run every test through a guarded runner on every host.
 Use `release-check.py batch` for a batch stage and `release-check.py full` for a full leg.
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
@@ -298,6 +302,19 @@ The rows were measured on the tree against the v3 test audit's reverse map.
 - `README.md`, `llms-install.md`, every other README.md outside the top-level plugins and docs folders and outside any folder whose name starts with a dot, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
 
 Notes on the entries:
+
+- The `tools/**/*.py` row has one exception.
+  It applies only to edits of existing Python tests or helpers in `tools/release_check_tests` or `tools/kit_tests`.
+  Run these three methods of `tools.adapters.tests.test_seat_record.SeatRecordTests` in place of `test-adapter.sh`.
+  1. Check sign-in with `test_every_sign_in_caller_writes_the_seat_record_first`.
+  2. Check record removal with `test_no_record_removal_outside_restore`.
+  3. Check the reader list with `test_only_two_adapter_tests_read_all_tools`.
+
+  Report that you did not run `test-adapter.sh`.
+  Keep all other applicable rows, all whole-tree scans, both generator checks and `check-generate-plugins.py`.
+- Run the full `test-adapter.sh` for a new file, removed file, renamed file, mode change or type change.
+  Run it if coverage is unclear or for a combined integration.
+  Run it on the combined tree before a pull request and for each release candidate.
 
 - A new or removed engine module also changes the engine roster (`version.py` `ROSTER`) and `LOCKED_ENGINE_SET` in `check-generate-plugins.py`, which those tests compare.
 - A new error code also joins `_CODE_VALUES` (`tools/relay_engine/strings.py`), the all-members list the string gate checks.

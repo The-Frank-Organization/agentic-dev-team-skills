@@ -287,6 +287,59 @@ def removal_census(source, *, seat_module=False):
     return found, bad
 
 
+def tools_tree_readers(source: str) -> list[str]:
+    """Find recursive reads from the root or tools in one adapters/tests module."""
+    tree = ast.parse(source)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    # All modules under inspection have the same parent directory as this file.
+    paths = {"REPO": REPO, "__file__": Path(__file__).resolve()}
+
+    def path_of(node):
+        match node:
+            case ast.Name(id=name):
+                return paths.get(name)
+            case ast.Call(func=ast.Name(id="Path"), args=[base]):
+                return path_of(base)
+            case ast.Call(func=ast.Attribute(value=base, attr="resolve")):
+                return path_of(base)
+            case ast.Attribute(value=base, attr="parent"):
+                if path := path_of(base):
+                    return path.parent
+            case ast.Subscript(value=ast.Attribute(value=base, attr="parents"),
+                               slice=ast.Constant(value=int(index))):
+                path = path_of(base)
+                if path and index < len(path.parents):
+                    return path.parents[index]
+            case ast.BinOp(left=base, op=ast.Div(), right=ast.Constant(value=str(part))):
+                if path := path_of(base):
+                    return path / part
+        return None
+
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and (path := path_of(stmt.value)):
+            for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                if isinstance(target, ast.Name):
+                    paths[target.id] = path
+
+    readers = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            continue
+        method, base = call.func.attr, call.func.value
+        if method == "walk" and isinstance(base, ast.Name) and base.id == "os":
+            base = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "top"), None)
+        elif method == "glob":
+            pattern = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "pattern"), None)
+            # Unknown patterns can be recursive. Only exclude a known nonrecursive glob.
+            if isinstance(pattern, ast.Constant) and "**" not in str(pattern.value):
+                continue
+        elif method != "rglob":
+            continue
+        if path_of(base) in (REPO, REPO / "tools"):
+            readers.append(innermost_def_name(parents, call) or "<module>")
+    return readers
+
+
 class SeatRecordTests(unittest.TestCase):
     def setUp(self):
         self.sr = importlib.import_module("tools.adapters.seat_record")
@@ -610,6 +663,41 @@ with s.transaction("codex", "id", home=Path(sys.argv[1])):
                 found, bad = sign_in_census(source)
                 self.assertEqual(len(found), 1)
                 self.assertEqual(bool(bad), flagged)
+
+    def test_only_two_adapter_tests_read_all_tools(self):
+        import inspect
+
+        controls = [
+            ('def third(): return (REPO / "tools").rglob("*.py")', ["third"]),
+            ('TOOLS = REPO / "tools"\ndef third(): return TOOLS.glob("**/*.py")', ["third"]),
+            ('def third(): return os.walk(REPO)', ["third"]),
+            ('def third(): return Path(__file__).resolve().parents[2].rglob("*")', ["third"]),
+            ('FILES = list(REPO.rglob("*.py"))', ["<module>"]),
+            ('def local(): return (REPO / "tools" / "adapters").rglob("*")', []),
+            ('def local(scratch): return scratch.rglob("*")', []),
+            ('def local(): return (REPO / "tools").glob("*.py")', []),
+        ]
+        for source, expected in controls:
+            with self.subTest(source=source):
+                self.assertEqual(tools_tree_readers(source), expected)
+
+        adapters = REPO / "tools" / "adapters"
+        readers = [(path.name, name) for path in sorted((adapters / "tests").glob("*.py"))
+                   for name in tools_tree_readers(path.read_text(encoding="utf-8"))]
+        self.assertCountEqual(readers, [
+            ("test_seat_record.py", "test_every_sign_in_caller_writes_the_seat_record_first"),
+            ("test_seat_record.py", "test_no_record_removal_outside_restore"),
+        ])
+
+        # Include extensionless shell launchers. Only this method may name the folders.
+        for path in adapters.rglob("*"):
+            if path.suffix not in (".py", ".sh", ".bash", ".zsh", "") or not path.is_file():
+                continue
+            source = path.read_text(encoding="utf-8")
+            if path == Path(__file__).resolve():
+                source = source.replace(inspect.getsource(self.test_only_two_adapter_tests_read_all_tools), "", 1)
+            for folder in ("release_check_tests", "kit_tests"):
+                self.assertNotIn(folder, source, str(path))
 
     def test_no_record_removal_outside_restore(self):
         found, bad = [], []

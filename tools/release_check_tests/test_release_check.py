@@ -1,5 +1,6 @@
 """Tests for tools/release-check.py (DD-v3-tests § 3.2, PL-v3-tests-1 Task 1)."""
 
+import ast
 import contextlib
 import fnmatch
 import hashlib
@@ -2753,6 +2754,27 @@ class TestingDoc(unittest.TestCase):
 
     def test_trap_list_routes_python_changes_to_adapter_shell_suite(self):
         self.assertEqual(self.row("`tools/**/*.py`"), ["test-adapter.sh"])
+
+    def test_trap_notes_state_the_short_selection(self):
+        trap = TESTING_MD.read_text().split("## Trap list", 1)[1].split("\n## ", 1)[0]
+        notes = trap.split("Notes on the entries:", 1)[1]
+        self.assertIn("`tools/release_check_tests`", notes)
+        self.assertIn("`tools/kit_tests`", notes)
+        for case in ("new file", "removed file", "renamed file", "mode change", "type change",
+                     "unclear", "combined integration", "combined tree before a pull request",
+                     "release candidate"):
+            self.assertIn(case, notes)
+
+        path = REPO / "tools/adapters/tests/test_seat_record.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        methods = {method.name for cls in tree.body
+                   if isinstance(cls, ast.ClassDef) and cls.name == "SeatRecordTests"
+                   for method in cls.body if isinstance(method, ast.FunctionDef)}
+        for name in ("test_every_sign_in_caller_writes_the_seat_record_first",
+                     "test_no_record_removal_outside_restore",
+                     "test_only_two_adapter_tests_read_all_tools"):
+            self.assertIn(f"`{name}`", notes)
+            self.assertIn(name, methods)
 
     def test_testing_md_trap_list_resolves(self):
         text = TESTING_MD.read_text()
