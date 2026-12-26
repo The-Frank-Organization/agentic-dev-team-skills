@@ -1,13 +1,17 @@
 """Private Linux container entry points for release-check isolated (stdlib only)."""
 
 import ctypes
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import pwd
+import re
 import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -65,6 +69,154 @@ def seed(slot, command):
     os.execvp(command[0], command)
 
 
+# The measured device pairs are only one part of the check. A device with
+# the right name and type can still have a link, an address or a route.
+TUNNEL_TYPES = {"tunl0": 768, "gre0": 778, "gretap0": 1, "erspan0": 1,
+                "ip_vti0": 768, "ip6_vti0": 769, "sit0": 776, "ip6tnl0": 769, "ip6gre0": 823}
+
+
+def observed(read):
+    """Keep failed reads distinct from absent entries. Never log an address."""
+    try:
+        return read()
+    except OSError as exc:
+        return dict(ok=False, error=type(exc).__name__, errno=exc.errno)
+    except (ValueError, IndexError):
+        return dict(ok=False, error="parse")
+
+
+def address4(name):
+    # Linux SIOCGIFADDR only queries the interface. The socket sends no data.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            fcntl.ioctl(sock, 0x8915, struct.pack("256s", name.encode()))
+        except OSError as exc:
+            return dict(error=type(exc).__name__, errno=exc.errno)
+    return "present"
+
+
+def device(path):
+    mode = path.stat().st_mode
+    if stat.S_ISREG(mode):
+        return {"directory": False}
+    check(stat.S_ISDIR(mode), "wrong interface entry")
+    row = {"directory": True}
+    for field in ("type", "flags", "ifindex", "iflink"):
+        value = path / field
+        base = 16 if field == "flags" else 10
+        row[field] = observed(lambda: int(value.read_text(), base))
+    row["operstate"] = observed(lambda: dict(ok=True, text=(path / "operstate").read_text()))
+    row["address4"] = observed(lambda: address4(path.name))
+    return row
+
+
+def network_table(name, text):
+    def hexadecimal(value, width=None):
+        check((width is None or len(value) == width) and re.fullmatch("[a-fA-F0-9]+", value),
+              "invalid hexadecimal field")
+        return int(value, 16)
+
+    lines = text.splitlines()
+    if name == "route4":
+        check(lines and lines.pop(0).split() == [
+            "Iface", "Destination", "Gateway", "Flags", "RefCnt", "Use", "Metric", "Mask",
+            "MTU", "Window", "IRTT"], "bad IPv4 header")
+    rows = []
+    for line in lines:
+        fields = line.split()
+        if name == "route4":
+            check(len(fields) == 11, "bad IPv4 route")
+            for i in (1, 2, 7):
+                hexadecimal(fields[i], 8)
+            hexadecimal(fields[3])
+            check(all(fields[i].isdecimal() for i in (4, 5, 6, 8, 9, 10)), "bad route counter")
+            rows.append(dict(device=fields[0], flags=fields[3],
+                             default=int(fields[1], 16) == int(fields[7], 16) == 0))
+        elif name == "address6":
+            check(len(fields) == 6 and len(fields[0]) == 32, "bad IPv6 address")
+            for field in fields[:-1]:
+                hexadecimal(field)
+            rows.append(dict(device=fields[5], scope=fields[3]))
+        else:
+            check(len(fields) == 10 and all(len(fields[i]) == 32 for i in (0, 2, 4)),
+                  "bad IPv6 route")
+            for field in fields[:-1]:
+                hexadecimal(field)
+            rows.append(dict(device=fields[9], flags=fields[8],
+                             default=int(fields[0], 16) == int(fields[1], 16) == 0))
+    return dict(ok=True, rows=rows)
+
+
+def observe_network() -> dict:
+    root = Path("/sys/class/net")
+    names = observed(lambda: sorted(os.listdir(root)))
+    devices = {}
+    if isinstance(names, list):
+        for name in names:
+            devices[name] = observed(lambda: device(root / name))
+    data = dict(names=names, indexed=observed(socket.if_nameindex), devices=devices)
+    for key, file in (("route4", "route"), ("address6", "if_inet6"), ("route6", "ipv6_route")):
+        data[key] = observed(lambda: network_table(key, (Path("/proc/net") / file).read_text()))
+    return data
+
+
+def network_problems(observation) -> list[str]:
+    problems = []
+    devices = observation.get("devices", {})
+    if observation.get("names") != sorted(devices):
+        problems.append("interface list unreadable or inconsistent")
+    indexed = observation.get("indexed")
+    interfaces = {}
+    for name, row in devices.items():
+        if name == "bonding_masters" and row.get("directory") is False:
+            continue
+        if row.get("directory") is not True:
+            problems.append(f"{name}: not a readable interface directory")
+            continue
+        interfaces[name] = row.get("ifindex")
+        for field in ("type", "flags", "ifindex", "iflink"):
+            if type(row.get(field)) is not int or row[field] < 0:
+                problems.append(f"{name}: invalid {field}")
+        state = row.get("operstate", {})
+        if not state.get("ok") or state.get("text", "").strip() not in {
+                "unknown", "notpresent", "down", "lowerlayerdown", "testing", "dormant", "up"}:
+            problems.append(f"{name}: unreadable operstate")
+        addr = row.get("address4")
+        # The observation comes from Linux even when evaluated by tests on another host.
+        absent = isinstance(addr, dict) and addr.get("errno") == 99 and "ok" not in addr
+        if not absent and (name != "lo" or addr != "present"):
+            problems.append(f"{name}: IPv4 address present or unknown")
+        flags = row.get("flags")
+        if name == "lo":
+            if row.get("type") != 772 or type(flags) is not int or flags & 9 != 9:
+                problems.append("lo: expected loopback and up")
+        else:
+            if name not in TUNNEL_TYPES or row.get("type") != TUNNEL_TYPES[name]:
+                problems.append(f"{name}: unknown device or type")
+            if row.get("iflink") != 0:
+                problems.append(f"{name}: unexpected iflink")
+            if (type(flags) is int and flags & 1) or state.get("text", "").strip() != "down":
+                problems.append(f"{name}: interface up")
+    if "lo" not in interfaces:
+        problems.append("lo: missing")
+    if (not isinstance(indexed, list) or len(indexed) != len(interfaces)
+            or any(type(i) is not int or i <= 0 or interfaces.get(n) != i for i, n in indexed)
+            or len({i for i, n in indexed}) != len(indexed)
+            or {n for i, n in indexed} != set(interfaces)):
+        problems.append("interface names or indexes disagree")
+    for key in ("route4", "address6", "route6"):
+        table = observation.get(key, {})
+        if table.get("ok") is not True or not isinstance(table.get("rows"), list):
+            problems.append(f"{key}: unreadable or malformed")
+            continue
+        for row in table["rows"]:
+            if not isinstance(row, dict) or not row.get("device"):
+                problems.append(f"{key}: invalid device")
+            elif key == "route4" or row["device"] != "lo":
+                problems.append(f"{row['device']}: unexpected {key} entry")
+    return problems
+
+
 def isolation(slot):
     paths = {p.relative_to(SOURCE).as_posix(): p for p in SOURCE.rglob("*")}
     files = {f["path"]: f for f in slot["files"]}
@@ -87,7 +239,10 @@ def isolation(slot):
         check(exc.errno == errno.EROFS, "unexpected write error")
     else:
         raise ValueError("source writable")
-    check(os.listdir("/sys/class/net") == ["lo"], "network visible")
+    observation = observe_network()
+    print(json.dumps({"network": observation}, sort_keys=True), flush=True)
+    problems = network_problems(observation)
+    check(not problems, ", ".join(problems))
     for path in ("/var/run/docker.sock", "/run/docker.sock", "/run/user/501/docker.sock",
                  "/scratch/.docker/run/docker.sock"):
         check(not os.path.lexists(path), "Docker socket present")

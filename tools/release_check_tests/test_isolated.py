@@ -253,6 +253,36 @@ def install(folder, files):
             put(path, value)
 
 
+def network_fixture():
+    """Local Docker observation. No interface addresses are in this fixture."""
+    observed = [
+        ("lo", 772, 9), ("tunl0", 768, 128), ("gre0", 778, 128),
+        ("gretap0", 1, 4098), ("erspan0", 1, 4098), ("ip_vti0", 768, 128),
+        ("ip6_vti0", 769, 128), ("sit0", 776, 128), ("ip6tnl0", 769, 128),
+        ("ip6gre0", 823, 128),
+    ]
+    devices = {"bonding_masters": dict(directory=False)}
+    indexed = []
+    for index, (name, kind, flags) in enumerate(observed, 1):
+        indexed.append([index, name])
+        devices[name] = dict(directory=True, type=kind, flags=flags, ifindex=index,
+                             iflink=1 if name == "lo" else 0,
+                             operstate=dict(ok=True, text="unknown\n" if name == "lo" else "down\n"),
+                             address4="present" if name == "lo" else dict(error="OSError", errno=99))
+    default = dict(device="lo", flags="00200200", default=True)
+    local = dict(device="lo", flags="80200001", default=False)
+    return dict(names=sorted(devices), indexed=indexed, devices=devices,
+                route4=dict(ok=True, rows=[]),
+                address6=dict(ok=True, rows=[dict(device="lo", scope="10")]),
+                route6=dict(ok=True, rows=[default, local, default.copy()]))
+
+
+def interface_list(data):
+    data["names"] = sorted(data["devices"])
+    data["indexed"] = sorted([row["ifindex"], name] for name, row in data["devices"].items()
+                             if row["directory"])
+
+
 class Simulation(Control):
     """Answer only requests for this private daemon. No Docker CLI runs."""
 
@@ -338,8 +368,8 @@ class Simulation(Control):
 
     @staticmethod
     def sample(spec):
-        # The fixture assumes .Image names the platform image. Check the first real inspect.
-        return dict(Id=CID, Name="/" + spec["name"], Image=spec["image"],
+        return dict(Id=CID, Name="/" + spec["name"], Image=spec["index"],
+                    ImageManifestDescriptor=dict(digest=spec["image"]),
                     Config=dict(User="501:20", WorkingDir="/source",
                                 Env=spec["env"], Cmd=spec["cmd"], Entrypoint=None,
                                 Labels=spec["labels"], Image=INDEX),
@@ -367,14 +397,79 @@ class Simulation(Control):
 
 
 class Launch(Simulation):
+    def check_network(self):
+        problems = self.runner.network_problems
+        self.assertEqual(problems(network_fixture()), [])
+        solo = network_fixture()
+        solo["devices"] = {"lo": solo["devices"]["lo"]}
+        interface_list(solo)
+        self.assertEqual(problems(solo), [])
+
+        def refused(case, reason):
+            with self.subTest(network=reason):
+                self.assertIn(reason, problems(case))
+
+        for link in (11, 0):
+            data = network_fixture()
+            data["devices"]["eth0"] = dict(data["devices"]["gretap0"], iflink=link, ifindex=11)
+            interface_list(data)
+            refused(data, "eth0: unknown device or type")
+        bad = dict(ok=False, error="PermissionError", errno=13)
+        for device, field, value, reason in (
+                ("gretap0", "iflink", 2, "unexpected iflink"),
+                ("tunl0", "type", 1, "unknown device or type"),
+                ("tunl0", "flags", 129, "interface up"),
+                ("tunl0", "address4", "present", "IPv4 address present or unknown"),
+                ("lo", "flags", 8, "expected loopback and up"),
+                ("lo", "type", 1, "expected loopback and up"),
+                ("tunl0", "flags", bad, "invalid flags"),
+                ("tunl0", "iflink", bad, "invalid iflink"),
+                ("tunl0", "address4", dict(error="OSError", errno=19),
+                 "IPv4 address present or unknown")):
+            data = network_fixture()
+            data["devices"][device][field] = value
+            refused(data, f"{device}: {reason}")
+        for table, row in (("route4", dict(device="lo", flags="0001", default=False)),
+                           ("address6", dict(device="sit0", scope="10")),
+                           ("route6", dict(device="tunl0", flags="00000001", default=False))):
+            data = network_fixture()
+            data[table]["rows"].append(row)
+            refused(data, f"{row['device']}: unexpected {table} entry")
+        data = network_fixture()
+        del data["devices"]["lo"]
+        interface_list(data)
+        refused(data, "lo: missing")
+        data = network_fixture()
+        data["indexed"][0][0] = 11
+        refused(data, "interface names or indexes disagree")
+        data = network_fixture()
+        data["devices"]["other"] = dict(directory=False)
+        interface_list(data)
+        refused(data, "other: not a readable interface directory")
+        data = network_fixture()
+        data["route6"] = self.runner.observed(lambda: self.runner.network_table("route6", "broken"))
+        refused(data, "route6: unreadable or malformed")
+        for missing in (("address6",), ("route6",), ("address6", "route6")):
+            data = network_fixture()
+            for table in missing:
+                data[table] = dict(ok=False, error="FileNotFoundError", errno=2)
+            for table in missing:
+                refused(data, f"{table}: unreadable or malformed")
+
     def test_each_launch_difference_is_found(self):
+        self.check_network()
         self.assertEqual(self.execute(), 0, self.message)
         original = self.sample(self.spec)
         self.assertEqual(self.host.launch_problems(self.spec, original), [])
+        alternate = dict(original, Image=IMAGE)
+        del alternate["ImageManifestDescriptor"]
+        self.assertEqual(self.host.launch_problems(self.spec, alternate), [])
         extra = dict(original["Mounts"][0], Destination="/extra")
         self.assertTrue(self.host.launch_problems(self.spec,
                         dict(original, Mounts=original["Mounts"] + [extra])),
                         "additional mount accepted")
+        wrong = dict(original, ImageManifestDescriptor=dict(digest=OTHER))
+        self.assertIn("image", self.host.launch_problems(self.spec, wrong))
         for group, values in (
                 ("Config", dict(Cmd=["other"], User="0", WorkingDir="/", Labels={},
                                 Entrypoint=["sh"], Image=OTHER,
