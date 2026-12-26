@@ -328,6 +328,15 @@ def _pr_command(args, *, resolve_checkout, run_gh, resolver):
     status = _refusal(result)
     if status:
         return status
+    if operation == 'authority.pr-claim' and result.get('outcome') == 'not-planner':
+        return _pr_refusal('pr-claim-not-planner',
+                           "This seat cannot file the claim for this PR. If a pair team opened the bundle, "
+                           "the Planner of that team files the claim. If not, the Planner of the pair team "
+                           "that holds the PR's source branch files it, and the seat that holds the branch "
+                           "needs a live implement slip for this bundle and repository. An open claim for the PR "
+                           "can be filed again only by the seat that filed it, for the same bundle and the same "
+                           "branch holder. Check the project, team, role and state of this seat, and any open "
+                           "claim for this PR, before you try again.")
     return 0 if result.get('outcome') == 'claimed' or result.get('decision') in {'allow', 'held'} else 1
 
 

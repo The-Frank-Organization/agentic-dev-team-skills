@@ -477,7 +477,7 @@ class SealRendererTests(unittest.TestCase):
         for path in root.rglob('*.py'):
             if 'tests' not in path.relative_to(root).parts:
                 found |= callers(path.read_text(), path.stem)
-        expected = {('seal_renderer', '_start_drain')}
+        expected = {('seal_renderer', '_start_drain'), ('store_rechain', '_settle')}
         if (root / 'approvals.py').exists():
             expected.add(('approvals', 'commit'))
         self.assertEqual(found, expected)

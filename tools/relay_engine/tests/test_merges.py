@@ -2008,9 +2008,20 @@ class TestClaimTeam(SlipStore):
                     self.open_work(opener)
                     claim = self.reviewed()
                     own_pending = case in ('other-approved', 'other-repository')
-                    own = self.report(self.here, approved=not own_pending)
+                    # A single matching binding must suffice even without a commit reference.
+                    refs = () if case in ('other-pending', 'other-repository') else (self.here,)
+                    own = self.report(*refs, approved=not own_pending)
                     if case == 'other-repository':
-                        self.report(f'other@{self.head}:one', grant=self.grant(repo='other'), approved=True)
+                        other = self.grant(repo='other')
+                        branch = 'other-' + self.head_branch
+                        bound = self.act(seat=IMPL, repo='repo-2', branch=branch)
+                        self.assertEqual(bound.outcome, 'allow', bound)
+                        row = self.conn.execute(
+                            'SELECT bundle_id,seat_id FROM branch_bindings WHERE repository_id=? AND branch=?',
+                            ('repo-2', branch),
+                        ).fetchone()
+                        self.assertEqual(row, (self.bundle_id, IMPL.seat_id))
+                        self.report(f'other@{self.head}:one', grant=other, approved=True)
                     else:
                         other = self.grant(SECOND)
                         if case != 'unbound':
@@ -2075,7 +2086,8 @@ class TestClaimTeam(SlipStore):
 
     def test_second_branch_after_claim(self):
         self.commits()
-        for exact in (False, True):
+        # Leave two branches in the first bundle before testing the report without a commit.
+        for exact in (True, False):
             with self.subTest(exact=exact):
                 self.open_work(PLANNER)
                 claim = self.reviewed()

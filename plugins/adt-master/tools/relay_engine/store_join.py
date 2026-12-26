@@ -125,8 +125,16 @@ def project_join(port: JoinPort, project_id: str) -> None:
     _recover_answers(port, project_id)
     if port.read(lambda conn: restore_cancel.held(conn, project_id)) is not None:
         raise ProjectHeld(project_id, 'other', 'restore_held')
-    report = port.read_catalogue(lambda cat: store_items.lowest_unended_raise(
-        cat, kind='report_awaiting_confirmation', project_id=project_id))
+
+    def catalogue_holds(cat):
+        return (
+            store_items.lowest_unended_raise(cat, kind='report_awaiting_confirmation', project_id=project_id),
+            store_items.lowest_unended_raise(cat, kind='project_held_new_folder', project_id=project_id),
+        )
+
+    report, new_folder = port.read_catalogue(catalogue_holds)
     if report is not None:
         raise ProjectHeld(project_id, 'other', f'report_unconfirmed:{report}')
+    if new_folder is not None:
+        raise ProjectHeld(project_id, 'other', 'new_folder')
     row_11(port, project_id)
