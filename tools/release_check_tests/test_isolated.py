@@ -176,12 +176,145 @@ class Admission(Control):
 
 
 class Inputs(Control):
+    def test_patterns_stay_in_scope(self):
+        row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),))
+        with mock.patch.object(self.host, "git", side_effect=AssertionError):
+            self.host.check_row(MODULE, row)
+            for pattern in ("tools/other/*", "tools/*", "*", "tools/adapters/", "",
+                            "../", "/tools/adapters/x", "tools/adapters//x", "tools/adapters/./x",
+                            "tools/adapters/../x", "tools/adapters/\\x", "tools/adapters/*/x",
+                            "tools/adapters/a?/x", "tools/adapters/[ab]/x"):
+                bad = row._replace(patterns=FILES + (pattern,))
+                with self.assertRaisesRegex(ValueError, "pattern"):
+                    self.host.modules(options(), {MODULE: bad})
+            for path in ("../x", "tools/adapters/*", "tools/adapters/x\\y",
+                         "tools/adapters/./x", "/x", "tools/adapters//x"):
+                for bad in (row._replace(file=path), row._replace(origins=((MODULE, path),))):
+                    with self.assertRaisesRegex(ValueError, "path"):
+                        self.host.check_row(MODULE, bad)
+
+    def test_row_is_checked_exactly(self):
+        row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),))
+        for pair in (("HOME", "/source"), ("PYTHONPATH", "/guard"), ("PYTHONWARNINGS", "ignore")):
+            with self.assertRaisesRegex(ValueError, "environment"):
+                self.host.check_row(MODULE, row._replace(env=(pair,)))
+        for bad in (row._replace(patterns=FILES[:-1]),
+                    row._replace(origins=row.origins + (("extra", "tools/adapters/extra.py"),))):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                self.host.check_files(bad, set(bad.patterns))
+        for path in ("/source:/source/tools", "/source:/source/tools:/source/tools/kit_tests"):
+            env = dict(PYTHONPATH=path, PYTHONWARNINGS="error::ResourceWarning")
+            self.host.check_row(MODULE, row._replace(env=tuple(env.items())))
+            actual = self.runner.test_environment({"env": env})
+            for key, value in env.items():
+                self.assertEqual(actual[key], value)
+
+    def test_expected_tests_fail_closed(self):
+        row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),))
+        path = self.repo / row.file
+
+        def names(text):
+            path.write_text("import unittest\n" + text)
+            return self.host.expected_ids(MODULE, row, self.repo)
+
+        cls = "class Z(unittest.TestCase):\n"
+        method = "    def test_x(self): pass\n"
+        good = cls + method
+        sample = good + "class A(unittest.TestCase):\n" + method + "    def test_a(self): pass\n"
+        self.assertEqual(names(sample), [MODULE + s for s in (".A.test_a", ".A.test_x", ".Z.test_x")])
+        for source, reason in (
+                (good + "Z = 1", "duplicate Z"),
+                (good + cls + "    def test_y(self): pass", "duplicate Z"),
+                (good + "Alias = Z", "class alias"),
+                (good + method, "duplicate test_x"),
+                (good + "unittest = None", "duplicate unittest"),
+                ("import other as unittest\n" + good, "duplicate unittest"),
+                (good + "setattr(Z, 'test_x', None)", "statement"),
+                (good + "a, b = (1, 2)", "assignment"),
+                ("@wrap\n" + good, "class"),
+                ("class Z(unittest.TestCase, metaclass=M):\n" + method, "class"),
+                ("class Z(A, B):\n" + method, "base"),
+                (cls + "    @wrap\n" + method, "method"),
+                (cls + "    async def test_x(self): pass", "method"),
+                (good + "    test_y = 0", "test_y"),
+                (good + "    def runTest(self): pass", "runTest"),
+                (good + "class Helper:\n    runTest = 1", "runTest"),
+                (good + "class Helper(unittest.TestCase): pass", "helper"),
+                (good + "class Helper(Z): pass", "helper"),
+                (good + "from example import *", "import"),
+                ("pass", "statement"), ("", "empty")):
+            with self.assertRaisesRegex(ValueError, reason):
+                names(source)
+        for hook in ("load_tests", "setUpModule", "tearDownModule"):
+            with self.assertRaisesRegex(ValueError, hook):
+                names(good + hook + " = None")
+
+    def test_base_chain_is_bounded(self):
+        row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),))
+        header = "from tools.adapters import delivery_interface as base\n"
+        test = "class Case(base.A):\n    def test_one(self): pass\n"
+        valid = header + "class Helper(unknown.Parent): pass\n" + test
+        path = self.repo / row.file
+        path.write_text(valid)
+        first = "class A(base.B): pass\nclass B(base.C): pass\n"
+        last = "class C(unittest.TestCase):\n    pass\n"
+
+        def names(classes):
+            (self.repo / FILES[1]).write_text("import unittest\n" + header + classes)
+            return self.host.expected_ids(MODULE, row, self.repo)
+
+        self.assertEqual(names(first + last), [MODULE + ".Case.test_one"])
+        for classes, reason in (
+                (first + last + "    def test_extra(self): pass", "base member"),
+                (first + last + "    test_extra = 1", "base member"),
+                (first + last + "    runTest = 1", "base member"),
+                (first, "unknown base"),
+                (first + last + "A = None", "duplicate A"),
+                (first + "class C(base.A): pass", "cycle"),
+                (first + "class C(base.D): pass\nclass D(unittest.TestCase): pass", "depth"),
+                (first + "@decorator\n" + last, "base"),
+                (first + "class C(unittest.TestCase, metaclass=M): pass", "base")):
+            with self.assertRaisesRegex(ValueError, reason):
+                names(classes)
+        path.write_text(valid + "class Extra(base.B): pass")
+        with self.assertRaisesRegex(ValueError, "helper"):
+            names(first + last)
+
+    def test_rows_match_this_checkout(self):
+        delivery = self.host.APPROVED[MODULE].file
+        self.assertEqual(delivery, FILES[-1])
+        counts = {MODULE: 3, "tools.adapters.tests.test_shell_lex": 8,
+                  "test_kit_requirements": 4, "relay_engine.tests.test_no_bridge_runtime": 18,
+                  "relay_engine.tests.test_store_create_request": 26}
+        import fnmatch
+        for module, count in counts.items():
+            row = self.host.APPROVED[module]
+            self.host.check_row(module, row)
+            files = git(ROOT, "ls-files", "-z", "--", *row.patterns).split("\0")
+            selected = set()
+            for pattern in row.patterns:
+                matches = fnmatch.filter(files, pattern)
+                self.assertTrue(matches, pattern)
+                selected.update(matches)
+            self.assertIn(row.file, selected)
+            self.assertTrue(set(dict(row.origins).values()) <= selected)
+            ids = self.host.expected_ids(module, row, ROOT)
+            self.assertEqual(len(ids), count)
+            self.assertEqual(len(set(ids)), count)
+            self.assertEqual(ids, sorted(ids, key=lambda name: name.rsplit(".", 2)))
+            if module.endswith("test_store_create_request"):
+                text = (ROOT / row.file).read_text()
+                for base in ("ProjectWriterFixture", "_CreationService"):
+                    self.assertIn(base, text)
+
     def test_staged_bytes_equal_the_blobs(self):
-        self.assertEqual(set(self.host.APPROVED), {MODULE})
+        self.assertEqual(set(self.host.APPROVED), {
+            MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",
+            "relay_engine.tests.test_no_bridge_runtime", "relay_engine.tests.test_store_create_request"})
         path = self.repo / FILES[1]
         path.chmod(0o755)
         commit(self.repo)
-        rows = self.stage(self.host.APPROVED[MODULE])
+        rows = self.stage(self.host.APPROVED[MODULE].patterns)
         source = self.home / "source"
         self.assertCountEqual([p.relative_to(source).as_posix() for p in source.rglob("*")
                                if p.is_file()], FILES)
@@ -208,14 +341,15 @@ class Inputs(Control):
         self.assertIn("tools/release-check.py", [r["path"] for r in records])
 
     def test_expected_ids_use_loader_order(self):
-        self.assertEqual(self.host.expected_ids(MODULE, (self.repo / FILES[-1]).read_text()), IDS)
+        self.assertEqual(self.host.expected_ids(MODULE, self.host.APPROVED[MODULE], self.repo), IDS)
 
     def test_ambiguous_definitions_are_refused(self):
         first = "class A(unittest.TestCase):\n    def test_one(self): pass\n"
         for more in (first, "    def test_one(self): pass\n", "class B(A): pass\n",
                      "setattr(A, 'test_new', lambda self: None)\n"):
             with self.assertRaisesRegex(ValueError, "definition"):
-                self.host.expected_ids(MODULE, first + more)
+                (self.repo / FILES[-1]).write_text("import unittest\n" + first + more)
+                self.host.expected_ids(MODULE, self.host.APPROVED[MODULE], self.repo)
 
 
 def records(slot, cid=CID):
@@ -227,7 +361,8 @@ def records(slot, cid=CID):
     return {
         "input.json": slot,
         "create.json": dict(identity, id=cid),
-        "exit.json": dict(identity, id=cid, exit=0),
+        "exit.json": dict(identity, id=cid, exit=0,
+                          started="2026-12-26T01:00:00Z", finished="2026-12-26T01:00:01Z"),
         "evidence/output.log": " ".join(identity.values()) + "\n",
         "evidence/seed.json": dict(identity, seal=seed),
         "evidence/guard/seal-before.json": seed,
@@ -236,8 +371,9 @@ def records(slot, cid=CID):
         "evidence/guard/result.json": dict(argv=argv, command_exit=0, exit=0, error=None,
                                            seal_difference=False),
         "evidence/runner.json": dict(identity, pid=31, pgid=31, adopted=True, drained=True,
-                                     first=[], first_ns=1, end_ns=2, test_exit=0, reason="ok"),
+                                     first=[], first_ns=50, end_ns=60, test_exit=0, reason="ok"),
         "evidence/tests.json": dict(identity, origins=slot["origins"], loaded=IDS,
+                                   start_ns=10, end_ns=20, clock=dict(boot="boot", time="time"),
                                    outcomes=[[i, "pass"] for i in IDS]),
     }
 
@@ -377,7 +513,8 @@ class Simulation(Control):
                                     CapAdd=None, SecurityOpt=None, Tmpfs=spec["tmpfs"]),
                     Mounts=[dict(Type="bind", Source=src, Destination=dst, RW=rw)
                             for dst, (src, rw) in spec["mounts"].items()],
-                    State=dict(Status="created", Running=False, ExitCode=0))
+                    State=dict(Status="created", Running=False, ExitCode=0,
+                               StartedAt="2026-12-26T01:00:00Z", FinishedAt="2026-12-26T01:00:01Z"))
 
     def execute(self, **changes):
         self.context = self.endpoint
@@ -564,6 +701,65 @@ class Launch(Simulation):
 
 
 class Verdict(Simulation):
+    def test_overlap_uses_the_test_interval(self):
+        self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
+        peak = self.host.peak_overlap
+        self.assertEqual(peak([(1, 4), (3, 5)]), {"peak": 2, "ns": 1})
+        self.assertEqual(peak([(1, 3), (3, 4)]), {"peak": 1, "ns": 0})
+        self.assertEqual(peak([(2, 6), (3, 7), (1, 4)]), {"peak": 3, "ns": 4})
+        self.baseline()
+        first = self.verdict()
+        tests = "evidence/tests.json"
+        put(self.folder / tests, self.files[tests] | dict(start_ns=30, end_ns=40))
+        second = self.verdict()
+        second["slot"] = "2"
+        self.assertTrue(first["accepted"] and second["accepted"])
+        both = self.host.overlaps([first, second])
+        self.assertEqual(both["test_overlap"], {"peak": 1, "ns": 0})
+        self.assertEqual(both["container_overlap"]["peak"], 2)
+        for key in first["clock"]:
+            other = copy.deepcopy(second)
+            other["clock"][key] += "x"
+            missing = self.host.overlaps([first, other])
+            self.assertIsNone(missing["test_overlap"])
+            self.assertIsNone(missing["container_overlap"])
+            self.assertIn("clock", missing["overlap_reason"])
+        self.assertIsNone(self.host.overlaps([first, {}])["test_overlap"])
+
+    def test_invalid_times_are_refused(self):
+        self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
+        self.baseline()
+        self.assertTrue(self.verdict()["accepted"])
+        for file, key, changes in (
+                ("evidence/tests.json", "start_ns", (None, True, "10", 0, 20, 21)),
+                ("evidence/tests.json", "end_ns", (None, True, "20", 0, 9, 51)),
+                ("evidence/tests.json", "clock", (None, {}, False)),
+                ("evidence/runner.json", "first_ns", (None, True, "50", 0, 61)),
+                ("evidence/runner.json", "end_ns", (None, True, "60", 0, 49)),
+                ("exit.json", "started", (None, True, "bad", self.files["exit.json"]["finished"])),
+                ("exit.json", "finished", (None, 1, "bad", self.files["exit.json"]["started"]))):
+            for value in changes:
+                data = self.files[file].copy()
+                if value is None:
+                    del data[key]
+                else:
+                    data[key] = value
+                put(self.folder / file, data)
+                self.refuse(key)
+            put(self.folder / file, self.files[file])
+
+    def test_docker_times_are_exact(self):
+        self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
+        parse = self.host.docker_ns
+        stamp = "1970-01-01T00:00:01"
+        self.assertEqual(parse(stamp + "Z"), 1_000_000_000)
+        self.assertEqual(parse(stamp + ".1Z"), 1_100_000_000)
+        self.assertEqual(parse(stamp + ".123456789Z"), 1_123_456_789)
+        for invalid in (stamp + "+00:00", stamp + ".1234567890Z", stamp + ".Z",
+                        "0001-01-01T00:00:00Z", "2026-02-29T00:00:00Z", "bad"):
+            with self.assertRaises(ValueError):
+                parse(invalid)
+
     def baseline(self):
         self.assertEqual(self.execute(), 0, self.message)
         self.plan = read(self.dest / "plan.json")
@@ -802,7 +998,13 @@ def control_command():
 
     home = Path(sys.argv[1])
     modules = sys.argv[3:]
-    approved = {m: (m + ".py", "subject.py") for m in modules}
+    approved = {}
+    for module in modules:
+        test = "tools/kit_tests/" + module + ".py"
+        subject = "tools/kit_tests/subject.py"
+        origins = ((module, test), ("subject", subject))
+        approved[module] = host.Row(test, (test, subject), origins,
+                                    (("PYTHONPATH", "/source:/source/tools:/source/tools/kit_tests"),))
     args = options(modules=[m + "=1" for m in modules], cap_seconds=int(sys.argv[2]),
                    image=os.environ.get("ISOLATED_TEST_INDEX"))
     signal.signal(signal.SIGINT, lambda *_: rc.STOP.set())
@@ -813,6 +1015,34 @@ def control_command():
 
 
 class Containers(Control):
+    def test_two_workers_are_active_together(self):
+        self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
+        self.launch("gate", "gate")
+        for slot in (1, 2):
+            self.until("entered", slot)
+        for slot in (1, 2):
+            self.send("continue test", slot)
+        self.finish(0)
+        for slot in (1, 2):
+            self.assertIn("released", self.log(slot))
+        for key in ("test_overlap", "container_overlap"):
+            self.assertEqual(self.report[key]["peak"], 2)
+            self.assertGreater(self.report[key]["ns"], 0)
+
+    def test_wrong_ids_start_no_test(self):
+        self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
+        self.launch("alias")
+        worker = self.finish(2, entered=False)
+        self.assertNotIn("entered", self.log())
+        self.assertNotIn("setup marker", self.log())
+        self.assertEqual(worker["reason"], "wrong test IDs")
+        record = read(self.evidence() / "tests.json")
+        self.assertEqual(record["aborted"], "wrong test IDs")
+        self.assertEqual(record["loaded"], ["subject.Other.test_hidden", "fixture_0.Example.test_fixture"])
+        self.assertEqual(record["outcomes"], [])
+        self.assertNotIn("start_ns", record)
+        self.assertNotIn("end_ns", record)
+
     def launch(self, *cases, cap=180):
         from relay_engine.tests.wait_support import wait_until
 
@@ -823,12 +1053,28 @@ class Containers(Control):
         self.repo.mkdir()
         self.dest = self.home / "adt-isolated/sample"
         git(self.repo, "init", "-q")
-        (self.repo / "subject.py").write_text(SUBJECT)
+        folder = self.repo / "tools/kit_tests"
+        folder.mkdir(parents=True)
+        extra = """
+import unittest
+
+class Other(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        mark("setup marker")
+
+    def test_hidden(self):
+        mark("entered")
+"""
+        (folder / "subject.py").write_text(SUBJECT + (extra if "alias" in cases else ""))
         modules = []
         for i, case in enumerate(cases):
             module = f"fixture_{i}"
             modules.append(module)
-            (self.repo / (module + ".py")).write_text(FIXTURE.replace("CASE_NAME", repr(case)))
+            source = FIXTURE.replace("CASE_NAME", repr(case))
+            if case == "alias":
+                source += "\nfrom subject import Other as Alias\n"
+            (folder / (module + ".py")).write_text(source)
         commit(self.repo)
         self.proc = subprocess.Popen(
             [sys.executable, "-B", "-c",
@@ -857,7 +1103,7 @@ class Containers(Control):
         with (self.evidence(slot) / "output.log").open("a") as stream:
             print(text, file=stream)
 
-    def finish(self, code):
+    def finish(self, code, *, entered=True):
         actual = self.proc.wait(timeout=360)
         plan = read(self.dest / "plan.json")
         report = read(self.dest / "isolated.json")
@@ -872,7 +1118,8 @@ class Containers(Control):
         self.assertEqual(report["exit"], code)
         self.assertFalse((self.dest / "source").exists())
         self.assertFalse((self.dest / "guard").exists())
-        self.assertIn("entered", self.log())
+        if entered:
+            self.assertIn("entered", self.log())
         self.report = report
         return report["workers"][0]
 
