@@ -1,7 +1,7 @@
 """Opt-in creation receipts for the ordinary batch and restart test fixtures.
 
-An unchanged directory descriptor protects descent. The final stat and rmdir
-are separate calls. An empty replacement between those calls can be removed.
+A rename can race each check and its next call, including fchmod and rmdir.
+An empty replacement can be removed. Later failure leaves added write bits.
 """
 
 from __future__ import annotations
@@ -313,7 +313,14 @@ def _begin():
 _creating = {}
 
 
-def _remove_contents(leaf_fd: int, protected: frozenset[str]) -> bool:
+_S3_MARKERS: dict[str, tuple[str, ...]] = {
+    "fixture": ("o", "fixture", "r10fixture", ".engine"),
+    "real-root": ("o", "real-root", "legacy", ".engine"),
+}
+
+
+def _remove_contents(leaf_fd: int, protected: frozenset[str], *,
+                     unlock: tuple[Pin, tuple[str, ...]] | None = None) -> bool:
     """Remove siblings of protected paths. Never enter a protected directory."""
     for name in os.listdir(leaf_fd):
         if name in protected:
@@ -324,7 +331,27 @@ def _remove_contents(leaf_fd: int, protected: frozenset[str]) -> bool:
             with _directory(leaf_fd, name) as child:
                 pin = _pin(st)
                 _require(_pin(os.fstat(child)) == pin, "changed descendant")
-                if _remove_contents(child, below):
+                # Pass the capability only along the matching S3 path. An empty
+                # suffix means this directory is in the synthetic marker tree.
+                branch = None
+                if unlock is not None:
+                    root, remaining = unlock
+                    if not remaining or remaining[0] == name:
+                        branch = root, remaining[1:]
+                if branch is None:
+                    removable = _remove_contents(child, below)
+                else:
+                    root, remaining = branch
+                    _require(pin["dev"] == root["dev"] and pin["uid"] == root["uid"] == os.geteuid(),
+                             "unexpected marker owner or device")
+                    if not remaining and not below and stat.S_IMODE(st.st_mode) == 0o500:
+                        _require(_final_check(leaf_fd, name, pin), "changed descendant")
+                        os.fchmod(child, stat.S_IMODE(st.st_mode) | stat.S_IWUSR)
+                        pin = {**pin, "mode": pin["mode"] | stat.S_IWUSR}
+                        _require(_pin(os.fstat(child)) == pin, "changed descendant")
+                    _require(_final_check(leaf_fd, name, pin), "changed descendant")
+                    removable = _remove_contents(child, below, unlock=branch)
+                if removable:
                     _require(_final_check(leaf_fd, name, pin), "changed descendant")
                     os.rmdir(name, dir_fd=leaf_fd)
         elif not below:
@@ -351,6 +378,7 @@ class _Root:
     sample: str | None = None
     protected: set[str] = field(default_factory=set)
     finished: bool = False
+    marker: tuple[str, ...] | None = None
 
     def check(self):
         _require(_final_check(self.parent, self.path.name, self.pin), "pin-mismatch")
@@ -386,7 +414,12 @@ class _Root:
             self.check()
             with _directory(self.parent, name) as leaf:
                 _require(_pin(os.fstat(leaf)) == self.pin, "pin-mismatch")
-                _require(_remove_contents(leaf, frozenset(self.protected)), "protected")
+                protected = frozenset(self.protected)
+                if self.site == "S3" and self.marker is not None:
+                    removed = _remove_contents(leaf, protected, unlock=(self.pin, self.marker))
+                else:
+                    removed = _remove_contents(leaf, protected)
+                _require(removed, "protected")
             # The final check cannot exclude an empty replacement before rmdir.
             self.check()
             os.rmdir(name, dir_fd=self.parent)
@@ -491,6 +524,7 @@ def _observed_context(parent, prefix, test, case):
     try:
         with _proof():
             root.create(case)
+            root.marker = _S3_MARKERS.get(case)
         yield str(root.path)
     finally:
         root.cleanup()
