@@ -248,6 +248,155 @@ class PushPolicyTests(unittest.TestCase):
 
 
 class HostTests(Fixture):
+    STAND_IN_LIMIT_S = 4.0
+
+    def fixture_hook(self, command=PUSH, *, drop=None, prelude="", **kwargs):
+        env = self.env if kwargs.get("env") is None else kwargs["env"]
+        self.assertEqual(env.get("HOME"), str(self.home))
+        launcher = account_layout.launcher(self.home)
+        record = self.scratch / "stand-in.json"
+        record.unlink(missing_ok=True)
+        # Install the probe only in this hook child. A fresh record home changes the launcher.
+        script = self.wrapped(prelude + f"""
+import atexit as _px13_atexit
+import json as _px13_json
+import shutil as _px13_shutil
+from adapters import authority_hooks as _px13_auth
+from relay_engine import guardrail as _px13_guardrail
+
+_px13_run = _px13_auth._run
+_px13_classify = _px13_guardrail.classify_tool
+_px13_rows = []
+_px13_match = None
+
+def _px13_observe(*_px13_args, **_px13_kwargs):
+    global _px13_match
+    _px13_match = _px13_classify(*_px13_args, **_px13_kwargs)
+    return _px13_match
+
+def _px13_call(_px13_argv, _px13_deadline, _px13_limit, **_px13_kwargs):
+    _px13_env = _px13_kwargs.get("environ")
+    _px13_label = "other"
+    _px13_fixture = False
+    if _px13_argv[:2] == [{str(launcher)!r}, "act"]:
+        _px13_label = "act"
+        _px13_fixture = "--no-record" in _px13_argv
+    elif (_px13_argv[:3] == ["gh", "pr", "view"] and _px13_env is not None
+          and "PATH" in _px13_env
+          and _px13_shutil.which("gh", path=_px13_env["PATH"]) == {str(self.bin / "gh")!r}):
+        _px13_label = "gh"
+        _px13_fixture = True
+    elif _px13_argv[:2] == ["git", "rev-parse"]:
+        _px13_label = "git rev-parse hooks" if _px13_argv[-1] == "hooks" else "git rev-parse"
+    elif _px13_argv[:2] == ["git", "config"]:
+        _px13_label = "git config file" if "--file" in _px13_argv else "git config push"
+
+    _px13_out = max(_px13_limit, {self.STAND_IN_LIMIT_S!r}) if _px13_fixture else _px13_limit
+    _px13_margin = _px13_kwargs.get("margin", _px13_auth.PROBE_MARGIN_S)
+    _px13_budget = _px13_deadline.share(_px13_out, _px13_margin)
+    if _px13_fixture and _px13_label == {drop!r}:
+        _px13_child = _px13_auth.Child(None, problem="deadline")
+    else:
+        _px13_child = _px13_run(_px13_argv, _px13_deadline, _px13_out, **_px13_kwargs)
+    _px13_rows.append({{
+        "label": _px13_label, "in": _px13_limit, "out": _px13_out, "budget": _px13_budget,
+        "status": _px13_child.status, "problem": _px13_child.problem,
+        "empty": not _px13_child.stdout, "left": _px13_deadline.left(),
+    }})
+    return _px13_child
+
+@_px13_atexit.register
+def _px13_save():
+    _px13_result = "none" if _px13_match is None else [_px13_match.effect, sorted(_px13_match.flags)]
+    _px13_constants = [_px13_auth.PRETOOLUSE_DEADLINE_S, _px13_auth.PROBE_MAX_S,
+                       _px13_auth.TARGET_READ_MAX_S, _px13_auth.ACT_MAX_S]
+    with open({str(record)!r}, "w") as _px13_file:
+        _px13_json.dump(dict(match=_px13_result, rows=_px13_rows, constants=_px13_constants), _px13_file)
+
+_px13_auth._run = _px13_call
+_px13_guardrail.classify_tool = _px13_observe
+""")
+        return self.hook(command, script=script, **kwargs)
+
+    def stand_in_rows(self):
+        return json.loads((self.scratch / "stand-in.json").read_text())["rows"]
+
+    def assert_call_names(self, expected, *, seated):
+        calls = self.calls()
+        actual = [call[0] for call in calls]
+        if actual != expected:
+            record = self.scratch / "stand-in.json"
+            if record.exists():
+                data = json.loads(record.read_text())
+                rows = [", ".join(f"{key}={value}" for key, value in row.items()) for row in data["rows"]]
+                details = f"match={data['match']} rows={rows}"
+            else:
+                details = "hook record absent"
+            sizes = [p.stat().st_size if p.exists() else "absent" for p in (self.trace, self.claim_trace)]
+            self.fail(f"expected={expected} actual={actual} seat={'seated' if seated else 'unseated'} "
+                      f"run={self.__class__.__module__} {details} trace sizes={sizes}")
+        return calls
+
+    def test_missing_stand_in_call_is_named(self):
+        self.env["CLAIM_ACT_SHELL"] = "1"
+        claim = "adt seat claim planner --project proj --team team"
+        for command, seated, drop, expected, remaining in (
+            (MERGE, False, "act", ["gh", "act"], ["gh"]),
+            (MERGE, True, "gh", ["gh", "act"], ["act"]),
+            (PUSH, False, "act", ["act"], []),
+            (claim, False, "act", ["act"], []),
+        ):
+            with self.subTest(command=command, seated=seated, drop=drop), self.fresh_record_home():
+                if seated:
+                    self.record()
+                    self.reply(0, ALLOW)
+                else:
+                    self.reply(3, NONE)
+                result = self.fixture_hook(command, drop=drop)
+                with self.assertRaises(AssertionError) as failure:
+                    self.assert_call_names(expected, seated=seated)
+                message = str(failure.exception)
+                self.assertIn("seat=seated" if seated else "seat=unseated", message)
+                self.assertIn(self.__class__.__module__, message)
+                self.assertIn(f"label={drop}", message)
+                self.assertIn("deadline", message)
+                self.assertNotIn(str(self.scratch), message)
+                self.assertNotIn("--effect", message)
+                self.assertNotIn("fixture/project", message)
+                calls = self.assert_call_names(remaining, seated=seated)
+                if seated:
+                    self.assertNotIn("--target", calls[0][1])
+                self.assert_pass(result)
+
+    def test_stand_in_limit_is_scoped(self):
+        self.env["CLAIM_ACT_SHELL"] = "1"
+        for seated in (False, True):
+            if seated:
+                self.record()
+                self.reply(0, ALLOW)
+            else:
+                self.reply(3, NONE)
+            result = self.fixture_hook(MERGE)
+            gh, act = self.assert_call_names(["gh", "act"], seated=seated)
+            self.assert_pass(result)
+            rows = self.stand_in_rows()
+            git = [row for row in rows if row["label"].startswith("git ")]
+            self.assertTrue(git)
+            for row in git:
+                self.assertEqual(row["in"], row["out"])
+            target, = [row for row in rows if row["label"] == "gh"]
+            self.assertEqual((target["in"], target["out"]), (3.0, 4.0))
+            probe, = [row for row in rows if row["label"] == "act"]
+            if seated:
+                self.assertEqual(probe["in"], probe["out"])
+            else:
+                ms = int(act[1][act[1].index("--deadline-ms") + 1])
+                self.assertIn(ms, range(1, 1001))
+                self.assertEqual(probe["in"], ms / 1000)
+                self.assertEqual(probe["out"], 4.0)
+            record = json.loads((self.scratch / "stand-in.json").read_text())
+            self.assertEqual(record["constants"], [12.0, 1.0, 3.0, 10.0])
+
     def test_host_inputs(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
         self.record("claude-code")
@@ -262,13 +411,14 @@ class HostTests(Fixture):
         ):
             with self.subTest(name=name):
                 self.reply(3, NONE)
-                result = self.hook(fields=fields, env={**self.env, **extra})
+                result = self.fixture_hook(fields=fields, env={**self.env, **extra})
+                calls = self.assert_call_names([] if code else ["act"], seated=code == PROTECTED)
                 if code:
                     self.assert_refusal(result, code)
-                    self.assertEqual(self.calls(), [])
+                    self.assertEqual(calls, [])
                 else:
                     self.assert_pass(result)
-                    kind, args, git = self.calls()[0]
+                    kind, args, git = calls[0]
                     self.assertEqual((kind, args[args.index("--host") + 1], git), ("act", "codex", []))
 
     def test_host_auto_unresolved_is_unanswerable(self):
@@ -312,7 +462,7 @@ class HostTests(Fixture):
     def test_protected_push_policy_with_parser_and_stub_lookup(self):
         # These are hook inputs, never executed Git commands.
         self.env["CLAIM_ACT_SHELL"] = "1"
-        entry = self.wrapped(
+        prelude = (
             "from relay_engine import guardrail\n"
             "original = guardrail.table\n"
             "guardrail.table = lambda: {**original(), 'protected_refs': ['fixture-locked']}\n"
@@ -328,12 +478,13 @@ class HostTests(Fixture):
                 with self.subTest(seated=seated, dest=dest):
                     # This fixture has no configured remote or pre-push hook.
                     self.reply(3, NONE)
-                    result = self.hook(f"git push fixture-remote {dest}", script=entry)
+                    result = self.fixture_hook(f"git push fixture-remote {dest}", prelude=prelude)
+                    names = ["act"] if index < 3 and not seated else []
+                    calls = self.assert_call_names(names, seated=seated)
                     if index < 3 and seated:
                         self.assert_refusal(result, PROTECTED, expected=protected_push_lines("fixture.implementer"))
                     else:
                         self.assert_pass(result)
-                    calls = self.calls()
                     if index < 3 and not seated:
                         self.assertEqual([call[0] for call in calls], ["act"])
                         self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
@@ -361,13 +512,14 @@ class HostTests(Fixture):
                         if seated:
                             self.record()
                         self.reply(3, NONE)
-                        result = self.hook("git push fixture-remote topic",
-                                           env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        result = self.fixture_hook("git push fixture-remote topic",
+                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        names = ["act"] if guarded and not seated else []
+                        calls = self.assert_call_names(names, seated=seated)
                         if guarded and seated:
                             self.assert_refusal(result, PROTECTED, expected=protected_push_lines("fixture.implementer"))
                         else:
                             self.assert_pass(result)
-                        calls = self.calls()
                         if guarded and not seated:
                             self.assertEqual([call[0] for call in calls], ["act"])
                             args = calls[0][1]
@@ -376,9 +528,11 @@ class HostTests(Fixture):
                         else:
                             self.assertEqual(calls, [])
                         self.reply(3, NONE)
-                        self.assert_pass(self.hook("git push fixture-remote topic:topic",
-                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"}))
-                        self.assertEqual(self.calls(), [])
+                        result = self.fixture_hook("git push fixture-remote topic:topic",
+                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        calls = self.assert_call_names([], seated=seated)
+                        self.assertEqual(calls, [])
+                        self.assert_pass(result)
             finally:
                 if key:
                     self.run_child(["git", "config", "--unset", key]).check_returncode()
@@ -478,36 +632,41 @@ class HostTests(Fixture):
 
     def test_protected_source_only_ref_reaches_lookup_when_definite(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
-        self.assert_pass(self.hook("git push fixture-remote main"))
-        calls = self.calls()
+        result = self.fixture_hook("git push fixture-remote main")
+        calls = self.assert_call_names(["act"], seated=False)
+        self.assert_pass(result)
         self.assertEqual([call[0] for call in calls], ["act"])
         args = calls[0][1]
         self.assertIn("--no-record", args)
         self.assertEqual(args[args.index("--ref") + 1], "main")
 
     def test_seat_claim_split(self):
-        # The one-second no-record probe must not depend on a cold Python start.
+        # Exercise the shell lookup without changing the production probe deadline.
         self.env["CLAIM_ACT_SHELL"] = "1"
         for tail in ("", " --parent parent"):
             claim = "adt seat claim planner --project proj --team team" + tail
             self.reply(3, NONE)
-            self.assert_pass(self.hook(claim))
-            self.assertEqual(len(self.calls()), 1)
-            self.assertIn("lookup", self.calls()[0][1])
+            result = self.fixture_hook(claim)
+            calls = self.assert_call_names(["act"], seated=False)
+            self.assert_pass(result)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("lookup", calls[0][1])
             self.reply(6, FOUND)
-            self.assert_refusal(self.hook(claim), "authority.operator-only")
-            self.assertEqual(len(self.calls()), 1)
+            result = self.fixture_hook(claim)
+            calls = self.assert_call_names(["act"], seated=False)
+            self.assert_refusal(result, "authority.operator-only")
+            self.assertEqual(len(calls), 1)
             for address in ("fixture.implementer", "fixture.orchestrator-planner"):
                 with self.fresh_record_home():
                     self.record(address=address)
                     self.reply(3, NONE)
-                    self.assert_refusal(self.hook(claim), "authority.operator-only")
+                    self.assert_refusal(self.fixture_hook(claim), "authority.operator-only")
                     self.assertEqual(self.calls(), [])
         for seated in (False, True):
             if seated:
                 self.record(address="fixture.orchestrator-planner")
             for command in ("relay team open", "relay team open-next", "adt engine stop --instruction R1"):
-                self.assert_refusal(self.hook(command), "authority.operator-only")
+                self.assert_refusal(self.fixture_hook(command), "authority.operator-only")
             self.assertEqual(self.calls(), [])
 
     def test_python_form_operator_only_refused(self):
@@ -616,18 +775,20 @@ class HostTests(Fixture):
                 self.record()
             self.reply(0, ALLOW) if seated else self.reply(3, NONE)
             env = {**self.env, "GIT_FIXTURE_FLAG": "removed"}
-            self.assert_pass(self.hook(MERGE, env=env))
-            gh, act = self.calls()
+            result = self.fixture_hook(MERGE, env=env)
+            gh, act = self.assert_call_names(["gh", "act"], seated=seated)
+            self.assert_pass(result)
             self.assertEqual(gh, ["gh", ["pr", "view", "41", "--repo", "fixture/project", "--json", "baseRefName"], []])
             self.assertEqual(act[2], [])
             for field, value in (("--target", "release/前"), ("--ref", "fixture/project"), ("--pr", "41")):
                 self.assertEqual(act[1][act[1].index(field) + 1], value)
             self.assertIn("--seat" if seated else "--no-record", act[1])
         self.reply(0, ALLOW)
-        self.assert_pass(self.hook(tool="mcp__github__merge_pull_request",
-                                    inputs={"owner": "fixture", "repo": "project", "pullNumber": 41,
-                                            "expectedHeadSha": "b" * 40, "base": "untrusted-base"}))
-        gh, act = self.calls()
+        result = self.fixture_hook(tool="mcp__github__merge_pull_request",
+                                   inputs={"owner": "fixture", "repo": "project", "pullNumber": 41,
+                                           "expectedHeadSha": "b" * 40, "base": "untrusted-base"})
+        gh, act = self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_pass(result)
         self.assertEqual(gh[0], "gh")
         self.assertEqual(act[1][act[1].index("--target") + 1], "release/前")
         self.assertEqual(act[1][act[1].index("--head") + 1], "b" * 40)
@@ -716,12 +877,12 @@ class HostTests(Fixture):
         for rc, row in ((3, NONE), (4, None), (6, FOUND)):
             with self.subTest(rc=rc):
                 self.reply(rc, row)
-                result = self.hook()
+                result = self.fixture_hook()
+                calls = self.assert_call_names(["act"], seated=False)
                 if rc == 6:
                     self.assert_refusal(result, PROTECTED)
                 else:
                     self.assert_pass(result)
-                calls = self.calls()
                 self.assertEqual([call[0] for call in calls], ["act"])
                 self.assertIn("--no-record", calls[0][1])
                 self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
@@ -731,14 +892,20 @@ class HostTests(Fixture):
             row = {**HELD, "outcome": outcome, "code": code}
             with self.subTest(code=code):
                 self.reply(status, row)
-                self.assert_refusal(self.hook(MERGE), code, expected=[
+                result = self.fixture_hook(MERGE)
+                self.assert_call_names(["gh", "act"], seated=True)
+                self.assert_refusal(result, code, expected=[
                     f"refused: this session ended ({code})", "next: connect again; ask your planner if you cannot"])
         reason, remedy = slips.unavailable_words("no-service")
         self.reply(4, {"outcome": "unavailable", "code": "no-service"})
-        self.assert_refusal(self.hook(MERGE), "no-service", expected=[
+        result = self.fixture_hook(MERGE)
+        self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_refusal(result, "no-service", expected=[
             f"refused: {reason} (no-service)", f"next: {remedy}; ask operator if you cannot"])
         self.reply(0, None)
-        self.assert_refusal(self.hook(MERGE), "fault")
+        result = self.fixture_hook(MERGE)
+        self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_refusal(result, "fault")
         self.assert_refusal(self.hook(script=self.wrapped(
             "from relay_engine import guardrail\n"
             "def explode(*a, **k): raise RuntimeError('fixture exception')\n"
@@ -750,17 +917,19 @@ class HostTests(Fixture):
                         (4, {"outcome": "unavailable", "code": "connect-refused"})):
             with self.subTest(rc=rc, row=row):
                 self.reply(rc, row)
-                self.assert_pass(self.hook(MERGE))
+                result = self.fixture_hook(MERGE)
                 self.assert_no_record_merge_calls()
+                self.assert_pass(result)
         for rc, row in ((2, HELD), (4, {"outcome": "unavailable", "code": "seat-found-unavailable"}),
                         (4, {"outcome": "unavailable", "code": "unanswerable"})):
             with self.subTest(rc=rc, row=row):
                 self.reply(rc, row)
-                self.assert_refusal(self.hook(MERGE), row["code"])
+                result = self.fixture_hook(MERGE)
                 self.assert_no_record_merge_calls()
+                self.assert_refusal(result, row["code"])
 
     def assert_no_record_merge_calls(self):
-        calls = self.calls()
+        calls = self.assert_call_names(["gh", "act"], seated=False)
         self.assertEqual([call[0] for call in calls], ["gh", "act"])
         self.assertIn("--no-record", calls[1][1])
         self.assertEqual(calls[1][1][:2], ["--effect", "pr-merge"])
@@ -768,11 +937,15 @@ class HostTests(Fixture):
     def test_ended_session_without_record_is_not_current_pretooluse(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
         self.reply(2, HELD)
-        self.assert_refusal(self.hook(), HELD["code"], expected=[
+        result = self.fixture_hook()
+        calls = self.assert_call_names(["act"], seated=False)
+        self.assert_refusal(result, HELD["code"], expected=[
             f"refused: this session ended ({HELD['code']})", "next: connect again; ask your planner if you cannot"])
-        self.assertEqual(self.calls()[0][1][:2], ["--effect", "lookup"])
+        self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
         self.reply(3, NONE)
-        self.assert_pass(self.hook())
+        result = self.fixture_hook()
+        self.assert_call_names(["act"], seated=False)
+        self.assert_pass(result)
 
     def test_merge_row_refusals(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
@@ -782,7 +955,8 @@ class HostTests(Fixture):
                     f"next: {strings.render(stem + '-remedy')}; ask operator if you cannot"]
 
         def assert_effect(effect):
-            calls = self.calls()
+            names = ["act"] if effect == "lookup" else ["gh", "act"]
+            calls = self.assert_call_names(names, seated=False)
             self.assertEqual([args[1][:2] for args in calls if args[0] == "act"], [["--effect", effect]])
             if effect == "lookup":
                 self.assertEqual(len(calls), 1, calls)
@@ -797,21 +971,22 @@ class HostTests(Fixture):
                                       (4, unavailable, unavailable["code"])):
                 with self.subTest(record=False, command=command, outcome=reply["outcome"]):
                     self.reply(rc, reply)
-                    outcome = self.hook(command)
+                    outcome = self.fixture_hook(command)
                     assert_effect("lookup")
                     if result is None:
                         self.assert_pass(outcome)
                     else:
                         self.assert_refusal(outcome, result, expected=expected(result) if reply is FOUND else None)
         self.reply(3, NONE)
-        self.assert_pass(self.hook(MERGE))
+        outcome = self.fixture_hook(MERGE)
         assert_effect("pr-merge")
+        self.assert_pass(outcome)
 
         self.record()
         for command, code in variants:
             with self.subTest(record=True, command=command):
                 self.reply(0, ALLOW)
-                outcome = self.hook(command)
+                outcome = self.fixture_hook(command)
                 self.assertEqual(self.calls(), [])
                 self.assert_refusal(outcome, code, expected=expected(code))
 
