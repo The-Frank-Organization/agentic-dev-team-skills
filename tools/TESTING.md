@@ -61,6 +61,50 @@ Run the release runner's own tests (they need Docker):
 
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
 
+## Isolated Linux development checks
+
+Use this command for a short development check of an approved module on local Docker with linux/arm64.
+The command needs the existing release check image and a local Unix socket.
+Unset `DOCKER_HOST`, `DOCKER_CONTEXT` and any other Docker variables the command names.
+It uses only the current local context.
+It does not pull or build an image.
+Each worker uses a private container, a synthetic approval seal and the approved files from one Git tree.
+
+    python3 -B tools/release-check.py isolated --name delivery-1 tools.adapters.tests.test_delivery_interface=3
+
+Use a new name of at most 40 lowercase letters, digits or hyphens.
+The default source is HEAD and requires clean tracked files.
+Use `--commit OID` for a specific commit or `--tree OID` for a tree, such as the result of `git write-tree`.
+Use a full object ID.
+Use `--image sha256:ID` to require a specific resolved image.
+The default is two workers and a limit of 1200 seconds per module.
+Use `--workers` for one to four workers and `--cap-seconds` for the time limit.
+Share a maximum of four active workers with native checks.
+Give native work priority.
+The isolated command needs no native guard or pause in approvals because it does not read the native approval seal.
+
+Find the plan, worker records and final `isolated.json` under `~/adt-isolated/NAME` in the account home directory.
+The command keeps the records of each run.
+Remove old result folders when you no longer need them.
+Exit 0 means all modules passed.
+Exit 1 means a test failed with intact evidence.
+Exit 2 means setup, isolation, cleanup or evidence failed and takes precedence over exit 1.
+Without a count for each module, the report says `evidence: false`.
+The report includes this notice.
+
+    Linux development check. No macOS, integration or release evidence.
+
+Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
+For a new module, add a row and have the pair that owns the module review it.
+Run the module alone to prove that its row supplies all inputs.
+Modules in the same command share the staged files.
+Keep all other checks native until a reviewed row and a passing isolated run cover them.
+
+For Adapter, keep the shell portion of `test-adapter.sh` native.
+Also keep `test_window`, `test_relay_monitor`, `test_hook_files`, `test_hooks_cli`, `test_authority_hooks`, `test_pre_tool_use` and `test_act_contract` native.
+Keep `test_connect` and `test_window_key_upgrade` native because they start real followers or processes.
+The complete native checks for a pull request, the integrated candidate and the release stay unchanged.
+
 ## Ordinary batch driver
 
 On debianHome, run the changed test modules, every test module that imports a changed module, and every trap-list target for a changed path, leaving out the modules the release check excludes.
