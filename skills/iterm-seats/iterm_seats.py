@@ -30,7 +30,7 @@ import shlex
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 
 # The v3 engine's role words (relay_engine.addresses.ROLE_WORDS) and its retired aliases.
 PLANNER_ROLES = ("master-planner", "orchestrator-planner", "domain-planner", "planner")
@@ -61,7 +61,7 @@ REFUSALS: dict[str, str] = {
            "show the table again with the change line: window new",
     "R15": "the target is now iTerm window ID {observed}, not iTerm window ID {confirmed} that the table showed; "
            "show the table again",
-    "R18": "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+    "R18": "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
     "R19": "open needs --selection-check with the value that the table showed; show the table again",
 }
 
@@ -502,7 +502,44 @@ def choice_for(plan: Plan, seat: Seat) -> Choice:
     return plan.choices.get(seat.address, Choice())
 
 
-def selection_check(plan: Plan, repo: str, scope: str) -> str:
+@dataclass(frozen=True)
+class Pin:
+    process: ItermProcess
+    window_id: int
+    session_id: str
+    terminal: str
+
+
+def _check_part(fields: dict) -> str:
+    data = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
+
+
+def pin_check(part1: str, pin: Pin) -> str:
+    return _check_part(dict(part1=part1, pin=asdict(pin)))
+
+
+def parse_value(text: str) -> tuple[str, str | None] | None:
+    match = re.fullmatch(r"([0-9a-f]{8})(?:-([0-9a-f]{8}))?", text)
+    return (match[1], match[2]) if match else None
+
+
+def decide(target: Target, value: str | None, part1: str) -> str | None:
+    """Check the selection before layout. Only the later lookup can verify the pin."""
+    chosen = target.mode == "chosen"
+    if chosen and not iterm_present():
+        return "R7"
+    if target.mode == "not chosen":
+        return "R20"
+    if value is None:
+        return "R19"
+    parts = parse_value(value)
+    if not parts or parts[0] != part1 or chosen != (parts[1] is not None):
+        return "R18"
+    return None
+
+
+def selection_check(plan: Plan, repo: str, scope: str, target: Target) -> str:
     """Bind all live rows to their effective choices before filtering by seat or team."""
     rows = []
     for seat in sorted(plan.seats, key=lambda s: s.address):
@@ -512,8 +549,10 @@ def selection_check(plan: Plan, repo: str, scope: str) -> str:
                              model=choice.model, effort=choice.effort, mode=choice.mode,
                              permission_flag=permission_flag(choice)))
     selection = dict(project=plan.project, repo=os.path.abspath(repo), scope=scope, order=team_order(plan), rows=rows)
-    data = json.dumps(selection, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
+    selection["window_mode"] = target.mode
+    if target.mode == "chosen":
+        selection["window_id"] = target.window_id
+    return _check_part(selection)
 
 
 def team_order(plan: Plan) -> list[str]:
@@ -804,7 +843,7 @@ def render_table(plan: Plan, repo: str, scope: str) -> str:
         "team order: " + " ".join(team_order(plan)),
         "repository: " + repo,
         "opens: " + opens,
-        "selection check: " + selection_check(plan, repo, scope),
+        "selection check: " + selection_check(plan, repo, scope, Target("new", None)),
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
@@ -895,7 +934,7 @@ def main(argv: list[str] | None = None) -> int:
             scope = "each seat"
         if args.selection_check is None:
             raise Refused(REFUSALS["R19"])
-        if args.selection_check != selection_check(plan, repo, scope):
+        if args.selection_check != selection_check(plan, repo, scope, Target("new", None)):
             raise Refused(REFUSALS["R18"])
         tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
     except (Refused, OSError) as error:

@@ -131,7 +131,7 @@ class TestSelection(ItermSeatsCase):
     def check(self, plan, *changes):
         for change in changes:
             self.m.apply_line(plan, change)
-        return self.m.selection_check(plan, self.repo, "all")
+        return self.m.selection_check(plan, self.repo, "all", self.m.Target("new", None))
 
     def invoke(self, command, text, *args, present=True, reply=None):
         path = self.temp / "seats.txt"
@@ -170,6 +170,57 @@ class TestSelection(ItermSeatsCase):
                 env = {key: markers[key] for key, use in zip(markers, bits) if use}
                 with mock.patch.dict(os.environ, env, clear=True):
                     self.assertEqual(self.m.default_target(present), self.m.Target(mode, None))
+
+    def test_part1_binds_target(self):
+        plan = self.plan(self.names)
+        targets = [self.m.Target(mode, None) for mode in ("none", "new", "not chosen")]
+        targets.extend(self.m.Target("chosen", n) for n in (7741, 7742))
+        values = {self.m.selection_check(plan, self.repo, "all", target) for target in targets}
+        self.assertEqual(len(values), len(targets))
+
+    def test_part2_binds_pin(self):
+        pin = self.m.Pin(self.m.ItermProcess(42, "start"), 7741, "anchor", "/dev/ttys001")
+        value = self.m.pin_check("abcde123", pin)
+        self.assertRegex(value, r"^[0-9a-f]{8}$")
+        self.assertNotEqual(value, self.m.pin_check("abcde124", pin))
+        for change in (dict(process=self.m.ItermProcess(43, "start")),
+                       dict(process=self.m.ItermProcess(42, "later")), dict(window_id=7742),
+                       dict(session_id="different"), dict(terminal="/dev/ttys002")):
+            self.assertNotEqual(value, self.m.pin_check("abcde123", self.m.replace(pin, **change)))
+
+    def test_value_forms(self):
+        self.assertEqual(self.m.parse_value("0012abcd"), ("0012abcd", None))
+        self.assertEqual(self.m.parse_value("0012abcd-00000000"), ("0012abcd", "00000000"))
+        for text in ("", "0012ABCD", "0012abcd-CDEF0000", "0012abc", "0012abcd-000",
+                     "0012abcd-00000000-11111111", " 0012abcd", "0012abcd\n", "0012abcd-"):
+            self.assertIsNone(self.m.parse_value(text))
+
+    def test_decide_function(self):
+        part1 = "0012abcd"
+        two = part1 + "-00000000"
+        for mode, present, cases in (
+            ("chosen", False, [(v, "R7") for v in (None, "bad", part1, two)]),
+            ("chosen", True, [(None, "R19"), ("", "R18"), (part1, "R18"), ("11111111-00000000", "R18"),
+                              (two, None)]),
+            ("new", True, [(None, "R19"), ("bad", "R18"), (two, "R18"), ("11111111", "R18"), (part1, None)]),
+            ("new", False, [(None, "R19"), ("", "R18"), (two, "R18"), (part1, None)]),
+            ("none", False, [(None, "R19"), ("bad", "R18"), (two, "R18"), (part1, None)]),
+            ("not chosen", True, [(v, "R20") for v in (None, "", "bad", part1, two)]),
+        ):
+            target = self.m.Target(mode, 7741 if mode == "chosen" else None)
+            with mock.patch.object(self.m, "iterm_present", return_value=present):
+                for value, code in cases:
+                    with self.subTest(mode=mode, present=present, value=value):
+                        self.assertEqual(self.m.decide(target, value, part1), code)
+
+    def test_mixed_values(self):
+        target = self.m.Target("chosen", 7741)
+        pin = self.m.Pin(self.m.ItermProcess(42, "start"), 7741, "anchor", "/dev/ttys001")
+        other = self.m.pin_check("22222222", pin)
+        with mock.patch.object(self.m, "iterm_present", return_value=True), \
+                mock.patch.object(self.m, "iterm_process", side_effect=AssertionError("premature lookup")):
+            self.assertIsNone(self.m.decide(target, "11111111-" + other, "11111111"))
+            self.assertEqual(self.m.decide(target, "22222222-" + other, "11111111"), "R18")
 
     def test_selection_check_line_follows_team_order(self):
         plan = self.plan(self.names)
@@ -481,7 +532,7 @@ class TestSelection(ItermSeatsCase):
         self.assertEqual(writes, names[2:])
 
     def test_r18_text_matches_design(self):
-        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
+        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
 
 
