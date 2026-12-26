@@ -113,7 +113,7 @@ class Admission(Control):
         self.addCleanup(os.close, fd)
         result = self.host.result_dir(fd, "sample")
         os.close(result)
-        for path in (self.parent, self.dest):
+        for path in (self.parent, self.parent / "sample"):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
         self.assertEqual(self.execute(), 2)
         self.assertIn("exist", self.message.lower())
