@@ -32,6 +32,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 
 # The v3 engine's role words (relay_engine.addresses.ROLE_WORDS) and its retired aliases.
@@ -65,6 +66,8 @@ REFUSALS: dict[str, str] = {
            "started again; show the table again and choose a window",
     "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm window ID {window} "
            "cannot be checked; show the table again and choose a window",
+    "R25": "iTerm window ID {window} has no pane with a terminal, so it cannot be checked; "
+           "show the table again and choose another window, or window new",
     "R18": "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
     "R19": "open needs --selection-check with the value that the table showed; show the table again",
 }
@@ -264,7 +267,8 @@ def parse_window(line: str) -> Target:
             return Target("new", None)
         if re.fullmatch(r"[1-9][0-9]{0,18}", words[1]):
             return Target("chosen", int(words[1]))
-    raise Refused("use window ID with a listed window ID, or window new")
+    raise Refused("use window ID, where ID is the number of a listed iTerm window, "
+                  "or use window new, which needs no list")
 
 
 class ProcessUnreadable(Exception):
@@ -526,7 +530,7 @@ def _target(plan: Plan, token: str) -> list[Seat]:
 
 
 def apply_line(plan: Plan, line: str) -> None:
-    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in`` ``order TEAM ...`` or ``window ID|new``."""
+    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in``, ``order TEAM ...`` or ``window ID|new``."""
     words = line.split()
     if not words:
         raise Refused("an empty change line")
@@ -612,13 +616,25 @@ set replyText to current application's NSString's alloc()'s initWithData:payload
 return replyText as text
 end run'''
 
+# Preserve the session ID even when iTerm has no tty for the pane.
+# An absent value and the literal text "missing value" must never look alike.
+_READ_PANES = '''repeat with s in panesHere
+set end of fieldsOut to (unique ID of s as text)
+set paneTTY to tty of s
+if paneTTY is missing value then
+set end of fieldsOut to "absent"
+set end of fieldsOut to ""
+else
+set end of fieldsOut to "tty"
+set end of fieldsOut to (paneTTY as text)
+end if
+end repeat
+'''
+
 LIST_WINDOWS = _READ_BEGIN + '''repeat with w in windows
 set tabsHere to tabs of w
-set anchorSession to first session of first item of tabsHere
 set end of fieldsOut to (id of w as text)
 set end of fieldsOut to (count of tabsHere) as text
-set end of fieldsOut to (unique ID of anchorSession as text)
-set end of fieldsOut to (tty of anchorSession as text)
 set tabCounted to 0
 repeat with t in tabsHere
 set tabCounted to tabCounted + 1
@@ -627,7 +643,9 @@ set tabName to title of t
 if tabName is missing value or tabName is "" then set tabName to name of current session of t
 set end of fieldsOut to (tabName as text)
 end if
-end repeat
+set panesHere to sessions of t
+set end of fieldsOut to (count of panesHere) as text
+''' + _READ_PANES + '''end repeat
 end repeat
 ''' + _READ_END
 
@@ -636,11 +654,8 @@ repeat with w in windows
 if (id of w as text) is wantedID then
 set end of fieldsOut to "found"
 repeat with t in tabs of w
-repeat with s in sessions of t
-set end of fieldsOut to (unique ID of s as text)
-set end of fieldsOut to (tty of s as text)
-end repeat
-end repeat
+set panesHere to sessions of t
+''' + _READ_PANES + '''end repeat
 exit repeat
 end if
 end repeat
@@ -675,13 +690,15 @@ def read_iterm(source: str, argv: list[str], timeout_s: float) -> list[str]:
     return fields
 
 
+NO_TERMINAL = " (not usable: no pane has a terminal)"
+
+
 @dataclass(frozen=True)
 class WindowEntry:
     window_id: int
     tab_count: int
     names: tuple[str, ...]
-    session_id: str
-    terminal: str
+    anchor: tuple[str, str] | None
 
     def line(self) -> str:
         unit = "tab" if self.tab_count == 1 else "tabs"
@@ -689,45 +706,58 @@ class WindowEntry:
         for name in self.names[:4]:
             printable = "".join(c for c in name if c.isprintable())
             names.append(json.dumps(printable[:24], ensure_ascii=False))
-        return f"  window {self.window_id}: {self.tab_count} {unit}, " + ", ".join(names)
+        mark = NO_TERMINAL if self.anchor is None else ""
+        return f"  window {self.window_id}: {self.tab_count} {unit}, " + ", ".join(names) + mark
 
 
-def _valid_anchor(session_id: str, terminal: str) -> bool:
-    return all(value and value.isprintable() and value != "missing value" for value in (session_id, terminal))
+def _pane(session_id: str, kind: str, terminal: str) -> tuple[str, str | None]:
+    if not session_id.isprintable() or session_id in ("", "missing value"):
+        raise ItermNoAnswer("error number -1700")
+    if kind == "absent" and terminal == "":
+        return session_id, None
+    if kind != "tty" or not terminal.isprintable() or terminal in ("", "missing value"):
+        raise ItermNoAnswer("error number -1700")
+    return session_id, terminal
+
+
+def _count(value: str) -> int:
+    if not re.fullmatch("[1-9][0-9]{0,8}", value):
+        raise ItermNoAnswer("error number -1700")
+    return int(value)
 
 
 def list_windows() -> list[WindowEntry]:
-    fields = read_iterm(LIST_WINDOWS, [], 60)
+    fields = iter(read_iterm(LIST_WINDOWS, [], 60))
     windows = []
     seen = set()
-    i = 0
-    while i < len(fields):
-        if len(fields) - i < 4:
-            raise ItermNoAnswer("error number -1700")
-        number, count, session_id, terminal = fields[i:i + 4]
-        if (not re.fullmatch("[1-9][0-9]{0,18}", number) or number in seen
-                or not re.fullmatch("[1-9][0-9]{0,8}", count) or not _valid_anchor(session_id, terminal)):
-            raise ItermNoAnswer("error number -1700")
-        seen.add(number)
-        i += 4
-        end = i + min(int(count), 4)
-        if end > len(fields):
-            raise ItermNoAnswer("error number -1700")
-        windows.append(WindowEntry(int(number), int(count), tuple(fields[i:end]), session_id, terminal))
-        i = end
+    try:
+        for number in fields:
+            if not re.fullmatch("[1-9][0-9]{0,18}", number) or number in seen:
+                raise ItermNoAnswer("error number -1700")
+            seen.add(number)
+            tabs = _count(next(fields))
+            names = []
+            anchor = None
+            for index in range(tabs):
+                if index < 4:
+                    names.append(next(fields))
+                for _ in range(_count(next(fields))):
+                    session, terminal = _pane(next(fields), next(fields), next(fields))
+                    if anchor is None and terminal is not None:
+                        anchor = session, terminal
+            windows.append(WindowEntry(int(number), tabs, tuple(names), anchor))
+    except StopIteration:
+        raise ItermNoAnswer("error number -1700") from None
     return windows
 
 
-def window_sessions(window_id: int) -> list[tuple[str, str]] | None:
+def window_sessions(window_id: int) -> list[tuple[str, str | None]] | None:
     fields = read_iterm(WINDOW_SESSIONS, [str(window_id)], 60)
     if not fields:
         return None
-    if fields[0] != "found" or len(fields) % 2 != 1:
+    if fields[0] != "found" or len(fields) % 3 != 1:
         raise ItermNoAnswer("error number -1700")
-    sessions = list(zip(fields[1::2], fields[2::2]))
-    if not all(_valid_anchor(*session) for session in sessions):
-        raise ItermNoAnswer("error number -1700")
-    return sessions
+    return [_pane(*fields[i:i + 3]) for i in range(1, len(fields), 3)]
 
 
 def window_list(target: Target) -> tuple[list[str], Pin | None]:
@@ -755,7 +785,9 @@ def window_list(target: Target) -> tuple[list[str], Pin | None]:
         return lines, None
     for window in windows:
         if window.window_id == target.window_id:
-            return lines, Pin(process, window.window_id, window.session_id, window.terminal)
+            if window.anchor is None:
+                raise Refused(REFUSALS["R25"].format(window=window.window_id))
+            return lines, Pin(process, window.window_id, *window.anchor)
     raise Refused(REFUSALS["R21"].format(window=target.window_id))
 
 
@@ -769,9 +801,10 @@ def find_pin(window_id: int, part1: str, part2: str) -> Pin:
         raise Refused(REFUSALS["R9"].format(category=error)) from None
     if process is None or sessions is None:
         raise Refused(REFUSALS["R21"].format(window=window_id))
-    pins = (Pin(process, window_id, session, tty) for session, tty in sessions)
+    counts = Counter(session for session, _ in sessions)
+    pins = (Pin(process, window_id, session, tty) for session, tty in sessions if tty is not None)
     matches = [pin for pin in pins if pin_check(part1, pin) == part2]
-    if len(matches) != 1:
+    if len(matches) != 1 or counts[matches[0].session_id] != 1:
         raise Refused(REFUSALS["R23"].format(window=window_id))
     return matches[0]
 
@@ -1126,9 +1159,11 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
         opens = scope + ": " + " ".join(s.name for s in seats)
     lines, pin = window_list(target) if present else ([], None)
     example = "window new"
-    if len(lines) > 1:
-        # The part before the first colon contains only the validated numeric ID and its label.
-        example = lines[1].partition(":")[0].strip() + ", or window new"
+    for line in lines[1:]:
+        # Each name ends in a quote. Only the script can add this suffix outside the quotes.
+        if not line.endswith(NO_TERMINAL):
+            example = line.partition(":")[0].strip() + ", or window new"
+            break
     if target.mode == "not chosen":
         value = "none, because no window is chosen"
     else:

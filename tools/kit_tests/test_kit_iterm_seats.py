@@ -72,6 +72,21 @@ def skill_for(role):
     return "adt-orchestrator:" + {"planner": "pair-planner", "implementer": "pair-implementer"}.get(role, role)
 
 
+ANCHOR = ["anchor", "tty", "/dev/ttys003"]
+OTHER = ["other", "tty", "/dev/ttys004"]
+ABSENT = ["browser", "absent", ""]
+
+
+def window_record(number, *tabs):
+    fields = [str(number), str(len(tabs))]
+    for index, (title, panes) in enumerate(tabs):
+        if index < 4:
+            fields.append(title)
+        fields.append(str(len(panes)))
+        fields.extend(itertools.chain.from_iterable(panes))
+    return fields
+
+
 class ItermSeatsCase(KitTreeCase):
     def setUp(self):
         self.m = load_script()
@@ -102,9 +117,9 @@ class ItermSeatsCase(KitTreeCase):
         self.assertGreaterEqual(timeout_s, 60)
         if source == self.m.LIST_WINDOWS:
             self.assertEqual(argv, [])
-            return ["7741", "1", "anchor", "/dev/ttys003", "shell", "7742", "1", "other", "/dev/ttys004", "notes"]
+            return window_record(7741, ("shell", [ANCHOR])) + window_record(7742, ("notes", [OTHER]))
         self.assertEqual(source, self.m.WINDOW_SESSIONS)
-        return {"7741": ["found", "anchor", "/dev/ttys003"], "7742": ["found", "other", "/dev/ttys004"]}.get(argv[0], [])
+        return {"7741": ["found", *ANCHOR], "7742": ["found", *OTHER]}.get(argv[0], [])
 
     def key(self, name):
         """An absolute fixture key path; each file holds its own secret so that a read would show."""
@@ -209,9 +224,95 @@ class TestSelection(ItermSeatsCase):
         table = self.window_table(self.seat_file(self.names), None)
         self.assertIn("selection check: none, because no window is chosen\n", table)
 
-    def window_refusal(self, result, reason):
+    def check_chosen(self, text, listing, sessions):
+        """The first terminal still identifies the original anchor in both lookups."""
+        self.m.read_iterm.side_effect = [listing]
+        table = self.window_table(text, "7741")
+        check = table_value(table)
+        pin = self.m.Pin(self.process, 7741, "anchor", "/dev/ttys003")
+        self.assertEqual(check[9:], self.m.pin_check(check[:8], pin))
+        for flags in (("--dry-run",), ()):
+            self.m.read_iterm.side_effect = [sessions] * (1 if flags else 2)
+            code, out, err, launch = self.invoke("open", text, *flags, "--selection-check", check, window="7741")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("tab 1 ", out)
+            self.assertEqual(launch.call_count, 0 if flags else 1)
+        return table
+
+    def test_anchor_is_the_first_pane_with_a_terminal(self):
+        text = self.seat_file(self.names)
+        for tabs in [
+            [("shell", [ABSENT, ANCHOR, OTHER])],
+            [("shell", [ANCHOR, ABSENT, OTHER])],
+            [("Docs", [ABSENT, ["web", "absent", ""]]), ("shell", [ANCHOR, OTHER])],
+        ]:
+            with self.subTest(tabs=tabs):
+                sessions = ["found", *(field for _, panes in tabs for pane in panes for field in pane)]
+                self.check_chosen(text, window_record(7741, *tabs), sessions)
+
+    def test_other_window_without_terminal(self):
+        text = self.seat_file(self.names)
+        chosen = window_record(7741, ("shell", [ANCHOR]))
+        tables = []
+        for panes in ([OTHER], [ABSENT, OTHER]):
+            listing = window_record(7742, ("notes", panes)) + chosen
+            tables.append(self.check_chosen(text, listing, ["found", *ANCHOR]))
+        self.assertEqual(tables[0], tables[1])
+        self.assertIn('  window 7742: 1 tab, "notes"', tables[0])
+
+    def test_window_without_terminals(self):
+        text = self.seat_file(self.names)
+        docs = window_record(88, ("Docs", [ABSENT, ["web", "absent", ""]]))
+        usable = window_record(7741, ("shell", [ANCHOR]))
+        for extra, footer in ((usable, "window 7741, or window new"), ([], "window new")):
+            self.m.read_iterm.side_effect = [docs + extra] * 2
+            table = self.window_table(text, None)
+            self.assertIn('  window 88: 1 tab, "Docs" (not usable: no pane has a terminal)', table.splitlines())
+            self.assertIn("Window:        " + footer, table.splitlines())
+            self.assertEqual(table_value(table), "none, because no window is chosen")
+            code, out, err, launch = self.invoke("table", text, window="88")
+            self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: iTerm window ID 88 has no pane with "
+                                                "a terminal, so it cannot be checked; show the table again and "
+                                                "choose another window, or window new\n"))
+            launch.assert_not_called()
+
+    def test_lookup_skips_only_absent_terminals(self):
+        text = self.seat_file(self.names)
+        table = self.check_chosen(text, window_record(7741, ("shell", [ANCHOR, ABSENT])),
+                                  ["found", *ANCHOR, *ABSENT])
+        for bad in (["bad", "tty", ""], ["bad", "tty", "missing value"], ["bad", "tty", "a\tb"],
+                    ["bad", "tty"], ["bad", "absent", "tty"], ["bad", "unknown", ""], ["", "absent", ""]):
+            for panes in ([bad], [ANCHOR, bad]):
+                with self.subTest(panes=panes):
+                    self.m.read_iterm.side_effect = [window_record(7741, ("shell", panes)),
+                                                     ["found", *itertools.chain.from_iterable(panes)]]
+                    self.window_refusal(self.invoke("table", text, window="7741"), "R9", "error number -1700")
+                    result = self.invoke("open", text, "--dry-run", "--selection-check", table_value(table), window="7741")
+                    self.window_refusal(result, "R9", "error number -1700")
+
+    def check_lost_pin(self, text, check, *panes):
+        bad = ["found", *itertools.chain.from_iterable(panes)]
+        for flags, replies in [(("--dry-run",), [bad]), ((), [bad]), ((), [["found", *ANCHOR], bad])]:
+            with mock.patch.object(self.m, "read_iterm", side_effect=replies) as read:
+                result = self.invoke("open", text, *flags, "--selection-check", check, window="7741")
+                self.window_refusal(result, "R23")
+                self.assertEqual(read.call_count, len(replies))
+
+    def test_duplicate_anchor_counts_every_pane(self):
+        text = self.seat_file(self.names)
+        check = table_value(self.window_table(text, "7741"))
+        for duplicate in (ANCHOR, ["anchor", "tty", "/dev/ttys004"], ["anchor", "absent", ""]):
+            self.check_lost_pin(text, check, ANCHOR, duplicate)
+
+    def test_confirmed_terminal_lost(self):
+        text = self.seat_file(self.names)
+        check = table_value(self.window_table(text, "7741"))
+        for rest in ([], [OTHER]):
+            self.check_lost_pin(text, check, ["anchor", "absent", ""], *rest)
+
+    def window_refusal(self, result, reason, category="timeout"):
         code, out, err, launch = result
-        message = self.m.REFUSALS[reason].format(window=7741, category="timeout")
+        message = self.m.REFUSALS[reason].format(window=7741, category=category)
         self.assertEqual((code, out, err), (2, "", f"iterm-seats: refused: {message}\n"))
         launch.assert_not_called()
 
@@ -370,8 +471,10 @@ class TestSelection(ItermSeatsCase):
         self.assertEqual(self.m.parse_window("window new"), self.m.Target("new", None))
         for line in ("window caller", "window 0", "window x", "window", "window -1",
                      "window new 7741", "other 7741", "window " + "8" * 5000):
-            with self.subTest(line=line), self.assertRaises(self.m.Refused):
+            with self.subTest(line=line), self.assertRaises(self.m.Refused) as caught:
                 self.m.parse_window(line)
+            self.assertEqual(str(caught.exception), "use window ID, where ID is the number of a listed iTerm window, "
+                             "or use window new, which needs no list")
 
     def test_last_window_line_wins(self):
         text = self.seat_file(self.names)
@@ -834,8 +937,8 @@ class TestWindows(ItermSeatsCase):
         self.pin = self.m.Pin(self.process, 7741, "anchor", "/dev/ttys003")
         self.part1 = "0012abcd"
         self.part2 = self.m.pin_check(self.part1, self.pin)
-        self.windows = ["7741", "3", "anchor", "/dev/ttys003", "v3", "v3-kit", "shell",
-                        "7742", "1", "other", "/dev/ttys004", "notes"]
+        self.windows = window_record(7741, ("v3", [ANCHOR]), ("v3-kit", [ABSENT]), ("shell", [OTHER]))
+        self.windows += window_record(7742, ("notes", [["notes", "tty", "/dev/ttys005"]]))
         self.process_read = self.patch("iterm_process", self.process)
         self.read = self.patch("read_iterm", self.windows)
         self.patch("iterm_present", True)
@@ -853,15 +956,17 @@ class TestWindows(ItermSeatsCase):
         self.read.assert_called_once_with(self.m.LIST_WINDOWS, [], 60)
 
     def test_names_are_cut_and_quoted(self):
-        self.read.return_value = self.windows[:1] + ["5"] + self.windows[2:4] + [
-            "a\x01b", 'a"b', "m" * 40, "shell"]
+        titles = ["a\x01b", 'a"b', "m" * 40, "shell", "fifth"]
+        self.read.return_value = window_record(7741, *((title, [[str(i), "tty", "term"]])
+                                                  for i, title in enumerate(titles)))
         entries = self.m.list_windows()
         self.assertEqual(entries[0].line(), '  window 7741: 5 tabs, "ab", "a\\"b", "' + "m" * 24 + '", "shell"')
         self.assertIn("if tabCounted <= 4 then", self.m.LIST_WINDOWS)
 
     def test_name_cannot_forge_a_window(self):
         for separator in ("\r", "\n", "\u2028"):
-            self.read.return_value = self.windows[:4] + ["v3" + separator + "window 9999", "two", "three"]
+            self.read.return_value = window_record(7741, ("v3" + separator + "window 9999", [ANCHOR]),
+                                                   ("two", [ABSENT]), ("three", [OTHER]))
             lines, _ = self.m.window_list(self.m.Target("not chosen", None))
             self.assertEqual(len("\n".join(lines).splitlines()), 2)
             self.assertNotRegex("\n".join(lines), r"(?m)^\s*window 9999")
@@ -890,16 +995,23 @@ class TestWindows(ItermSeatsCase):
             self.assertIn("NSJSONSerialization", source)
         self.assertIn("item 1 of argv", self.m.WINDOW_SESSIONS)
 
+    def test_read_sources_mark_absent_terminals(self):
+        for source in (self.m.LIST_WINDOWS, self.m.WINDOW_SESSIONS):
+            self.assertIn('set paneTTY to tty of s\nif paneTTY is missing value then\n'
+                          'set end of fieldsOut to "absent"\nset end of fieldsOut to ""\nelse\n'
+                          'set end of fieldsOut to "tty"\nset end of fieldsOut to (paneTTY as text)\nend if', source)
+            self.assertEqual(source.count("tty of s"), 1)
+            self.assertLess(source.index("repeat with t in tabs"), source.index("repeat with s in panesHere"))
+
     def find(self, part2=None):
         return self.m.find_pin(7741, self.part1, part2 or self.part2)
 
     def test_anchor_search(self):
-        anchor = ["anchor", "/dev/ttys003"]
-        other = ["other", "/dev/ttys004"]
+        anchor, other = ANCHOR, OTHER
         self.read.return_value = ["found", *other, *anchor]
         self.assertEqual(self.find(), self.pin)
         self.read.assert_called_once_with(self.m.WINDOW_SESSIONS, ["7741"], 60)
-        for sessions in ([], other, ["anchor", "/dev/ttys004"], [*anchor, *anchor]):
+        for sessions in ([], other, ["anchor", "tty", "/dev/ttys004"], [*anchor, *anchor]):
             self.read.return_value = ["found", *sessions]
             with self.assertRaisesRegex(self.m.Refused, "no longer holds"):
                 self.find()
@@ -913,14 +1025,14 @@ class TestWindows(ItermSeatsCase):
         self.read.assert_not_called()
 
     def test_mixed_value_fails_in_the_lookup(self):
-        self.read.return_value = ["found", "anchor", "/dev/ttys003"]
+        self.read.return_value = ["found", *ANCHOR]
         for other in (self.m.pin_check("00000000", self.pin),
                       self.m.pin_check(self.part1, self.m.replace(self.pin, window_id=7742))):
             with self.assertRaisesRegex(self.m.Refused, "no longer holds"):
                 self.find(other)
 
     def test_restarted_iterm_refuses(self):
-        self.read.return_value = ["found", "anchor", "/dev/ttys003"]
+        self.read.return_value = ["found", *ANCHOR]
         for change in (dict(pid=102), dict(started="later")):
             self.process_read.return_value = self.m.replace(self.process, **change)
             with self.assertRaisesRegex(self.m.Refused, "iTerm was started again"):
@@ -947,8 +1059,8 @@ class TestWindowReader(ItermSeatsCase):
     def test_read_iterm_argv_and_errors(self):
         source = self.m.WINDOW_SESSIONS
         with mock.patch.object(self.m.subprocess, "run") as run:
-            run.return_value = subprocess.CompletedProcess([], 0, '["found","id","tty"]', "")
-            self.assertEqual(self.m.read_iterm(source, ["7741"], 60), ["found", "id", "tty"])
+            run.return_value = subprocess.CompletedProcess([], 0, '["found","id","tty","term"]', "")
+            self.assertEqual(self.m.read_iterm(source, ["7741"], 60), ["found", "id", "tty", "term"])
             self.assertEqual(run.call_args.args[0], ["osascript", "-e", source, "7741"])
             self.assertEqual(run.call_args.kwargs["timeout"], 60)
             for number, category in ((-1743, "not allowed to control iTerm"), (-1712, "no reply in time"),
@@ -962,7 +1074,7 @@ class TestWindowReader(ItermSeatsCase):
                 self.m.read_iterm(source, [], 60)
 
     def test_bad_records_never_make_a_pin(self):
-        for reply in ('["7741"]', '["x","0"]', '[1]', 'not json', '["7741","1","","tty","tab"]'):
+        for reply in ('["7741"]', '["x","0"]', '[1]', 'not json', '["7741","1","tab","1","","tty","term"]'):
             with mock.patch.object(self.m.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, reply, "")):
                 with self.assertRaises(self.m.ItermNoAnswer):
                     self.m.list_windows()
@@ -1635,6 +1747,15 @@ class TestChosenLaunch(ItermSeatsCase):
                 self.assertEqual(events[-1], number)
                 self.assertEqual(events.count("create in w"), 1)
                 self.assertNotIn("shell attempt", events)
+
+    def test_later_tab_loses_the_terminal(self):
+        for index in (1, 3):
+            answers = [{}] * 4
+            answers[index] = {"terminal": None}
+            events = walk_source(self.source, answers)
+            self.assertEqual(events[-2:], ["terminal", 9023])
+            self.assertEqual(events.count("create in w"), index)
+            self.assertNotIn("shell attempt", events)
 
     def test_first_tab_failure(self):
         for answer in ({"process": None}, {"window": False}, {"count": 0}, {"count": 2}, {"terminal": False}):
