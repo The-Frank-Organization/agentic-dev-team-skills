@@ -2624,6 +2624,27 @@ class TestMintingRestore(unittest.TestCase):
                 cut.cut_handle, cut.cut_handle, cut.cut_handle, False))
         return chain
 
+    def test_lost_store_cut_holds(self):
+        from contextlib import closing
+        from relay_engine import api_writer, restore_cancel, store_join
+
+        self.make(P)
+        snapshot = self.snapshot()
+        store_layout.catalogue_path(self.root).unlink()
+        report = self.restore(snapshot, confirm=True)
+        self.assertEqual(report.mode, 'lost')
+        with closing(store_layout.open_ledger(self.root, P)) as ledger:
+            cut = restore_cancel.row_of(ledger, P)
+            self.assertEqual((cut.job_id, cut.released_at), (JOB, None))
+            port = mock.Mock(spec=api_writer.JoinPort)
+            port.read.side_effect = lambda read: read(ledger)
+            with self.assertRaises(api_writer.ProjectHeld) as held:
+                store_join.project_join(port, P)
+            error = held.exception
+            self.assertEqual((error.project_id, error.kind, error.cause), (P, 'other', 'restore_held'))
+            port.read_catalogue.assert_not_called()
+            self.assertEqual(restore_cancel.row_of(ledger, P), cut)
+
     def test_every_restore_mint_attests_its_cut(self):
         self.make(P)
         prior = self.mint(P)
