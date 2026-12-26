@@ -13,7 +13,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -751,6 +750,7 @@ def orphan(case):
             os._exit(0)
         mark("first ended")
     elif case == "brief":
+        mark("brief ready " + str(os.getpid()) + " " + str(os.getppid()))
         barrier("first go")
     mark("orphan ended")
     os._exit(0)
@@ -929,12 +929,44 @@ class Containers(Control):
     def test_orphan_that_ends_in_time(self):
         self.launch("brief")
         self.until("drain started")
-        start = time.monotonic()
-        self.wait_for(lambda: time.monotonic() - start >= 1, describe=lambda: self.log())
+
+        def ready_lines(log):
+            return [line for line in log.splitlines(keepends=True)
+                    if line.startswith("brief ready ") and line.endswith("\n")]
+
+        self.wait_for(lambda: bool(ready_lines(self.log())) or self.proc.poll() is not None,
+                      describe=lambda: self.log(), ceiling=180)
+        before = self.log()
+        self.assertIsNone(self.proc.poll())
+        lines = ready_lines(before)
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("orphan ended", before)
+        self.assertNotIn("first go", before)
+        self.assertLess(before.index("drain started "), before.index("brief ready "))
+        pid, parent, ready = map(int, lines[0].split()[2:])
+        self.assertEqual(pid, int(before.split("orphan pid ")[1].split()[0]))
         self.send("first go")
         self.assertTrue(self.finish(0)["accepted"])
-        self.check_orphan("pass")
-        self.assertIn("orphan ended", self.log())
+        runner = self.check_orphan("pass")
+        self.assertEqual(runner["test_exit"], 0)
+        self.assertTrue(runner["adopted"])
+        self.assertEqual(runner["reason"], "ok")
+        self.assertEqual(parent, runner["pid"])
+        children = [p["pid"] for p in runner["first"] if p["parent"] == runner["pid"]]
+        self.assertEqual(children, [pid])
+
+        log = self.log()
+        marks = ("orphan pid ", "drain started ", "brief ready ", "first go", "orphan ended ")
+        for mark in marks:
+            self.assertEqual(log.count(mark), 1)
+        positions = [log.index(mark) for mark in marks]
+        self.assertEqual(positions, sorted(positions))
+        drain = int(log.split("drain started ")[1].split()[0])
+        ended = int(log.split("orphan ended ")[1].split()[0])
+        self.assertLessEqual(runner["first_ns"], drain)
+        self.assertLessEqual(drain, ready)
+        self.assertLessEqual(ready, ended)
+        self.assertLess(ended, runner["end_ns"])
 
     def test_orphan_at_the_limit(self):
         self.launch("stays")
