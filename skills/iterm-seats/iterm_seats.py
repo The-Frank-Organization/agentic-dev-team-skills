@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Open a v3-engine project's seats in a new iTerm window.
+"""Open a v3-engine project's seats in the confirmed iTerm window or a new one.
 
-The script reads one seat file and nothing else.
+The script reads one seat file and checks iTerm for the window selection.
 The seat file's first line is ``project PROJECT``.
 A seat line is ``ADDRESS KEY_PATH SKILL``: the address and the absolute key path
 that the engine printed, as ``TEAM.ROLE@PROJECT KEY_PATH``, then the role skill.
@@ -12,7 +12,7 @@ It calls no daemon and no relay command, and it writes no file.
 Subcommands:
 
 * ``table SEAT_FILE`` prints the confirmation table.
-* ``open SEAT_FILE`` opens the confirmed layout in a new iTerm window.
+* ``open SEAT_FILE`` opens the confirmed layout in the selected window or a new one.
   With ``--dry-run``, or on a host without iTerm, it prints every command line and the layout, and opens nothing.
 
 Each ``--set LINE`` applies one line of the operator's changes, in the grammar the table shows.
@@ -53,6 +53,9 @@ RELATIVE_KEY = "relative key path"
 BOOT_FILE = "boot file, not a key"
 REPEATED = "repeated address"
 REFUSALS: dict[str, str] = {
+    "R7": "iTerm is not present on this host, so iTerm window ID {window} cannot be used; "
+          "show the table again without a window line",
+    "R20": "no window is chosen; show the table again and choose one with the change line: window ID, or window new",
     "R9": "iTerm did not answer ({category}); check that iTerm runs and that this client may control iTerm in "
           "System Settings, Privacy & Security, Automation; then show the table again",
     "R21": "iTerm window ID {window} is not open; show the table again and choose a window",
@@ -348,6 +351,7 @@ class Plan:
     seats: list[Seat]
     choices: dict[str, Choice] = field(default_factory=dict)
     order: list[str] = field(default_factory=list)
+    target: Target | None = None
 
 
 @dataclass(frozen=True)
@@ -520,10 +524,13 @@ def _target(plan: Plan, token: str) -> list[Seat]:
 
 
 def apply_line(plan: Plan, line: str) -> None:
-    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in`` or ``order TEAM ...``."""
+    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in`` ``order TEAM ...`` or ``window ID|new``."""
     words = line.split()
     if not words:
         raise Refused("an empty change line")
+    if words[0] == "window":
+        plan.target = parse_window(line)
+        return
     if words[0] == "order":
         known = teams(plan)
         named = words[1:]
@@ -909,7 +916,7 @@ def _tab(title: str, seats: list[Seat], plan: Plan, repo: str, reads: list[str])
 
 
 def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, seat: str | None = None) -> list[Tab]:
-    """The tabs of the new window, in order."""
+    """The tabs to add, in order."""
     live = live_seats(plan)
     if seat is not None:
         s = next((row for row in live if seat in (row.address, row.name)), None)
@@ -1094,7 +1101,19 @@ def _role_label(skill: str) -> str:
     return word
 
 
-def render_table(plan: Plan, repo: str, scope: str) -> str:
+def window_label(target: Target) -> str:
+    if target.mode == "chosen":
+        return f"iTerm window ID {target.window_id}"
+    if target.mode == "none":
+        return "none, because iTerm is not present on this host"
+    return target.mode
+
+
+def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None) -> str:
+    present = iterm_present()
+    target = target or plan.target or default_target(present)
+    if target.mode == "chosen" and not present:
+        raise Refused(REFUSALS["R7"].format(window=target.window_id))
     repo = os.path.abspath(repo)
     if scope == "all":
         opens = "each seat below that is not out or left out, and a shell tab"
@@ -1103,14 +1122,25 @@ def render_table(plan: Plan, repo: str, scope: str) -> str:
     else:
         seats = team_seats(plan, scope.removeprefix("team "))
         opens = scope + ": " + " ".join(s.name for s in seats)
+    lines, pin = window_list(target) if present else ([], None)
+    example = "window new"
+    if len(lines) > 1:
+        # The part before the first colon contains only the validated numeric ID and its label.
+        example = lines[1].partition(":")[0].strip() + ", or window new"
+    if target.mode == "not chosen":
+        value = "none, because no window is chosen"
+    else:
+        value = selection_check(plan, repo, scope, target)
+        if pin is not None:
+            value += "-" + pin_check(value, pin)
     placed = [s for s in plan.seats if not s.left_out]
     width = max([len(s.name) for s in plan.seats] + [24])
     out = [
-        f"iterm-seats — project {plan.project} — {len(placed)} seats — window: new",
+        f"iterm-seats — project {plan.project} — {len(placed)} seats — window: {window_label(target)}",
         "team order: " + " ".join(team_order(plan)),
         "repository: " + repo,
         "opens: " + opens,
-        "selection check: " + selection_check(plan, repo, scope, Target("new", None)),
+        "selection check: " + value,
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
@@ -1133,17 +1163,19 @@ def render_table(plan: Plan, repo: str, scope: str) -> str:
         out.append("Codex in stock mode can stop and ask for permission before it reads its boot relay. After the launch, look at each Codex pane and decide there. The same seat then continues.")
     out += [
         "",
+        *lines,
         "Change a row:  3 make=codex model=gpt-5 effort=high mode=bypass",
         "Change all:    all model=opus effort=high",
         "Leave out:     2 out",
         "Team order:    order " + " ".join(teams(plan)),
+        "Window:        " + example,
         "Open:          yes",
     ]
     return "\n".join(out) + "\n"
 
 
-def render_layout(tabs: list[Tab]) -> str:
-    out = ["window: new"]
+def render_layout(tabs: list[Tab], target: Target) -> str:
+    out = ["window: " + window_label(target)]
     for n, tab in enumerate(tabs, 1):
         out.append(f"tab {n} {tab.title}")
         for side, panes in (("left", tab.left), ("right", tab.right)):
@@ -1199,24 +1231,32 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.seat is not None:
             scope = "each seat"
-        if args.selection_check is None:
-            raise Refused(REFUSALS["R19"])
-        if args.selection_check != selection_check(plan, repo, scope, Target("new", None)):
-            raise Refused(REFUSALS["R18"])
+        target = plan.target or default_target(iterm_present())
+        part1 = selection_check(plan, repo, scope, target)
+        refusal = decide(target, args.selection_check, part1)
+        if refusal:
+            raise Refused(REFUSALS[refusal].format(window=target.window_id))
         tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
+        pin = None
+        if target.mode == "chosen":
+            part2 = args.selection_check.split("-")[1]
+            pin = find_pin(target.window_id, part1, part2)
+            if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
+                raise Refused(REFUSALS["R23"].format(window=target.window_id))
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(render_layout(tabs))
+    sys.stdout.write(render_layout(tabs, target))
     if args.dry_run:
         print("dry run: nothing opened")
         return 0
-    if not iterm_present():
+    if target.mode == "none" or (target.mode == "new" and not iterm_present()):
         print("iTerm is not present on this host: nothing opened")
         return 0
     full_launch = args.seat is None and args.team is None
     seats = launch_targets(plan, tabs)
-    return run_launch(osascript_argv(tabs), seats, full_launch, Target("new", None), len(tabs) - int(full_launch))
+    argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
+    return run_launch(argv, seats, full_launch, target, len(tabs) - int(full_launch))
 
 
 def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int) -> int:

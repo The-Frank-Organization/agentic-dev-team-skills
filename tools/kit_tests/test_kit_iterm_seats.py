@@ -79,6 +79,33 @@ class ItermSeatsCase(KitTreeCase):
         self.addCleanup(shutil.rmtree, self.temp)
         self.repo = str(self.temp / "repo folder")
 
+        # Never consult the real process list or start iTerm. Keep the explicit
+        # shell stand-in, quoting test and generic progress-pipe test isolated.
+        real_popen = subprocess.Popen
+
+        def checked_popen(args, *rest, **kwargs):
+            if (args[0] not in ("zsh", sys.executable) and
+                    not (args[:2] == ["/bin/sh", "-c"] and "fake_ps()" in args[2] and "/bin/ps" not in args[2])):
+                raise AssertionError("unexpected process")
+            return real_popen(args, *rest, **kwargs)
+
+        self.enterContext(mock.patch.object(subprocess, "Popen", checked_popen))
+        self.m.iterm_present = mock.Mock(return_value=True)
+        if self.fake_reads:
+            self.process = self.m.ItermProcess(101, "Sat Dec  5 12:34:56 2026")
+            self.m.iterm_process = mock.Mock(return_value=self.process)
+            self.m.read_iterm = mock.Mock(side_effect=self.window_reply)
+
+    fake_reads = True
+
+    def window_reply(self, source, argv, timeout_s):
+        self.assertGreaterEqual(timeout_s, 60)
+        if source == self.m.LIST_WINDOWS:
+            self.assertEqual(argv, [])
+            return ["7741", "1", "anchor", "/dev/ttys003", "shell", "7742", "1", "other", "/dev/ttys004", "notes"]
+        self.assertEqual(source, self.m.WINDOW_SESSIONS)
+        return {"7741": ["found", "anchor", "/dev/ttys003"], "7742": ["found", "other", "/dev/ttys004"]}.get(argv[0], [])
+
     def key(self, name):
         """An absolute fixture key path; each file holds its own secret so that a read would show."""
         path = self.temp / "keys" / name / "occupant.key"
@@ -99,7 +126,7 @@ class ItermSeatsCase(KitTreeCase):
 
     def confirmed_args(self, path, args):
         """Supply a real table value only for callers that expect a confirmed open."""
-        base = ["--repo", self.repo]
+        base = ["--repo", self.repo, "--set", "window new"]
         if "--selection-check" in args:
             return [*base, *args]
         options = []
@@ -133,7 +160,9 @@ class TestSelection(ItermSeatsCase):
             self.m.apply_line(plan, change)
         return self.m.selection_check(plan, self.repo, "all", self.m.Target("new", None))
 
-    def invoke(self, command, text, *args, present=True, reply=None):
+    def invoke(self, command, text, *args, present=True, reply=None, window="new"):
+        if window is not None:
+            args = ("--set", f"window {window}", *args)
         path = self.temp / "seats.txt"
         path.write_text(text, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
@@ -143,6 +172,199 @@ class TestSelection(ItermSeatsCase):
             code = self.m.main([command, str(path), *args])
         return code, out.getvalue(), err.getvalue(), launch
 
+    def window_table(self, text, window, *args, present=True):
+        code, table, err, launch = self.invoke("table", text, *args, window=window, present=present)
+        self.assertEqual((code, err), (0, ""))
+        launch.assert_not_called()
+        return table
+
+    def test_headers_and_footer(self):
+        text = self.seat_file(self.names)
+        for present, window, label in [
+            (True, None, "not chosen"), (True, "7742", "iTerm window ID 7742"), (True, "new", "new"),
+            (False, None, "none, because iTerm is not present on this host"), (False, "new", "new"),
+        ]:
+            lines = self.window_table(text, window, present=present).splitlines()
+            self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 2 seats — window: {label}")
+            choice = "window 7741, or window new" if present else "window new"
+            self.assertIn("Window:        " + choice, lines)
+
+    def test_table_shows_the_list(self):
+        text = self.seat_file(self.names)
+        for window in (None, "new", "7741"):
+            table = self.window_table(text, window)
+            self.assertLess(table.index(self.names[-1]), table.index("Open iTerm windows:"))
+            self.assertIn('Open iTerm windows:\n  window 7741: 1 tab, "shell"\n  window 7742: 1 tab, "notes"\n', table)
+        for window in (None, "new"):
+            for error, reason in [(None, "iTerm is not running"), (self.m.ProcessUnreadable, "could not be read"),
+                                  (self.m.ProcessNotUnique, "More than one iTerm process runs")]:
+                with mock.patch.object(self.m, "iterm_process", return_value=None, side_effect=error):
+                    table = self.window_table(text, window)
+                    self.assertIn(reason, table)
+                    self.assertIn("Window:        window new\n", table)
+            with mock.patch.object(self.m, "list_windows", side_effect=self.m.ItermNoAnswer("timeout")):
+                self.assertIn("iTerm did not answer (timeout)", self.window_table(text, window))
+
+    def test_not_chosen_table_has_no_value(self):
+        table = self.window_table(self.seat_file(self.names), None)
+        self.assertIn("selection check: none, because no window is chosen\n", table)
+
+    def window_refusal(self, result, reason):
+        code, out, err, launch = result
+        message = self.m.REFUSALS[reason].format(window=7741, category="timeout")
+        self.assertEqual((code, out, err), (2, "", f"iterm-seats: refused: {message}\n"))
+        launch.assert_not_called()
+
+    def test_table_with_a_window_id(self):
+        text = self.seat_file(self.names)
+        table = self.window_table(text, "7741")
+        self.assertIn("window: iTerm window ID 7741\n", table)
+        self.assertIn("Open iTerm windows:", table)
+        self.assertRegex(table_value(table), r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+        for function, error, reason in [
+            ("iterm_process", None, "R21"), ("list_windows", None, "R21"),
+            ("iterm_process", self.m.ProcessUnreadable, "R24"), ("iterm_process", self.m.ProcessNotUnique, "R24"),
+            ("list_windows", self.m.ItermNoAnswer("timeout"), "R9"),
+        ]:
+            with mock.patch.object(self.m, function, side_effect=error, return_value=[] if function == "list_windows" else None):
+                self.window_refusal(self.invoke("table", text, window="7741"), reason)
+        self.window_refusal(self.invoke("table", text, window="7741", present=False), "R7")
+
+    def test_decide_rows(self):
+        text = self.seat_file(self.names)
+        two = table_value(self.window_table(text, "7741"))
+        one = table_value(self.window_table(text, "new"))
+        self.assertTrue(self.m.REFUSALS["R7"].endswith("without a window line"))
+        for flags in ((), ("--dry-run",)):
+            for window, present, value, reason in [
+                ("7741", False, None, "R7"), ("7741", False, two, "R7"), ("7741", True, None, "R19"),
+                ("7741", True, two[:8], "R18"), ("7741", True, one + two[8:], "R18"),
+                ("new", True, None, "R19"), ("new", True, one + two[8:], "R18"), ("new", True, "bad", "R18"),
+                (None, True, None, "R20"), (None, True, two, "R20"),
+            ]:
+                check = () if value is None else ("--selection-check", value)
+                with mock.patch.object(self.m, "layout") as layout, mock.patch.object(self.m, "find_pin") as lookup:
+                    self.window_refusal(self.invoke("open", text, *flags, *check, window=window, present=present), reason)
+                    layout.assert_not_called()
+                    lookup.assert_not_called()
+            for window, value, missing in [("7741", two, True), ("7741", two, False), ("new", one, False)]:
+                steps = mock.Mock()
+                with mock.patch.object(self.m, "layout", wraps=self.m.layout) as layout, \
+                        mock.patch.object(self.m, "find_pin", wraps=self.m.find_pin) as lookup:
+                    steps.attach_mock(layout, "layout")
+                    steps.attach_mock(lookup, "lookup")
+                    if missing:
+                        lookup.side_effect = self.m.Refused(self.m.REFUSALS["R21"].format(window=7741))
+                    result = self.invoke("open", text, *flags, "--selection-check", value, window=window)
+                count = 0 if window == "new" else 1 if flags or missing else 2
+                self.assertEqual([call[0] for call in steps.mock_calls], ["layout"] + ["lookup"] * count)
+                if missing:
+                    self.window_refusal(result, "R21")
+                else:
+                    self.assertEqual(result[0], 0)
+                    self.assertIn("tab 1 ", result[1])
+                    self.assertEqual(result[3].call_count, 0 if flags else 1)
+
+    def test_no_iterm_host(self):
+        text = self.seat_file(self.names)
+        values = {w: table_value(self.window_table(text, w, present=False)) for w in (None, "new")}
+        for window, check in values.items():
+            for flags in ((), ("--dry-run",)):
+                def run(*args):
+                    return self.invoke("open", text, *flags, *args, window=window, present=False)
+                self.window_refusal(run(), "R19")
+                self.window_refusal(run("--selection-check", values[None if window else "new"]), "R18")
+                code, out, err, launch = run("--selection-check", check)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(out.count("adt connect --key"), 2)
+                launch.assert_not_called()
+        self.m.iterm_process.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+
+    def test_mixed_tables_refuse(self):
+        text = self.seat_file(self.names)
+        a, b = [table_value(self.window_table(text, w)) for w in ("7741", "7742")]
+        for flags in ((), ("--dry-run",)):
+            for check, extra, reason in [(b, (), "R18"), (a, ("--set", "1 out"), "R18"), (a[:9] + b[9:], (), "R23")]:
+                result = self.invoke("open", text, *flags, *extra, "--selection-check", check, window="7741")
+                self.window_refusal(result, reason)
+
+    def test_chosen_first_line_and_success(self):
+        text = self.seat_file(self.names)
+        for window, label in [("7741", "iTerm window ID 7741"), ("new", "new")]:
+            check = table_value(self.window_table(text, window))
+            code, out, err, launch = self.invoke("open", text, "--dry-run", "--selection-check", check, window=window)
+            self.assertEqual((code, err, out.splitlines()[0]), (0, "", "window: " + label))
+            launch.assert_not_called()
+            code, out, err, launch = self.invoke("open", text, "--selection-check", check, window=window)
+            self.assertEqual((code, err), (0, ""))
+            destination = "a new iTerm window" if window == "new" else label
+            self.assertIn(" in " + destination + "\n", out)
+
+    def test_chosen_never_opens_a_new_window(self):
+        text = self.seat_file(self.names)
+        tabs = self.m.layout(self.m.parse_seat_file(text), self.repo, [])
+        pin = self.m.Pin(self.process, 7741, "anchor", "/dev/ttys003")
+        for window, expected in [("new", self.m.osascript_argv(tabs)), ("7741", self.m.chosen_argv(tabs, pin))]:
+            check = table_value(self.window_table(text, window, "--repo", self.repo))
+            args = ("--repo", self.repo, "--selection-check", check)
+            code, _, err, launch = self.invoke("open", text, *args, window=window)
+            self.assertEqual((code, err), (0, ""))
+            launch.assert_called_once_with(expected, timeout_s=120)
+        for records, status in [(progress("refused R21"), 2), (progress("refused R23"), 2), ([], 1)]:
+            code, _, _, launch = self.invoke("open", text, *args, window="7741", reply=(records, 1))
+            self.assertEqual(code, status)
+            launch.assert_called_once_with(self.m.chosen_argv(tabs, pin), timeout_s=120)
+
+    def test_open_measures_again(self):
+        text = self.seat_file(self.names)
+        check = table_value(self.window_table(text, "7741"))
+        self.m.iterm_process.side_effect = [self.process, self.m.ItermProcess(102, "later")]
+        self.window_refusal(self.invoke("open", text, "--selection-check", check, window="7741"), "R23")
+        self.assertEqual(self.m.read_iterm.call_count, 3)
+
+    def test_same_launch_for_every_scope(self):
+        excluded = ["sent.planner", "unknown.planner"]
+        text = self.seat_file(self.names + excluded)
+        for mode in ("stock", "bypass"):
+            base = ("--repo", self.repo, "--set", "sent.planner out", "--set", "unknown.planner out",
+                    "--set", f"{self.names[0]} make=codex mode={mode}", "--set", f"{self.names[1]} make=claude mode={mode}")
+            for table_flags, scope in self.scopes():
+                check = table_value(self.window_table(text, "7741", *base, *table_flags))
+                scopes = [scope]
+                if table_flags == ("--each-seat",):
+                    scopes.append(("--seat", self.names[1] + "@" + PROJECT))
+                for call in scopes:
+                    single = "--seat" in call
+                    names = [call[1].split("@")[0]] if single else self.names
+                    args = (*base, *call, "--selection-check", check)
+                    dry, preview, err, idle = self.invoke("open", text, *args, "--dry-run", window="7741")
+                    self.assertEqual((dry, err), (0, ""))
+                    idle.assert_not_called()
+                    code, out, err, launch = self.invoke("open", text, *args, window="7741",
+                                                         reply=success(len(names), not call))
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertTrue(out.startswith(preview.removesuffix("dry run: nothing opened\n")))
+                    self.assertIn(" in 1 tab", out)
+                    launch.assert_called_once()
+                    argv = launch.call_args.args[0]
+                    offset = 1 + 2 * len(self.m.CHOSEN_APPLESCRIPT)
+                    self.assertEqual(argv[2:offset:2], list(self.m.CHOSEN_APPLESCRIPT))
+                    self.assertEqual(argv[offset:offset + 5], [self.m.ITERM_PROCESSES, self.process.line(),
+                                                              "7741", "anchor", "/dev/ttys003"])
+                    data = argv[offset + 5:]
+                    self.assertEqual(data[0], names[0] if single else "v3-kit")
+                    self.assertEqual(len(data), 3 + 2 * len(names) + (0 if call else 5))
+                    commands = dict(zip(data[3::2], data[4::2]))
+                    for name in excluded:
+                        self.assertNotIn(name, commands)
+                        self.assertNotIn(f"You are seat {name}@", out)
+                    for name in names:
+                        flag = ("--dangerously-bypass-approvals-and-sandbox" if name == self.names[0]
+                                else "--dangerously-skip-permissions")
+                        self.assertEqual(flag in commands[name], mode == "bypass")
+                        self.assertIn(commands[name], out)
+
     def test_window_line(self):
         self.assertEqual(self.m.parse_window("window 7741"), self.m.Target("chosen", 7741))
         self.assertEqual(self.m.parse_window("window new"), self.m.Target("new", None))
@@ -151,16 +373,13 @@ class TestSelection(ItermSeatsCase):
             with self.subTest(line=line), self.assertRaises(self.m.Refused):
                 self.m.parse_window(line)
 
-    def test_window_line_is_not_wired(self):
+    def test_last_window_line_wins(self):
         text = self.seat_file(self.names)
-        value = table_value(self.invoke("table", text)[1])
-        for line in ("window 7741", "window new"):
-            for command, args in (("table", []), ("open", ["--dry-run", "--selection-check", value]),
-                                  ("open", ["--selection-check", value])):
-                code, out, err, launch = self.invoke(command, text, "--set", line, *args)
-                self.assertEqual((code, out), (2, ""))
-                self.assertIn("no seat 'window'", err)
-                launch.assert_not_called()
+        for a, b in (("new", "7741"), ("7741", "new"), ("7741", "7742")):
+            table = self.invoke("table", text, "--set", "window " + b, window=a)[1]
+            self.assertEqual(table, self.invoke("table", text, window=b)[1])
+        for bad in ("caller", "unknown", "0"):
+            self.assertEqual(self.invoke("table", text, "--set", "window new", window=bad)[0], 2)
 
     def test_target_modes(self):
         for present, mode in ((True, "not chosen"), (False, "none")):
@@ -224,7 +443,7 @@ class TestSelection(ItermSeatsCase):
 
     def test_selection_check_line_follows_team_order(self):
         plan = self.plan(self.names)
-        lines = self.m.render_table(plan, self.repo, "all").splitlines()
+        lines = self.m.render_table(plan, self.repo, "all", self.m.Target("new", None)).splitlines()
         self.assertTrue(lines[1].startswith("team order:"))
         self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
         start = lines.index("team order: v3-kit") + 1
@@ -537,6 +756,7 @@ class TestSelection(ItermSeatsCase):
 
 
 class TestItermProcess(ItermSeatsCase):
+    fake_reads = False
     stamp = "Sat Dec  5 12:34:56 2026"
     app = "/Applications/iTerm.app/Contents/MacOS/iTerm2"
 
@@ -722,6 +942,8 @@ class TestWindows(ItermSeatsCase):
 
 
 class TestWindowReader(ItermSeatsCase):
+    fake_reads = False
+
     def test_read_iterm_argv_and_errors(self):
         source = self.m.WINDOW_SESSIONS
         with mock.patch.object(self.m.subprocess, "run") as run:
@@ -940,9 +1162,10 @@ class TestKeysAndPrompts(ItermSeatsCase):
             return read
 
         outputs, argvs = [], []
-        for args in (["table", str(seat_file), "--repo", self.repo], ["open", str(seat_file), "--repo", self.repo]):
+        for window, command in itertools.product(("new", "7741"), ("table", "open")):
+            args = [command, str(seat_file), "--repo", self.repo, "--set", "window " + window]
             if args[0] == "open":
-                args += ["--selection-check", table_value(outputs[0])]
+                args += ["--selection-check", table_value(outputs[-1])]
             stdout = io.StringIO()
             with mock.patch("os.listdir", refuse), mock.patch("os.scandir", refuse), mock.patch("os.walk", refuse), \
                     mock.patch.object(Path, "iterdir", refuse), mock.patch("builtins.open", guarded_open), \
@@ -955,10 +1178,12 @@ class TestKeysAndPrompts(ItermSeatsCase):
                 self.assertEqual(self.m.main(args), 0)
             outputs.append(stdout.getvalue())
             argvs += [call.args[0] for call in run.call_args_list]
-        self.assertEqual(len(argvs), 1)
+        self.assertEqual(len(argvs), 2)
+        self.assertEqual([call.args[0] for call in self.m.read_iterm.call_args_list],
+                         [self.m.LIST_WINDOWS] * 2 + [self.m.WINDOW_SESSIONS] * 2)
         for name in names:
             secret = SECRET + "-" + name
-            for text in outputs + argvs[0]:
+            for text in outputs + argvs[0] + argvs[1]:
                 self.assertNotIn(secret, text)
         self.assertIn(f"adt connect --key {self.temp / 'keys' / 'v3-kit.planner' / 'occupant.key'}", "\n".join(argvs[0]))
 
@@ -1064,6 +1289,10 @@ class TestKeysAndPrompts(ItermSeatsCase):
     def test_table_matches_mockup_a(self):
         plan = self.plan(self.v3_names())
         lines = self.m.render_table(plan, self.repo, "all").splitlines()
+        self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: not chosen")
+        self.assertIn('  window 7741: 1 tab, "shell"', lines)
+        self.assertEqual(table_value("\n".join(lines)), "none, because no window is chosen")
+        lines = self.m.render_table(plan, self.repo, "all", self.m.Target("new", None)).splitlines()
         self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: new")
         self.assertEqual(lines[1], "team order: v3 " + " ".join(sorted(f"v3-{t}" for t in V3_TEAMS)))
         self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
@@ -1752,7 +1981,7 @@ class TestSeatInputs(ItermSeatsCase):
     def invoke(self, key, *args, table=False):
         path = self.temp / "seats.txt"
         path.write_text(f"project {PROJECT}\n{self.address} {key} adt-pair:pair-implementer\n", encoding="utf-8")
-        argv = (["table", str(path), *args] if table else
+        argv = (["table", str(path), "--set", "window new", *args] if table else
                 ["open", str(path), "--dry-run", *self.confirmed_args(path, args)])
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
             code = self.m.main(argv)
