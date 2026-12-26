@@ -60,7 +60,8 @@ REFUSALS: dict[str, str] = {
            "show the table again with the change line: window new",
     "R15": "the target is now iTerm window ID {observed}, not iTerm window ID {confirmed} that the table showed; "
            "show the table again",
-    "R18": "a seat, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+    "R18": "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+    "R19": "open needs --selection-check with the value that the table showed; show the table again",
 }
 
 # The fixed AppleScript source. Every command line, name and title reaches it
@@ -402,21 +403,37 @@ def choice_for(plan: Plan, seat: Seat) -> Choice:
     return plan.choices.get(seat.address, Choice())
 
 
-def selection_check(plan: Plan) -> str:
+def selection_check(plan: Plan, repo: str, scope: str) -> str:
     """Bind all live rows to their effective choices before filtering by seat or team."""
     rows = []
     for seat in sorted(plan.seats, key=lambda s: s.address):
         choice = choice_for(plan, seat)
         if not seat.left_out and not choice.out:
-            rows.append(dict(address=seat.address, skill=seat.skill, make=choice.make,
-                             model=choice.model, effort=choice.effort, mode=choice.mode))
-    data = json.dumps({"project": plan.project, "rows": rows}, sort_keys=True, separators=(",", ":"))
+            rows.append(dict(address=seat.address, group=seat.group, skill=seat.skill, make=choice.make,
+                             model=choice.model, effort=choice.effort, mode=choice.mode,
+                             permission_flag=permission_flag(choice)))
+    selection = dict(project=plan.project, repo=os.path.abspath(repo), scope=scope, order=team_order(plan), rows=rows)
+    data = json.dumps(selection, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
 
 
 def team_order(plan: Plan) -> list[str]:
     """Master teams, then orchestrator teams, then the others; the order line orders within each."""
-    return sorted(teams(plan), key=lambda g: _group_rank(plan.seats, g, plan.order))
+    groups = {s.group for s in live_seats(plan)}
+    return sorted(groups, key=lambda g: _group_rank(plan.seats, g, plan.order))
+
+
+def live_seats(plan: Plan) -> list[Seat]:
+    return [s for s in plan.seats if not s.left_out and not choice_for(plan, s).out]
+
+
+def team_seats(plan: Plan, team: str) -> list[Seat]:
+    if team not in teams(plan):
+        raise Refused(f"no team {team} in this seat file")
+    seats = [s for s in live_seats(plan) if s.group == team]
+    if not seats:
+        raise Refused(f"every seat of team {team} is left out")
+    return sorted(seats, key=lambda s: (_column_rank(s), s.name))
 
 
 # ---------------------------------------------------------------- command lines
@@ -488,12 +505,9 @@ def seat_command(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
 
 # ---------------------------------------------------------------- layout
 
-def _tab(title: str, seats: list[Seat], plan: Plan, repo: str, reads: list[str]) -> Tab | None:
-    seats = sorted(seats, key=lambda s: (_column_rank(s), s.name))
+def _tab(title: str, seats: list[Seat], plan: Plan, repo: str, reads: list[str]) -> Tab:
     left = tuple(Pane(s.name, seat_command(plan, s, repo, reads)) for s in seats if _column_rank(s)[0] == 0)
     right = tuple(Pane(s.name, seat_command(plan, s, repo, reads)) for s in seats if _column_rank(s)[0] == 1)
-    if not left and not right:
-        return None
     if not left:
         left, right = right, ()
     return Tab(title, left, right)
@@ -501,7 +515,7 @@ def _tab(title: str, seats: list[Seat], plan: Plan, repo: str, reads: list[str])
 
 def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, seat: str | None = None) -> list[Tab]:
     """The tabs of the new window, in order."""
-    live = [s for s in plan.seats if not s.left_out and not choice_for(plan, s).out]
+    live = live_seats(plan)
     if seat is not None:
         s = next((row for row in live if seat in (row.address, row.name)), None)
         if s is None:
@@ -510,19 +524,10 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
                     raise Refused(f"seat {seat} is left out; put it back with {row.number} in first")
             raise Refused(f"no seat {seat} that gives a pane")
         return [Tab(s.name, (Pane(s.name, seat_command(plan, s, repo, reads)),), ())]
-    if team is not None:
-        if team not in teams(plan):
-            raise Refused(f"no team {team} in this seat file")
-        tab = _tab(team, [s for s in live if s.group == team], plan, repo, reads)
-        if tab is None:
-            raise Refused(f"every seat of team {team} is left out")
-        return [tab]
-    tabs: list[Tab] = []
-    for name in team_order(plan):
-        tab = _tab(name, [s for s in live if s.group == name], plan, repo, reads)
-        if tab:
-            tabs.append(tab)
-    tabs.append(Tab("shell", (Pane("shell", "cd -- " + shell_word(repo)),), ()))
+    names = [team] if team is not None else team_order(plan)
+    tabs = [_tab(name, team_seats(plan, name), plan, repo, reads) for name in names]
+    if team is None:
+        tabs.append(Tab("shell", (Pane("shell", "cd -- " + shell_word(repo)),), ()))
     return tabs
 
 
@@ -684,13 +689,23 @@ def _role_label(skill: str) -> str:
     return word
 
 
-def render_table(plan: Plan) -> str:
+def render_table(plan: Plan, repo: str, scope: str) -> str:
+    repo = os.path.abspath(repo)
+    if scope == "all":
+        opens = "each seat below that is not out or left out, and a shell tab"
+    elif scope == "each seat":
+        opens = "one seat for each call, with --seat"
+    else:
+        seats = team_seats(plan, scope.removeprefix("team "))
+        opens = scope + ": " + " ".join(s.name for s in seats)
     placed = [s for s in plan.seats if not s.left_out]
     width = max([len(s.name) for s in plan.seats] + [24])
     out = [
         f"iterm-seats — project {plan.project} — {len(placed)} seats — window: new",
         "team order: " + " ".join(team_order(plan)),
-        "selection check: " + selection_check(plan),
+        "repository: " + repo,
+        "opens: " + opens,
+        "selection check: " + selection_check(plan, repo, scope),
         "",
         f"{'#':>2}  {'seat':<{width}}  {'role':<17}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
@@ -759,24 +774,31 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("seat_file")
         p.add_argument("--set", action="append", default=[], metavar="LINE", help="one change line, as the table shows")
-        if name == "open":
-            p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
+        p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
+        only = p.add_mutually_exclusive_group()
+        only.add_argument("--team")
+        if name == "table":
+            only.add_argument("--each-seat", action="store_true")
+        else:
             p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--selection-check", metavar="VALUE", help="check the selection from the confirmed table")
-            only = p.add_mutually_exclusive_group()
-            only.add_argument("--team")
             only.add_argument("--seat")
     args = parser.parse_args(argv)
     try:
         plan = build_plan(args.seat_file, args.set)
-        if args.command == "table":
-            sys.stdout.write(render_table(plan))
-            return 0
         repo = os.path.abspath(args.repo)
-        tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
-        if args.selection_check is not None and args.selection_check != selection_check(plan):
+        scope = "all" if args.team is None else f"team {args.team}"
+        if args.command == "table":
+            sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope))
+            return 0
+        if args.seat is not None:
+            scope = "each seat"
+        if args.selection_check is None:
+            raise Refused(REFUSALS["R19"])
+        if args.selection_check != selection_check(plan, repo, scope):
             raise Refused(REFUSALS["R18"])
+        tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2

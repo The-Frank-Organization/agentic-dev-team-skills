@@ -97,6 +97,21 @@ class ItermSeatsCase(KitTreeCase):
     def plan(self, names, extra=()):
         return self.m.parse_seat_file(self.seat_file(names, extra))
 
+    def confirmed_args(self, path, args):
+        """Supply a real table value only for callers that expect a confirmed open."""
+        base = ["--repo", self.repo]
+        if "--selection-check" in args:
+            return [*base, *args]
+        options = []
+        for index, word in enumerate(args):
+            if word in ("--team", "--set"):
+                options.extend([word, args[index + 1]])
+            elif word == "--seat":
+                options.append("--each-seat")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.m.main(["table", str(path), *base, *options]), 0)
+        return [*base, *args, "--selection-check", table_value(out.getvalue())]
+
     def v3_names(self):
         seats = ["v3.orchestrator-reviewer", "v3.orchestrator-planner"]
         for team in V3_TEAMS:
@@ -116,24 +131,27 @@ class TestSelection(ItermSeatsCase):
     def check(self, plan, *changes):
         for change in changes:
             self.m.apply_line(plan, change)
-        return self.m.selection_check(plan)
+        return self.m.selection_check(plan, self.repo, "all")
 
-    def invoke(self, command, text, *args):
+    def invoke(self, command, text, *args, present=True, reply=None):
         path = self.temp / "seats.txt"
         path.write_text(text, encoding="utf-8")
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(self.m, "iterm_present", return_value=True), \
-                mock.patch.object(self.m, "progress_records", return_value=success(len(self.names))) as launch, \
+        with mock.patch.object(self.m, "iterm_present", return_value=present), \
+                mock.patch.object(self.m, "progress_records", return_value=reply or success(len(self.names))) as launch, \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = self.m.main([command, str(path), *args])
         return code, out.getvalue(), err.getvalue(), launch
 
     def test_selection_check_line_follows_team_order(self):
         plan = self.plan(self.names)
-        lines = self.m.render_table(plan).splitlines()
+        lines = self.m.render_table(plan, self.repo, "all").splitlines()
         self.assertTrue(lines[1].startswith("team order:"))
         self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
-        self.assertEqual(lines[lines.index("team order: v3-kit") + 1], "selection check: " + self.check(plan))
+        start = lines.index("team order: v3-kit") + 1
+        self.assertEqual(lines[start:start + 3], [
+            f"repository: {self.repo}", "opens: each seat below that is not out or left out, and a shell tab",
+            "selection check: " + self.check(plan)])
 
     def test_selection_check_is_stable(self):
         def read():
@@ -143,7 +161,7 @@ class TestSelection(ItermSeatsCase):
     def test_same_label_skill_swap_after_matching_dry_run(self):
         text = self.seat_file(self.names)
         changed = text.replace("adt-orchestrator:pair-implementer", "adt-pair:pair-implementer")
-        table = self.invoke("table", text)[1]
+        table = self.invoke("table", text, "--each-seat")[1]
         self.assertIn("pair-implementer", table)
         args = ("--selection-check", table_value(table), "--seat", self.names[1] + "@" + PROJECT)
         code, _, _, launch = self.invoke("open", text, "--dry-run", *args)
@@ -177,7 +195,7 @@ class TestSelection(ItermSeatsCase):
 
     def test_reorder_control(self):
         names = self.names + ["v3-store.planner"]
-        self.assertEqual(self.check(self.plan(names)), self.check(self.plan(names[::-1]), "order v3-store"))
+        self.assertEqual(self.check(self.plan(names)), self.check(self.plan(names[::-1])))
 
     def test_grouped_second_builder_added(self):
         self.assertNotEqual(self.check(self.plan(self.names)),
@@ -197,16 +215,133 @@ class TestSelection(ItermSeatsCase):
             self.assertEqual((code, out, err), (2, "", "iterm-seats: refused: " + self.m.REFUSALS["R18"] + "\n"))
             launch.assert_not_called()
 
-    def test_open_without_selection_check_is_unchanged(self):
-        code, _, _, launch = self.invoke("open", self.seat_file(self.names), "--repo", self.repo)
-        self.assertEqual(code, 0)
-        tabs = self.m.layout(self.plan(self.names), self.repo, [])
+    def scopes(self):
+        return [((), ()), (("--team", "v3-kit"), ("--team", "v3-kit")),
+                (("--each-seat",), ("--seat", self.names[0] + "@" + PROJECT))]
+
+    def confirmed(self, text, *args):
+        code, table, err, launch = self.invoke("table", text, *args)
+        self.assertEqual((code, err), (0, ""))
+        launch.assert_not_called()
+        return "--selection-check", table_value(table)
+
+    def refuses(self, reason, text, *args, present=True):
+        code, out, err, launch = self.invoke("open", text, *args, present=present)
+        self.assertEqual((code, out, err), (2, "", f"iterm-seats: refused: {reason}\n"))
+        launch.assert_not_called()
+
+    def opened(self, text, count, *args):
+        full = "--team" not in args and "--seat" not in args
+        code, _, err, launch = self.invoke("open", text, *args, reply=success(count, full))
+        self.assertEqual((code, err), (0, ""))
         launch.assert_called_once()
-        self.assertEqual(launch.call_args.args[0], self.m.osascript_argv(tabs))
+        return launch.call_args.args[0]
+
+    def test_open_and_dry_run_need_the_check(self):
+        text = self.seat_file(self.names)
+        for _, scope in self.scopes():
+            for flags, present in itertools.product([(), ("--dry-run",)], [True, False]):
+                with self.subTest(scope=scope, flags=flags, present=present), mock.patch.object(self.m, "layout") as layout:
+                    self.refuses(self.m.REFUSALS["R19"], text, *scope, *flags, present=present)
+                    self.refuses(self.m.REFUSALS["R18"], text, *scope, *flags, "--selection-check", "bad", present=present)
+                    layout.assert_not_called()
+        args = ("--repo", self.repo)
+        actual = self.opened(text, 2, *args, *self.confirmed(text, *args))
+        self.assertEqual(actual, self.m.osascript_argv(self.m.layout(self.plan(self.names), self.repo, [])))
+
+    def test_lost_change_line_refuses(self):
+        text = self.seat_file(self.names)
+        for table, scope in self.scopes():
+            check = self.confirmed(text, *table, "--set", f"{self.names[0]}@{PROJECT} make=codex mode=bypass")
+            self.refuses(self.m.REFUSALS["R18"], text, *scope, *check)
+
+    def test_check_binds_repo_order_and_scope(self):
+        text = self.seat_file(self.names + ["v3-store.planner"])
+        value = self.confirmed(text)
+        self.assertEqual(value, self.confirmed(text, "--repo", ".", "--set", "order v3-kit"))
+        for args in [("--repo", self.repo), ("--set", "order v3-store"), ("--team", "v3-kit")]:
+            self.assertNotEqual(value, self.confirmed(text, *args))
+            self.refuses(self.m.REFUSALS["R18"], text, *args, *value)
+        self.assertNotEqual(self.confirmed(text, "--team", "v3-kit"), self.confirmed(text, "--team", "v3-store"))
+        self.assertNotEqual(value, self.confirmed(text, "--each-seat"))
+        self.assertIn("repository: " + os.getcwd(), self.invoke("table", text, "--repo", ".")[1].splitlines())
+        self.opened(text, 3, "--read", "another-relay", *value)
+        with mock.patch.object(self.m, "permission_flag", return_value="different-flag"):
+            self.refuses(self.m.REFUSALS["R18"], text, *value)
+
+    def test_each_seat_table_serves_each_seat_only(self):
+        text = self.seat_file(self.names)
+        check = self.confirmed(text, "--each-seat")
+        self.assertIn("opens: one seat for each call, with --seat", self.invoke("table", text, "--each-seat")[1])
+        for name in self.names:
+            self.opened(text, 1, "--seat", name, *check)
+        for args in [(), ("--team", "v3-kit")]:
+            self.refuses(self.m.REFUSALS["R18"], text, *args, *check)
+
+    def test_tab_change_refuses(self):
+        names = ["x.planner", "x-b.implementer", "x-b-b.implementer"]
+        first = self.seat_file(names)
+        second = self.seat_file(names + ["x-b.planner"])
+        out = ("--set", "x-b.planner out")
+        team = ("--team", "x-b")
+        for table, scope in [((), ()), (team, team), (("--each-seat",), ("--seat", names[1]))]:
+            a = self.confirmed(first, *table)
+            b = self.confirmed(second, *table, *out)
+            self.refuses(self.m.REFUSALS["R18"], second, *out, *scope, *a)
+            self.refuses(self.m.REFUSALS["R18"], first, *scope, *b)
+        for text, args, expected in [(first, (), names[2:]), (second, out, names[1:])]:
+            table = self.invoke("table", text, *team, *args)[1]
+            self.assertIn("opens: team x-b: " + " ".join(expected), table.splitlines())
+            argv = self.opened(text, len(expected), *team, *args, "--selection-check", table_value(table))
+            self.assertEqual(argv[1 + 2 * len(self.m.APPLESCRIPT) + 3::2], expected)
+
+    def test_harmless_out_row_keeps_the_value(self):
+        text = self.seat_file(self.names + ["other.planner"])
+        args = ("--set", "other.planner out")
+        self.assertEqual(self.confirmed(self.seat_file(self.names)), self.confirmed(text, *args))
+        self.assertIn("team order: v3-kit", self.invoke("table", text, *args)[1].splitlines())
+        for team in ["other", "missing"]:
+            code, _, err, _ = self.invoke("table", text, *args, "--team", team)
+            self.assertEqual(code, 2)
+            self.assertIn("every seat of team other is left out" if team == "other" else "no team missing", err)
+
+    def test_refusal_comes_before_layout(self):
+        text = self.seat_file(self.names)
+        check = self.confirmed(text)
+        with mock.patch.object(self.m, "layout", wraps=self.m.layout) as layout:
+            self.refuses(self.m.REFUSALS["R19"], text)
+            self.refuses(self.m.REFUSALS["R18"], text, "--selection-check", "wrong")
+            self.refuses("no seat 'bad' in the table", text, "--set", "bad out")
+            layout.assert_not_called()
+            self.opened(text, 2, *check)
+            layout.assert_called_once()
+        args = ("--set", "1 out")
+        scope = ("--seat", self.names[0])
+        self.refuses(self.m.REFUSALS["R19"], text, *args, *scope)
+        self.refuses(f"seat {self.names[0]} is left out; put it back with 1 in first", text, *args, *scope,
+                     *self.confirmed(text, *args, "--each-seat"))
+
+    def test_added_seat_refuses(self):
+        before = self.seat_file(self.names)
+        after = self.seat_file(self.names + ["v3-store.planner"])
+        for table, scope in self.scopes():
+            self.refuses(self.m.REFUSALS["R18"], after, *scope, *self.confirmed(before, *table))
+
+    def test_flag_reaches_the_launch_argv(self):
+        text = self.seat_file(self.names)
+        args = ("--set", f"{self.names[0]}@{PROJECT} make=codex mode=bypass")
+        for table, scope in self.scopes() + [(("--each-seat", "--set", "2 out"), ("--seat", self.names[0], "--set", "2 out"))]:
+            check = self.confirmed(text, *table, *args)
+            argv = self.opened(text, 1 if "--seat" in scope else 2, *scope, *args, *check)
+            data = argv[1 + 2 * len(self.m.APPLESCRIPT):]
+            self.assertEqual(data[3], self.names[0])
+            flag = "--dangerously-bypass-approvals-and-sandbox"
+            self.assertIn(flag, shlex.split(data[4]))
+            self.assertEqual(" ".join(data).count(flag), 1)
 
     def test_r18_text_matches_design(self):
-        self.assertEqual(self.m.REFUSALS["R18"], "a seat, skill, make, model, effort or mode is not "
-                         "the one that the table checked; show the table again")
+        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
+        self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
 
 
 class TestLayout(ItermSeatsCase):
@@ -318,7 +453,7 @@ class TestLayout(ItermSeatsCase):
             9: "malformed line 9", 10: "malformed line 10", 11: "malformed line 11", 12: "malformed line 12",
             13: "malformed line 13",
         })
-        table = self.m.render_table(plan)
+        table = self.m.render_table(plan, self.repo, "all")
         self.assertRegex(table, r"(?m)^ \d  v3-kit\.reviewer@elsewhere +left out: other project$")
         self.assertEqual(table.count("left out: repeated address"), 2)
         self.assertTrue(all(s.key == "" for s in plan.seats if s.left_out))
@@ -403,7 +538,9 @@ class TestKeysAndPrompts(ItermSeatsCase):
             return read
 
         outputs, argvs = [], []
-        for args in (["table", str(seat_file)], ["open", str(seat_file), "--repo", self.repo]):
+        for args in (["table", str(seat_file), "--repo", self.repo], ["open", str(seat_file), "--repo", self.repo]):
+            if args[0] == "open":
+                args += ["--selection-check", table_value(outputs[0])]
             stdout = io.StringIO()
             with mock.patch("os.listdir", refuse), mock.patch("os.scandir", refuse), mock.patch("os.walk", refuse), \
                     mock.patch.object(Path, "iterdir", refuse), mock.patch("builtins.open", guarded_open), \
@@ -464,7 +601,7 @@ class TestKeysAndPrompts(ItermSeatsCase):
                 flag = self.m.permission_flag(choice)
                 self.assertEqual(flag is None, mode == "stock")
                 self.assertEqual(self.m.client_argv(choice, "P"), [make, *([flag] if flag else []), "P"])
-                row = next(line for line in self.m.render_table(plan).splitlines() if "a.planner " in line)
+                row = next(line for line in self.m.render_table(plan, self.repo, "all").splitlines() if "a.planner " in line)
                 self.assertTrue(row.endswith("stock: no flag" if not flag else f"bypass: {flag}"))
 
     def test_table_shows_the_flag_of_every_live_row(self):
@@ -472,7 +609,7 @@ class TestKeysAndPrompts(ItermSeatsCase):
         self.m.apply_line(plan, "all mode=bypass")
         self.m.apply_line(plan, "b.planner make=codex mode=bypass")
         self.m.apply_line(plan, "c.planner out")
-        table = self.m.render_table(plan)
+        table = self.m.render_table(plan, self.repo, "all")
         self.assertEqual(table.count("--dangerously-"), 2)
         for seat in plan.seats:
             choice = self.m.choice_for(plan, seat)
@@ -489,7 +626,7 @@ class TestKeysAndPrompts(ItermSeatsCase):
         for change, count in [("all mode=stock", 0), ("all make=codex", 1), ("all mode=bypass", 0),
                               ("1 mode=stock out", 0), ("1 in", 1)]:
             self.m.apply_line(plan, change)
-            self.assertEqual(self.m.render_table(plan).splitlines().count(warning), count)
+            self.assertEqual(self.m.render_table(plan, self.repo, "all").splitlines().count(warning), count)
 
     def test_change_of_make_resets_mode(self):
         for first, second in [("claude", "codex"), ("codex", "claude")]:
@@ -518,16 +655,18 @@ class TestKeysAndPrompts(ItermSeatsCase):
         third = plan.seats[2]
         self.assertEqual(self.m.choice_for(plan, third), self.m.Choice("codex", "gpt-5", "high", "bypass"))
         self.assertEqual(self.m.choice_for(plan, plan.seats[0]).model, "opus")
-        lines = self.m.render_table(plan).splitlines()
+        lines = self.m.render_table(plan, self.repo, "all").splitlines()
         row = next(line for line in lines if line.startswith(" 3  v3-adapter.implementer "))
         self.assertIn("codex", row)
 
     def test_table_matches_mockup_a(self):
         plan = self.plan(self.v3_names())
-        lines = self.m.render_table(plan).splitlines()
+        lines = self.m.render_table(plan, self.repo, "all").splitlines()
         self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 26 seats — window: new")
         self.assertEqual(lines[1], "team order: v3 " + " ".join(sorted(f"v3-{t}" for t in V3_TEAMS)))
         self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}$")
+        self.assertEqual(lines[2:4], [f"repository: {self.repo}",
+                                      "opens: each seat below that is not out or left out, and a shell tab"])
         rows = {line.split()[1]: line for line in lines if line.strip() and line.split()[0].isdigit()}
         self.assertRegex(rows["v3.orchestrator-reviewer"], r"^ 1  v3\.orchestrator-reviewer +orchestrator-rev\. +claude +default +default +stock: no flag$")
         self.assertRegex(rows["v3.orchestrator-planner"], r"^ 2  v3\.orchestrator-planner +orchestrator-pl\. +claude +default +default +stock: no flag$")
@@ -636,7 +775,7 @@ class TestProgress(ItermSeatsCase):
                 mock.patch.object(self.m, "iterm_present", return_value=True), \
                 mock.patch.object(self.m.subprocess, "Popen", side_effect=AssertionError("unexpected process")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = self.m.main(["open", str(self.file), "--repo", self.repo, *args])
+            code = self.m.main(["open", str(self.file), *self.confirmed_args(self.file, args)])
         return code, out.getvalue(), err.getvalue(), run
 
     def test_mixed_attempt_control(self):
@@ -821,7 +960,7 @@ class TestOpen(ItermSeatsCase):
         stdout = io.StringIO()
         with mock.patch.object(self.m, "progress_records", return_value=success(3, False)) as run, \
                 contextlib.redirect_stdout(stdout):
-            code = self.m.main(["open", str(seat_file), "--repo", self.repo, *args])
+            code = self.m.main(["open", str(seat_file), *self.confirmed_args(seat_file, args)])
         return code, stdout.getvalue(), run
 
     def test_without_iterm_the_script_prints_and_calls_no_osascript(self):
@@ -870,9 +1009,10 @@ class TestSeatInputs(ItermSeatsCase):
     def invoke(self, key, *args, table=False):
         path = self.temp / "seats.txt"
         path.write_text(f"project {PROJECT}\n{self.address} {key} adt-pair:pair-implementer\n", encoding="utf-8")
-        argv = ["table", str(path)] if table else ["open", str(path), "--dry-run", "--repo", self.repo]
+        argv = (["table", str(path), *args] if table else
+                ["open", str(path), "--dry-run", *self.confirmed_args(path, args)])
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = self.m.main([*argv, *args])
+            code = self.m.main(argv)
         return code, out.getvalue(), err.getvalue()
 
     def check_boot(self, path):
