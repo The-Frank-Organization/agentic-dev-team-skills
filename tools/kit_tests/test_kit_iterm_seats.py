@@ -427,6 +427,31 @@ class TestSelection(ItermSeatsCase):
         text = self.seat_file([], [self.saved(), first.replace(first.split()[1], "relative")])
         self.assertEqual(self.m.parse_seat_file(text).choices, {})
 
+    def test_recovery_opens_only_eligible_seats(self):
+        names = ["a.planner", "b.planner", "c.planner", "d.planner"]
+        text = self.seat_file(names)
+        sent, unknown, c, d = [f"{name}@{PROJECT}" for name in names]
+        first = ("--set", sent + " out", "--set", unknown + " out")
+        later = (*first, "--set", c + " out")
+        writes = []
+        for exclusions, eligible, excluded, target in [
+            (first, (c, d), (sent, unknown), c),
+            (later, (d,), (sent, unknown, c), d),
+        ]:
+            check = self.confirmed(text, "--each-seat", *exclusions)
+            for address in excluded:
+                self.refuses(f"seat {address} is left out; put it back with {names.index(address.split('@')[0]) + 1} in first",
+                             text, "--seat", address, *exclusions, *check)
+            for address in eligible:
+                code, out, err, launch = self.invoke("open", text, "--dry-run", "--seat", address, *exclusions, *check)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn(f"You are seat {address},", out)
+                self.assertEqual(out.count("adt connect --key"), 1)
+                launch.assert_not_called()
+            argv = self.opened(text, 1, "--seat", target, *exclusions, *check)
+            writes.append(argv[1 + 2 * len(self.m.APPLESCRIPT) + 3])
+        self.assertEqual(writes, names[2:])
+
     def test_r18_text_matches_design(self):
         self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
@@ -1219,6 +1244,57 @@ class TestShipped(KitTreeCase):
                 folder = PLUGINS / tier / "skills" / "iterm-seats"
                 self.assertTrue((folder / "SKILL.md").is_file())
                 self.assertTrue((folder / "iterm_seats.py").is_file())
+
+    def test_skill_mode_lines(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        rules = {
+            "The seat file": (
+                "`choice ADDRESS key=value ...`",
+                "Use the full address",
+                "Never save `mode=bypass` without confirmation for that address and client.",
+                "An older script",
+            ),
+            "Procedure": (
+                "table SEAT_FILE --repo REPO",
+                "Check the exact permission flag",
+                "Correct the row before",
+                "After confirmation, the keeper saves",
+                "Use `--selection-check VALUE` for every dry run and open.",
+            ),
+            "Recovery after a partial failure": (
+                "`table SEAT_FILE --repo REPO --each-seat`",
+                "Use the full address",
+                "R19",
+                "repository",
+                "launch scope",
+                "team order",
+                "tab",
+                "Use `ADDRESS out` for every address already opened in this recovery.",
+            ),
+            "Each pane": (
+                "relay-monitor.py status can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.",
+                "Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.",
+                "If you deny permission, report the block in the same pane. Do not launch or issue the seat again.",
+                "window opened, command sent, connected, boot relay answered",
+                "Report the block and the pane.",
+                "Do not report the seat as connected.",
+                "Do not ask for more permission.",
+                "A new seat answers its boot relay.",
+                "A seat that filed before continues from its latest relays without another answer.",
+            ),
+            "One team or one seat": (
+                "separate from recovery",
+                "`table SEAT_FILE --repo REPO --team TEAM`",
+                "`table SEAT_FILE --repo REPO --each-seat`",
+                "every other live row",
+                "`--selection-check VALUE`",
+            ),
+        }
+        for title, rules_in_section in rules.items():
+            section = text.split("## " + title + "\n", 1)[1].split("\n## ", 1)[0]
+            for rule in rules_in_section:
+                with self.subTest(section=title, rule=rule):
+                    self.assertIn(rule, section)
 
     def test_skill_recovery_paragraph(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")

@@ -20,11 +20,25 @@ It never registers, issues, replaces or unseats a seat, and it never files a rel
 
 The operator or the top Planner keeps the seat file.
 Its first line is `project PROJECT`, which names the v3 project.
+Use this format for the seat list.
 Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.
 `adt seat claim` and `adt seat replace-top` print the address and the key path.
 `adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.
 ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.
 The key path must be absolute and contain no whitespace.
+
+The file can also contain one `choice ADDRESS key=value ...` line per seat.
+Use the full address, including `@PROJECT`.
+Use only `make`, `model`, `effort` and `mode`, each at most once.
+For example, `choice v3-kit.planner@PROJECT make=codex mode=stock` saves one choice.
+Never save `mode=bypass` without confirmation for that address and client.
+Include `make` on the same line as `mode=bypass`.
+Do not save `all`, `in`, `out` or an order in a choice line.
+A new seat without a choice starts with Claude in stock mode.
+A choice for a left-out row has no effect.
+An older script treats a choice line as malformed and can start Claude in stock mode.
+Use the script that shows the confirmed flag for each seat.
+
 Blank lines and lines that start with `#` are skipped everywhere, also before the first line.
 
 ```text
@@ -63,15 +77,29 @@ Tab titles and pane names follow what the shell or client sets, so the confirmat
 ## Procedure
 
 1. Ask the operator for the seat file path, and for any relay that every seat must read, for example a resume notice.
-2. Show the table:
-   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE`
-3. Tell the operator to leave out every seat that another session holds now, because only one session acts for a seat.
+2. Use the repository folder for `REPO`.
+   For a full launch, show the table with this command.
+   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --repo REPO`
+   For a smaller launch, use the scope in “One team or one seat” or “Recovery after a partial failure”.
+3. Tell the operator to leave out every seat that another session holds now.
    Leave out the seat of this session too.
-4. Apply each change line that the operator gives, with one `--set` for each line, and show the table again:
-   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --set '3 make=codex effort=high' --set '2 out'`
-5. When the operator confirms the whole table, open the window from the repository folder with the same `--set` lines:
-   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --set ... --read RELAY`
-   Open nothing before the operator confirms.
+4. Add one `--set` for each change line.
+   Show the table again with the same repository and scope.
+   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --repo REPO --set '3 make=codex effort=high' --set '2 out'`
+   Check the exact permission flag or `stock: no flag` against the operator's request for each live row.
+   If a flag differs, stop.
+   Correct the row before you ask for confirmation.
+   Show the corrected table.
+5. Open nothing before the operator confirms.
+   After confirmation, the keeper saves the confirmed client settings as choice lines in the seat file.
+   The script writes no file.
+   Copy `VALUE` from the confirmed table's `selection check` line.
+   Use `--selection-check VALUE` for every dry run and open.
+   Keep the same repository, scope and confirmed changes, including exclusions and team order.
+   For the full example above, use this command.
+   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set '3 make=codex effort=high' --set '2 out' --selection-check VALUE --read RELAY`
+   Omit `--read RELAY` if there is no common relay.
+   On R18 or R19, stop and get confirmation of a new table before you continue.
 6. Report the layout that the script printed.
 
 ## Recovery after a partial failure
@@ -91,7 +119,9 @@ Any later launch needs a new confirmed table.
 For "commands sent", check the client in each pane.
 If a client exited, use a separate confirmed table and `--seat ADDRESS` for that seat.
 
-1. Show a recovery table with `ADDRESS out` for every live address outside the eligible set.
+1. Use only `table SEAT_FILE --repo REPO --each-seat` for recovery.
+   Use the full address in each change and each call.
+   Show a recovery table with `ADDRESS out` for every live address outside the eligible set.
    Put all `ADDRESS out` lines after the other change lines.
 2. Exclude any additional addresses that the operator leaves out.
    If no eligible address remains, open nothing and tell the operator.
@@ -106,7 +136,10 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
    If the dry run fails or names a different address, stop before opening it.
    Open each remaining address only once.
 5. On R18, show a new table for the changed selection.
-   R18 means a seat, skill, make, model, effort or mode differs from the confirmed table.
+   R18 means the repository, launch scope, team order or a live row differs from the confirmed table.
+   Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.
+   R19 means the selection check is missing.
+   On R19, follow the same steps as for R18.
    Use `ADDRESS out` for every address already opened in this recovery.
    Keep all earlier exclusions.
    Wait for confirmation again before you use the new selection check.
@@ -117,6 +150,12 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
 - `all key=value ...` changes every row.
 - `N out` leaves out row N. `N in` puts it back.
 - `order TEAM ...` sets the team order. Teams that the line does not name follow in name order. Master teams and orchestrator teams still come first.
+
+The script applies saved choices before the `--set` lines.
+Use each key only once per line.
+The words `in` and `out` count as one key.
+If you change the make without a mode on that line, the mode becomes `stock`.
+Repeating the same make keeps the mode.
 
 The values are:
 
@@ -134,9 +173,29 @@ Each pane starts in the repository folder and runs its client with the seat's st
 The prompt names the full address, the role, the project, the role skill, the repository folder, the key path and the connect command.
 It tells the seat to read its boot relay if it has filed nothing, or else its own latest relays.
 
+Report these states separately for each seat — window opened, command sent, connected, boot relay answered.
+A sent command does not prove a connection.
+A new seat answers its boot relay.
+A seat that filed before continues from its latest relays without another answer.
+
+relay-monitor.py status can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.
+Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.
+If you deny permission, report the block in the same pane. Do not launch or issue the seat again.
+After permission, continue with the same seat in the same pane.
+If the operator denies permission, stop there.
+Report the block and the pane.
+Do not report the seat as connected.
+Do not ask for more permission.
+
 ## One team or one seat
 
-To open a crashed seat or team again, add `--team TEAM` or `--seat ADDRESS` to `open`. ADDRESS may omit `@PROJECT`.
+An ordinary reopen is separate from recovery.
+For a team, confirm its own `table SEAT_FILE --repo REPO --team TEAM`.
+Use `--team TEAM` on the open command.
+For one seat, use `table SEAT_FILE --repo REPO --each-seat`.
+Mark every other live row `out` before confirmation.
+Use `--seat ADDRESS` on the open command.
+In both cases, use `--repo REPO`, the confirmed changes and `--selection-check VALUE` for every dry run and open.
 A seat that a change line left out does not open with `--seat`; put it back with `N in` first.
 One team opens as one tab in a new window.
 One seat opens as a one-pane window.
