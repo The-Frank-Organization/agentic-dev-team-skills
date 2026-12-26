@@ -165,6 +165,78 @@ class Refused(ValueError):
 
 
 @dataclass(frozen=True)
+class Target:
+    mode: str
+    window_id: int | None
+
+
+def default_target(present: bool) -> Target:
+    return Target("not chosen" if present else "none", None)
+
+
+def parse_window(line: str) -> Target:
+    words = line.split()
+    if len(words) == 2 and words[0] == "window":
+        if words[1] == "new":
+            return Target("new", None)
+        if re.fullmatch(r"[1-9][0-9]{0,18}", words[1]):
+            return Target("chosen", int(words[1]))
+    raise Refused("use window ID with a listed window ID, or window new")
+
+
+class ProcessUnreadable(Exception):
+    """The process read failed or gave an invalid result."""
+
+
+class ProcessNotUnique(Exception):
+    """One or more additional iTerm processes could receive the Apple events."""
+
+
+@dataclass(frozen=True)
+class ItermProcess:
+    pid: int
+    started: str
+
+    def line(self) -> str:
+        return f"{self.pid} {self.started}"
+
+
+# Use the same text in /bin/sh and in AppleScript's do shell script.
+# Check ps separately so that a successful selector cannot mask a failed read.
+# A server copy counts too. The executable path alone cannot distinguish it.
+ITERM_PROCESSES = r"""export TZ=UTC LC_ALL=C
+rows=$(/bin/ps -xww -o pid= -o lstart= -o comm=) || exit 1
+printf '%s\n' "$rows" | /usr/bin/awk '
+/\/iTerm[.]app\/Contents\/MacOS\/iTerm2$/ {
+    sub(/^[ \t]+/, "")
+    pid = $1
+    if (!sub(/^[1-9][0-9]*[ \t]+/, "")) exit 2
+    if (length($0) < 26 || substr($0, 25, 1) !~ /[ \t]/) exit 2
+    print pid, substr($0, 1, 24)
+}'"""
+
+
+def iterm_process() -> ItermProcess | None:
+    try:
+        result = subprocess.run(["/bin/sh", "-c", ITERM_PROCESSES], capture_output=True,
+                                encoding="ascii", timeout=60)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+        raise ProcessUnreadable from error
+    if result.returncode:
+        raise ProcessUnreadable
+    lines = result.stdout.splitlines()
+    if not lines:
+        return None
+    if len(lines) != 1:
+        raise ProcessNotUnique
+    match = re.fullmatch(r"([1-9][0-9]{0,9}) ([A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-3][0-9] "
+                         r"[0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4})", lines[0])
+    if not match:
+        raise ProcessUnreadable
+    return ItermProcess(int(match[1]), match[2])
+
+
+@dataclass(frozen=True)
 class Choice:
     make: str = "claude"
     model: str = DEFAULT

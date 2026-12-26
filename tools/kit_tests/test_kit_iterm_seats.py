@@ -143,6 +143,34 @@ class TestSelection(ItermSeatsCase):
             code = self.m.main([command, str(path), *args])
         return code, out.getvalue(), err.getvalue(), launch
 
+    def test_window_line(self):
+        self.assertEqual(self.m.parse_window("window 7741"), self.m.Target("chosen", 7741))
+        self.assertEqual(self.m.parse_window("window new"), self.m.Target("new", None))
+        for line in ("window caller", "window 0", "window x", "window", "window -1",
+                     "window new 7741", "other 7741", "window " + "8" * 5000):
+            with self.subTest(line=line), self.assertRaises(self.m.Refused):
+                self.m.parse_window(line)
+
+    def test_window_line_is_not_wired(self):
+        text = self.seat_file(self.names)
+        value = table_value(self.invoke("table", text)[1])
+        for line in ("window 7741", "window new"):
+            for command, args in (("table", []), ("open", ["--dry-run", "--selection-check", value]),
+                                  ("open", ["--selection-check", value])):
+                code, out, err, launch = self.invoke(command, text, "--set", line, *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("no seat 'window'", err)
+                launch.assert_not_called()
+
+    def test_target_modes(self):
+        for present, mode in ((True, "not chosen"), (False, "none")):
+            for bits in itertools.product((False, True), repeat=4):
+                markers = {"CODEX_THREAD_ID": "thread", "ADT_HOST": "codex",
+                           "ITERM_SESSION_ID": "w1t1p1:abc", "TMUX": "1"}
+                env = {key: markers[key] for key, use in zip(markers, bits) if use}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(self.m.default_target(present), self.m.Target(mode, None))
+
     def test_selection_check_line_follows_team_order(self):
         plan = self.plan(self.names)
         lines = self.m.render_table(plan, self.repo, "all").splitlines()
@@ -455,6 +483,75 @@ class TestSelection(ItermSeatsCase):
     def test_r18_text_matches_design(self):
         self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
+
+
+class TestItermProcess(ItermSeatsCase):
+    stamp = "Sat Dec  5 12:34:56 2026"
+    app = "/Applications/iTerm.app/Contents/MacOS/iTerm2"
+
+    def test_iterm_process(self):
+        line = f"91 {self.stamp}\n"
+        run = mock.Mock()
+        with mock.patch.object(self.m.subprocess, "run", run):
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=line)
+            self.assertEqual(self.m.iterm_process(), self.m.ItermProcess(91, self.stamp))
+            self.assertEqual(run.call_args.args[0], ["/bin/sh", "-c", self.m.ITERM_PROCESSES])
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 60)
+            run.return_value = subprocess.CompletedProcess([], 0, stdout="")
+            self.assertIsNone(self.m.iterm_process())
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=line * 2)
+            with self.assertRaises(self.m.ProcessNotUnique):
+                self.m.iterm_process()
+            for rc, output in ((1, line), (2, ""), (0, "bad\n"), (0, "91 bad\n"), (0, "\n")):
+                run.return_value = subprocess.CompletedProcess([], rc, stdout=output)
+                with self.assertRaises(self.m.ProcessUnreadable):
+                    self.m.iterm_process()
+            run.side_effect = subprocess.TimeoutExpired("sh", 60)
+            with self.assertRaises(self.m.ProcessUnreadable):
+                self.m.iterm_process()
+
+    def stand_in(self, rows, status=0):
+        # Only replace the ps path. The shell still runs the complete selector.
+        original = self.m.ITERM_PROCESSES
+        self.assertEqual(original.count("/bin/ps "), 1)
+        sample = "".join(row + "\n" for row in rows)
+        args = shlex.quote(str(self.temp / "args"))
+        stub = (f"fake_ps() {{ printf '%s\\n' \"$@\" > {args}\n"
+                f"printf %s {shlex.quote(sample)}\nreturn {status}\n}}\n")
+        source = stub + original.replace("/bin/ps ", "fake_ps ")
+        self.assertNotIn("/bin/ps", source)
+        with mock.patch.object(self.m, "ITERM_PROCESSES", source):
+            return self.m.iterm_process()
+
+    def test_process_text_with_a_stand_in(self):
+        first = f"   91 {self.stamp} {self.app}"
+        other = f"   93 {self.stamp} {self.app}.helper"
+        self.assertIsNone(self.stand_in([]))
+        self.assertIsNone(self.stand_in([other]))
+        expected = self.m.ItermProcess(91, self.stamp)
+        self.assertEqual(self.stand_in([other, first]), expected)
+        self.assertEqual(self.stand_in([first.replace("/Applications", "/My Apps")]), expected)
+        for path in ("/Elsewhere" + self.app, self.app):  # A server copy has the same path.
+            with self.assertRaises(self.m.ProcessNotUnique):
+                self.stand_in([first, f"   92 {self.stamp} {path}"])
+
+    def test_process_text_asks_for_no_arguments(self):
+        self.stand_in([])
+        self.assertEqual((self.temp / "args").read_text().splitlines(),
+                         ["-xww", "-o", "pid=", "-o", "lstart=", "-o", "comm="])
+
+    def test_process_text_failures(self):
+        first = f"   91 {self.stamp} {self.app}"
+        with self.assertRaises(self.m.ProcessUnreadable):
+            self.stand_in([first], status=1)
+        with self.assertRaises(self.m.ProcessUnreadable):
+            self.stand_in([first, "bad pid and start " + self.app])
+
+    def test_process_text_is_fixed(self):
+        with mock.patch.dict(os.environ, {"TZ": "LOCAL", "LC_ALL": "untrusted", "PATH": "/other"}, clear=True):
+            self.assertEqual(load_script().ITERM_PROCESSES, self.m.ITERM_PROCESSES)
+        self.assertIn("export TZ=UTC LC_ALL=C", self.m.ITERM_PROCESSES)
+        self.assertNotIn("untrusted", self.m.ITERM_PROCESSES)
 
 
 class TestLayout(ItermSeatsCase):
