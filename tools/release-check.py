@@ -1857,6 +1857,15 @@ def main(argv=None, *, repo=REPO, environ=None, exclusions=EXCLUSIONS, history=(
     pin = operator_acts.add_mutually_exclusive_group()
     pin.add_argument("--real-root-pin", type=Path, help="answer pin from the first real-root run")
     pin.add_argument("--first-real-root", action="store_true", help="record the first real-root answer pin")
+    isolated = commands.add_parser("isolated", help="check approved modules in local Linux containers")
+    isolated.add_argument("--name", required=True, help="new result name under ~/adt-isolated")
+    source = isolated.add_mutually_exclusive_group()
+    source.add_argument("--commit", help="full commit object ID")
+    source.add_argument("--tree", help="full tree object ID")
+    isolated.add_argument("--image", type=_parse_image_id, help="pin the resolved image ID")
+    isolated.add_argument("--workers", type=int, choices=range(1, 5), default=2)
+    isolated.add_argument("--cap-seconds", type=int, default=1200)
+    isolated.add_argument("modules", nargs="+", metavar="MODULE[=COUNT]")
     batch = commands.add_parser("batch", help="run one sealed ordinary batch stage")
     batch.add_argument("stage", choices=("assembly", "admission", "entry", "mac", "full", "native", "report",
                                                "debianhome", "mac-witness"))
@@ -1882,6 +1891,12 @@ def main(argv=None, *, repo=REPO, environ=None, exclusions=EXCLUSIONS, history=(
             if signal.getsignal(sig) != signal.SIG_IGN:
                 previous[sig] = signal.signal(sig, _request_stop)
     try:
+        if args.command == "isolated":
+            import release_check_isolated
+            release = argparse.Namespace(_docker_binary=_docker_binary, native_platform=native_platform,
+                                         resolve_image=resolve_image, pinned=pinned, STOP=STOP,
+                                         DockerChild=DockerChild, SetupError=SetupError)
+            return release_check_isolated.run(release, args, repo, environ)
         if args.command == "batch":
             import release_check_batch
             # Dynamic test loaders need not register this module in sys.modules.
