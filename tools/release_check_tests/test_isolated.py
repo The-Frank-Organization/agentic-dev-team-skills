@@ -323,7 +323,21 @@ class Inputs(Control):
                   "test_kit_requirements": 4, "relay_engine.tests.test_no_bridge_runtime": 18,
                   "relay_engine.tests.test_store_create_request": 26}
         import fnmatch
-        for module, count in counts.items():
+        modules = (
+            MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",
+            "relay_engine.tests.test_no_bridge_runtime", "relay_engine.tests.test_store_create_request",
+            "relay_engine.tests.test_store_cli",
+            "relay_engine.tests.test_records_census",
+            "relay_engine.tests.test_seal_secret_messages",
+            "relay_engine.tests.test_seal_worker",
+            "relay_engine.tests.test_principal_construction",
+            "relay_engine.tests.test_draft_shape",
+            "relay_engine.tests.test_queue_saga",
+            "relay_engine.tests.test_checkout_route",
+            "relay_engine.tests.test_xproject_answer_entry",
+            "relay_engine.tests.test_queue_ingest",
+        )
+        for module in modules:
             row = self.host.APPROVED[module]
             self.host.check_row(module, row)
             files = git(ROOT, "ls-files", "-z", "--", *row.patterns).split("\0")
@@ -335,8 +349,10 @@ class Inputs(Control):
             self.assertIn(row.file, selected)
             self.assertTrue(set(dict(row.origins).values()) <= selected)
             ids = self.host.expected_ids(module, row, ROOT)
-            self.assertEqual(len(ids), count)
-            self.assertEqual(len(set(ids)), count)
+            self.assertTrue(ids, module)
+            if module in counts:
+                self.assertEqual(len(ids), counts[module], module)
+            self.assertEqual(len(set(ids)), len(ids), module)
             self.assertEqual(ids, sorted(ids, key=lambda name: name.rsplit(".", 2)))
             if module.endswith("test_store_create_request"):
                 text = (ROOT / row.file).read_text()
@@ -346,7 +362,18 @@ class Inputs(Control):
     def test_staged_bytes_equal_the_blobs(self):
         self.assertEqual(set(self.host.APPROVED), {
             MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",
-            "relay_engine.tests.test_no_bridge_runtime", "relay_engine.tests.test_store_create_request"})
+            "relay_engine.tests.test_no_bridge_runtime", "relay_engine.tests.test_store_create_request",
+            "relay_engine.tests.test_store_cli",
+            "relay_engine.tests.test_records_census",
+            "relay_engine.tests.test_seal_secret_messages",
+            "relay_engine.tests.test_seal_worker",
+            "relay_engine.tests.test_principal_construction",
+            "relay_engine.tests.test_draft_shape",
+            "relay_engine.tests.test_queue_saga",
+            "relay_engine.tests.test_checkout_route",
+            "relay_engine.tests.test_xproject_answer_entry",
+            "relay_engine.tests.test_queue_ingest",
+        })
         path = self.repo / FILES[1]
         path.chmod(0o755)
         commit(self.repo)

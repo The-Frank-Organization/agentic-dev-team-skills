@@ -63,6 +63,34 @@ APPROVED = {
     BRIDGE: engine_row(BRIDGE, "api_client", "api_service", "lifecycle_paths", "tests.test_api_service"),
     CREATE: engine_row(CREATE, "api_service", "api_writer", "approval_seal", "store_create",
                        "tests.test_api_service", "tests.test_api_writer"),
+    "relay_engine.tests.test_store_cli": engine_row(
+        "relay_engine.tests.test_store_cli", "adt_cli", "store_backup", "store_layout",
+        "store_steps"),
+    "relay_engine.tests.test_records_census": engine_row(
+        "relay_engine.tests.test_records_census", "approval_seal", "approvals", "claims", "schema",
+        "slips", "tests.records_support"),
+    "relay_engine.tests.test_seal_secret_messages": engine_row(
+        "relay_engine.tests.test_seal_secret_messages"),
+    "relay_engine.tests.test_seal_worker": engine_row(
+        "relay_engine.tests.test_seal_worker", "approval_seal", "seal_slots", "seal_types",
+        "store_layout", "strings", "tests.seal_standins"),
+    "relay_engine.tests.test_principal_construction": engine_row(
+        "relay_engine.tests.test_principal_construction"),
+    "relay_engine.tests.test_draft_shape": engine_row(
+        "relay_engine.tests.test_draft_shape", "envelope", "rules"),
+    "relay_engine.tests.test_queue_saga": engine_row(
+        "relay_engine.tests.test_queue_saga", "merges", "operator_queue.component",
+        "operator_queue.saga", "tests.test_api_writer", "tests.test_apply_calls",
+        "tests.test_queue_ingest", "tests.records_seal", "tests.test_records_slips"),
+    "relay_engine.tests.test_checkout_route": engine_row(
+        "relay_engine.tests.test_checkout_route", "api_writer", "checkout_lock", "checkout_store",
+        "tests.test_api_writer"),
+    "relay_engine.tests.test_xproject_answer_entry": engine_row(
+        "relay_engine.tests.test_xproject_answer_entry", "api_xproject", "held_relays", "xproject",
+        "tests.records_seal", "tests.test_api_writer", "tests.test_xproject"),
+    "relay_engine.tests.test_queue_ingest": engine_row(
+        "relay_engine.tests.test_queue_ingest", "operator_queue.ingest", "operator_queue.records",
+        "submit", "tests.test_catalogue", "tests.test_submit"),
 }
 GUARD = ("tools/release-check.py", "tools/isolated_runner.py", *(
     f"tools/relay_engine/{name}.py" for name in
