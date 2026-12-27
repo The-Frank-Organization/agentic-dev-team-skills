@@ -10,6 +10,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
+- The `iterm-seats` skill can target one iTerm session by its full ID. `table --sessions` lists the open sessions with window and terminal.
 - The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
 - Run `adt operator install-check` after upgrading to add `new_folder_report_confirmation` to the terminal helper.
 - You can revoke an allow in the Allowed always section of the console page or in the terminal.
