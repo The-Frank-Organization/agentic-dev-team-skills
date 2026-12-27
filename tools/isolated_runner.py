@@ -284,15 +284,49 @@ def ids(suite):
             yield child.id()
 
 
+def test_environment(slot):
+    env = dict(os.environ, PYTHONPATH="/source:/source/tools")
+    env.update(slot["env"])
+    return env
+
+
+def guard_modules(modules):
+    """Return guard imports, excluding the running script and its multiprocessing alias."""
+    main = modules.get("__main__")
+    found = []
+    for name, module in tuple(modules.items()):
+        file = getattr(module, "__file__", None)
+        if (name in ("__main__", "__mp_main__") and module is main
+                and file == "/guard/tools/isolated_runner.py"):
+            continue
+        if file and Path(file).resolve().is_relative_to("/guard"):
+            found.append(name)
+    return found
+
+
 def test(slot):
+    main = sys.modules["__main__"]
     check(Path.cwd() == SOURCE and all(not Path(p).resolve().is_relative_to("/guard")
                                       for p in sys.path), "wrong import roots")
     suite = unittest.defaultTestLoader.loadTestsFromName(slot["module"])
     loaded = list(ids(suite))
     origins = {name: sys.modules[name].__file__ for name in slot["origins"]}
+    if loaded != slot["ids"]:
+        record("tests.json", slot, origins=origins, loaded=loaded, outcomes=[], aborted="wrong test IDs")
+        return 2
+    check(origins == slot["origins"], "wrong origins")
+    check(sys.modules.get("__main__") is main and main.__file__ == "/guard/tools/isolated_runner.py",
+          "wrong running script")
+    forbidden = guard_modules(sys.modules)
+    check(not forbidden, "import from guard: " + ", ".join(forbidden))
+    clock = dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                 time=os.readlink("/proc/self/ns/time"))
     result = Results()
+    start_ns = time.monotonic_ns()
     suite.run(result)
-    record("tests.json", slot, origins=origins, loaded=loaded, outcomes=result.outcomes)
+    end_ns = time.monotonic_ns()
+    record("tests.json", slot, origins=origins, loaded=loaded, outcomes=result.outcomes,
+           start_ns=start_ns, end_ns=end_ns, clock=clock)
     for _, message in result.errors + result.failures:
         print(message, flush=True)
     check(not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses,
@@ -364,7 +398,7 @@ def run(slot):
     adopted = adopt()
     check(adopted, "not a subreaper")
     end = time.monotonic() + slot["cap"]
-    env = dict(os.environ, PYTHONPATH="/source:/source/tools")
+    env = test_environment(slot)
     cmd = ["python3", "-B", "-P", "/guard/tools/isolated_runner.py", "test", slot["module"]]
     child = subprocess.Popen(cmd, cwd=SOURCE, env=env)
     try:

@@ -536,6 +536,15 @@ def _live_act(act, root, argument, prove, confirm_live, deadline, mark_write_pos
             allowed = ENGINE_PROJECT_STOP_RESULTS if act == 'stop' else ENGINE_PROJECT_START_RESULTS
         if answer not in allowed:
             return _outcome(root, act, name, 'not_known')
+        if answer == 'started' and route is not None:
+            # Discovery's deadline can expire during terminal confirmation.
+            probe = state.probe_ready_status(ready, deadline=time.monotonic() + 1.0)
+            if probe.outcome == 'answered' and probe.status is not None and any(
+                    project['project_id'] == route.project_id and project['state'] == 'held'
+                    and project['hold']['cause'] == 'new_folder' for project in probe.status['projects']):
+                _act_lines(f'Project {name} is started, but it stays held until a new-folder pass is complete '
+                           'and its report is confirmed.')
+                return 0
         if answer == 'already_stopped':
             try:
                 _, _, row, _ = _snapshot(root, argument)

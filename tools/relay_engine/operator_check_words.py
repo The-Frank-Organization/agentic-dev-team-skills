@@ -29,6 +29,10 @@ def classify_sudo_failure(stderr: str) -> str:
 
 
 def describe_act(purpose: str, args) -> str:
+    if purpose == 'new_folder_report_confirmation':
+        return render_act_line(
+            f"After checks pass, release project {args['project_id']}'s new-folder hold "
+            f"for job {args['job']}, report {args['report_sha256'][:12]}.")
     if purpose in ('engine_start', 'engine_stop'):
         verb = 'Start' if purpose == 'engine_start' else 'Stop'
         return render_act_line(f'{verb} the engine for store {args.get("root", args.get("store_root", ""))}')

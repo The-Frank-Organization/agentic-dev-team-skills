@@ -94,8 +94,8 @@ E-AUTHORITY-CROSS-PROJECT-DENIED [command]
   remedy: ask the operator, or send it to a seat of your own project
   explanation: a relay to another project waits until the operator answers it, and a deny ends that relay only
 E-AUTHORITY-DESIGN-CHANGED [command]
-  cause: the working design differs from its bound approved bytes or cannot be read
-  remedy: re-request design review of the current copy, then ask the pair Planner for a fresh go
+  cause: a design bound to this go-ahead differs from its recorded version or cannot be checked
+  remedy: follow the reason: get a design review of the current copy, or leave out a citation that is no longer needed in a new plan chain, then ask the pair Planner for a fresh go
   explanation: a plan approval cannot substitute for the qualifying design decision
 E-AUTHORITY-FINDINGS-OPEN [command]
   cause: the bundle has an open blocking finding
@@ -154,8 +154,8 @@ E-AUTHORITY-OPERATOR-PENDING [command]
   remedy: wait for the operator's answer in the queue
   explanation: merges into the release branch, every merge during a restore hold, every merge of a pull request claimed before a restore, and every merge whose claim has no reviewer who can answer, need the operator
 E-AUTHORITY-PLAN-CHANGED [command]
-  cause: the working plan differs from its bound approved bytes or cannot be read
-  remedy: re-request review of the current plan, then ask the pair Planner for a fresh go
+  cause: a file bound to this go-ahead differs from its recorded version or cannot be checked
+  remedy: follow the reason: get the current plan reviewed again, or correct the citation in a new plan chain, then ask the pair Planner for a fresh go
   explanation: a later plain approve does not replace a decided plan lock
 E-AUTHORITY-PROJECT-STOPPED [command]
   cause: this project is stopped

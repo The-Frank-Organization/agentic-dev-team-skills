@@ -645,3 +645,8 @@ class TestQueueTerminalActs(unittest.TestCase):
         service = self.start()
         error = self.act(service, 'new_folder_pass', {})
         self.assertEqual(error['cause']['kind'], 'purpose_unhandled')
+
+    def test_new_folder_report_confirmation_unhandled(self):
+        service = self.start()
+        error = self.act(service, 'new_folder_report_confirmation', {})
+        self.assertEqual(error['cause']['kind'], 'purpose_unhandled')

@@ -492,6 +492,59 @@ class TestStoreOperatorItems(unittest.TestCase):
                      for table in ('queue_items', 'queue_conditions', 'queue_events',
                                    'queue_store_item_sources', 'queue_notifications'))
 
+    def test_project_report_text_asks_confirmation(self):
+        self.c.execute("UPDATE project_routes SET name='billing' WHERE project_id=?", (P,)).close()
+        row = self.write('J', project=P)
+        self.assertEqual(self.run_pass(), 1)
+        self.assertEqual(self.item(row)['texts'].get('ring_text'),
+                         'Project billing waits until you confirm the report of new-folder pass J: '
+                         '/recovery/J/report.txt.')
+
+    def test_report_path_keeps_literal_project_token(self):
+        row = self.write('J', project=P, fields={'report_path': '/r/<project>/report.txt'})
+        self.assertEqual(self.run_pass(), 1)
+        self.assertEqual(self.item(row)['texts'].get('ring_text'),
+                         'Project p waits until you confirm the report of new-folder pass J: '
+                         '/r/<project>/report.txt.')
+
+    def test_project_report_sentence_keeps_template_slot(self):
+        row = self.write('J', project=P, fields={'report_path': '/r/<project>/report.txt'})
+        self.assertEqual(self.run_pass(), 1)
+        self.assertEqual(self.item(row)['texts']['sentence'],
+                         'Project <project> waits until you confirm the report of new-folder pass J: '
+                         '/r/<project>/report.txt.')
+
+    def test_project_report_popup_uses_ring_text(self):
+        path = '/r/<project>/report.txt'
+        project = self.write('P1', project=P, fields={'report_path': path})
+        restore = self.write('J', fields={'report_path': path})
+        self.assertEqual(self.run_pass(), 2)
+        notices = notifier.due_notifications(self.c, self.f.clock, 10)
+        self.assertEqual(len(notices), 2)
+        self.assertEqual({note.item_id: note.text for note in notices}, {
+            self.item(project)['item_id']: 'Project p waits until you confirm the report of new-folder '
+                                           f'pass P1: {path}.',
+            self.item(restore)['item_id']: self.REPORT_PREFIX + path + '.',
+        })
+
+    def test_end_clears_project_report_notice(self):
+        row = self.write('J', project=P)
+        other = self.write('K')
+        self.assertEqual(self.run_pass(), 2)
+        self.assertEqual(self.item(row)['state'], 'pending')
+        self.end(row)
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.item(row)['state'], 'cleared')
+        self.assertEqual(self.item(other)['state'], 'pending')
+
+    def test_new_folder_hold_item_still_unknown(self):
+        row = self.write('J', kind='project_held_new_folder', project=P, fields={})
+        self.assertEqual(self.run_pass(), 0)
+        self.assertEqual(self.skips(), [(str(row), 'unknown_kind:project_held_new_folder')])
+        self.assertEqual(self.source(row), [])
+        self.assertEqual(self.counts(), (0, 0, 0, 0, 0))
+        self.assertEqual(self.position(), row)
+
     def test_report_item_raise_and_end(self):
         for mode in ('pending', 'opened', 'restart', 'same-pass', 'no-clear-control'):
             with self.subTest(mode=mode):
