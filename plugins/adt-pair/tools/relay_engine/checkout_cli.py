@@ -1,4 +1,5 @@
 """Inspect checkout status or send a confirmed registration or unregistration act."""
+import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
@@ -995,6 +996,14 @@ def _connect(store_root):
     return target.client
 
 
+_OPERATOR_HELP = (
+    "Only the operator runs these commands, in their own terminal. Each asks for the password once.\n"
+    "\n"
+    "  adt checkout register --project NAME --repository NAME [--checkout PATH] [--store-root PATH]\n"
+    "  adt checkout unregister [--checkout PATH] [--store-root PATH]"
+)
+
+
 def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Callable,
                    out: Callable[[str], object], connect: Callable = _connect) -> CommandGroup:
     def register(args):
@@ -1008,7 +1017,8 @@ def checkout_group(resolve: Callable, decide_by_path: Callable, *, confirm: Call
         return run_status(args, resolve=resolve, connect=connect, out=out)
 
     def build(commands):
-        group = commands.add_parser('checkout', help="inspect, register or unregister this checkout")
+        group = commands.add_parser('checkout', help="inspect, register or unregister this checkout",
+                                    epilog=_OPERATOR_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
         actions = group.add_subparsers(dest='checkout_action', required=True)
         command = actions.add_parser('register', help='register this checkout; asks for your password once')
         command.add_argument('--project', required=True, metavar='NAME')

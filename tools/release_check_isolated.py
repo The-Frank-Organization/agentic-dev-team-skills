@@ -3,6 +3,7 @@
 import ast
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 import fnmatch
 import hashlib
 import json
@@ -17,14 +18,79 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import NamedTuple
 import uuid
 
 from relay_engine.account_layout import store_root
 
+class Row(NamedTuple):
+    file: str
+    patterns: tuple[str, ...]
+    origins: tuple[tuple[str, str], ...]
+    env: tuple[tuple[str, str], ...] = ()
+
+
+DELIVERY = "tools.adapters.tests.test_delivery_interface"
+SHELL = "tools.adapters.tests.test_shell_lex"
+KIT = "test_kit_requirements"
+BRIDGE = "relay_engine.tests.test_no_bridge_runtime"
+CREATE = "relay_engine.tests.test_store_create_request"
+KIT_PATH = "/source:/source/tools:/source/tools/kit_tests"
+ENGINE_INPUTS = ("tools/relay_engine/*", "tools/adapters/*.py", "tools/adt",
+                 "tools/adt-operator-check", "tools/relay")
+WARNINGS = (("PYTHONWARNINGS", "error::ResourceWarning"),)
+
+
+def adapter_row(module, subject):
+    test = module.replace(".", "/") + ".py"
+    source = "tools/adapters/" + subject + ".py"
+    patterns = ("tools/adapters/__init__.py", source, "tools/adapters/tests/__init__.py", test)
+    return Row(test, patterns, ((module, test), ("tools.adapters." + subject, source)))
+
+
+def engine_row(module, *dependencies):
+    names = (module, *("relay_engine." + name for name in dependencies))
+    origins = tuple((name, "tools/" + name.replace(".", "/") + ".py") for name in names)
+    return Row(origins[0][1], ENGINE_INPUTS, origins, WARNINGS)
+
+
+KIT_TEST = "tools/kit_tests/test_kit_requirements.py"
 APPROVED = {
-    "tools.adapters.tests.test_delivery_interface": (
-        "tools/adapters/__init__.py", "tools/adapters/delivery_interface.py",
-        "tools/adapters/tests/__init__.py", "tools/adapters/tests/test_delivery_interface.py"),
+    DELIVERY: adapter_row(DELIVERY, "delivery_interface"),
+    SHELL: adapter_row(SHELL, "shell_lex"),
+    KIT: Row(KIT_TEST, (KIT_TEST, "README.md", "AGENTS.md", "tools/adt"), ((KIT, KIT_TEST),),
+             (("PYTHONPATH", KIT_PATH),)),
+    BRIDGE: engine_row(BRIDGE, "api_client", "api_service", "lifecycle_paths", "tests.test_api_service"),
+    CREATE: engine_row(CREATE, "api_service", "api_writer", "approval_seal", "store_create",
+                       "tests.test_api_service", "tests.test_api_writer"),
+    "relay_engine.tests.test_store_cli": engine_row(
+        "relay_engine.tests.test_store_cli", "adt_cli", "store_backup", "store_layout",
+        "store_steps"),
+    "relay_engine.tests.test_records_census": engine_row(
+        "relay_engine.tests.test_records_census", "approval_seal", "approvals", "claims", "schema",
+        "slips", "tests.records_support"),
+    "relay_engine.tests.test_seal_secret_messages": engine_row(
+        "relay_engine.tests.test_seal_secret_messages"),
+    "relay_engine.tests.test_seal_worker": engine_row(
+        "relay_engine.tests.test_seal_worker", "approval_seal", "seal_slots", "seal_types",
+        "store_layout", "strings", "tests.seal_standins"),
+    "relay_engine.tests.test_principal_construction": engine_row(
+        "relay_engine.tests.test_principal_construction"),
+    "relay_engine.tests.test_draft_shape": engine_row(
+        "relay_engine.tests.test_draft_shape", "envelope", "rules"),
+    "relay_engine.tests.test_queue_saga": engine_row(
+        "relay_engine.tests.test_queue_saga", "merges", "operator_queue.component",
+        "operator_queue.saga", "tests.test_api_writer", "tests.test_apply_calls",
+        "tests.test_queue_ingest", "tests.records_seal", "tests.test_records_slips"),
+    "relay_engine.tests.test_checkout_route": engine_row(
+        "relay_engine.tests.test_checkout_route", "api_writer", "checkout_lock", "checkout_store",
+        "tests.test_api_writer"),
+    "relay_engine.tests.test_xproject_answer_entry": engine_row(
+        "relay_engine.tests.test_xproject_answer_entry", "api_xproject", "held_relays", "xproject",
+        "tests.records_seal", "tests.test_api_writer", "tests.test_xproject"),
+    "relay_engine.tests.test_queue_ingest": engine_row(
+        "relay_engine.tests.test_queue_ingest", "operator_queue.ingest", "operator_queue.records",
+        "submit", "tests.test_catalogue", "tests.test_submit"),
 }
 GUARD = ("tools/release-check.py", "tools/isolated_runner.py", *(
     f"tools/relay_engine/{name}.py" for name in
@@ -167,26 +233,127 @@ def copy_guard(target):
     return rows
 
 
-def expected_ids(module, source):
-    """Accept only straight-line declarations in this first slice."""
-    classes = {}
-    for node in ast.parse(source).body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+def check_row(module, row):
+    """Check the allowlist before looking up a Git tree."""
+    roots = ("tools/relay_engine/", "tools/adapters/", "tools/kit_tests/")
+    singles = {"tools/adt", "tools/adt-operator-check", "tools/relay", "README.md", "AGENTS.md"}
+
+    def valid(path, pattern=False):
+        if not isinstance(path, str) or "\\" in path or "\0" in path:
+            return False
+        parts = path.split("/")
+        if any(part in ("", ".", "..") for part in parts):
+            return False
+        if any(ch in part for part in (parts[:-1] if pattern else parts) for ch in "*?["):
+            return False
+        return path in singles or path.startswith(roots)
+
+    require(isinstance(row, Row) and valid(row.file), "bad row path")
+    require(row.patterns and all(valid(p, True) for p in row.patterns), "bad pattern")
+    require(all(valid(p) for _, p in row.origins), "bad origin path")
+    origins = dict(row.origins)
+    require(len(origins) == len(row.origins) and origins.get(module) == row.file, "wrong origins")
+    allowed = {("PYTHONPATH", "/source:/source/tools"), ("PYTHONPATH", KIT_PATH), *WARNINGS}
+    require(len(dict(row.env)) == len(row.env) and all(pair in allowed for pair in row.env),
+            "invalid environment")
+
+
+def check_files(row, selected):
+    require(row.file in selected and all(path in selected for _, path in row.origins),
+            "file or origin outside expanded row")
+
+
+def bindings(body, *, top=False):
+    """Collect declarations without importing the staged code on the host."""
+    names = {}
+
+    def bind(name, node):
+        require(name not in names, f"test definition: duplicate {name}")
+        names[name] = node
+
+    for node in body:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
             continue
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+        if not top and isinstance(node, ast.Pass):
             continue
-        if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+        if (top and isinstance(node, ast.If) and not node.orelse
+                and ast.unparse(node.test) == "__name__ == '__main__'"):
             continue
-        require(isinstance(node, ast.ClassDef) and not node.decorator_list and not node.keywords
-                and [ast.unparse(b) for b in node.bases] == ["unittest.TestCase"]
-                and node.name not in classes, "unsupported test definition")
-        methods = classes[node.name] = set()
-        for method in node.body:
-            require(isinstance(method, ast.FunctionDef) and not method.decorator_list
-                    and method.name not in methods, "ambiguous test definition")
-            methods.add(method.name)
-    ids = [f"{module}.{cls}.{name}" for cls in sorted(classes)
-           for name in sorted(classes[cls]) if name.startswith("test")]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bind(node.name, node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                require(alias.name != "*", "test definition: star import")
+                bind(alias.asname or alias.name.split(".")[0], node)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                require(isinstance(target, ast.Name), "test definition: assignment")
+                bind(target.id, node)
+        else:
+            raise ValueError(f"test definition: unsupported statement on line {node.lineno}")
+    return names
+
+
+def test_base(base, names, source, chain=()):
+    """Follow only explicit module aliases. The actual loader checks the list again."""
+    if not isinstance(base, ast.Attribute) or not isinstance(base.value, ast.Name):
+        return False
+    alias = base.value.id
+    statement = names.get(alias)
+    if alias == "unittest" and base.attr == "TestCase":
+        return isinstance(statement, ast.Import) and any(
+            a.name == "unittest" and (a.asname or a.name) == alias for a in statement.names)
+    if not isinstance(statement, ast.ImportFrom) or statement.level or not statement.module:
+        return False
+    imported = next(a.name for a in statement.names if (a.asname or a.name) == alias)
+    path = Path(*statement.module.split("."), imported + ".py")
+    candidates = [folder / path for folder in (source, source / "tools", source / "tools/kit_tests")
+                  if (folder / path).is_file()]
+    if not candidates:
+        return False
+    require(len(candidates) == 1, "test definition: ambiguous base")
+    file, = candidates
+    key = (file, base.attr)
+    require(key not in chain, "test definition: base cycle")
+    require(len(chain) < 3, "test definition: base depth")
+    parents = bindings(ast.parse(file.read_bytes()).body, top=True)
+    cls = parents.get(base.attr)
+    if not isinstance(cls, ast.ClassDef) or not cls.bases:
+        return False
+    require(not cls.decorator_list and not cls.keywords and len(cls.bases) == 1,
+            "test definition: unsupported base")
+    members = bindings(cls.body)
+    require(not any(n.startswith("test") or n == "runTest" for n in members),
+            "test definition: base member")
+    return test_base(cls.bases[0], parents, source, (*chain, key))
+
+
+def expected_ids(module, row, source):
+    names = bindings(ast.parse((source / row.file).read_bytes()).body, top=True)
+    classes = {name: node for name, node in names.items() if isinstance(node, ast.ClassDef)}
+    for name, node in names.items():
+        require(name not in ("load_tests", "setUpModule", "tearDownModule"),
+                f"test definition: {name}")
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+            require(node.value.id not in classes, "test definition: class alias")
+    ids = []
+    for name, cls in sorted(classes.items()):
+        members = bindings(cls.body)
+        require("runTest" not in members, "test definition: runTest")
+        methods = sorted(n for n in members if n.startswith("test"))
+        if not methods:
+            for base in cls.bases:
+                require(not (isinstance(base, ast.Name) and base.id in classes)
+                        and not test_base(base, names, source), "test definition: helper base")
+            continue
+        require(not cls.decorator_list and not cls.keywords, "test definition: decorated class")
+        require(len(cls.bases) == 1 and test_base(cls.bases[0], names, source),
+                "test definition: unknown base")
+        for method in methods:
+            fn = members[method]
+            require(isinstance(fn, ast.FunctionDef) and not fn.decorator_list,
+                    f"test definition: unsupported method {method}")
+            ids.append(f"{module}.{name}.{method}")
     require(ids, "empty test definition")
     return ids
 
@@ -208,6 +375,7 @@ def modules(args, approved):
         require(name in approved and name not in chosen, "select once from approved modules: "
                 + ", ".join(approved))
         require(not sep or re.fullmatch("[1-9][0-9]*", value), "invalid count")
+        check_row(name, approved[name])
         chosen[name] = int(value) if sep else None
     require(chosen, "no modules")
     return chosen
@@ -393,6 +561,60 @@ def test_result(slot, tests):
     return int("fail" in statuses)
 
 
+def docker_ns(text):
+    """Parse UTC inspect timestamps without rounding through floating point."""
+    if isinstance(text, str):
+        match = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?Z", text)
+        if match:
+            stamp = datetime.fromisoformat(match[1])
+            require(stamp.year != 1, "unset Docker time")
+            delta = stamp - datetime(1970, 1, 1)
+            return (delta.days * 86400 + delta.seconds) * 10**9 + int((match[2] or "").ljust(9, "0"))
+    raise ValueError("invalid Docker time")
+
+
+def peak_overlap(intervals):
+    """Sum half-open spans covered by two or more workers, once per span."""
+    events = [(start, 1) for start, _ in intervals] + [(end, -1) for _, end in intervals]
+    previous = active = peak = ns = 0
+    for point, change in sorted(events):
+        if active >= 2:
+            ns += point - previous
+        active += change
+        peak = max(peak, active)
+        previous = point
+    return dict(peak=peak, ns=ns)
+
+
+def intervals(tests, runner, ended):
+    start, end = tests.get("start_ns"), tests.get("end_ns")
+    require(type(start) is int and start > 0, "invalid start_ns")
+    require(type(end) is int and start < end <= runner["first_ns"], "invalid start_ns or end_ns")
+    clock = tests.get("clock")
+    require(isinstance(clock, dict) and set(clock) == {"boot", "time"}
+            and all(isinstance(v, str) and v for v in clock.values()), "invalid clock")
+    try:
+        created, finished = docker_ns(ended.get("started")), docker_ns(ended.get("finished"))
+    except ValueError as exc:
+        raise ValueError("invalid started or finished") from exc
+    require(created < finished, "invalid started or finished order")
+    return dict(start_ns=start, end_ns=end, clock=clock,
+                started_ns=created, finished_ns=finished)
+
+
+def overlaps(workers):
+    reason = None
+    if not workers or any("clock" not in w for w in workers):
+        reason = "missing worker interval"
+    elif any(w["clock"] != workers[0]["clock"] for w in workers):
+        reason = "different test clocks"
+    if reason:
+        return dict(test_overlap=None, container_overlap=None, overlap_reason=reason)
+    return dict(test_overlap=peak_overlap([(w["start_ns"], w["end_ns"]) for w in workers]),
+                container_overlap=peak_overlap([(w["started_ns"], w["finished_ns"]) for w in workers]),
+                overlap_reason=None)
+
+
 def check_evidence(slot, records):
     who = identity(slot)
     require(records["input.json"] == slot, "input.json mismatch")
@@ -424,15 +646,16 @@ def check_evidence(slot, records):
     require(result["seal_difference"] is False, "guard seal_difference")
     for field in ("adopted", "drained"):
         require(runner[field] is True, "runner " + field)
-    require(0 < runner["first_ns"] <= runner["end_ns"] and isinstance(runner["first"], list),
-            "invalid drain record")
+    first, end = runner.get("first_ns"), runner.get("end_ns")
+    require(type(first) is int and type(end) is int and 0 < first <= end, "invalid first_ns or end_ns")
+    require(isinstance(runner["first"], list), "invalid drain record")
     if runner["reason"] not in ("ok", "test failure"):
         raise ValueError(runner["reason"])
     code = test_result(slot, records["evidence/tests.json"])
     require(runner["reason"] == ("test failure" if code else "ok"), "runner reason")
     for value in (ended["exit"], result["command_exit"], result["exit"], runner["test_exit"]):
         require(type(value) is int and value == code, "inconsistent exit")
-    return code, runner["reason"]
+    return code, runner["reason"], intervals(records["evidence/tests.json"], runner, ended)
 
 
 def verdict(slot, code, reason):
@@ -442,25 +665,27 @@ def verdict(slot, code, reason):
 def worker_verdict(plan, slot, folder):
     try:
         require(plan["run"] == slot["run"], "wrong run")
-        code, why = check_evidence(slot, evidence_files(folder))
-        return verdict(slot, code, why)
+        code, why, timing = check_evidence(slot, evidence_files(folder))
+        return verdict(slot, code, why) | timing
     except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
         return verdict(slot, 2, str(exc))
 
 
 def prepare(plan, repo, chosen, approved):
     root = Path(plan["folder"])
-    files = stage(repo, plan["tree"], [pat for m in chosen for pat in approved[m]], root / "source")
+    files = stage(repo, plan["tree"], [pat for m in chosen for pat in approved[m].patterns], root / "source")
     plan.update(files=files, guard=copy_guard(root / "guard"))
     for i, (module, count) in enumerate(chosen.items(), 1):
         number = str(i)
         run = plan["run"]
-        test = module.replace(".", "/") + ".py"
-        source = (root / "source" / test).read_text()
-        ids = expected_ids(module, source)
-        subject, = [f for f in approved[module] if f != test and not f.endswith("/__init__.py")]
-        origins = {module: "/source/" + test, subject[:-3].replace("/", "."): "/source/" + subject}
+        row = approved[module]
+        paths = {f["path"] for f in files}
+        selected = {path for pattern in row.patterns for path in fnmatch.filter(paths, pattern)}
+        check_files(row, selected)
+        ids = expected_ids(module, row, root / "source")
+        origins = {key: "/source/" + path for key, path in row.origins}
         slot = dict(run=run, slot=number, module=module, ids=ids, count=count, origins=origins,
+                    env=dict(row.env),
                     name=f"adt-isolated-{run}-{number}", labels={"adt.run": run, "adt.slot": number},
                     files=files, cap=plan["cap"], seed=expected_seed(run, number),
                     store=str(store_root("/scratch")))
@@ -591,7 +816,9 @@ def supervise(release, plan, receipts, completed):
                 decision = None
             state = obj["State"]
             require(state["Status"] == "exited", "unexpected final container state")
-            write(receipt["folder"] / "exit.json", dict(identity(slot), id=cid, exit=state["ExitCode"]))
+            write(receipt["folder"] / "exit.json",
+                  dict(identity(slot), id=cid, exit=state["ExitCode"],
+                       started=state.get("StartedAt"), finished=state.get("FinishedAt")))
             remove(plan, receipt)
             if decision is None:
                 decision = worker_verdict(plan, slot, receipt["folder"])
@@ -610,7 +837,7 @@ def report(plan, completed, errors):
     report = dict(run=plan["run"], start=plan["start"], end=time.time_ns(), workers=decisions,
                   files=plan.get("files", []), guard=plan.get("guard", []), tree=plan.get("tree"),
                   evidence=code == 0 and all(s["count"] is not None for s in plan["slots"]),
-                  error=why or None, exit=code, notice=NOTICE)
+                  error=why or None, exit=code, notice=NOTICE, **overlaps(decisions))
     root = Path(plan["folder"])
     temp = root / ".isolated.json"
     write(temp, report)

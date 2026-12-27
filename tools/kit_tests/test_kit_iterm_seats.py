@@ -167,6 +167,269 @@ class ItermSeatsCase(KitTreeCase):
         return [s.name for s in plan.seats if not s.left_out]
 
 
+class TestSessionTarget(ItermSeatsCase):
+    session_id = "aBcD0123-4567-89ab-CDEF-0123456789aB"
+
+    def test_session_line(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "parse_session", None)), "A1 requires test_session_line")
+        for sid in (self.session_id, self.session_id.lower(), self.session_id.upper()):
+            target = m.parse_session("window session " + sid)
+            self.assertEqual(target, m.Target("session", None, sid))
+            self.assertEqual((target.mode, target.window_id, target.session_id), ("session", None, sid))
+        for suffix in ("", " new", " abc", " " + self.session_id[:-1], " w0t1p0:" + self.session_id,
+                       " " + self.session_id + " more", " " + self.session_id.replace("a", "g"),
+                       " " + self.session_id.replace("-", ""), " " + self.session_id + "0"):
+            with self.assertRaises(m.Refused) as caught:
+                m.parse_session("window session" + suffix)
+            self.assertEqual(str(caught.exception), "use window session with one full iTerm session ID and no prefix")
+
+    def test_session_value(self):
+        m = self.m
+        self.assertTrue("session_id" in m.Target.__dataclass_fields__, "A1 requires test_session_value")
+        plan = self.plan(["v3-kit.implementer"])
+        session = m.Target("session", None, self.session_id)
+        other = m.Target("session", None, self.session_id[:-1] + "0")
+        window = m.Target("chosen", 7741)
+        pin = m.Pin(self.process, 7741, self.session_id, "/dev/ttys012")
+        parts = [m.selection_check(plan, self.repo, "all", target) for target in
+                 (session, other, window, m.Target("new", None), m.Target("none", None))]
+        self.assertEqual(len(set(parts)), len(parts))
+        first, _, chosen = parts[:3]
+        session_value = first + "-" + m.pin_check(first, pin)
+        window_value = chosen + "-" + m.pin_check(chosen, pin)
+        self.assertIsNone(m.decide(window, window_value, chosen))
+        self.assertEqual(m.decide(session, window_value, first), "R18")
+        self.assertEqual(m.decide(window, session_value, chosen), "R18")
+        m.iterm_process.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+
+    def test_other_values_do_not_change(self):
+        m = self.m
+        seat = m.Seat(1, "v3-kit.implementer@adt-skills", "/fixture/unused", "adt-orchestrator:pair-implementer",
+                      role="implementer", team="v3-kit", group="v3-kit")
+        plan = m.Plan("adt-skills", [seat])
+        for mode, number, expected in (("chosen", 7741, "149519e9"), ("new", None, "73fe7685"),
+                                       ("none", None, "2806f60b")):
+            target = m.Target(mode, number)
+            self.assertEqual(m.selection_check(plan, "/fixture/repo", "all", target), expected)
+            self.assertNotEqual(m.selection_check(plan, "/fixture/other", "all", target), expected)
+
+    def test_session_refusal_texts(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "refusal_text", None)), "A1 requires test_session_refusal_texts")
+        expected = {
+            "R7": "iTerm is not present on this host, so iTerm session ID SESSION cannot be used; show the table again without a window line",
+            "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm session ID SESSION cannot be checked; show the table again and choose a window or a session",
+            "R26": "iTerm session ID SESSION is not open, has no terminal, or stands in more than one open pane; show the table again and choose a window or a session",
+            "R27": "iTerm session ID SESSION can no longer be confirmed as the table showed it: it was closed or moved to another window, it lost or changed its terminal, more than one pane has this ID, or the iTerm process changed or could not be read; show the table again and choose a window or a session",
+        }
+        for sid in (self.session_id, self.session_id.lower()):
+            for code, line in expected.items():
+                self.assertEqual(m.refusal_text(code, m.Target("session", None, sid)), line.replace("SESSION", sid))
+
+
+class TestSessionRead(ItermSeatsCase):
+    sid = "aBcD0123-4567-89ab-CDEF-0123456789aB"
+    tty = "/dev/ttys012"
+    part1 = "01234567"
+    unusual = ("missing value", "(framer pane)", "(embedded)")
+
+    def pane(self, window=7741, tab=1, sid=sid, terminal=tty):
+        return self.m.SessionEntry(window, tab, sid, terminal)
+
+    def fields(self, entries):
+        # Each tab has a window number, tab number, count and the pane triples of L2.
+        fields = []
+        for (window, tab), group in itertools.groupby(entries, key=lambda e: (e.window_id, e.tab)):
+            panes = list(group)
+            fields.extend([str(window), str(tab), str(len(panes))])
+            for pane in panes:
+                kind = "absent" if pane.terminal is None else "tty"
+                fields.extend([pane.session_id, kind, pane.terminal or ""])
+        return fields
+
+    def read(self, entries):
+        self.m.read_iterm.side_effect = [self.fields(entries)]
+        return self.m.list_sessions()
+
+    def pin(self):
+        return self.m.Pin(self.process, 7741, self.sid, self.tty)
+
+    def lookup(self, entries):
+        m = self.m
+        m.read_iterm.side_effect = [self.fields(entries)]
+        return m.find_session_pin(self.sid, self.part1, m.pin_check(self.part1, self.pin()))
+
+    def refused(self, code, entries):
+        m = self.m
+        with self.assertRaises(m.Refused) as caught:
+            self.lookup(entries)
+        self.assertEqual(str(caught.exception), m.refusal_text(code, m.Target("session", None, self.sid)))
+
+    def test_session_rows(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_line", None)), "A2 requires test_session_rows")
+        entries = [self.pane(sid=self.sid.lower()), self.pane(tab=2), self.pane(tab=3, terminal=None),
+                   self.pane(tab=4, sid="not a full ID"), self.pane(7742)]
+        self.assertEqual(self.read(entries), entries)
+        m.read_iterm.assert_called_once_with(m.ALL_SESSIONS, [], 60)
+        self.assertEqual([m.session_line(e) for e in entries[1:4]], [
+            f"  window 7741, tab 2: {self.sid}, {self.tty}",
+            f"  window 7741, tab 3: {self.sid} (not usable: no terminal)",
+            "  window 7741, tab 4: (not usable: no full session ID)",
+        ])
+
+    def test_unusual_terminals(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "local_terminal", None)), "A2 requires test_unusual_terminals")
+        chosen = self.pane()
+        local = self.pane(7742, sid=self.sid.upper())
+        for text in (*self.unusual, "private text", "/dev/tty", "/dev/tty1!", "/dev/ttyé", "/dev/ttys0/a"):
+            self.assertIsNone(m.local_terminal(text))
+            near = self.pane(sid=self.sid.lower(), terminal=text)
+            far = self.pane(7742, sid=self.sid.lower(), terminal=text)
+            for panes in ([chosen, near], [chosen, local, far], [near, chosen], [chosen, far]):
+                entries = self.read(panes)
+                self.assertEqual(m.session_pin(self.process, entries, self.sid), self.pin())
+                self.assertEqual(self.lookup(entries), self.pin())
+                for entry in entries:
+                    if entry.terminal == text:
+                        self.assertEqual(m.session_line(entry),
+                                         f"  window {entry.window_id}, tab 1: {entry.session_id} (not usable: no terminal)")
+            entries = self.read([self.pane(terminal=text), local])
+            self.assertIsNone(m.session_pin(self.process, entries, self.sid))
+            self.assertEqual(m.session_line(entries[0]), f"  window 7741, tab 1: {self.sid} (not usable: no terminal)")
+        self.assertIsNone(m.local_terminal(None))
+        for tty in (self.tty, "/dev/ttyA1", "/dev/tty0"):
+            self.assertEqual(m.local_terminal(tty), tty)
+
+    def test_ids_count_over_all_windows(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_pin", None)), "A2 requires test_ids_count_over_all_windows")
+        chosen, far = self.pane(), self.pane(7742)
+
+        def match(*entries):
+            return m.session_pin(self.process, list(entries), self.sid)
+
+        self.assertTrue(match(chosen, far) is None, "Python lookup accepted an ID repeated in another window")
+        self.assertIsNone(match())
+        self.assertIsNone(match(self.pane(sid=self.sid.lower())))
+        self.assertIsNone(match(chosen, self.pane(tab=2)))
+        self.assertIsNone(match(chosen, far, self.pane(7743)))
+        self.assertIsNone(match(chosen, self.pane(terminal=None)))
+        self.assertEqual(match(chosen, self.pane(7742, sid=self.sid.upper())), self.pin())
+
+    def test_duplicate_with_an_unusual_terminal(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_pin", None)), "A2 requires test_duplicate_with_an_unusual_terminal")
+        for window in (7741, 7742):
+            for terminal in (*self.unusual, None):
+                duplicate = [self.pane(), self.pane(window, terminal=terminal)]
+                control = [self.pane(), self.pane(window, sid=self.sid.lower(), terminal=terminal)]
+                self.assertIsNone(m.session_pin(self.process, self.read(duplicate), self.sid))
+                self.refused("R27", duplicate)
+                self.assertEqual(m.session_pin(self.process, self.read(control), self.sid), self.pin())
+                self.assertEqual(self.lookup(control), self.pin())
+
+    def test_malformed_session_records(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "list_sessions", None)), "A2 requires test_malformed_session_records")
+        good = self.fields([self.pane()])
+        for prefix, window in (([], "7741"), (good, "7742")):
+            record = [window, "1", "1", self.sid, "tty", self.tty]
+            bad = [record[:-1], record + ["extra"], record[:4] + ["absent", self.tty]]
+            for i, values in enumerate((["", "0", "-1", "01", "1" * 20], ["0", "01", "-1", "a", "1" * 10],
+                                        ["0", "2", "-2"], ["", "bad\nid"], ["unknown"], ["", "bad\tterminal"])):
+                for value in values:
+                    bad.append(record[:i] + [value] + record[i + 1:])
+            for broken in bad:
+                m.read_iterm.side_effect = [prefix + broken]
+                with self.assertRaises(m.ItermNoAnswer):
+                    m.list_sessions()
+
+    def test_session_lookup_table(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "find_session_pin", None)), "A2 requires test_session_lookup_table")
+        panes = [self.pane()]
+        m.iterm_present.return_value = False
+        self.refused("R7", panes)
+        m.iterm_process.assert_not_called()
+        m.iterm_present.return_value = True
+        for error in (m.ProcessUnreadable, m.ProcessNotUnique):
+            m.iterm_process.side_effect = error
+            self.refused("R24", panes)
+        m.iterm_process.side_effect = None
+        m.iterm_process.return_value = None
+        self.refused("R27", panes)
+        m.read_iterm.assert_not_called()
+        m.iterm_process.return_value = self.process
+        for reply, reason in ((m.ItermNoAnswer("no reply in time"), "no reply in time"),
+                              (m.ItermNoAnswer("error number -600"), "error number -600"),
+                              (["7741"], "error number -1700")):
+            m.read_iterm.side_effect = [reply]
+            with self.assertRaises(m.Refused) as caught:
+                m.find_session_pin(self.sid, self.part1, m.pin_check(self.part1, self.pin()))
+            self.assertEqual(str(caught.exception), m.REFUSALS["R9"].format(category=reason))
+        for entries in ([], [self.pane(sid=self.sid.lower())], panes * 2, panes * 3, [self.pane(terminal=None)],
+                        [self.pane(7742)], [self.pane(terminal="/dev/ttys099")]):
+            self.refused("R27", entries)
+        m.iterm_process.return_value = m.ItermProcess(102, self.process.started)
+        self.refused("R27", panes)
+        m.iterm_process.return_value = self.process
+        self.assertEqual(self.lookup(panes), self.pin())
+
+    def test_moves(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "find_session_pin", None)), "A2 requires test_moves")
+        other = self.sid.lower()
+        for entries in ([self.pane(), self.pane(tab=2, sid=other)],
+                        [self.pane(sid=other), self.pane(tab=2)],
+                        [self.pane(sid=other), self.pane()]):
+            self.assertEqual(self.lookup(entries), self.pin())
+        self.refused("R27", [self.pane(sid=other), self.pane(7742)])
+
+    def test_window_pin_from_the_same_read(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "window_pin", None)), "A2 requires test_window_pin_from_the_same_read")
+        ssh = ["remote", "tty", "(framer pane)"]
+        empty = [ABSENT, ["web", "absent", ""]]
+        for tabs in ([("shell", [ABSENT, ANCHOR, OTHER])], [("shell", [ANCHOR, ABSENT, OTHER])],
+                     [("Docs", empty), ("shell", [ANCHOR, OTHER])], [("shell", [ssh, ANCHOR])],
+                     [("remote", [ssh])], [("Docs", empty)]):
+            for others in ([OTHER], [ABSENT, OTHER]):
+                fields = window_record(7742, ("notes", others)) + window_record(7741, *tabs)
+                m.read_iterm.side_effect = [fields]
+                windows = m.list_windows()
+                entries = [self.pane(window, index, sid, terminal if kind == "tty" else None)
+                           for window, records in ((7742, [("notes", others)]), (7741, tabs))
+                           for index, (_, panes) in enumerate(records, 1) for sid, kind, terminal in panes]
+                shared = self.read(entries)
+                for w in windows:
+                    expected = m.Pin(self.process, w.window_id, *w.anchor) if w.anchor else None
+                    self.assertEqual(m.window_pin(self.process, shared, w.window_id), expected)
+                if not windows[1].anchor:
+                    m.read_iterm.side_effect = [fields]
+                    with self.assertRaises(m.Refused) as caught:
+                        m.window_list(m.Target("chosen", 7741))
+                    self.assertEqual(str(caught.exception), m.REFUSALS["R25"].format(window=7741))
+        literal = self.pane(terminal="missing value")
+        for panes in ([literal], [self.pane(), literal], [self.pane(), self.pane(7742, terminal="missing value")]):
+            entries = self.read(panes)
+            with self.assertRaises(m.ItermNoAnswer):
+                m.window_pin(self.process, entries, 7741)
+
+    def test_session_source_is_read_only(self):
+        m = self.m
+        self.assertTrue(hasattr(m, "ALL_SESSIONS"), "A2 requires test_session_source_is_read_only")
+        source = m.ALL_SESSIONS
+        self.assertIn(m._READ_PANES, source)
+        self.assertIn('if not (application "iTerm" is running)', source)
+        self.assertIn("repeat with w in windows", source)
+        self.assertIn("sessions of t", source)
+        self.assertNotRegex(source.lower(), r"\b(create|split|write|select|activate|current window|front window)\b")
+
+
 class TestSelection(ItermSeatsCase):
     names = ["v3-kit.implementer", "v3-kit.planner"]
 
@@ -896,6 +1159,403 @@ class TestSelection(ItermSeatsCase):
     def test_r18_text_matches_design(self):
         self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
+
+
+class TestSessionCommands(ItermSeatsCase):
+    names = TestSelection.names
+    invoke = TestSelection.invoke
+    window_table = TestSelection.window_table
+    fields = TestSessionRead.fields
+    pane = TestSessionRead.pane
+    sid = TestSessionRead.sid
+    tty = TestSessionRead.tty
+    choice = "session " + sid
+    label = f"iTerm window ID 7741, session ID {sid}, terminal {tty}"
+
+    def ready(self):
+        try:
+            target = self.m.parse_window("window " + self.choice)
+        except self.m.Refused:
+            return False
+        return target == self.m.Target("session", None, self.sid)
+
+    def data(self, entries=None):
+        self.text = self.seat_file(self.names)
+        self.target = self.m.Target("session", None, self.sid)
+        self.entries = [self.pane()] if entries is None else entries
+        self.m.read_iterm.side_effect = self.window_reply
+
+    def window_reply(self, source, argv, timeout_s):
+        if source == self.m.ALL_SESSIONS:
+            self.assertEqual(argv, [])
+            return self.fields(self.entries)
+        if source == self.m.LIST_WINDOWS:
+            return window_record(7741, ("secret tab", [[self.sid, "tty", self.tty]]))
+        if source == self.m.WINDOW_SESSIONS:
+            self.assertEqual(argv, ["7741"])
+            return ["found", self.sid, "tty", self.tty]
+        raise AssertionError(source)
+
+    def table(self, *args):
+        return self.window_table(self.text, self.choice, *args)
+
+    def value(self, *args):
+        return ("--selection-check", table_value(self.table(*args)))
+
+    def open_session(self, *args, **kwargs):
+        return self.invoke("open", self.text, *args, window=self.choice, **kwargs)
+
+    def refusal(self, result, reason, category="timeout"):
+        code, out, err, launch = result
+        message = (self.m.REFUSALS["R9"].format(category=category) if reason == "R9"
+                   else self.m.REFUSALS[reason] if reason in ("R18", "R19")
+                   else self.m.refusal_text(reason, self.target))
+        self.assertEqual((code, out, err), (2, "", f"iterm-seats: refused: {message}\n"))
+        launch.assert_not_called()
+
+    def test_last_window_line_wins_for_each_kind(self):
+        self.assertTrue(self.ready(), "A4 requires test_last_window_line_wins_for_each_kind")
+        self.data()
+        for first, middle, last in itertools.permutations(("7741", "new", self.choice)):
+            args = ("--set", "window " + middle, "--set", "window " + last)
+            table = self.window_table(self.text, first, *args)
+            self.assertEqual(table, self.window_table(self.text, last))
+            check = ("--selection-check", table_value(table))
+            actual = self.invoke("open", self.text, *args, *check, window=first)
+            direct = self.invoke("open", self.text, *check, window=last)
+            self.assertEqual(actual[0], 0)
+            self.assertEqual(actual[:3], direct[:3])
+            actual[3].assert_called_once()
+            self.assertEqual(actual[3].call_args, direct[3].call_args)
+
+    def test_session_value_is_checked_before_the_lookup(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_value_is_checked_before_the_lookup")
+        self.data()
+        check = self.value()[1]
+        other = ("0" if check[0] != "0" else "1") + check[1:]
+        window = table_value(self.window_table(self.text, "7741"))
+        with mock.patch.object(self.m, "layout") as layout:
+            self.m.iterm_process.reset_mock()
+            self.m.read_iterm.reset_mock()
+            for flags in ((), ("--dry-run",)):
+                for value in (None, check[:8], other, window):
+                    args = () if value is None else ("--selection-check", value)
+                    self.refusal(self.open_session(*flags, *args), "R19" if value is None else "R18")
+                    self.refusal(self.open_session(*flags, *args, present=False), "R7")
+            layout.assert_not_called()
+            self.m.read_iterm.assert_not_called()
+            self.m.iterm_process.assert_not_called()
+
+    def test_duplicate_in_the_commands(self):
+        self.assertTrue(self.ready(), "A4 requires test_duplicate_in_the_commands")
+        self.data()
+        check = self.value()
+        good = self.fields(self.entries)
+        for window in (7741, 7742):
+            for terminal in (*TestSessionRead.unusual, None):
+                bad = self.fields([self.pane(), self.pane(window, terminal=terminal)])
+                self.m.read_iterm.side_effect = [bad]
+                self.refusal(self.invoke("table", self.text, window=self.choice), "R26")
+                for flags, reads in ((("--dry-run",), [bad]), ((), [bad]), ((), [good, bad])):
+                    self.m.read_iterm.reset_mock()
+                    self.m.read_iterm.side_effect = reads
+                    self.refusal(self.open_session(*flags, *check), "R27")
+                    self.assertEqual(self.m.read_iterm.call_count, len(reads))
+
+    def test_session_table(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_table")
+        self.data()
+        lines = self.table().splitlines()
+        self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 2 seats — window: {self.label}")
+        self.assertEqual(lines[lines.index("Open iTerm sessions:") + 1], f"  window 7741, tab 1: {self.sid}, {self.tty}")
+        self.assertIn("Window:        window 7741, or window new", lines)
+        self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+        self.refusal(self.invoke("table", self.text, window=self.choice, present=False), "R7")
+        for error in (self.m.ProcessUnreadable, self.m.ProcessNotUnique, None):
+            with mock.patch.object(self.m, "iterm_process", side_effect=error, return_value=None):
+                self.refusal(self.invoke("table", self.text, window=self.choice), "R24" if error else "R26")
+        for entries in ([], [self.pane(sid=self.sid.lower())], [self.pane()] * 3,
+                        *([self.pane(terminal=t)] for t in (None, *TestSessionRead.unusual))):
+            self.entries = entries
+            self.refusal(self.invoke("table", self.text, window=self.choice), "R26")
+        for answer, category in ((["7741"], "error number -1700"), (self.m.ItermNoAnswer("timeout"), "timeout")):
+            self.m.read_iterm.side_effect = [answer]
+            self.refusal(self.invoke("table", self.text, window=self.choice), "R9", category)
+
+    def test_one_read_for_the_table(self):
+        self.assertTrue(self.ready(), "A4 requires test_one_read_for_the_table")
+        self.data()
+        for flags in ((), ("--sessions",)):
+            self.m.read_iterm.reset_mock()
+            self.m.read_iterm.side_effect = [self.fields([self.pane()]), self.fields([self.pane(7742)])]
+            table = self.table(*flags)
+            self.m.read_iterm.assert_called_once_with(self.m.ALL_SESSIONS, [], 60)
+            self.assertTrue(table.splitlines()[0].endswith(self.label))
+            self.assertIn(f"  window 7741, tab 1: {self.sid}, {self.tty}\n", table)
+            self.assertIn("Window:        window 7741, or window new\n", table)
+            first, second = table_value(table).split("-")
+            pin = self.m.Pin(self.process, 7741, self.sid, self.tty)
+            self.assertEqual(second, self.m.pin_check(first, pin))
+
+    def test_sessions_option_changes_no_value(self):
+        self.assertTrue(self.ready(), "A4 requires test_sessions_option_changes_no_value")
+        self.data()
+
+        def same(window):
+            plain = self.window_table(self.text, window)
+            detailed = self.window_table(self.text, window, "--sessions")
+            self.assertEqual(table_value(plain), table_value(detailed))
+
+        for window in (None, "7741", "new", self.choice):
+            same(window)
+        ssh = ["remote", "tty", "(framer pane)"]
+        empty = [ABSENT, ["web", "absent", ""]]
+        for tabs in ([("shell", [ABSENT, ANCHOR, OTHER])], [("shell", [ANCHOR, ABSENT, OTHER])],
+                     [("Docs", empty), ("shell", [ANCHOR, OTHER])], [("shell", [ssh, ANCHOR])], [("remote", [ssh])]):
+            for others in ([OTHER], [ABSENT, OTHER]):
+                windows = window_record(7742, ("notes", others)) + window_record(7741, *tabs)
+                entries = [self.pane(window, index, sid, terminal if kind == "tty" else None)
+                           for window, records in ((7742, [("notes", others)]), (7741, tabs))
+                           for index, (_, panes) in enumerate(records, 1) for sid, kind, terminal in panes]
+                self.m.read_iterm.side_effect = [windows, self.fields(entries)]
+                same("7741")
+        for panes, reason in (([self.pane(7742)], "R21"), ([self.pane(terminal=None)], "R25")):
+            self.m.read_iterm.side_effect = [self.fields(panes)]
+            result = self.invoke("table", self.text, "--sessions", window="7741")
+            TestSelection.window_refusal(self, result, reason)
+
+        for problem, reason in ((None, "R21"), (self.m.ProcessUnreadable, "R24"), (self.m.ProcessNotUnique, "R24")):
+            with mock.patch.object(self.m, "iterm_process", side_effect=problem, return_value=None):
+                result = self.invoke("table", self.text, "--sessions", window="7741")
+                TestSelection.window_refusal(self, result, reason)
+        for answer, category in ((self.m.ItermNoAnswer("timeout"), "timeout"), (["7741"], "error number -1700")):
+            self.m.read_iterm.side_effect = [answer]
+            result = self.invoke("table", self.text, "--sessions", window="7741")
+            TestSelection.window_refusal(self, result, "R9", category)
+
+    def test_which_list_the_table_prints(self):
+        self.assertTrue(self.ready(), "A4 requires test_which_list_the_table_prints")
+        other = self.sid.lower()
+        self.data([self.pane(), self.pane(sid=other, terminal="(embedded)"),
+                   self.pane(tab=2, sid="private id", terminal="(framer pane)")])
+        windows = window_record(7741, ("hidden +", [[self.sid, "tty", self.tty], [other, "tty", "(embedded)"]]),
+                                ("hidden *", [["private id", "tty", "(framer pane)"]]))
+        expected = [f"  window 7741, tab 1: {self.sid}, {self.tty}",
+                    f"  window 7741, tab 1: {other} (not usable: no terminal)",
+                    "  window 7741, tab 2: (not usable: no full session ID)"]
+        for window, flags in itertools.product((None, "7741", "new", self.choice), ((), ("--sessions",))):
+            sessions = window == self.choice or bool(flags)
+            self.m.read_iterm.reset_mock()
+            self.m.read_iterm.side_effect = [self.fields(self.entries) if sessions else windows]
+            table = self.window_table(self.text, window, *flags)
+            source = self.m.ALL_SESSIONS if sessions else self.m.LIST_WINDOWS
+            self.m.read_iterm.assert_called_once_with(source, [], 60)
+            rows = [line for line in table.splitlines() if line.startswith("  window ")]
+            self.assertEqual(table.count("Open iTerm windows:"), int(not sessions))
+            self.assertEqual(table.count("Open iTerm sessions:"), int(sessions))
+            if sessions:
+                self.assertEqual(rows, expected)
+                self.assertNotRegex(table, "hidden|embedded|framer pane|private id")
+            else:
+                self.assertEqual(rows, ['  window 7741: 2 tabs, "hidden +", "hidden *"'])
+
+    def test_literal_missing_value_with_sessions(self):
+        self.assertTrue(self.ready(), "A4 requires test_literal_missing_value_with_sessions")
+        self.data()
+        for window in (7741, 7742):
+            for literal in (self.pane(window, terminal="missing value"), self.pane(window, sid="missing value")):
+                self.entries = [self.pane(), literal]
+                result = self.invoke("table", self.text, "--sessions", window="7741")
+                TestSelection.window_refusal(self, result, "R9", "error number -1700")
+
+    def test_session_footer(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_footer")
+        first = self.pane(sid=self.sid.lower(), terminal=None)
+        self.data([first, self.pane(7742)])
+        for window in (None, "new", "7742", self.choice):
+            table = self.window_table(self.text, window, "--sessions")
+            footer = [line for line in table.splitlines() if line.startswith("Window:")]
+            self.assertEqual(footer, ["Window:        window 7742, or window new"])
+        self.entries = [first, self.pane(7742, terminal=None)]
+        self.assertIn("Window:        window new\n", self.window_table(self.text, None, "--sessions"))
+
+        literal = self.pane(sid=self.sid.lower(), terminal="missing value")
+        self.entries = [literal, self.pane(7742)]
+        for window in (None, "new", self.choice):
+            table = self.window_table(self.text, window, "--sessions")
+            self.assertIn("Window:        window 7742, or window new\n", table)
+            self.assertNotIn("missing value", table)
+        self.entries = [literal]
+        table = self.window_table(self.text, None, "--sessions")
+        self.assertIn("Window:        window new\n", table)
+        self.assertNotIn("missing value", table)
+
+    def test_sessions_only_for_table(self):
+        self.data()
+        with self.assertRaises(SystemExit) as error:
+            self.invoke("open", self.text, "--sessions")
+        self.assertEqual(error.exception.code, 2)
+
+    def test_session_open_end_to_end(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_open_end_to_end")
+        self.data()
+        flags = {"claude": "--dangerously-skip-permissions", "codex": "--dangerously-bypass-approvals-and-sandbox"}
+        for make, mode in itertools.product(flags, ("stock", "bypass")):
+            change = ("--set", f"all make={make} mode={mode}")
+            for table_args, open_args in TestSelection.scopes(self):
+                count = 1 if "--seat" in open_args else 2
+                check = self.value(*change, *table_args)
+                self.m.read_iterm.reset_mock()
+                result = self.open_session(*change, *open_args, *check, reply=success(count, not open_args))
+                code, out, err, launch = result
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(out.splitlines()[0], "window: " + self.label)
+                self.assertIn(f" in iTerm window ID 7741, with session ID {self.sid}\n", out)
+                self.assertEqual(self.m.read_iterm.call_args_list, [mock.call(self.m.ALL_SESSIONS, [], 60)] * 2)
+                launch.assert_called_once()
+                self.m.read_iterm.reset_mock()
+                status, dry, errors, start = self.open_session(*change, *open_args, *check, "--dry-run")
+                self.assertEqual((status, errors), (0, ""))
+                self.assertEqual(dry.splitlines()[0], "window: " + self.label)
+                self.assertEqual(dry, out.partition("commands sent: ")[0] + "dry run: nothing opened\n")
+                self.m.read_iterm.assert_called_once_with(self.m.ALL_SESSIONS, [], 60)
+                start.assert_not_called()
+                argv = launch.call_args.args[0]
+                pin = self.m.Pin(self.process, 7741, self.sid, self.tty)
+                prefix = self.m.session_argv([], pin)
+                self.assertEqual(argv[:len(prefix)], prefix)
+                self.assertEqual(prefix[-3:], ["7741", self.sid, self.tty])
+                commands = [arg for arg in argv[len(prefix):] if "adt connect --key" in arg]
+                self.assertEqual(len(commands), count)
+                for command in commands:
+                    self.assertIn(f" && '{make}' ", command)
+                    for client, flag in flags.items():
+                        self.assertEqual(command.count(flag), int(mode == "bypass" and make == client))
+
+    def test_layout_and_refusals(self):
+        self.assertTrue(self.ready(), "A4 requires test_layout_and_refusals")
+        self.data()
+        check = self.value()
+        good = self.fields(self.entries)
+        moved = self.fields([self.pane(7742)])
+        for flags, prior in ((("--dry-run",), []), ((), []), ((), [good])):
+            for bad, reason in (([], "R27"), (moved, "R27"), (self.fields([self.pane(terminal=None)]), "R27"),
+                                (self.fields([self.pane(terminal="/dev/ttys099")]), "R27"),
+                                (self.m.ItermNoAnswer("timeout"), "R9")):
+                self.m.read_iterm.side_effect = [*prior, bad]
+                self.refusal(self.open_session(*flags, *check), reason)
+            for process, reason in ((self.m.ProcessUnreadable, "R24"), (self.m.ProcessNotUnique, "R24"),
+                                    (None, "R27"), (self.m.ItermProcess(101, "later"), "R27")):
+                self.m.read_iterm.side_effect = [*prior, good]
+                with mock.patch.object(self.m, "iterm_process", side_effect=[self.process] * len(prior) + [process]):
+                    self.refusal(self.open_session(*flags, *check), reason)
+        retabbed = self.fields([self.pane(sid=self.sid.lower()), self.pane(tab=2)])
+        self.m.read_iterm.side_effect = [retabbed, good]
+        code, out, err, launch = self.open_session(*check, reply=(progress("refused R27"), 0))
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[0], "window: " + self.label)
+        self.assertEqual(err, "iterm-seats: refused: " + self.m.refusal_text("R27", self.target) + "\n")
+        launch.assert_called_once()
+        self.m.read_iterm.side_effect = [good, retabbed]
+        self.assertEqual(self.open_session(*check)[0], 0)
+
+    def test_session_recovery(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_recovery")
+        self.names = ["a.planner", "b.planner", "c.planner", "d.planner"]
+        self.data()
+        sent, unknown, c, d = [name + "@" + PROJECT for name in self.names]
+        stop = progress(*writes(1), "attempt 2", "stop-before 3 9027"), 1
+        code, _, err, launch = self.open_session(*self.value(), reply=stop)
+        self.assertEqual(code, 1)
+        launch.assert_called_once()
+        self.assertIn("the chosen session could not be confirmed", err)
+        self.assertIn(f"commands sent: {sent}\nnot sent: {c} {d}\noutcome unknown: {unknown}\n", err)
+        exclude = ("--set", sent + " out", "--set", unknown + " out")
+        check = self.value("--each-seat", *exclude)
+        for address in (sent, unknown, c, d):
+            code, out, err, launch = self.open_session(*exclude, "--seat", address, *check, reply=success(1, False))
+            if address in (sent, unknown):
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("is left out", err)
+                launch.assert_not_called()
+            else:
+                self.assertEqual((code, err), (0, ""))
+                launch.assert_called_once()
+                argv = launch.call_args.args[0]
+                prefix = self.m.session_argv([], self.m.Pin(self.process, 7741, self.sid, self.tty))
+                self.assertEqual(argv[:len(prefix)], prefix)
+                self.assertEqual(argv[len(prefix) + 3], address.split("@")[0])
+        self.entries = []
+        self.refusal(self.invoke("table", self.text, "--each-seat", *exclude, window=self.choice), "R26")
+
+    def test_environment_changes_nothing(self):
+        self.assertTrue(self.ready(), "A4 requires test_environment_changes_nothing")
+        self.data()
+        forbidden = {"ITERM_SESSION_ID", "TERM_SESSION_ID"}
+
+        class Environment(dict):
+            def __getitem__(env, key):
+                reads.add(key)
+                return super().__getitem__(key)
+
+            def get(env, key, default=None):
+                reads.add(key)
+                return super().get(key, default)
+
+            def __contains__(env, key):
+                reads.add(key)
+                return super().__contains__(key)
+
+        def verify():
+            self.assertFalse(reads & forbidden)
+
+        baseline = None
+        for marker, value in itertools.product((False, True), (None, self.sid, self.sid.lower(), "")):
+            reads = set()
+            env = Environment()
+            if marker:
+                env.update(CODEX_THREAD_ID="thread", ADT_HOST="codex")
+            if value is not None:
+                env.update(dict.fromkeys(forbidden, value))
+            with mock.patch.object(os, "environ", env):
+                table = self.table()
+                check = ("--selection-check", table_value(table))
+                dry = self.open_session(*check, "--dry-run")
+                opened = self.open_session(*check)
+                self.assertEqual((dry[0], opened[0]), (0, 0))
+                output = table, dry[:3], opened[:3], opened[3].call_args, self.window_table(self.text, None)
+                if baseline is None:
+                    baseline = output
+                self.assertEqual(output, baseline)
+                verify()
+                for key in forbidden:
+                    reads.clear()
+                    os.getenv(key)
+                    with self.assertRaises(AssertionError):
+                        verify()
+        sources = (self.m.ITERM_PROCESSES, self.m.ALL_SESSIONS, self.m.LIST_WINDOWS, self.m.WINDOW_SESSIONS,
+                   "\n".join(self.m.session_argv([], self.m.Pin(self.process, 7741, self.sid, self.tty))),
+                   "\n".join(self.m.CHOSEN_APPLESCRIPT))
+        for source in sources:
+            for key in forbidden:
+                self.assertNotIn(key, source)
+            self.assertNotRegex(source.lower(), r"\b(activate|current window|front window)\b")
+        self.assertIn("activate", self.m.APPLESCRIPT)
+
+    def test_sessions_without_a_list(self):
+        self.assertTrue(self.ready(), "A4 requires test_sessions_without_a_list")
+        self.data()
+        for window in (None, "new"):
+            plain = self.window_table(self.text, window, present=False)
+            self.assertEqual(self.window_table(self.text, window, "--sessions", present=False), plain)
+            for error, reason in ((None, "iTerm is not running"), (self.m.ProcessUnreadable, "could not be read"),
+                                  (self.m.ProcessNotUnique, "More than one iTerm process runs")):
+                with mock.patch.object(self.m, "iterm_process", side_effect=error, return_value=None):
+                    table = self.window_table(self.text, window, "--sessions")
+                    self.assertIn(reason, table)
+                    self.assertIn("Window:        window new\n", table)
+            with mock.patch.object(self.m, "list_sessions", side_effect=self.m.ItermNoAnswer("timeout")):
+                self.assertIn("iTerm did not answer (timeout)", self.window_table(self.text, window, "--sessions"))
 
 
 class TestItermProcess(ItermSeatsCase):
@@ -1632,8 +2292,121 @@ end try
 end run'''.splitlines())
 
 
-def walk_source(source, answers, shell=True, shown=None):
+# Expected fixed lines, independent of the script. Interpret the loop's actual
+# window scope and the stop handler so a changed branch changes the trace.
+SESSION_CHECKS = tuple('''try
+set observedProcess to do shell script processText
+on error
+error number 9027
+end try
+considering case
+if observedProcess is not expectedProcess then error number 9027
+end considering
+tell application "iTerm"
+set anchorCount to 0
+considering case
+repeat with candidateWindow in windows
+repeat with tabRef in tabs of candidateWindow
+repeat with sessionRef in sessions of tabRef
+if (unique ID of sessionRef) is anchorID then
+set anchorCount to anchorCount + 1
+set w to contents of candidateWindow
+set matchedPane to contents of sessionRef
+end if
+end repeat
+end repeat
+end repeat
+if anchorCount is not 1 then error number 9027
+if (id of w) is not wantedID then error number 9027
+if (tty of matchedPane) is not anchorTTY then error number 9027
+end considering
+if firstTab then set originalTab to current tab of w'''.splitlines())
+
+
+def walk_session_source(source, answers, shell):
+    events = []
+    pc = 0
+
+    def take(*lines):
+        nonlocal pc
+        if tuple(source[pc:pc + len(lines)]) != lines:
+            raise AssertionError((pc, lines, source[pc:pc + len(lines)]))
+        pc += len(lines)
+
+    def stop(number):
+        nonlocal pc
+        pc = source.index("on error errText number errNum")
+        take("on error errText number errNum")
+        if source[pc] == "set errNum to 9027":
+            take("set errNum to 9027")
+            number = 9027
+        take("if firstTab and errNum is 9027 then",
+             'log "iterm-seats progress refused R27"', "else", L1_SOURCE[84], "end if", "end try", "end run")
+        if pc != len(source):
+            raise AssertionError("extra handler lines")
+        events.append("refused R27" if index == 0 and number == 9027 else f"stop-before {seat} {number}")
+        return events
+
+    take("on run argv", "set nextSeat to 1", "set firstTab to true", "set addedTabs to {}",
+         "set processText to item 1 of argv", "set expectedProcess to item 2 of argv",
+         "set wantedID to (item 3 of argv) as integer", "set anchorID to item 4 of argv",
+         "set anchorTTY to item 5 of argv", "set i to 6", "try", L1_SOURCE[7])
+    start = pc
+    seat = 1
+    for index, fake in enumerate(answers):
+        pc = start
+        is_shell = shell and index == len(answers) - 1
+        take(*L1_SOURCE[8:13])
+        take(*SESSION_CHECKS[:8])
+        events.append("process")
+        if fake.get("process", "pinned") != "pinned":
+            return stop(9027)
+        take(*SESSION_CHECKS[8:11])
+        loop = source[pc]
+        local = "repeat with candidateWindow in (windows whose id is wantedID)"
+        take(local if loop == local else SESSION_CHECKS[11], *SESSION_CHECKS[12:23])
+        events.append("count")
+        if fake.get("error_at") == "count":
+            return stop(fake["number"])
+        # Each tuple is the window, tab, ID and terminal of one pane.
+        panes = fake.get("panes", [(7741, 1, "pinned", "/dev/ttys002")])
+        matches = [p for p in panes if (loop != local or p[0] == 7741) and p[2] == "pinned"]
+        if len(matches) != 1:
+            return stop(9027)
+        take(SESSION_CHECKS[23])
+        events.append("window")
+        if fake.get("error_at") == "window":
+            return stop(fake["number"])
+        if matches[0][0] != 7741:
+            return stop(9027)
+        take(*SESSION_CHECKS[24:])
+        events.append("terminal")
+        if fake.get("error_at") == "terminal":
+            return stop(fake["number"])
+        if matches[0][3] != "/dev/ttys002":
+            return stop(9027)
+        take(L1_SOURCE[13], L1_SOURCE[19], "set firstTab to false", "set end of addedTabs to t")
+        if is_shell:
+            events.append("shell attempt")
+        events.append(("create", matches[0][0]))
+        take(*L1_SOURCE[21:74])
+        increment = source[pc]
+        take(increment if increment == "if k is 1 then set nextSeat to nextSeat + 1" else L1_SOURCE[74])
+        if not is_shell:
+            seat += fake.get("seats", 1) if increment == L1_SOURCE[74] else 1
+        take(*L1_SOURCE[75:80])
+        take("if i > (count of argv) then", "try", "if (current tab of w) is in addedTabs then select originalTab",
+             "end try", "end if", "end tell", "end repeat")
+    take(L1_SOURCE[82])
+    if pc != source.index("on error errText number errNum") or source.count(L1_SOURCE[19]) != 1:
+        raise AssertionError("unexpected launch statement")
+    return events
+
+
+def walk_source(source, answers, shell=True, shown=None, session=False):
     """Read the fixed launch language. Only the Apple event answers are fake."""
+    if session:
+        return walk_session_source(source, answers, shell)
     events = []
     created = []
     pc = 0
@@ -1712,6 +2485,232 @@ def walk_source(source, answers, shell=True, shown=None):
     if pc != source.index("on error errText number errNum") or source.count(L1_SOURCE[19]) != 1:
         raise AssertionError("unexpected launch statement")
     return events
+
+
+class TestSessionLaunch(ItermSeatsCase):
+    seats = ["a.planner@p", "b.planner@p", "c.planner@p"]
+    pinned = (7741, 1, "pinned", "/dev/ttys002")
+    steps = ["process", "count", "window", "terminal"]
+    created = ("create", 7741)
+
+    def script(self):
+        pin = self.m.Pin(self.process, 7741, "pinned", "/dev/ttys002")
+        argv = self.m.session_argv([], pin)
+        self.assertEqual(argv[0], "osascript")
+        self.assertEqual(argv[-5:], [self.m.ITERM_PROCESSES, self.process.line(), "7741", "pinned", "/dev/ttys002"])
+        self.assertEqual(argv[1:-5:2], ["-e"] * len(argv[2:-5:2]))
+        return tuple(argv[2:-5:2])
+
+    def walk(self, answers, shell=True):
+        return walk_source(self.script(), answers, shell=shell, session=True)
+
+    def classify(self, records, status=1):
+        return self.m.classify(progress(*records), status, self.seats, True, session=True)
+
+    def test_session_check_order(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_session_check_order")
+        source = self.script()
+        first = source.index(L1_SOURCE[12]) + 1
+        self.assertEqual(source[first:source.index(L1_SOURCE[13])], SESSION_CHECKS)
+        self.assertEqual([line for line in source if "create " in line], [L1_SOURCE[19]])
+        self.assertEqual(self.walk([{}] * 4), (self.steps + [self.created]) * 3
+                         + self.steps + ["shell attempt", self.created])
+        pane = self.m.Pane("a.planner", "command")
+        tab = self.m.Tab("title", (pane,), ())
+        pin = self.m.Pin(self.process, 7741, "pinned", "/dev/ttys002")
+        self.assertEqual(self.m.session_argv([tab], pin), self.m.session_argv([], pin)
+                         + ["title", "1", "0", pane.address, pane.command])
+
+    def test_session_check_results(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_session_check_results")
+        negatives = [dict(process="changed"), dict(panes=[]), dict(panes=[(7742, *self.pinned[1:])]),
+                     dict(panes=[(*self.pinned[:3], "/dev/ttys099")])]
+        for index in (0, 1, 3):
+            prefix = (self.steps + [self.created]) * index
+            failed = "refused R27" if index == 0 else f"stop-before {index + 1} 9027"
+            for step, fake in enumerate(negatives):
+                answers = [{}] * index + [fake] + [{}] * (3 - index)
+                self.assertEqual(self.walk(answers), prefix + self.steps[:step + 1] + [failed])
+                if step == 0:
+                    continue
+                for number in (-1712, -1743, -1728):
+                    answers[index] = dict(error_at=self.steps[step], number=number)
+                    self.assertEqual(self.walk(answers), prefix + self.steps[:step + 1]
+                                     + [f"stop-before {index + 1} {number}"])
+
+    def test_unreadable_process_in_the_launch_run(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)),
+                        "A3 requires test_unreadable_process_in_the_launch_run")
+        for index in (0, 1, 3):
+            for process in ("unreadable", "two", "absent"):
+                answers = [{}] * index + [dict(process=process)] + [{}] * (3 - index)
+                stop = "refused R27" if not index else f"stop-before {index + 1} 9027"
+                self.assertEqual(self.walk(answers), (self.steps + [self.created]) * index + ["process", stop])
+
+    def test_session_tab_moves_between_tabs(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_session_tab_moves_between_tabs")
+        moved = (7741, 2, *self.pinned[2:])
+        self.assertEqual(self.walk([{}, dict(panes=[moved])], shell=False), (self.steps + [self.created]) * 2)
+        trace = self.walk([{}, dict(panes=[(7742, 1, *self.pinned[2:])]), {}])
+        self.assertEqual(trace, self.steps + [self.created] + self.steps[:3] + ["stop-before 2 9027"])
+
+    def test_duplicate_appears_between_tabs(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_duplicate_appears_between_tabs")
+        for terminal in (self.pinned[3], None, "(embedded)"):
+            panes = [self.pinned, (7742, 1, self.pinned[2], terminal)]
+            trace = self.walk([{}, dict(panes=panes), {}])
+            self.assertTrue(trace == self.steps + [self.created, "process", "count", "stop-before 2 9027"],
+                            "launch did not stop before tab two for a duplicate in another window")
+
+    def test_k_counts_seats(self):
+        self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_k_counts_seats")
+        first = dict(seats=2)
+        for answers, count in (([first, dict(panes=[]), {}], 2), ([first, {}, dict(panes=[])], 3)):
+            trace = self.walk(answers)
+            self.assertEqual(trace[-1], f"stop-before {count + 1} 9027")
+            self.assertNotIn("shell attempt", trace)
+            self.assertEqual(trace.count(self.created), count - 1)
+
+
+    def test_session_records(self):
+        self.assertTrue("session" in self.m.classify.__code__.co_varnames[:self.m.classify.__code__.co_argcount],
+                        "A3 requires test_session_records")
+        result = self.m.LaunchResult
+        self.assertEqual(self.classify(["refused R27"]),
+                         result((), tuple(self.seats), (), "not created", "R27", None, False))
+        for records, status, reason in ((["refused R27", "done"], 1, "invalid progress"),
+                                        (["refused R27"], None, "no reply in time")):
+            self.assertEqual(self.classify(records, status),
+                             result((), (), tuple(self.seats), "outcome unknown", None, reason, False))
+        for count in (0, 2, 3):
+            sent, rest = tuple(self.seats[:count]), tuple(self.seats[count:])
+            for number, reason in ((9027, "the chosen session could not be confirmed"),
+                                   (-1712, "no reply in time"), (-1743, "not allowed to control iTerm"),
+                                   (-1728, "error number -1728")):
+                records = writes(count) + [f"stop-before {count + 1} {number}"]
+                self.assertEqual(self.classify(records), result(sent, rest, (), "not created", None, reason, False))
+                self.assertEqual(self.classify(records, None),
+                                 result(sent, (), rest, "outcome unknown", None, "no reply in time", False))
+                self.assertEqual(self.classify(records + ["done"]),
+                                 result(sent, (), rest, "outcome unknown", None, "invalid progress", False))
+
+    def test_lost_stream_at_each_boundary(self):
+        self.assertTrue("session" in self.m.classify.__code__.co_varnames[:self.m.classify.__code__.co_argcount],
+                        "A3 requires test_lost_stream_at_each_boundary")
+        for count in (0, 2, 3):
+            stop = f"stop-before {count + 1} 9027"
+            for tail, status, category in (([], 1, "lost progress"), ([stop[:-1] + "?"], 1, "invalid progress"),
+                                           ([stop], None, "no reply in time")):
+                actual = self.classify(writes(count) + tail, status)
+                self.assertEqual(actual, self.m.LaunchResult(tuple(self.seats[:count]), (), tuple(self.seats[count:]),
+                                                            "outcome unknown", None, category, False))
+
+    def test_refused_r27_only_for_a_session(self):
+        self.assertTrue("session" in self.m.classify.__code__.co_varnames[:self.m.classify.__code__.co_argcount],
+                        "A3 requires test_refused_r27_only_for_a_session")
+        for session in (True, False):
+            for code in ("R21", "R23", "R27"):
+                actual = self.m.classify(progress("refused " + code), 0, self.seats, True, session=session)
+                if session == (code == "R27"):
+                    self.assertEqual(actual, self.m.LaunchResult((), tuple(self.seats), (), "not created",
+                                                                code, None, False))
+                else:
+                    self.assertEqual(actual, self.m.LaunchResult((), (), tuple(self.seats), "outcome unknown",
+                                                                None, "invalid progress", False))
+            stop = self.m.classify(progress("stop-before 1 9027"), 1, self.seats, True, session=session)
+            self.assertEqual(stop.category, "the chosen session could not be confirmed" if session else "error number 9027")
+            changed = self.m.classify(progress("stop-before 1 9023"), 1, self.seats, True, session=session)
+            self.assertEqual(changed.category, "error number 9023" if session else "the chosen window changed")
+
+    def test_other_sources_are_unchanged(self):
+        chosen = (
+            "on run argv",
+            "set nextSeat to 1",
+            "set firstTab to true",
+            "set addedTabs to {}",
+            "set processText to item 1 of argv",
+            "set expectedProcess to item 2 of argv",
+            "set wantedID to (item 3 of argv) as integer",
+            "set anchorID to item 4 of argv",
+            "set anchorTTY to item 5 of argv",
+            "set i to 6",
+            "try",
+            "repeat while i is less than or equal to (count of argv)",
+            *L1_SOURCE[8:13],
+            "try",
+            "set observedProcess to do shell script processText",
+            "on error",
+            "error number 9023",
+            "end try",
+            "considering case",
+            "if observedProcess is not expectedProcess then error number 9023",
+            "end considering",
+            'tell application "iTerm"',
+            "if not (exists window id wantedID) then error number 9021",
+            "set w to window id wantedID",
+            "try",
+            "set anchorCount to 0",
+            "set observedTTY to missing value",
+            "considering case",
+            "repeat with tabRef in tabs of w",
+            "repeat with sessionRef in sessions of tabRef",
+            "if (unique ID of sessionRef) is anchorID then",
+            "set anchorCount to anchorCount + 1",
+            "set observedTTY to tty of sessionRef",
+            "end if",
+            "end repeat",
+            "end repeat",
+            "if anchorCount is not 1 then error number 9023",
+            "if observedTTY is not anchorTTY then error number 9023",
+            "end considering",
+            "on error",
+            "error number 9023",
+            "end try",
+            "if firstTab then set originalTab to current tab of w",
+            'if isShellTab then log "iterm-seats progress shell attempt"',
+            "tell w to set t to (create tab with default profile)",
+            "set firstTab to false",
+            "set end of addedTabs to t",
+            *L1_SOURCE[21:80],
+            "if i > (count of argv) then",
+            "try",
+            "if (current tab of w) is in addedTabs then select originalTab",
+            "end try",
+            "end if",
+            "end tell",
+            "end repeat",
+            'log "iterm-seats progress done"',
+            "on error errText number errNum",
+            "if firstTab and errNum is 9021 then",
+            'log "iterm-seats progress refused R21"',
+            "else if firstTab and errNum is 9023 then",
+            'log "iterm-seats progress refused R23"',
+            "else",
+            'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+            "end if",
+            "end try",
+            "end run",
+        )
+        processes = r"""export TZ=UTC LC_ALL=C
+rows=$(/bin/ps -xww -o pid= -o lstart= -o comm=) || exit 1
+printf '%s\n' "$rows" | /usr/bin/awk '
+/\/iTerm[.]app\/Contents\/MacOS\/iTerm2$/ {
+    sub(/^[ \t]+/, "")
+    pid = $1
+    if (!sub(/^[1-9][0-9]*[ \t]+/, "")) exit 2
+    if (length($0) < 26 || substr($0, 25, 1) !~ /[ \t]/) exit 2
+    print pid, substr($0, 1, 24)
+}'"""
+        self.assertEqual(self.m.APPLESCRIPT, L1_SOURCE)
+        self.assertEqual(self.m.CHOSEN_APPLESCRIPT, chosen)
+        pin = self.m.Pin(self.process, 7741, "pinned", "/dev/ttys002")
+        fields = [processes, "101 Sat Dec  5 12:34:56 2026", "7741", "pinned", "/dev/ttys002"]
+        tabs = [self.m.Tab("title", (self.m.Pane("a.planner", "command"),), ())]
+        data = ["title", "1", "0", "a.planner", "command"]
+        new_argv = ["osascript"] + [arg for line in L1_SOURCE for arg in ("-e", line)]
+        chosen_argv = ["osascript"] + [arg for line in chosen for arg in ("-e", line)]
+        self.assertEqual(self.m.osascript_argv(tabs), new_argv + data)
+        self.assertEqual(self.m.chosen_argv(tabs, pin), chosen_argv + fields + data)
 
 
 class TestChosenLaunch(ItermSeatsCase):
@@ -2297,8 +3296,65 @@ class TestShipped(KitTreeCase):
         recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0]
         self.assertIn("Repeat the confirmed window line in every call.", recovery)
         self.assertIn("the same selection check", recovery)
-        self.assertIn("in the iTerm window that the operator chooses, or in a new one,",
-                      (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()[12])
+        session = ("- The `iterm-seats` skill can target one iTerm session by its full ID. "
+                   "`table --sessions` lists the open sessions with window and terminal.")
+        opening = "- The `iterm-seats` skill opens a v3-engine project's seats"
+        phrase = "in the iTerm window that the operator chooses, or in a new one,"
+
+        def check_notes(notes):
+            releases = re.split(r"^## ", notes, maxsplit=2, flags=re.M)
+            self.assertGreaterEqual(len(releases), 2)
+            sections = re.split(r"^### ", releases[1], flags=re.M)[1:]
+            added = [part for part in sections if part.startswith("Added\n")]
+            self.assertEqual(len(added), 1)
+            lines = added[0].splitlines()[1:]
+            self.assertTrue(lines.count(session) == 1, "A5 requires test_skill_window_lines")
+            windows = [line for line in lines if line.startswith(opening)]
+            self.assertEqual(len(windows), 1)
+            self.assertIn(phrase, windows[0])
+
+        check_notes((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        heading = "## [Unreleased]\n\n### Added\n\n"
+        window = opening + " " + phrase + " one tab per team.\n"
+        other = "- Another feature.\n"
+        both = session + "\n" + window
+        check_notes(heading + other + both)
+        check_notes(heading + both + other)
+        missing = window.replace(phrase, "")
+        for bad in (
+            window, both + session + "\n", session + "\n", both + window, both + missing,
+            session + "\n## [Earlier]\n### Added\n" + window,
+            session + "\n" + missing,
+            session + "\n" + missing + "- Another feature " + phrase + "\n",
+            session + "\n" + missing + "\n## [Earlier]\n### Added\n" + window,
+            session + "\n### Changed\n" + window,
+            window + "### Changed\n" + session + "\n",
+        ):
+            with self.subTest(notes=bad), self.assertRaises(AssertionError):
+                check_notes(heading + bad)
+
+    def test_skill_session_lines(self):
+        rules = (
+            "Use window session ID if the operator names one iTerm session and wants the launch to stop when that session moves to another window or closes.",
+            "Never take the ID from ITERM_SESSION_ID or TERM_SESSION_ID. In Codex these can belong to another session or to none.",
+            "Use table --sessions to show each session with its terminal and window. Let the operator choose. Do not choose or suggest one.",
+        )
+
+        def check_skill(text):
+            changes = text.split("## Change lines\n")[1].split("\n## ")[0]
+            self.assertIn("`window ID`", changes)
+            lines = [line.strip().removeprefix("- ") for line in changes.splitlines()]
+            self.assertTrue(all(lines.count(rule) == 1 for rule in rules), "A5 requires test_skill_session_lines")
+            recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0]
+            self.assertIn("window session ID", recovery)
+
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        check_skill(text)
+        for rule in rules:
+            with self.subTest(rule=rule), self.assertRaises(AssertionError):
+                check_skill(text.replace(rule, ""))
+            with self.subTest(duplicate=rule), self.assertRaises(AssertionError):
+                check_skill(text.replace(rule, rule + "\n" + rule))
 
     def test_skill_mode_lines(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")
@@ -2395,6 +3451,184 @@ class TestShipped(KitTreeCase):
         self.assertIn("Open nothing before the operator confirms.", text)
         self.assertIn("Mode `stock` adds no flag, so the client's own permission settings decide what runs without a prompt.", text)
         self.assertIn("Tab titles and pane names follow what the shell or client sets, so the confirmation table and the printed layout are the record of which pane holds which seat.", text)
+
+
+class CommandExamples:
+    """Build the inputs and expected words independently of command_line and client_argv."""
+
+    clients = {
+        "claude": ["claude", "--model", "m-1", "--effort", "high", "--dangerously-skip-permissions"],
+        "codex": ["codex", "-m", "m-1", "-c", "model_reasoning_effort=high",
+                  "--dangerously-bypass-approvals-and-sandbox"],
+    }
+
+    @staticmethod
+    def original(repo, words):
+        def quote(value):
+            return "'" + value.replace("'", "'\\''") + "'"
+
+        cd = "cd -- " + quote(repo)
+        return cd + " && " + " ".join(map(quote, words)) if words else cd
+
+    def prompt_of_size(self, size):
+        prefix = self.original(self.repo, ["codex", ""])
+        return "p" * (size - len(prefix.encode()))
+
+    def examples(self):
+        # Five components, with ten apostrophes in each. Keep the path below PATH_MAX.
+        repo = self.temp.resolve()
+        for n in range(5, 0, -1):
+            width = (900 - len(str(repo).encode())) // n - 1
+            self.assertTrue(10 <= width <= 200)
+            repo /= "a" * (width - 10) + "'" * 10
+        repo.mkdir(parents=True)
+        self.long_repo = str(repo)
+        self.assertEqual(len(self.long_repo.encode()), 900)
+        self.assertEqual(self.long_repo.count("'"), 50)
+
+        self.reads = [f"relay-{n}-" + "r" * 128 for n in range(4)]
+        self.changes = [f"{name} make={make} model=m-1 effort=high mode=bypass"
+                        for name, make in [("a.implementer", "codex"), ("a.planner", "claude")]]
+        self.rows = (f"project {PROJECT}\n"
+                     f"a.implementer@{PROJECT} /fixture/one.key adt-orchestrator:pair-implementer\n"
+                     f"a.planner@{PROJECT} /fixture/two.key adt-orchestrator:pair-planner\n")
+        plan = self.m.parse_seat_file(self.rows)
+        for change in self.changes:
+            self.m.apply_line(plan, change)
+        for folder in (self.repo, self.long_repo):
+            team, shell = self.m.layout(plan, folder, self.reads)
+            self.assertEqual([p.address for p in team.left + team.right], ["a.implementer", "a.planner"])
+            for seat, pane, make in zip(plan.seats, team.left + team.right, ("codex", "claude"), strict=True):
+                prompt = self.m.start_prompt(plan, seat, folder, [])
+                prompt += " Then read: " + ", ".join(self.reads) + "."
+                yield folder, self.clients[make] + [prompt], pane.command
+            if folder == self.long_repo:
+                self.tabs = [team, shell]
+                yield folder, [], shell.left[0].command
+
+        for make, flags in self.clients.items():
+            choice = self.m.Choice(make=make, model="m-1", effort="high", mode="bypass")
+            for prompt in ("p" * 2600, "' \" \\ $HOME `x` !! é界🙂 " * 150):
+                yield self.repo, flags + [prompt], self.m.command_line(self.repo, self.m.client_argv(choice, prompt))
+        words = ["codex", self.prompt_of_size(1001)]
+        self.assertEqual(len(self.original(self.repo, words).encode()), 1001)
+        yield self.repo, words, self.m.command_line(self.repo, words)
+
+
+class TestTypedCommand(CommandExamples, ItermSeatsCase):
+    def test_short_command_is_unchanged(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for flags in self.clients.values():
+            words = flags + ["a 'short' prompt"]
+            self.assertEqual(self.m.command_line(self.repo, words), self.original(self.repo, words))
+        shell = self.m.layout(self.plan(["a.planner"]), self.repo, [])[-1]
+        self.assertEqual(shell.left[0].command, self.original(self.repo, []))
+        words = ["codex", self.prompt_of_size(1000)]
+        expected = self.original(self.repo, words)
+        self.assertEqual(len(expected.encode()), 1000)
+        self.assertEqual(self.m.command_line(self.repo, words), expected)
+
+    def check_lines(self, command):
+        lines = command.split("\n")
+        self.assertGreater(len(lines), 1)
+        for line in lines[:-1]:
+            self.assertTrue(line.endswith("\\"))
+            self.assertTrue(900 <= len(line.encode()) <= 1000)
+        self.assertTrue(0 < len(lines[-1].encode()) <= 1000)
+
+    def test_long_command_lines(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for repo, words, command in self.examples():
+            self.assertGreater(len(self.original(repo, words).encode()), 1000)
+            self.check_lines(command)
+        path = self.temp / "seats"
+        path.write_text(self.rows, encoding="utf-8")
+        team, shell = self.tabs
+        data = ["a", "1", "1", "a.implementer", team.left[0].command, "a.planner", team.right[0].command,
+                "shell", "1", "0", "shell", shell.left[0].command]
+        for window, source in [("new", self.m.APPLESCRIPT), ("7741", self.m.CHOSEN_APPLESCRIPT)]:
+            args = [str(path), "--repo", str(self.long_repo)]
+            for change in self.changes + ["window " + window]:
+                args.extend(["--set", change])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.m.main(["table", *args]), 0)
+            args.extend(["--selection-check", table_value(out.getvalue())])
+            for value in self.reads:
+                args.extend(["--read", value])
+            with mock.patch.object(self.m, "progress_records", return_value=success(2)) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.m.main(["open", *args]), 0)
+            run.assert_called_once()
+            expected = ["osascript"]
+            for line in source:
+                expected.extend(["-e", line])
+            if window != "new":
+                expected.extend([self.m.ITERM_PROCESSES, self.process.line(), window, ANCHOR[0], ANCHOR[2]])
+            self.assertEqual(run.call_args.args[0], expected + data)
+
+    def test_break_positions(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for char in ("é", "界", "🙂", "'"):
+            for offset in range(993, 1005):
+                value = "a" * (offset - 1) + char + "b" * 1200
+                original = "'" + value.replace("'", "'\\''") + "'"
+                command = self.m.typed_command(original)
+                self.check_lines(command)
+                self.assertEqual(command.replace("'\\\n'", ""), original)
+                for line in command.split("\n"):
+                    self.assertRegex(line.removesuffix("\\"), r"^'(?:[^']|'\\'')*'$")
+
+
+class RealShellCase(CommandExamples, KitTreeCase):
+    def setUp(self):
+        popen = subprocess.Popen
+        self.allowed = None
+
+        def checked_popen(args, *rest, **kwargs):
+            if self.allowed is None or args != self.allowed or kwargs.get("env") != self.env:
+                raise AssertionError("unexpected process")
+            self.allowed = None
+            return popen(args, *rest, **kwargs)
+
+        self.enterContext(mock.patch.object(subprocess, "Popen", checked_popen))
+        self.m = load_script()
+
+    def check_words(self, repo, words, command):
+        if words:
+            expected = "".join(word + "\0" for word in [repo, str(len(words)), *words])
+        else:
+            command += " && pwd"
+            expected = repo + "\n"
+        for shell in (["/bin/sh", "-c"], ["/bin/zsh", "-i", "-c"]):
+            args = [*shell, command]
+            self.allowed = args.copy()
+            result = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, expected.encode())
+
+    def test_long_command_keeps_the_words(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.temp = Path(tmp.name).resolve()
+        self.repo = str(self.temp / "repo folder")
+        Path(self.repo).mkdir()
+        self.env = {key: str(self.temp) for key in ("PATH", "HOME", "ZDOTDIR")}
+        for name in self.clients:
+            stub = self.temp / name
+            stub.write_text(r"""#!/bin/sh
+printf '%s\000' "$PWD" "$(( $# + 1 ))" "${0##*/}" "$@"
+""", encoding="utf-8")
+            stub.chmod(0o700)
+
+        # The four bytes for an apostrophe start at byte offset 997.
+        prefix = self.original(self.repo, ["codex", ""])[:-1]
+        words = ["codex", "a" * (997 - len(prefix.encode())) + "'" + "b" * 120]
+        self.assertEqual(self.original(self.repo, words).encode()[997:1001], b"'\\''")
+        self.check_words(self.repo, words, self.m.command_line(self.repo, words))
+        for example in self.examples():
+            self.check_words(*example)
 
 
 if __name__ == "__main__":

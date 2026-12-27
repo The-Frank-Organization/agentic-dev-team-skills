@@ -246,6 +246,73 @@ CHOSEN_APPLESCRIPT = (
 )
 
 
+# Only process lookup failures and negative checks give 9027. Keep the
+# original error number if iTerm fails while reading the pane or window.
+SESSION_APPLESCRIPT = (
+    "on run argv",
+    "set nextSeat to 1",
+    "set firstTab to true",
+    "set addedTabs to {}",
+    "set processText to item 1 of argv",
+    "set expectedProcess to item 2 of argv",
+    "set wantedID to (item 3 of argv) as integer",
+    "set anchorID to item 4 of argv",
+    "set anchorTTY to item 5 of argv",
+    "set i to 6",
+    "try",
+    "repeat while i is less than or equal to (count of argv)",
+    *_TAB_HEADER,
+    "try",
+    "set observedProcess to do shell script processText",
+    "on error",
+    "error number 9027",
+    "end try",
+    "considering case",
+    "if observedProcess is not expectedProcess then error number 9027",
+    "end considering",
+    'tell application "iTerm"',
+    "set anchorCount to 0",
+    "considering case",
+    "repeat with candidateWindow in windows",
+    "repeat with tabRef in tabs of candidateWindow",
+    "repeat with sessionRef in sessions of tabRef",
+    "if (unique ID of sessionRef) is anchorID then",
+    "set anchorCount to anchorCount + 1",
+    "set w to contents of candidateWindow",
+    "set matchedPane to contents of sessionRef",
+    "end if",
+    "end repeat",
+    "end repeat",
+    "end repeat",
+    "if anchorCount is not 1 then error number 9027",
+    "if (id of w) is not wantedID then error number 9027",
+    "if (tty of matchedPane) is not anchorTTY then error number 9027",
+    "end considering",
+    "if firstTab then set originalTab to current tab of w",
+    'if isShellTab then log "iterm-seats progress shell attempt"',
+    "tell w to set t to (create tab with default profile)",
+    "set firstTab to false",
+    "set end of addedTabs to t",
+    *_FILL_TAB,
+    "if i > (count of argv) then",
+    "try",
+    "if (current tab of w) is in addedTabs then select originalTab",
+    "end try",
+    "end if",
+    "end tell",
+    "end repeat",
+    'log "iterm-seats progress done"',
+    "on error errText number errNum",
+    "if firstTab and errNum is 9027 then",
+    'log "iterm-seats progress refused R27"',
+    "else",
+    'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+    "end if",
+    "end try",
+    "end run",
+)
+
+
 class Refused(ValueError):
     """An input the script refuses, with the reason for the operator."""
 
@@ -254,6 +321,36 @@ class Refused(ValueError):
 class Target:
     mode: str
     window_id: int | None
+    session_id: str | None = None
+
+
+_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+
+
+def parse_session(line: str) -> Target:
+    words = line.split()
+    if len(words) == 3 and words[:2] == ["window", "session"] and _SESSION_ID.fullmatch(words[2]):
+        return Target("session", None, words[2])
+    raise Refused("use window session with one full iTerm session ID and no prefix")
+
+
+_SESSION_REFUSALS = {
+    "R7": "iTerm is not present on this host, so iTerm session ID {session} cannot be used; "
+          "show the table again without a window line",
+    "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm session ID {session} "
+           "cannot be checked; show the table again and choose a window or a session",
+    "R26": "iTerm session ID {session} is not open, has no terminal, or stands in more than one open pane; "
+           "show the table again and choose a window or a session",
+    "R27": "iTerm session ID {session} can no longer be confirmed as the table showed it: it was closed or moved "
+           "to another window, it lost or changed its terminal, more than one pane has this ID, or the iTerm process "
+           "changed or could not be read; show the table again and choose a window or a session",
+}
+
+
+def refusal_text(code: str, target: Target) -> str:
+    if target.mode == "session" and code in _SESSION_REFUSALS:
+        return _SESSION_REFUSALS[code].format(session=target.session_id)
+    return REFUSALS[code].format(window=target.window_id)
 
 
 def default_target(present: bool) -> Target:
@@ -262,6 +359,8 @@ def default_target(present: bool) -> Target:
 
 def parse_window(line: str) -> Target:
     words = line.split()
+    if words[:2] == ["window", "session"]:
+        return parse_session(line)
     if len(words) == 2 and words[0] == "window":
         if words[1] == "new":
             return Target("new", None)
@@ -530,7 +629,7 @@ def _target(plan: Plan, token: str) -> list[Seat]:
 
 
 def apply_line(plan: Plan, line: str) -> None:
-    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in``, ``order TEAM ...`` or ``window ID|new``."""
+    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in``, ``order TEAM ...`` or ``window ID|new|session ID``."""
     words = line.split()
     if not words:
         raise Refused("an empty change line")
@@ -760,34 +859,69 @@ def window_sessions(window_id: int) -> list[tuple[str, str | None]] | None:
     return [_pane(*fields[i:i + 3]) for i in range(1, len(fields), 3)]
 
 
+def _session_table(process: ItermProcess, target: Target) -> tuple[list[str], Pin | None, str]:
+    entries = list_sessions()
+    pin = None
+    if target.mode == "session":
+        pin = session_pin(process, entries, target.session_id)
+        if pin is None:
+            raise Refused(refusal_text("R26", target))
+    elif target.mode == "chosen":
+        pin = window_pin(process, entries, target.window_id)
+        if pin is None:
+            found = any(entry.window_id == target.window_id for entry in entries)
+            raise Refused(refusal_text("R25" if found else "R21", target))
+
+    # The footer suggests a window by the L2 rule. Never suggest a session.
+    example = "window new"
+    for entry in entries:
+        if entry.session_id != "missing value" and entry.terminal not in (None, "missing value"):
+            example = f"window {entry.window_id}, or window new"
+            break
+    return ["Open iTerm sessions:", *(session_line(entry) for entry in entries)], pin, example
+
+
 def window_list(target: Target) -> tuple[list[str], Pin | None]:
-    """Show the list or a reason. A chosen window requires a usable anchor."""
+    lines, pin, _ = _table_list(target, False)
+    return lines, pin
+
+
+def _table_list(target: Target, sessions: bool) -> tuple[list[str], Pin | None, str]:
+    """Get the list, pin and footer from one read. Only an explicit choice requires a pin."""
+    required = target.mode in ("chosen", "session")
+    example = "window new"
     try:
         process = iterm_process()
         if process is None:
-            if target.mode == "chosen":
-                raise Refused(REFUSALS["R21"].format(window=target.window_id))
-            return ["iTerm is not running, so it has no open window."], None
+            if required:
+                raise Refused(refusal_text("R26" if target.mode == "session" else "R21", target))
+            return ["iTerm is not running, so it has no open window."], None, example
+        if sessions or target.mode == "session":
+            return _session_table(process, target)
         windows = list_windows()
     except (ProcessUnreadable, ProcessNotUnique) as error:
-        if target.mode == "chosen":
-            raise Refused(REFUSALS["R24"].format(window=target.window_id)) from None
+        if required:
+            raise Refused(refusal_text("R24", target)) from None
         reason = ("More than one iTerm process runs" if isinstance(error, ProcessNotUnique)
                   else "The iTerm process could not be read")
-        return [reason + ", so its windows are not known."], None
+        return [reason + ", so its windows are not known."], None, example
     except ItermNoAnswer as error:
-        if target.mode == "chosen":
+        if required:
             raise Refused(REFUSALS["R9"].format(category=error)) from None
         return [f"iTerm did not answer ({error}), so its windows are not known. "
-                "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."], None
+                "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."], None, example
     lines = ["Open iTerm windows:", *(window.line() for window in windows)]
+    for window in windows:
+        if window.anchor is not None:
+            example = f"window {window.window_id}, or window new"
+            break
     if target.mode != "chosen":
-        return lines, None
+        return lines, None, example
     for window in windows:
         if window.window_id == target.window_id:
             if window.anchor is None:
                 raise Refused(REFUSALS["R25"].format(window=window.window_id))
-            return lines, Pin(process, window.window_id, *window.anchor)
+            return lines, Pin(process, window.window_id, *window.anchor), example
     raise Refused(REFUSALS["R21"].format(window=target.window_id))
 
 
@@ -809,6 +943,116 @@ def find_pin(window_id: int, part1: str, part2: str) -> Pin:
     return matches[0]
 
 
+ALL_SESSIONS = _READ_BEGIN + '''repeat with w in windows
+set windowNumber to (id of w as text)
+set tabNumber to 0
+repeat with t in tabs of w
+set tabNumber to tabNumber + 1
+set panesHere to sessions of t
+set end of fieldsOut to windowNumber
+set end of fieldsOut to (tabNumber as text)
+set end of fieldsOut to (count of panesHere) as text
+''' + _READ_PANES + '''end repeat
+end repeat
+''' + _READ_END
+
+
+@dataclass(frozen=True)
+class SessionEntry:
+    window_id: int
+    tab: int
+    session_id: str
+    terminal: str | None
+
+
+def list_sessions() -> list[SessionEntry]:
+    """Read all panes in order. Keep unusual terminal text for the window rule only."""
+    fields = iter(read_iterm(ALL_SESSIONS, [], 60))
+    entries = []
+    seen = set()
+    previous = None
+    expected_tab = 1
+    try:
+        for number in fields:
+            if not re.fullmatch("[1-9][0-9]{0,18}", number):
+                raise ItermNoAnswer("error number -1700")
+            tab = _count(next(fields))
+            if number != previous:
+                if number in seen:
+                    raise ItermNoAnswer("error number -1700")
+                seen.add(number)
+                previous = number
+                expected_tab = 1
+            if tab != expected_tab:
+                raise ItermNoAnswer("error number -1700")
+            expected_tab += 1
+            for _ in range(_count(next(fields))):
+                session, kind, terminal = next(fields), next(fields), next(fields)
+                if not session or not session.isprintable():
+                    raise ItermNoAnswer("error number -1700")
+                if kind == "absent" and not terminal:
+                    terminal = None
+                elif kind != "tty" or not terminal or not terminal.isprintable():
+                    raise ItermNoAnswer("error number -1700")
+                entries.append(SessionEntry(int(number), tab, session, terminal))
+    except StopIteration:
+        raise ItermNoAnswer("error number -1700") from None
+    return entries
+
+
+def local_terminal(text: str | None) -> str | None:
+    return text if text and re.fullmatch(r"/dev/tty[A-Za-z0-9]+", text) else None
+
+
+def session_line(entry: SessionEntry) -> str:
+    prefix = f"  window {entry.window_id}, tab {entry.tab}: "
+    if not _SESSION_ID.fullmatch(entry.session_id):
+        return prefix + "(not usable: no full session ID)"
+    terminal = local_terminal(entry.terminal)
+    if terminal is None:
+        return prefix + entry.session_id + " (not usable: no terminal)"
+    return prefix + f"{entry.session_id}, {terminal}"
+
+
+def session_pin(process: ItermProcess, entries: list[SessionEntry], session_id: str) -> Pin | None:
+    """Count matches before checking the terminal. Even a pane without a tty counts."""
+    matches = [entry for entry in entries if entry.session_id == session_id]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    terminal = local_terminal(entry.terminal)
+    if terminal is None:
+        return None
+    return Pin(process, entry.window_id, session_id, terminal)
+
+
+def window_pin(process: ItermProcess, entries: list[SessionEntry], window_id: int) -> Pin | None:
+    """Apply the original window rule to the same read, including validation of other windows."""
+    anchor = None
+    for entry in entries:
+        if entry.session_id == "missing value" or entry.terminal == "missing value":
+            raise ItermNoAnswer("error number -1700")
+        if entry.window_id == window_id and anchor is None and entry.terminal is not None:
+            anchor = Pin(process, window_id, entry.session_id, entry.terminal)
+    return anchor
+
+
+def find_session_pin(session_id: str, part1: str, part2: str) -> Pin:
+    target = Target("session", None, session_id)
+    if not iterm_present():
+        raise Refused(refusal_text("R7", target))
+    try:
+        process = iterm_process()
+        pin = session_pin(process, list_sessions(), session_id) if process is not None else None
+    except (ProcessUnreadable, ProcessNotUnique):
+        raise Refused(refusal_text("R24", target)) from None
+    except ItermNoAnswer as error:
+        raise Refused(REFUSALS["R9"].format(category=error)) from None
+    if pin is None or pin_check(part1, pin) != part2:
+        raise Refused(refusal_text("R27", target))
+    return pin
+
+
 def _check_part(fields: dict) -> str:
     data = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]
@@ -825,7 +1069,7 @@ def parse_value(text: str) -> tuple[str, str | None] | None:
 
 def decide(target: Target, value: str | None, part1: str) -> str | None:
     """Check the selection before layout. Only the later lookup can verify the pin."""
-    chosen = target.mode == "chosen"
+    chosen = target.mode in ("chosen", "session")
     if chosen and not iterm_present():
         return "R7"
     if target.mode == "not chosen":
@@ -851,6 +1095,8 @@ def selection_check(plan: Plan, repo: str, scope: str, target: Target) -> str:
     selection["window_mode"] = target.mode
     if target.mode == "chosen":
         selection["window_id"] = target.window_id
+    elif target.mode == "session":
+        selection["session_id"] = target.session_id
     return _check_part(selection)
 
 
@@ -932,8 +1178,41 @@ def client_argv(choice: Choice, prompt: str) -> list[str]:
     return argv + [" ".join(prompt.splitlines())]
 
 
+def typed_command(command: str) -> str:
+    """Keep each input line within the terminal buffer until the shell takes over."""
+    limit = 1000
+    remaining = len(command.encode("utf-8"))
+    if remaining <= limit:
+        return command
+
+    # Keep shell_word's escaped apostrophes, the operator and each UTF-8
+    # character intact. Reserve two bytes for a quote and a backslash.
+    lines = []
+    start = width = 0
+    reopen = ""
+    for atom in re.finditer(r"'\\''| && |.", command, re.DOTALL):
+        atom_start = atom.start()
+        size = len(atom.group().encode("utf-8"))
+        if width + size > limit - 2:
+            cut = atom_start
+            part = reopen + command[start:cut]
+            # Only the single quotes outside an escaped apostrophe change state.
+            quoted = part.replace("'\\''", "").count("'") % 2 == 1
+            close = "'" if quoted else ""
+            lines.append(part + close + "\\")
+            remaining -= width - len(reopen)
+            start = cut
+            reopen = close
+            width = len(reopen)
+            if width + remaining <= limit:
+                break
+        width += size
+    lines.append(reopen + command[start:])
+    return "\n".join(lines)
+
+
 def command_line(repo: str, argv: list[str]) -> str:
-    return "cd -- " + shell_word(repo) + " && " + " ".join(shell_word(word) for word in argv)
+    return typed_command("cd -- " + shell_word(repo) + " && " + " ".join(shell_word(word) for word in argv))
 
 
 def seat_command(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
@@ -964,7 +1243,7 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
     names = [team] if team is not None else team_order(plan)
     tabs = [_tab(name, team_seats(plan, name), plan, repo, reads) for name in names]
     if team is None:
-        tabs.append(Tab("shell", (Pane("shell", "cd -- " + shell_word(repo)),), ()))
+        tabs.append(Tab("shell", (Pane("shell", typed_command("cd -- " + shell_word(repo))),), ()))
     return tabs
 
 
@@ -976,6 +1255,11 @@ def osascript_argv(tabs: list[Tab]) -> list[str]:
 def chosen_argv(tabs: list[Tab], pin: Pin) -> list[str]:
     fields = [ITERM_PROCESSES, pin.process.line(), str(pin.window_id), pin.session_id, pin.terminal]
     return _launch_argv(CHOSEN_APPLESCRIPT, fields, tabs)
+
+
+def session_argv(tabs: list[Tab], pin: Pin) -> list[str]:
+    fields = [ITERM_PROCESSES, pin.process.line(), str(pin.window_id), pin.session_id, pin.terminal]
+    return _launch_argv(SESSION_APPLESCRIPT, fields, tabs)
 
 
 def _launch_argv(source: tuple[str, ...], fields: list[str], tabs: list[Tab]) -> list[str]:
@@ -1046,10 +1330,12 @@ def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int 
             return records + [""], 1
 
 
-def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool) -> LaunchResult:
+def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool,
+             session: bool = False) -> LaunchResult:
     """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
     if len(records) == 1 and exit_code is not None:
-        refusal = re.fullmatch(PROGRESS + r"refused (R21|R23)", records[0])
+        pattern = r"refused (R27)" if session else r"refused (R21|R23)"
+        refusal = re.fullmatch(PROGRESS + pattern, records[0])
         if refusal:
             return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
                                 refusal[1], None, False)
@@ -1081,9 +1367,12 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
             stop = re.fullmatch(PROGRESS + rf"stop-before {first_unattempted + 1} (-?[0-9]{{1,10}})", record)
             if stop and last and exit_code is not None:
                 number = stop.group(1)
-                category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time",
-                            "9021": "the chosen window changed", "9023": "the chosen window changed"}.get(
-                                number, f"error number {number}")
+                reasons = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time"}
+                if session:
+                    reasons["9027"] = "the chosen session could not be confirmed"
+                else:
+                    reasons["9021"] = reasons["9023"] = "the chosen window changed"
+                category = reasons.get(number, f"error number {number}")
                 if full_launch and not shell_started:
                     shell = "not created"
                 return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
@@ -1094,12 +1383,15 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
     return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, category, False)
 
 
-def render_outcome(result: LaunchResult, target: Target, seat_tabs: int) -> str:
+def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None) -> str:
     if result.refused:
-        reason = REFUSALS[result.refused].format(window=target.window_id)
+        reason = refusal_text(result.refused, target)
         return "iterm-seats: refused: " + reason
     if result.complete:
-        destination = "a new iTerm window" if target.mode == "new" else f"iTerm window ID {target.window_id}"
+        if target.mode == "session":
+            destination = f"iTerm window ID {pin.window_id}, with session ID {pin.session_id}"
+        else:
+            destination = "a new iTerm window" if target.mode == "new" else f"iTerm window ID {target.window_id}"
         count = len(result.sent)
         panes = "seat pane" if count == 1 else "seat panes"
         tabs = "tab" if seat_tabs == 1 else "tabs"
@@ -1136,7 +1428,9 @@ def _role_label(skill: str) -> str:
     return word
 
 
-def window_label(target: Target) -> str:
+def window_label(target: Target, pin: Pin | None = None) -> str:
+    if target.mode == "session":
+        return f"iTerm window ID {pin.window_id}, session ID {pin.session_id}, terminal {pin.terminal}"
     if target.mode == "chosen":
         return f"iTerm window ID {target.window_id}"
     if target.mode == "none":
@@ -1144,11 +1438,12 @@ def window_label(target: Target) -> str:
     return target.mode
 
 
-def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None) -> str:
+def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None,
+                 sessions: bool = False) -> str:
     present = iterm_present()
     target = target or plan.target or default_target(present)
-    if target.mode == "chosen" and not present:
-        raise Refused(REFUSALS["R7"].format(window=target.window_id))
+    if target.mode in ("chosen", "session") and not present:
+        raise Refused(refusal_text("R7", target))
     repo = os.path.abspath(repo)
     if scope == "all":
         opens = "each seat below that is not out or left out, and a shell tab"
@@ -1157,13 +1452,7 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
     else:
         seats = team_seats(plan, scope.removeprefix("team "))
         opens = scope + ": " + " ".join(s.name for s in seats)
-    lines, pin = window_list(target) if present else ([], None)
-    example = "window new"
-    for line in lines[1:]:
-        # Each name ends in a quote. Only the script can add this suffix outside the quotes.
-        if not line.endswith(NO_TERMINAL):
-            example = line.partition(":")[0].strip() + ", or window new"
-            break
+    lines, pin, example = _table_list(target, sessions) if present else ([], None, "window new")
     if target.mode == "not chosen":
         value = "none, because no window is chosen"
     else:
@@ -1173,7 +1462,7 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
     placed = [s for s in plan.seats if not s.left_out]
     width = max([len(s.name) for s in plan.seats] + [24])
     out = [
-        f"iterm-seats — project {plan.project} — {len(placed)} seats — window: {window_label(target)}",
+        f"iterm-seats — project {plan.project} — {len(placed)} seats — window: {window_label(target, pin)}",
         "team order: " + " ".join(team_order(plan)),
         "repository: " + repo,
         "opens: " + opens,
@@ -1211,8 +1500,8 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
     return "\n".join(out) + "\n"
 
 
-def render_layout(tabs: list[Tab], target: Target) -> str:
-    out = ["window: " + window_label(target)]
+def render_layout(tabs: list[Tab], target: Target, pin: Pin | None = None) -> str:
+    out = ["window: " + window_label(target, pin)]
     for n, tab in enumerate(tabs, 1):
         out.append(f"tab {n} {tab.title}")
         for side, panes in (("left", tab.left), ("right", tab.right)):
@@ -1253,6 +1542,7 @@ def main(argv: list[str] | None = None) -> int:
         only.add_argument("--team")
         if name == "table":
             only.add_argument("--each-seat", action="store_true")
+            p.add_argument("--sessions", action="store_true", help="list iTerm sessions instead of windows")
         else:
             p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
             p.add_argument("--dry-run", action="store_true")
@@ -1264,7 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
         repo = os.path.abspath(args.repo)
         scope = "all" if args.team is None else f"team {args.team}"
         if args.command == "table":
-            sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope))
+            sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope, sessions=args.sessions))
             return 0
         if args.seat is not None:
             scope = "each seat"
@@ -1272,10 +1562,15 @@ def main(argv: list[str] | None = None) -> int:
         part1 = selection_check(plan, repo, scope, target)
         refusal = decide(target, args.selection_check, part1)
         if refusal:
-            raise Refused(REFUSALS[refusal].format(window=target.window_id))
+            raise Refused(refusal_text(refusal, target))
         tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
         pin = None
-        if target.mode == "chosen":
+        if target.mode == "session":
+            part2 = args.selection_check.split("-")[1]
+            pin = find_session_pin(target.session_id, part1, part2)
+            if not args.dry_run and find_session_pin(target.session_id, part1, part2) != pin:
+                raise Refused(refusal_text("R27", target))
+        elif target.mode == "chosen":
             part2 = args.selection_check.split("-")[1]
             pin = find_pin(target.window_id, part1, part2)
             if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
@@ -1283,7 +1578,7 @@ def main(argv: list[str] | None = None) -> int:
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(render_layout(tabs, target))
+    sys.stdout.write(render_layout(tabs, target, pin))
     if args.dry_run:
         print("dry run: nothing opened")
         return 0
@@ -1292,14 +1587,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     full_launch = args.seat is None and args.team is None
     seats = launch_targets(plan, tabs)
-    argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
-    return run_launch(argv, seats, full_launch, target, len(tabs) - int(full_launch))
+    if target.mode == "session":
+        argv = session_argv(tabs, pin)
+    else:
+        argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
+    return run_launch(argv, seats, full_launch, target, len(tabs) - int(full_launch), pin)
 
 
-def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int) -> int:
+def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int,
+               pin: Pin | None = None) -> int:
     records, exit_code = progress_records(argv, timeout_s=120)
-    result = classify(records, exit_code, seats, full_launch)
-    report = render_outcome(result, target, seat_tabs)
+    result = classify(records, exit_code, seats, full_launch, session=target.mode == "session")
+    report = render_outcome(result, target, seat_tabs, pin)
     print(report, file=sys.stdout if result.complete else sys.stderr)
     if result.refused:
         return 2

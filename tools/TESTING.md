@@ -8,6 +8,10 @@ This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other
 
 ## Everyday
 
+Aim for five minutes of command time for the checks of one edit.
+If the checks take longer, run them all.
+Report which checks took the most time and why you needed them.
+
 Run every test through a guarded runner on every host.
 Use `release-check.py batch` for a batch stage and `release-check.py full` for a full leg.
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
@@ -95,10 +99,53 @@ The report includes this notice.
     Linux development check. No macOS, integration or release evidence.
 
 Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
+Each row gives the test file, input patterns, expected module origins and permitted environment settings.
+Patterns can select only reviewed files or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
+The runner compares the loaded test names with the names from the staged source before it starts a test.
+
+| Approved module | Tests |
+|---|---:|
+| `tools.adapters.tests.test_delivery_interface` | 3 |
+| `tools.adapters.tests.test_shell_lex` | 8 |
+| `test_kit_requirements` | 4 |
+| `relay_engine.tests.test_no_bridge_runtime` | 18 |
+| `relay_engine.tests.test_store_create_request` | 26 |
+
+These Engine modules also have a row.
+Take the number of tests from the source that you check.
+The second column names what the Linux run does not prove.
+
+| Approved module in `relay_engine.tests` | Native run only |
+|---|---|
+| `test_store_cli` | macOS sync calls, `renameatx_np`, macOS access lists, the ledger path from `F_GETPATH` |
+| `test_records_census` | the SQLite library of the Mac |
+| `test_seal_secret_messages` | the macOS branches of the disk sync and the backup exclusion |
+| `test_seal_worker` | macOS sync calls |
+| `test_principal_construction` | |
+| `test_draft_shape` | the digit U+16130, which Python 3.11 does not know |
+| `test_queue_saga` | macOS sync calls, the volume UUID |
+| `test_checkout_route` | macOS sync calls, the process start and boot value from macOS calls |
+| `test_xproject_answer_entry` | macOS sync calls, the volume UUID |
+| `test_queue_ingest` | macOS sync calls |
+
+`test_seal_secret_messages` runs other test modules inside its one test.
+They get no separate credit.
+The image has Python 3.11, which gives no warning for a SQLite connection that is not closed.
+A native run with Python 3.13 or newer shows such a leak.
+
 For a new module, add a row and have the pair that owns the module review it.
 Run the module alone to prove that its row supplies all inputs.
 Modules in the same command share the staged files.
 Keep all other checks native until a reviewed row and a passing isolated run cover them.
+
+Each additional Engine module needs its own reviewed row and a passing isolated run.
+The tests in `test_isolated.Containers` require local Docker with linux/arm64.
+
+In `isolated.json`, `test_overlap` measures the time inside the test suites.
+The separate `container_overlap` measures the time between container start and finish.
+Only `test_overlap` can show that two suites ran at the same time.
+Each record gives the maximum number active at once (`peak`) and the total nanoseconds with at least two active (`ns`).
+When an interval is missing or test clocks differ, both records are null and `overlap_reason` gives the reason.
 
 For Adapter, keep the shell portion of `test-adapter.sh` native.
 Also keep `test_window`, `test_relay_monitor`, `test_hook_files`, `test_hooks_cli`, `test_authority_hooks`, `test_pre_tool_use` and `test_act_contract` native.
@@ -342,6 +389,19 @@ The rows were measured on the tree against the v3 test audit's reverse map.
 - `README.md`, `llms-install.md`, every other README.md outside the top-level plugins and docs folders and outside any folder whose name starts with a dot, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
 
 Notes on the entries:
+
+- The `tools/**/*.py` row has one exception.
+  It applies only to edits of existing Python tests or helpers in `tools/release_check_tests` or `tools/kit_tests`.
+  Run these three methods of `tools.adapters.tests.test_seat_record.SeatRecordTests` in place of `test-adapter.sh`.
+  1. Check sign-in with `test_every_sign_in_caller_writes_the_seat_record_first`.
+  2. Check record removal with `test_no_record_removal_outside_restore`.
+  3. Check the reader list with `test_only_two_adapter_tests_read_all_tools`.
+
+  Report that you did not run `test-adapter.sh`.
+  Keep all other applicable rows, all whole-tree scans, both generator checks and `check-generate-plugins.py`.
+- Run the full `test-adapter.sh` for a new file, removed file, renamed file, mode change or type change.
+  Run it if coverage is unclear or for a combined integration.
+  Run it on the combined tree before a pull request and for each release candidate.
 
 - A new or removed engine module also changes the engine roster (`version.py` `ROSTER`) and `LOCKED_ENGINE_SET` in `check-generate-plugins.py`, which those tests compare.
 - A new error code also joins `_CODE_VALUES` (`tools/relay_engine/strings.py`), the all-members list the string gate checks.
