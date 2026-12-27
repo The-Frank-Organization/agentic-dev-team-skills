@@ -244,6 +244,73 @@ CHOSEN_APPLESCRIPT = (
 )
 
 
+# Only process lookup failures and negative checks give 9027. Keep the
+# original error number if iTerm fails while reading the pane or window.
+SESSION_APPLESCRIPT = (
+    "on run argv",
+    "set nextSeat to 1",
+    "set firstTab to true",
+    "set addedTabs to {}",
+    "set processText to item 1 of argv",
+    "set expectedProcess to item 2 of argv",
+    "set wantedID to (item 3 of argv) as integer",
+    "set anchorID to item 4 of argv",
+    "set anchorTTY to item 5 of argv",
+    "set i to 6",
+    "try",
+    "repeat while i is less than or equal to (count of argv)",
+    *_TAB_HEADER,
+    "try",
+    "set observedProcess to do shell script processText",
+    "on error",
+    "error number 9027",
+    "end try",
+    "considering case",
+    "if observedProcess is not expectedProcess then error number 9027",
+    "end considering",
+    'tell application "iTerm"',
+    "set anchorCount to 0",
+    "considering case",
+    "repeat with candidateWindow in windows",
+    "repeat with tabRef in tabs of candidateWindow",
+    "repeat with sessionRef in sessions of tabRef",
+    "if (unique ID of sessionRef) is anchorID then",
+    "set anchorCount to anchorCount + 1",
+    "set w to contents of candidateWindow",
+    "set matchedPane to contents of sessionRef",
+    "end if",
+    "end repeat",
+    "end repeat",
+    "end repeat",
+    "if anchorCount is not 1 then error number 9027",
+    "if (id of w) is not wantedID then error number 9027",
+    "if (tty of matchedPane) is not anchorTTY then error number 9027",
+    "end considering",
+    "if firstTab then set originalTab to current tab of w",
+    'if isShellTab then log "iterm-seats progress shell attempt"',
+    "tell w to set t to (create tab with default profile)",
+    "set firstTab to false",
+    "set end of addedTabs to t",
+    *_FILL_TAB,
+    "if i > (count of argv) then",
+    "try",
+    "if (current tab of w) is in addedTabs then select originalTab",
+    "end try",
+    "end if",
+    "end tell",
+    "end repeat",
+    'log "iterm-seats progress done"',
+    "on error errText number errNum",
+    "if firstTab and errNum is 9027 then",
+    'log "iterm-seats progress refused R27"',
+    "else",
+    'log ("iterm-seats progress stop-before " & nextSeat & " " & errNum)',
+    "end if",
+    "end try",
+    "end run",
+)
+
+
 class Refused(ValueError):
     """An input the script refuses, with the reason for the operator."""
 
@@ -1151,6 +1218,11 @@ def chosen_argv(tabs: list[Tab], pin: Pin) -> list[str]:
     return _launch_argv(CHOSEN_APPLESCRIPT, fields, tabs)
 
 
+def session_argv(tabs: list[Tab], pin: Pin) -> list[str]:
+    fields = [ITERM_PROCESSES, pin.process.line(), str(pin.window_id), pin.session_id, pin.terminal]
+    return _launch_argv(SESSION_APPLESCRIPT, fields, tabs)
+
+
 def _launch_argv(source: tuple[str, ...], fields: list[str], tabs: list[Tab]) -> list[str]:
     argv = ["osascript"]
     for line in source:
@@ -1219,10 +1291,12 @@ def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int 
             return records + [""], 1
 
 
-def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool) -> LaunchResult:
+def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool,
+             session: bool = False) -> LaunchResult:
     """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
     if len(records) == 1 and exit_code is not None:
-        refusal = re.fullmatch(PROGRESS + r"refused (R21|R23)", records[0])
+        pattern = r"refused (R27)" if session else r"refused (R21|R23)"
+        refusal = re.fullmatch(PROGRESS + pattern, records[0])
         if refusal:
             return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
                                 refusal[1], None, False)
@@ -1254,9 +1328,12 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
             stop = re.fullmatch(PROGRESS + rf"stop-before {first_unattempted + 1} (-?[0-9]{{1,10}})", record)
             if stop and last and exit_code is not None:
                 number = stop.group(1)
-                category = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time",
-                            "9021": "the chosen window changed", "9023": "the chosen window changed"}.get(
-                                number, f"error number {number}")
+                reasons = {"-1743": "not allowed to control iTerm", "-1712": "no reply in time"}
+                if session:
+                    reasons["9027"] = "the chosen session could not be confirmed"
+                else:
+                    reasons["9021"] = reasons["9023"] = "the chosen window changed"
+                category = reasons.get(number, f"error number {number}")
                 if full_launch and not shell_started:
                     shell = "not created"
                 return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
