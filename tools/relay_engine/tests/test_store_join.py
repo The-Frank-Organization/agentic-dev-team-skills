@@ -141,6 +141,60 @@ class TestNewFolderJoin(ProjectWriterFixture):
         self.assertEqual(result, expected)
         self.assertEqual(project in writer.served_projects(), expected.state == 'served')
 
+    def _end_raise(self, key):
+        with (store_backup.jobs_lock(self.root),
+              closing(store_layout.open_catalogue(self.root)) as cat, cat):
+            cat.execute('BEGIN IMMEDIATE').close()
+            store_items.write_end(cat, raise_id=key, fields={}, at_ms=3)
+
+    def _check_real_fence(self, writer):
+        self.check_join(writer, P, api_writer.JoinOutcome('held', 'other', 'new_folder'))
+        self.assertIn(P, writer._pass_fence)
+        self.assertNotIn(P, writer._pass_jobs)
+        self.assertNotIn(P, writer._bindings)
+
+    def test_real_gate_sets_fence_and_job_reacquires(self):
+        self.raise_hold(P)
+        with self.serving_writer() as writer:
+            self._check_real_fence(writer)
+            self.assertIsNone(writer.hold_for_job(P, 'job-a').check())
+            self.check_join(writer, Q, api_writer.JoinOutcome('served'))
+
+    def test_real_gate_fences_again_until_the_raise_ends(self):
+        self.raise_hold(P)
+        with self.serving_writer() as writer:
+            self._check_real_fence(writer)
+            self.assertIsNone(writer.hold_for_job(P, 'job-a').check())
+            self.assertIn(P, writer._pass_jobs)
+        with self.serving_writer() as restarted:
+            self._check_real_fence(restarted)
+            self.assertFalse(restarted._pass_jobs)
+        with closing(store_layout.open_catalogue(self.root)) as cat:
+            key = store_items.lowest_unended_raise(cat, kind=NEW_FOLDER, project_id=P)
+        self.assertIsNotNone(key)
+        self._end_raise(key)
+        with self.serving_writer() as released:
+            self.check_join(released, P, api_writer.JoinOutcome('served'))
+            self.assertNotIn(P, released._pass_fence)
+
+    def test_report_hold_wins_and_sets_no_fence(self):
+        self.raise_hold(P)
+        with (store_backup.jobs_lock(self.root),
+              closing(store_layout.open_catalogue(self.root)) as cat, cat):
+            cat.execute('BEGIN IMMEDIATE').close()
+            key = store_items.write_raise(cat, kind=REPORT, subject='store report',
+                                          project_id=None, fields={}, at_ms=2)
+        cause = f'report_unconfirmed:{key}'
+        with self.serving_writer() as writer:
+            self.check_join(writer, P, api_writer.JoinOutcome('held', 'other', cause))
+            self.assertFalse(writer._pass_fence)
+            with self.assertRaises(api_writer.PassHoldRefused) as exc:
+                writer.hold_for_job(P, 'job-a')
+            self.assertEqual(str(exc.exception), 'project_held_other:' + cause)
+        self._end_raise(key)
+        with self.serving_writer() as restarted:
+            self._check_real_fence(restarted)
+
     def test_held_gate_blocks_join(self):
         self.raise_hold(Q)
         with self.serving_writer() as writer:
@@ -230,12 +284,15 @@ class TestGuardedStoreJoin(ProjectWriterFixture):
         self.cancel()
         self.assertEqual(self.outcome(writer), api_writer.JoinOutcome('held', 'other', 'restore_held'))
         join.assert_not_called()
+        self.assertNotIn(P, writer._pass_fence)
         with closing(store_layout.open_ledger(self.root, P)) as ledger:
             records_seal.bind_existing_ledger(self, ledger)
             restore_cancel.release(ledger, P, 'operator', 2, surface='terminal')
         writer.end_hold(P, rejoin=True)
         self.assertTrue(self.join_entered.wait(60), "release did not start a join")
         join.assert_called_once()
+        self.outcome(writer)
+        self.assertNotIn(P, writer._pass_fence)
 
 
 class TestRow11(unittest.TestCase):

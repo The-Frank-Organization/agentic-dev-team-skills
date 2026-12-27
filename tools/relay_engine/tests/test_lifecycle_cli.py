@@ -696,6 +696,14 @@ class LifecycleActTests(_StatusCLI, unittest.TestCase):
                                      (1, prefix + '\n' + self.cold_start_output(project_id) + listing, ''))
                     self.assertEqual(self.stops(), [])
 
+    def test_offline_start_lines_unchanged(self):
+        with self.confirm(), patch.object(state, 'probe_ready_status') as probe:
+            self.assertEqual(self.run_act('stop', 'alpha')[0], 0)
+            self.assertEqual(self.run_act('start', 'alpha'), (
+                1, 'Project alpha is started.\nThe engine is not running.\n'
+                "This alpha has no command that starts an engine for a store outside your home's .adt folder.\n", ''))
+        probe.assert_not_called()
+
     def test_cold_start_isolated_store_and_project(self):
         remedy = ('The engine is not running.\n'
                   "This alpha has no command that starts an engine for a store outside your home's .adt folder.\n")
@@ -1545,6 +1553,54 @@ class LifecycleLiveActTests(unittest.TestCase):
                 if answer == 'not_known':
                     self.assertNotIn('not recorded', out)
                     self.assertNotIn('running', out)
+
+    def test_fenced_start_publication_failure(self):
+        self.start()
+        writer = self.service.writer
+        owner = writer.hold_for_job(page.P, 'J')
+        self.assertEqual(writer.request_project_stop(page.P, 'project_stop|terminal'), 'stopped')
+        self.assertEqual(owner.relinquish(exit_proven=True), 'relinquished')
+
+        def confirm(client, purpose, args, **kwargs):
+            self.assertEqual(purpose, 'project_start')
+            result = writer.request_project_start(args['project_id'], 'project_start|terminal')
+            self.assertEqual(result, 'started_not_served')
+            return {'result': result}
+
+        with patch.object(writer, '_before_project_join', side_effect=OSError('notice failed')) as publish:
+            self.assertEqual(self.run_live_act('start', confirm, None), (
+                1, 'Project alpha is started, but the engine could not confirm its start notice, '
+                'so it is not served yet.\nRun this command again.\n', ''))
+        publish.assert_called_once_with(writer)
+        self.assertFalse(self.stops())
+
+    def test_cli_held_line_for_fenced_start(self):
+        self.start()
+        with closing(store_layout.open_catalogue(self.root)) as db, db:
+            store_layout.record_stop(db, 'project', page.P, 'project_stop|page')
+        ordinary = 'Project alpha is started.\n'
+        held = ('Project alpha is started, but it stays held until a new-folder pass is complete '
+                'and its report is confirmed.\n')
+        for project, cause, expected in ((page.P, 'new_folder', held), (page.P, 'restore_held', ordinary),
+                                         (page.Q, 'new_folder', ordinary)):
+            status = state.state_json(state._ordinary('running', 'Running', pid=self.ready.pid, store='serving'))
+            status['projects'].append({'project_id': project, 'name': 'alpha', 'state': 'held',
+                                       'stopped_since': None, 'hold': {'kind': 'other', 'cause': cause}})
+            reply = state.ProbeResult('answered', status, BUILD)
+            with self.subTest(project=project, cause=cause), patch.object(state, 'probe_ready_status', return_value=reply):
+                self.assertEqual(self.run_live_act('start', Mock(return_value={'result': 'started'}), None),
+                                 (0, expected, ''))
+
+    def test_cli_held_line_status_unreadable(self):
+        self.start()
+        with closing(store_layout.open_catalogue(self.root)) as db, db:
+            store_layout.record_stop(db, 'project', page.P, 'project_stop|page')
+        for outcome in ('refused', 'timeout'):
+            reply = state.ProbeResult(outcome, None, None)
+            with self.subTest(outcome=outcome), patch.object(state, 'probe_ready_status', return_value=reply) as probe:
+                self.assertEqual(self.run_live_act('start', Mock(return_value={'result': 'started'}), None),
+                                 (0, 'Project alpha is started.\n', ''))
+                probe.assert_called_once()
 
     def test_project_start_service_answers(self):
         self.start()

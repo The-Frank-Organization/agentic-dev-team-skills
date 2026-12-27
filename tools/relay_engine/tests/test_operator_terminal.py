@@ -1,10 +1,13 @@
 from dataclasses import replace
 from pathlib import Path
 import runpy
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from relay_engine.api_principals import OperatorPrincipal
+from relay_engine import operator_check_words as words
 from relay_engine import operator_terminal as terminal
 from relay_engine.tests.test_submit import PROJECT
 
@@ -93,6 +96,75 @@ class OperatorTerminalTests(unittest.TestCase):
         self.assertEqual(trace, ['probe'])
         verify.assert_not_called()
 
+class NewFolderConfirmationTests(unittest.TestCase):
+    purpose = 'new_folder_report_confirmation'
+    job = '01888888-8888-7888-8888-888888888889'
+    digest = '0123456789abcdef' * 4
+    args = dict(store_root='/selected', project_id=PROJECT, job=job, report_sha256=digest)
+
+    def test_new_folder_purpose_lists_match(self):
+        helper = runpy.run_path(str(Path(__file__).parents[2] / 'adt-operator-check'))
+        self.assertEqual(terminal.PURPOSES, helper['PURPOSES'])
+        self.assertEqual(terminal.PURPOSES.count(self.purpose), 1)
+        self.assertEqual(terminal.PURPOSES[terminal.PURPOSES.index('report_confirmation') + 1],
+                         self.purpose)
+
+    def message(self, purpose, **changes):
+        return terminal.build_message(purpose, dict(self.args, **changes), store_id='store', value=bytes(32))
+
+    def signed_proof(self, message):
+        from types import SimpleNamespace
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        key = Path(directory.name) / 'signer'
+        subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
+                       check=True, capture_output=True, timeout=60)
+        signature = subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(key),
+                                    '-n', 'adt-terminal-check-v1'], input=message, check=True,
+                                   capture_output=True, timeout=60).stdout
+        public = str(key.with_suffix('.pub'))
+
+        def verify(candidate):
+            return terminal._principal_after_verify(
+                candidate, signature, key_path=public,
+                stat=lambda path: SimpleNamespace(st_uid=0, st_mode=0o100644 if path == public else 0o40755))
+
+        self.assertEqual(verify(message), OperatorPrincipal('terminal'))
+        return verify
+
+    def test_new_folder_purpose_binds_scope(self):
+        message = self.message(self.purpose)
+        verify = self.signed_proof(message)
+        for field, value in (('store_root', '/other'), ('project_id', self.job),
+                             ('job', PROJECT), ('report_sha256', self.digest[:-1] + '0')):
+            with self.subTest(field=field):
+                changed = self.message(self.purpose, **{field: value})
+                self.assertNotEqual(message.split(b'\0')[2], changed.split(b'\0')[2])
+                with self.assertRaisesRegex(terminal.OperatorCheckRefused, 'bad_signature'):
+                    verify(changed)
+
+    def test_new_folder_proof_wrong_purpose_fails(self):
+        restore = 'report_confirmation'
+        for source, target in ((restore, self.purpose), (self.purpose, restore)):
+            with self.subTest(source=source):
+                verify = self.signed_proof(self.message(source))
+                with self.assertRaisesRegex(terminal.OperatorCheckRefused, 'bad_signature'):
+                    verify(self.message(target))
+
+    def test_new_folder_act_line_is_conditional(self):
+        line = words.describe_act(self.purpose, self.args)
+        self.assertEqual(line, f"After checks pass, release project {PROJECT}'s new-folder hold "
+                               f"for job {self.job}, report 0123456789ab.")
+        self.assertEqual(len(line), 156)
+        self.assertEqual(words.render_act_line(line), line)
+
+    def test_report_confirmation_line_unchanged(self):
+        args = dict(store_root='/s', job=self.job, report_sha256=self.digest)
+        self.assertEqual(words.describe_act('report_confirmation', args),
+                         f'report_confirmation job={self.job}, report_sha256={self.digest}, store_root=/s')
+
+
 class OperatorTerminalPurposeTests(unittest.TestCase):
     def test_purposes_match_the_helper(self):
         import ast
@@ -133,7 +205,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
         }
         owed = {
             'restore',
-            'adopt_restored', 'abandonment', 'new_folder_pass',
+            'adopt_restored', 'abandonment', 'new_folder_pass', 'new_folder_report_confirmation',
             'slip.revoke', 'slip.reissue',
         }
         table = {purpose: ('service', None) for purpose in service}
