@@ -932,8 +932,41 @@ def client_argv(choice: Choice, prompt: str) -> list[str]:
     return argv + [" ".join(prompt.splitlines())]
 
 
+def typed_command(command: str) -> str:
+    """Keep each input line within the terminal buffer until the shell takes over."""
+    limit = 1000
+    remaining = len(command.encode("utf-8"))
+    if remaining <= limit:
+        return command
+
+    # Keep shell_word's escaped apostrophes, the operator and each UTF-8
+    # character intact. Reserve two bytes for a quote and a backslash.
+    lines = []
+    start = width = 0
+    reopen = ""
+    for atom in re.finditer(r"'\\''| && |.", command, re.DOTALL):
+        atom_start = atom.start()
+        size = len(atom.group().encode("utf-8"))
+        if width + size > limit - 2:
+            cut = atom_start
+            part = reopen + command[start:cut]
+            # Only the single quotes outside an escaped apostrophe change state.
+            quoted = part.replace("'\\''", "").count("'") % 2 == 1
+            close = "'" if quoted else ""
+            lines.append(part + close + "\\")
+            remaining -= width - len(reopen)
+            start = cut
+            reopen = close
+            width = len(reopen)
+            if width + remaining <= limit:
+                break
+        width += size
+    lines.append(reopen + command[start:])
+    return "\n".join(lines)
+
+
 def command_line(repo: str, argv: list[str]) -> str:
-    return "cd -- " + shell_word(repo) + " && " + " ".join(shell_word(word) for word in argv)
+    return typed_command("cd -- " + shell_word(repo) + " && " + " ".join(shell_word(word) for word in argv))
 
 
 def seat_command(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
@@ -964,7 +997,7 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
     names = [team] if team is not None else team_order(plan)
     tabs = [_tab(name, team_seats(plan, name), plan, repo, reads) for name in names]
     if team is None:
-        tabs.append(Tab("shell", (Pane("shell", "cd -- " + shell_word(repo)),), ()))
+        tabs.append(Tab("shell", (Pane("shell", typed_command("cd -- " + shell_word(repo))),), ()))
     return tabs
 
 

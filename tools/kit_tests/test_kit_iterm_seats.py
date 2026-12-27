@@ -2397,5 +2397,183 @@ class TestShipped(KitTreeCase):
         self.assertIn("Tab titles and pane names follow what the shell or client sets, so the confirmation table and the printed layout are the record of which pane holds which seat.", text)
 
 
+class CommandExamples:
+    """Build the inputs and expected words independently of command_line and client_argv."""
+
+    clients = {
+        "claude": ["claude", "--model", "m-1", "--effort", "high", "--dangerously-skip-permissions"],
+        "codex": ["codex", "-m", "m-1", "-c", "model_reasoning_effort=high",
+                  "--dangerously-bypass-approvals-and-sandbox"],
+    }
+
+    @staticmethod
+    def original(repo, words):
+        def quote(value):
+            return "'" + value.replace("'", "'\\''") + "'"
+
+        cd = "cd -- " + quote(repo)
+        return cd + " && " + " ".join(map(quote, words)) if words else cd
+
+    def prompt_of_size(self, size):
+        prefix = self.original(self.repo, ["codex", ""])
+        return "p" * (size - len(prefix.encode()))
+
+    def examples(self):
+        # Five components, with ten apostrophes in each. Keep the path below PATH_MAX.
+        repo = self.temp.resolve()
+        for n in range(5, 0, -1):
+            width = (900 - len(str(repo).encode())) // n - 1
+            self.assertTrue(10 <= width <= 200)
+            repo /= "a" * (width - 10) + "'" * 10
+        repo.mkdir(parents=True)
+        self.long_repo = str(repo)
+        self.assertEqual(len(self.long_repo.encode()), 900)
+        self.assertEqual(self.long_repo.count("'"), 50)
+
+        self.reads = [f"relay-{n}-" + "r" * 128 for n in range(4)]
+        self.changes = [f"{name} make={make} model=m-1 effort=high mode=bypass"
+                        for name, make in [("a.implementer", "codex"), ("a.planner", "claude")]]
+        self.rows = (f"project {PROJECT}\n"
+                     f"a.implementer@{PROJECT} /fixture/one.key adt-orchestrator:pair-implementer\n"
+                     f"a.planner@{PROJECT} /fixture/two.key adt-orchestrator:pair-planner\n")
+        plan = self.m.parse_seat_file(self.rows)
+        for change in self.changes:
+            self.m.apply_line(plan, change)
+        for folder in (self.repo, self.long_repo):
+            team, shell = self.m.layout(plan, folder, self.reads)
+            self.assertEqual([p.address for p in team.left + team.right], ["a.implementer", "a.planner"])
+            for seat, pane, make in zip(plan.seats, team.left + team.right, ("codex", "claude"), strict=True):
+                prompt = self.m.start_prompt(plan, seat, folder, [])
+                prompt += " Then read: " + ", ".join(self.reads) + "."
+                yield folder, self.clients[make] + [prompt], pane.command
+            if folder == self.long_repo:
+                self.tabs = [team, shell]
+                yield folder, [], shell.left[0].command
+
+        for make, flags in self.clients.items():
+            choice = self.m.Choice(make=make, model="m-1", effort="high", mode="bypass")
+            for prompt in ("p" * 2600, "' \" \\ $HOME `x` !! é界🙂 " * 150):
+                yield self.repo, flags + [prompt], self.m.command_line(self.repo, self.m.client_argv(choice, prompt))
+        words = ["codex", self.prompt_of_size(1001)]
+        self.assertEqual(len(self.original(self.repo, words).encode()), 1001)
+        yield self.repo, words, self.m.command_line(self.repo, words)
+
+
+class TestTypedCommand(CommandExamples, ItermSeatsCase):
+    def test_short_command_is_unchanged(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for flags in self.clients.values():
+            words = flags + ["a 'short' prompt"]
+            self.assertEqual(self.m.command_line(self.repo, words), self.original(self.repo, words))
+        shell = self.m.layout(self.plan(["a.planner"]), self.repo, [])[-1]
+        self.assertEqual(shell.left[0].command, self.original(self.repo, []))
+        words = ["codex", self.prompt_of_size(1000)]
+        expected = self.original(self.repo, words)
+        self.assertEqual(len(expected.encode()), 1000)
+        self.assertEqual(self.m.command_line(self.repo, words), expected)
+
+    def check_lines(self, command):
+        lines = command.split("\n")
+        self.assertGreater(len(lines), 1)
+        for line in lines[:-1]:
+            self.assertTrue(line.endswith("\\"))
+            self.assertTrue(900 <= len(line.encode()) <= 1000)
+        self.assertTrue(0 < len(lines[-1].encode()) <= 1000)
+
+    def test_long_command_lines(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for repo, words, command in self.examples():
+            self.assertGreater(len(self.original(repo, words).encode()), 1000)
+            self.check_lines(command)
+        path = self.temp / "seats"
+        path.write_text(self.rows, encoding="utf-8")
+        team, shell = self.tabs
+        data = ["a", "1", "1", "a.implementer", team.left[0].command, "a.planner", team.right[0].command,
+                "shell", "1", "0", "shell", shell.left[0].command]
+        for window, source in [("new", self.m.APPLESCRIPT), ("7741", self.m.CHOSEN_APPLESCRIPT)]:
+            args = [str(path), "--repo", str(self.long_repo)]
+            for change in self.changes + ["window " + window]:
+                args.extend(["--set", change])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.m.main(["table", *args]), 0)
+            args.extend(["--selection-check", table_value(out.getvalue())])
+            for value in self.reads:
+                args.extend(["--read", value])
+            with mock.patch.object(self.m, "progress_records", return_value=success(2)) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.m.main(["open", *args]), 0)
+            run.assert_called_once()
+            expected = ["osascript"]
+            for line in source:
+                expected.extend(["-e", line])
+            if window != "new":
+                expected.extend([self.m.ITERM_PROCESSES, self.process.line(), window, ANCHOR[0], ANCHOR[2]])
+            self.assertEqual(run.call_args.args[0], expected + data)
+
+    def test_break_positions(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        for char in ("é", "界", "🙂", "'"):
+            for offset in range(993, 1005):
+                value = "a" * (offset - 1) + char + "b" * 1200
+                original = "'" + value.replace("'", "'\\''") + "'"
+                command = self.m.typed_command(original)
+                self.check_lines(command)
+                self.assertEqual(command.replace("'\\\n'", ""), original)
+                for line in command.split("\n"):
+                    self.assertRegex(line.removesuffix("\\"), r"^'(?:[^']|'\\'')*'$")
+
+
+class RealShellCase(CommandExamples, KitTreeCase):
+    def setUp(self):
+        popen = subprocess.Popen
+        self.allowed = None
+
+        def checked_popen(args, *rest, **kwargs):
+            if self.allowed is None or args != self.allowed or kwargs.get("env") != self.env:
+                raise AssertionError("unexpected process")
+            self.allowed = None
+            return popen(args, *rest, **kwargs)
+
+        self.enterContext(mock.patch.object(subprocess, "Popen", checked_popen))
+        self.m = load_script()
+
+    def check_words(self, repo, words, command):
+        if words:
+            expected = "".join(word + "\0" for word in [repo, str(len(words)), *words])
+        else:
+            command += " && pwd"
+            expected = repo + "\n"
+        for shell in (["/bin/sh", "-c"], ["/bin/zsh", "-i", "-c"]):
+            args = [*shell, command]
+            self.allowed = args.copy()
+            result = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, expected.encode())
+
+    def test_long_command_keeps_the_words(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.temp = Path(tmp.name).resolve()
+        self.repo = str(self.temp / "repo folder")
+        Path(self.repo).mkdir()
+        self.env = {key: str(self.temp) for key in ("PATH", "HOME", "ZDOTDIR")}
+        for name in self.clients:
+            stub = self.temp / name
+            stub.write_text(r"""#!/bin/sh
+printf '%s\000' "$PWD" "$(( $# + 1 ))" "${0##*/}" "$@"
+""", encoding="utf-8")
+            stub.chmod(0o700)
+
+        # The four bytes for an apostrophe start at byte offset 997.
+        prefix = self.original(self.repo, ["codex", ""])[:-1]
+        words = ["codex", "a" * (997 - len(prefix.encode())) + "'" + "b" * 120]
+        self.assertEqual(self.original(self.repo, words).encode()[997:1001], b"'\\''")
+        self.check_words(self.repo, words, self.m.command_line(self.repo, words))
+        for example in self.examples():
+            self.check_words(*example)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -761,11 +761,165 @@ def _python_script_index(args: list[str]) -> int:
     return index
 
 
+@dataclass(frozen=True)
+class _SegmentProof:
+    words: tuple[str, ...]
+    masked: str | None
+
+
+# Only spellings with a known argument count can establish a pattern role.
+_RG_FLAGS = frozenset("nNisSwxvcloqFHI")
+_GREP_FLAGS = frozenset("nivwxclLoqshHrREFaI")
+_RG_LONG = frozenset((
+    "line-number no-line-number ignore-case case-sensitive smart-case word-regexp line-regexp "
+    "invert-match count files-with-matches files-without-match only-matching quiet fixed-strings "
+    "with-filename no-filename hidden no-ignore heading no-heading"
+).split())
+_GREP_LONG = frozenset((
+    "line-number ignore-case invert-match word-regexp line-regexp count files-with-matches "
+    "files-without-match only-matching quiet silent no-messages no-filename recursive "
+    "extended-regexp fixed-strings text color colour"
+).split())
+_RG_EQUALS = frozenset("after-context before-context context max-count max-depth glob iglob type type-not color".split())
+_GREP_EQUALS = frozenset("after-context before-context context max-count include exclude exclude-dir color colour".split())
+_PATTERN = "__search_pattern__"
+# The only other commands in a text with an exempt search, as exact words.
+_NEUTRAL = frozenset("pwd echo true ls cat head tail wc git gh bash sh zsh /bin/bash /bin/sh /bin/zsh".split())
+
+
+def _search_words(words: Sequence[str]) -> tuple[str, ...] | None:
+    if not words:
+        return None
+    if "/" in words[0] and not words[0].startswith("/"):
+        return None
+    program = os.path.basename(words[0])
+    if program == "rg":
+        flags, values, plain, equals = _RG_FLAGS, "ABCmgte", _RG_LONG, _RG_EQUALS
+    elif program in ("grep", "egrep", "fgrep"):
+        flags, values, plain, equals = _GREP_FLAGS, "ABCme", _GREP_LONG, _GREP_EQUALS
+    else:
+        return None
+    masked = list(words)
+    first = None
+    explicit = False
+    options = True
+    i = 1
+    while i < len(words):
+        word = words[i]
+        start = None
+        if not options or not word.startswith("-") or word == "-":
+            if first is None:
+                first = i
+        elif word == "--":
+            options = False
+        elif word.startswith("--"):
+            key, sep, value = word[2:].partition("=")
+            if key == "regexp":
+                start = len("--regexp=") if sep else len(word)
+            elif sep:
+                if key not in equals or not value:
+                    return None
+            elif key not in plain:
+                return None
+        else:
+            for j, letter in enumerate(word[1:], 1):
+                if letter in flags:
+                    continue
+                if letter not in values:
+                    return None
+                if letter == "e":
+                    start = j + 1
+                elif j + 1 == len(word):
+                    i += 1
+                    if i >= len(words) or not words[i]:
+                        return None
+                break
+        if start is not None:
+            if start == len(word):
+                if word == "--regexp=":
+                    return None
+                i += 1
+                if i >= len(words):
+                    return None
+                start = 0
+            masked[i] = words[i][:start] + _PATTERN
+            explicit = True
+        i += 1
+    if not explicit:
+        if first is None:
+            return None
+        masked[first] = _PATTERN
+    return tuple(masked)
+
+
+_PIECE = re.compile(r"""(?:[a-zA-Z0-9_./:=,@%+~-]+|'[^'\n]*'|"[^"$`\\\n]*")""")
+_REDIRECT = re.compile(r"(?:(2)>&(1)|([12]?)(>>?)[ \t]*(/dev/null))(?=[ \t;\n&|]|$)")
+_OPERATOR = re.compile(r"&&|\|\||[;\n|]")
+
+
+def _text_proof(text: str) -> tuple[_SegmentProof, ...] | None:
+    """Read literal segments, retaining redirections for comparison with the shell reader."""
+    result = []
+    words = []
+    arguments = []
+    pipe = False
+    i = 0
+    while True:
+        if i < len(text) and text[i] in " \t":
+            i += 1
+            continue
+        op = _OPERATOR.match(text, i)
+        if op or i == len(text):
+            argv = [words[j] for j in arguments]
+            search = _search_words(argv)
+            if search is None and argv and argv[0] not in _NEUTRAL:
+                return None
+            if pipe and search is None and (not argv or os.path.basename(argv[0]) not in ("head", "tail", "wc")):
+                return None
+            if words:
+                masked = None
+                if search is not None:
+                    output = words.copy()
+                    for index, value in zip(arguments, search):
+                        output[index] = value
+                    masked = " ".join(output)
+                result.append(_SegmentProof(tuple(words), masked))
+            if not op:
+                return tuple(result)
+            pipe = op.group() == "|"
+            words, arguments = [], []
+            i = op.end()
+            continue
+        redirect = _REDIRECT.match(text, i)
+        if redirect:
+            if redirect[1]:
+                words.extend(("2", ">&", "1"))
+            else:
+                if redirect[3]:
+                    words.append(redirect[3])
+                words.extend((redirect[4], redirect[5]))
+            i = redirect.end()
+            continue
+        pieces = []
+        start = i
+        while part := _PIECE.match(text, i):
+            token = part.group()
+            pieces.append(token[1:-1] if token[0] in ("'", '"') else token)
+            i = part.end()
+        if not pieces:
+            return None
+        # An adjacent decimal word is a descriptor. Only the complete forms above qualify.
+        if text.startswith(">", i) and text[start:i].isdecimal():
+            return None
+        arguments.append(len(words))
+        words.append("".join(pieces))
+
+
 def _command(words: list[str], paths: Sequence[str], depth: int,
              inherited: Sequence[str], cwd: str | None = None,
              context: ClassifierContext | None = None, home: str | None = None,
              runtime_bases: Sequence[str] = (),
-             folder_rules: _FolderRules = _FolderRules()) -> Match | None:
+             folder_rules: _FolderRules = _FolderRules(), *, proof: _SegmentProof | None = None) -> Match | None:
     original = words
     try:
         words, assignments, depth = _unwrap(words, depth)
@@ -799,8 +953,11 @@ def _command(words: list[str], paths: Sequence[str], depth: int,
                 if index < len(args) and args[index] == "--":
                     index += 1
                 if index < len(args):
+                    direct = (proof is not None and len(original) == 3
+                              and os.path.basename(original[0]) in ("sh", "bash", "zsh")
+                              and original[1] in ("-c", "-lc"))
                     return _shell(args[index], paths, depth + 1, configuration, cwd,
-                                  context, home, runtime_bases, folder_rules)
+                                  context, home, runtime_bases, folder_rules, proof_open=direct)
                 return _unparsed(" ".join(words), paths)
         if "<<<" in args:
             index = args.index("<<<")
@@ -910,7 +1067,8 @@ def _command(words: list[str], paths: Sequence[str], depth: int,
         return Match("operator-only")
     if any([program, *args[:len(row) - 1]] == row for row in table()["operator_commands"]["seat_claim"]):
         return Match("top-seat-init")
-    return _unparsed(" ".join(words), paths) if program not in (
+    fallback = proof.masked if proof is not None and proof.masked is not None else " ".join(words)
+    return _unparsed(fallback, paths) if program not in (
         "git", "gh", "relay", "relay.py", "echo", "printf", "cat") else None
 
 
@@ -1079,7 +1237,8 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
            inherited: Sequence[str] = (), cwd: str | None = None,
            context: ClassifierContext | None = None, home: str | None = None,
            runtime_bases: Sequence[str] = (),
-           folder_rules: _FolderRules = _FolderRules(), *, key_handoff: bool = False) -> Match | None:
+           folder_rules: _FolderRules = _FolderRules(), *, key_handoff: bool = False,
+           proof_open: bool = False) -> Match | None:
     if depth > 10:
         return _unparsed(text, paths)
     try:
@@ -1096,6 +1255,20 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
         words = [(word, lexer.instream.tell() - len(lexer._pushback_chars)) for word in lexer]
     except ValueError:
         return _unparsed(text, paths)
+    proofs = _text_proof(text) if proof_open else None
+    if proofs is not None:
+        segments = []
+        row = []
+        for word, _ in [*words, (";", len(cleaned))]:
+            if all(char in ";&|(){}\n" for char in word):
+                if row:
+                    segments.append(tuple(row))
+                    row = []
+            else:
+                row.append(word)
+        if segments != [entry.words for entry in proofs]:
+            proofs = None
+    entries = iter(proofs or ())
     segment = []
     environment = list(inherited)
     directory = cwd
@@ -1124,10 +1297,12 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
                     for path in paths:
                         if not item.startswith("-") and os.path.normpath(os.path.join(directory, item)) == os.path.normpath(path):
                             matches.append(Match("key-file-read", path=path))
+            proof = next(entries, None) if segment else None
             if piped is not None and segment and os.path.basename(segment[0]) in ("bash", "sh", "zsh", "dash", "ksh"):
                 match = _shell(piped, paths, depth + 1, environment, directory, context, home, runtime_bases, folder_rules)
             else:
-                match = _command(segment, paths, depth, environment, directory, context, home, runtime_bases, folder_rules)
+                match = _command(segment, paths, depth, environment, directory, context, home, runtime_bases,
+                                 folder_rules, proof=proof)
             # A patch contributes at this command's position, never before
             # earlier refused segments. Consume other heredocs as data too.
             try:
@@ -1279,7 +1454,15 @@ def classify_tool(tool_name: str, tool_input: Mapping[str, object], refused_path
     bridge = any(isinstance(value, str) and _BRIDGE_ADDRESS.search(value)
                  for value in (command, url))
     if isinstance(command, str):
-        match = _shell(_expand_home(command, home), refused_paths, cwd=cwd, context=context,
+        expanded = _expand_home(command, home)
+        # A terminal tilde can change a program name. Only /dev can turn ~/null into the literal sink.
+        proof_open = ("$HOME" not in command and "${HOME}" not in command and (
+            expanded == command or (
+                not re.search(r"(?<![\w./-])~$", command)
+                and home is not None and home.startswith("/")
+                and re.fullmatch(r"[a-zA-Z0-9_./-]*", home)
+                and home != "/dev")))
+        match = _shell(expanded, refused_paths, cwd=cwd, context=context, proof_open=proof_open,
                        home=home, runtime_bases=runtime_bases, folder_rules=folder_rules,
                        key_handoff=key_handoff and tool_name.lower() in ("bash", "exec_command")
                        and "$HOME" not in command and "${HOME}" not in command)
