@@ -658,6 +658,25 @@ def _claim_hold(conn, slip, planner) -> Answer | None:
     return None
 
 
+def _bound_file_fault(conn, artifact, reference, recorded, effect, digest) -> tuple[str | None, str | None]:
+    """Return the fault and the content hash from a single working-copy read."""
+    path = working_path(conn, artifact, effect)
+    if path is None:
+        return strings.render('authority-file-no-checkout', artifact=artifact), None
+    if recorded is None:
+        return strings.render('authority-file-no-record', artifact=artifact), None
+    if reference == 'git':
+        observed = digest(path, (git_digest_algorithm(recorded), 'sha256'))
+        now, content = (None, None) if observed is None else observed
+    else:
+        now = content = digest(path)
+    if now is None or content is None:
+        return strings.render('authority-file-unreadable', artifact=artifact), None
+    if now != recorded:
+        return strings.render('authority-file-differs', artifact=artifact), content
+    return None, content
+
+
 def _checked_slip(conn, slip, effect, digest):
     planner = _planner(conn, slip['seat_id'])
     if slip['state'] != 'live':
@@ -670,24 +689,20 @@ def _checked_slip(conn, slip, effect, digest):
     binds = json.loads(slip['binds'])
     for claim in binds['claims']:
         for lock in claim['locks']:
-            path = working_path(conn, lock['artifact'], effect)
-            if path is None or digest(path) != lock['content_sha256']:
+            cause, _ = _bound_file_fault(conn, lock['artifact'], 'path', lock['content_sha256'], effect, digest)
+            if cause is not None:
                 return _answer(claim['kind'] + '-changed',
-                               strings.render('authority-artifact', artifact=lock['artifact']), planner, slip)
+                               strings.render('authority-file-approved', cause=cause), planner, slip)
     checked_digests = []
     for bound in binds['digests']:
-        path = working_path(conn, bound['artifact'], effect)
-        recorded = bound['digest']
-        if path is None or recorded is None:
-            now = content = None
-        elif bound['reference'] == 'git':
-            observed = digest(path, (git_digest_algorithm(recorded), 'sha256'))
-            now, content = (None, None) if observed is None else observed
-        else:
-            now = content = digest(path)
-        if now is None or now != recorded or content is None:
-            return _answer(bound['kind'] + '-changed',
-                           strings.render('authority-artifact', artifact=bound['artifact']), planner, slip)
+        cause, content = _bound_file_fault(conn, bound['artifact'], bound['reference'], bound['digest'],
+                                           effect, digest)
+        if cause is not None:
+            if bound['kind'] == 'design':
+                reason = strings.render('authority-file-cited-design', cause=cause)
+            else:
+                reason = strings.render('authority-file-cited', cause=cause)
+            return _answer(bound['kind'] + '-changed', reason, planner, slip)
         checked_digests.append((bound, content))
     for bound, content in checked_digests:
         objection = claims.standing_objection(conn, slip['project_id'], bound['artifact'], content)

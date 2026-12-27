@@ -99,10 +99,31 @@ The report includes this notice.
     Linux development check. No macOS, integration or release evidence.
 
 Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
+Each row gives the test file, input patterns, expected module origins and permitted environment settings.
+Patterns can select only reviewed files or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
+The runner compares the loaded test names with the names from the staged source before it starts a test.
+
+| Approved module | Tests |
+|---|---:|
+| `tools.adapters.tests.test_delivery_interface` | 3 |
+| `tools.adapters.tests.test_shell_lex` | 8 |
+| `test_kit_requirements` | 4 |
+| `relay_engine.tests.test_no_bridge_runtime` | 18 |
+| `relay_engine.tests.test_store_create_request` | 26 |
+
 For a new module, add a row and have the pair that owns the module review it.
 Run the module alone to prove that its row supplies all inputs.
 Modules in the same command share the staged files.
 Keep all other checks native until a reviewed row and a passing isolated run cover them.
+
+Each additional Engine module needs its own reviewed row and a passing isolated run.
+The tests in `test_isolated.Containers` require local Docker with linux/arm64.
+
+In `isolated.json`, `test_overlap` measures the time inside the test suites.
+The separate `container_overlap` measures the time between container start and finish.
+Only `test_overlap` can show that two suites ran at the same time.
+Each record gives the maximum number active at once (`peak`) and the total nanoseconds with at least two active (`ns`).
+When an interval is missing or test clocks differ, both records are null and `overlap_reason` gives the reason.
 
 For Adapter, keep the shell portion of `test-adapter.sh` native.
 Also keep `test_window`, `test_relay_monitor`, `test_hook_files`, `test_hooks_cli`, `test_authority_hooks`, `test_pre_tool_use` and `test_act_contract` native.

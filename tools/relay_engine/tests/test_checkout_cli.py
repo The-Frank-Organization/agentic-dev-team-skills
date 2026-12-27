@@ -4,6 +4,8 @@ Wire literals exercise the command independently of the acts.
 RealWireTests also exercises the acts’ answer mapping.
 """
 import argparse
+from contextlib import redirect_stdout
+import io
 from dataclasses import replace
 import errno
 import itertools
@@ -22,7 +24,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from adapters import hook_files
-from relay_engine import api_checkout, api_writer
+from relay_engine import adt_cli, api_checkout, api_writer
 from relay_engine.tests import test_checkout_settle as settle
 from relay_engine import api_client, checkout_acts as acts, checkout_cli, checkout_lock, operator_terminal
 from relay_engine import guardrail as g
@@ -990,6 +992,66 @@ class GroupTests(unittest.TestCase):
         checkout_cli.checkout_group(lambda path: None, lambda common: None,
                                     confirm=lambda *a, **k: None, out=lambda line: None).build(commands)
         return parser.parse_args(list(argv))
+
+    @staticmethod
+    def help_group():
+        return checkout_cli.checkout_group(Mock(), Mock(), confirm=Mock(), connect=Mock(), out=Mock())
+
+    def test_parent_help_shows_operator_commands(self):
+        expected = (
+            "Only the operator runs these commands, in their own terminal. Each asks for the password once.\n"
+            "\n"
+            "  adt checkout register --project NAME --repository NAME [--checkout PATH] [--store-root PATH]\n"
+            "  adt checkout unregister [--checkout PATH] [--store-root PATH]\n"
+        )
+        with patch.dict(os.environ, COLUMNS='40', NO_COLOR='1'), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(adt_cli.main(['checkout', '--help'], groups=[self.help_group()]), 0)
+        self.assertIn(expected, output.getvalue())
+
+    def test_operator_syntax_matches_parsers(self):
+        with patch.dict(os.environ, NO_COLOR='1', COLUMNS='120'):
+            root = argparse.ArgumentParser(prog='adt')
+            commands = root.add_subparsers()
+            self.help_group().build(commands)
+            parent = commands.choices['checkout']
+            actions, = (a for a in parent._actions if isinstance(a, argparse._SubParsersAction))
+            lines = (parent.epilog or '').splitlines()
+            for name in ('register', 'unregister'):
+                usage = actions.choices[name].format_usage().removeprefix('usage: ').replace('[-h]', '')
+                actual = [line.strip() for line in lines if line.startswith(f'  adt checkout {name} ')]
+                self.assertEqual(actual, [' '.join(usage.split())], name)
+
+    def test_help_exits_without_dispatch(self):
+        calls = [Mock() for _ in range(5)]
+        resolve, decide, connect, confirm, out = calls
+        group = checkout_cli.checkout_group(resolve, decide, connect=connect, confirm=confirm, out=out)
+        for args in ([], ['register'], ['unregister']):
+            for flag in ('-h', '--help'):
+                with self.subTest(args=args, flag=flag), redirect_stdout(io.StringIO()):
+                    self.assertEqual(adt_cli.main(['checkout', *args, flag], groups=[group]), 0)
+                    for call in calls:
+                        call.assert_not_called()
+
+    def check_guard(self, text, expected):
+        for tool, key in (('Bash', 'command'), ('exec_command', 'cmd')):
+            with self.subTest(tool=tool, text=text):
+                self.assertEqual(g.classify_tool(tool, {key: text}, (), cwd='/r', home='/home/u'), expected)
+
+    def test_parent_help_passes_guard(self):
+        for flag, suffix in itertools.product(('-h', '--help'), ('', ' 2>&1')):
+            self.check_guard(f'adt checkout {flag}{suffix}', None)
+
+    def test_help_beside_registration_refused(self):
+        for flag in ('-h', '--help'):
+            help_text = f'adt checkout {flag}'
+            for action in ('adt checkout register --project p --repository r', 'adt checkout unregister'):
+                for join in (' && ', '; ', ' | ', '\n'):
+                    for pair in ((help_text, action), (action, help_text)):
+                        self.check_guard(join.join(pair), g.Match('operator-only'))
+
+    def test_child_help_stays_refused(self):
+        for action, flag in itertools.product(('register', 'unregister'), ('-h', '--help')):
+            self.check_guard(f'adt checkout {action} {flag}', g.Match('operator-only'))
 
     def test_group_parses_both_commands(self):
         args = self.parse('checkout', 'register', '--project', 'p', '--repository', 'r')

@@ -250,6 +250,21 @@ class PushPolicyTests(unittest.TestCase):
 class HostTests(Fixture):
     STAND_IN_LIMIT_S = 4.0
 
+    def test_search_pattern_reaches_no_act_call(self):
+        search = "rg -n 'pr claim|gh pr merge' protocol.md | head -20"
+        for host, tool, key in (("codex", "exec_command", "cmd"), ("claude-code", "Bash", "command")):
+            self.record(host)
+            for text in (search, "sh -c 'gh pr merge 7'"):
+                with self.subTest(host=host, text=text):
+                    self.reply(0, ALLOW)
+                    result = self.fixture_hook(host=host, tool=tool, inputs={key: text},
+                                               fields={} if host == "claude-code" else None)
+                    self.assertEqual(self.calls(), [])
+                    if text == search:
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                    else:
+                        self.assert_refusal(result, "authority.merge-head-unpinned")
+
     def fixture_hook(self, command=PUSH, *, drop=None, prelude="", **kwargs):
         env = self.env if kwargs.get("env") is None else kwargs["env"]
         self.assertEqual(env.get("HOME"), str(self.home))

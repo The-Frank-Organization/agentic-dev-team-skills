@@ -58,6 +58,9 @@ The README's "Migrating existing installs" section lists its migration steps.
 - Every plugin ships a paper-airplane icon, drawn by the generator.
 - README gains an `## Upgrade` section covering session and daemon restart order, Codex hook re-approval and cache deletion, resumed Codex sessions, and the Python version.
 - The skills and README say that the operator answers a waiting pull request and a held design or plan verification on the page, and they name the actor in orchestrator-planner step 6 and the Template L heading.
+- The `orchestrator-reviewer` and `master-reviewer` skills tell these roles to oversee development passively and to give one independent review with an explicit verdict immediately before a merge.
+  The engine still holds some acts until a reviewer answers its verification request.
+- In a v3 run, the Orchestrator Planner files no review request for an audit round and waits for no reply.
 
 ### Fixed
 
