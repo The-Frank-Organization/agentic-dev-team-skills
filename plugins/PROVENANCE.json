@@ -296,7 +296,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/SKILL.md",
-    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
+    "sha256": "a3b3ffa71d251ae92d44d8777a7f4993626deb492188b89bda461dcd72311b8f",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
@@ -320,7 +320,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/SKILL.md",
-    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
+    "sha256": "a7b3913a72c429a67a41efe3cd2a30b3b44dbd35d87fe47e45e13962af757699",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -1610,7 +1610,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/SKILL.md",
-    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
+    "sha256": "a3b3ffa71d251ae92d44d8777a7f4993626deb492188b89bda461dcd72311b8f",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
@@ -1634,7 +1634,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/SKILL.md",
-    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
+    "sha256": "a7b3913a72c429a67a41efe3cd2a30b3b44dbd35d87fe47e45e13962af757699",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -2828,7 +2828,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/SKILL.md",
-    "sha256": "cf4e98fe4413615984aaa9f3a2f6535c010f20f31c4dcd60915cd2ca78fc3057",
+    "sha256": "62e6569028a1c1f6e8138b224eae34c127afcfbf6b0a1ad2f1c641276b6e8ba5",
     "source": "skills/pair-implementer/SKILL.md"
   },
   {
@@ -2852,7 +2852,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/SKILL.md",
-    "sha256": "9abd11956a692940a38c639b7cf2e0cb7b669216fdc99a454d5dd10d5ee5a969",
+    "sha256": "b609520a010a065eb8155861e3fa12e9fb4b7fb23eb04ccc37d18a515f13674b",
     "source": "skills/pair-planner/SKILL.md"
   },
   {

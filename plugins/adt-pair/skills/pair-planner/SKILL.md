@@ -70,6 +70,18 @@ A design report TO the orchestrator with the Implementer only on CC creates no r
 The Implementer uses Template C, `KIND: DESIGN-REVIEW` with `NEEDS: none`, TO the pair Planner.
 Set the reply's `PARENT` to the request, cite the same snapshot digest, and use `VERDICT: approve | must-revise | reject-narrow | human-decision-required`.
 Do not proceed to a design-doc-backed PLAN without approval or an explicit direct override from the operator or orchestrator.
+A withdrawn finding does not unblock a file.
+Only an approval by the Implementer who is to get the implement slip does, later in the same parent chain.
+List each blocked file by the rules in `skills/pair-implementer/SKILL.md` § Files in a refusal.
+If the refusal cites no file of its request, the files of the request are blocked too, except those that are already locked with the same bytes.
+File a new request in the same chain, with that Implementer on `TO` and a `REF` for each listed file.
+Use `KIND: DESIGN` after a `DESIGN-REVIEW` refusal, and for each file that is a design of this chain. A `PLAN-REVIEW` approval does not unblock these files.
+Use `KIND: PLAN` for the other files after a `PLAN-REVIEW` or `REVIEW` refusal.
+If both kinds are necessary, file two requests, the design request first.
+The Implementer reviews each file and approves with a `REF` for each one, at the same bytes as in the request.
+The Implementer answers a design request with `DESIGN-REVIEW` and a plan request with `PLAN-REVIEW`. An approval with `KIND: REVIEW` unblocks nothing.
+After a design approval continue with step 6. After a plan approval continue with step 9.
+Never leave a blocked file out to get a slip.
 6. **DESIGN completion report and hold** — after `VERDICT: approve`, file `KIND: SITREP` with `NEEDS: none` TO the Orchestrator Planner, or TO the operator for a standalone run.
 Set `PARENT` to the approving review. Record the approved design ID and the operator decisions or defaults in the body.
 Wait for the orchestrator or standalone operator's `PROCEED-TO-PLAN` sequencing relay.

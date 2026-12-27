@@ -252,6 +252,20 @@ Remaining risk: reviewer acceptance and merge remain outstanding.
 Next requested action: review the implementation report.
 ```
 
+## Files in a refusal
+
+A refusal is a review with a verdict other than `approve`.
+A `DESIGN-REVIEW` refusal counts from any seat.
+A `PLAN-REVIEW` or `REVIEW` refusal counts only from the Implementer who is to get the implement slip.
+A reply to a claim verification has its own rule and is not meant here. The engine holds each commit until that claim is approved or waived.
+An IMPL relay of a Planner gets no implement slip while a file in its parent chain is blocked.
+A refusal that counts blocks each file that it cites with `REF`, also a design of another team or the output of a check.
+If it cites no file of its request, it also blocks the files of the request.
+Only in that case, a file of the request that is already locked with the same bytes stays free.
+A `REF` to a relay is not a file.
+So cite each file that you refuse, and name background files in the body, with path and digest.
+Keep each `REF` that a blocking finding needs, and say in the body that this file needs a review too.
+
 ## Ready work and real dependencies
 
 Apply this scrutiny during PLAN-REVIEW to task dependencies, bound commit boundaries and capacity; during IMPL, take the ready authorized increment within the valid plan.

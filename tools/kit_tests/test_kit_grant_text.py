@@ -441,15 +441,46 @@ class TestGrantText(KitTreeCase):
                 self.check_no_merge_token(bad)
 
 
+REFUSAL_FILES = """## Files in a refusal
+
+A refusal is a review with a verdict other than `approve`.
+A `DESIGN-REVIEW` refusal counts from any seat.
+A `PLAN-REVIEW` or `REVIEW` refusal counts only from the Implementer who is to get the implement slip.
+A reply to a claim verification has its own rule and is not meant here. The engine holds each commit until that claim is approved or waived.
+An IMPL relay of a Planner gets no implement slip while a file in its parent chain is blocked.
+A refusal that counts blocks each file that it cites with `REF`, also a design of another team or the output of a check.
+If it cites no file of its request, it also blocks the files of the request.
+Only in that case, a file of the request that is already locked with the same bytes stays free.
+A `REF` to a relay is not a file.
+So cite each file that you refuse, and name background files in the body, with path and digest.
+Keep each `REF` that a blocking finding needs, and say in the body that this file needs a review too."""
+REFUSAL_RECOVERY = """A withdrawn finding does not unblock a file.
+Only an approval by the Implementer who is to get the implement slip does, later in the same parent chain.
+List each blocked file by the rules in `skills/pair-implementer/SKILL.md` § Files in a refusal.
+If the refusal cites no file of its request, the files of the request are blocked too, except those that are already locked with the same bytes.
+File a new request in the same chain, with that Implementer on `TO` and a `REF` for each listed file.
+Use `KIND: DESIGN` after a `DESIGN-REVIEW` refusal, and for each file that is a design of this chain. A `PLAN-REVIEW` approval does not unblock these files.
+Use `KIND: PLAN` for the other files after a `PLAN-REVIEW` or `REVIEW` refusal.
+If both kinds are necessary, file two requests, the design request first.
+The Implementer reviews each file and approves with a `REF` for each one, at the same bytes as in the request.
+The Implementer answers a design request with `DESIGN-REVIEW` and a plan request with `PLAN-REVIEW`. An approval with `KIND: REVIEW` unblocks nothing.
+After a design approval continue with step 6. After a plan approval continue with step 9.
+Never leave a blocked file out to get a slip."""
+
+
 class TestTemplateAdmission(KitTreeCase):
     """Fill Kit handoff headers and admit the chain through the Engine fixture."""
 
     def setUp(self):
         with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
             from relay_engine.tests.test_slips import SlipStore
-            from relay_engine.tests.test_submit import IMPL, ORCH, PLANNER, draft
+            from relay_engine.slips import _evidence
+            from relay_engine.submit import read_guard
+            from relay_engine.tests.test_submit import IMPL, ORCH, OTHER, PLANNER, draft
 
         self.store_type = SlipStore
+        self.evidence, self.read_guard = _evidence, read_guard
+        self.other = OTHER
         self.impl, self.orch, self.planner = IMPL, ORCH, PLANNER
         self.draft = draft
         self.handoffs = self.canonical_text("skills/orchestrator-planner/handoff-templates.md")
@@ -464,14 +495,15 @@ class TestTemplateAdmission(KitTreeCase):
         section = self.handoffs.split(f"\n## {heading}", 1)[1]
         return section.split("\n```text\n", 1)[1].split("\n```", 1)[0]
 
-    def fill(self, block, *, parent=None, artifact=None, needs=None):
+    def fill(self, block, *, parent=None, artifact=None, needs=None, artifacts=()):
         head, _, body = block.partition("\n\n")
         lines = []
         for line in head.splitlines():
             if line.startswith("REF:"):
-                if artifact is None:
-                    continue
-                line = f"REF: file:{artifact}"
+                if artifact is not None:
+                    lines.append(f"REF: file:{artifact}")
+                lines.extend(f"REF: {ref}" for ref in artifacts)
+                continue
             if line.startswith("PARENT:"):
                 line = f"PARENT: {parent}" if parent is not None else "BUNDLE: b1"
             if line.startswith("NEEDS:") and needs is not None:
@@ -540,3 +572,137 @@ class TestTemplateAdmission(KitTreeCase):
                 else:
                     self.assertIsNone(store.slip(impl))
                     store.code("lineage-incomplete")
+
+    def test_refusal_text_in_pair_skills(self):
+        def check(text, role, block):
+            lines = text.splitlines()
+            self.assertEqual(text.count(block), 1, role)
+            start = lines.index(block.splitlines()[0])
+            end = start + len(block.splitlines())
+            self.assertEqual(lines[start:end], block.splitlines())
+            if role == "pair-implementer":
+                self.assertEqual(lines.count("## Files in a refusal"), 1)
+                self.assertEqual(text.split(block, 1)[1].lstrip().splitlines()[0],
+                                 "## Ready work and real dependencies")
+            else:
+                self.assertTrue(lines[start - 1].startswith("Do not proceed to a design-doc-backed PLAN"))
+                self.assertTrue(lines[end].startswith("6. **DESIGN completion report and hold**"))
+
+        for role, block in (("pair-implementer", REFUSAL_FILES), ("pair-planner", REFUSAL_RECOVERY)):
+            path = f"skills/{role}/SKILL.md"
+            canonical = self.canonical_text(path)
+            check(canonical, role, block)
+            check(self.canonical_text(f"skills/variants/{role}/SKILL.md"), role, block)
+            copies = self.installed_texts(path)
+            self.assertEqual(set(copies), {"adt-pair", "adt-orchestrator", "adt-master"})
+            for tier, text in copies.items():
+                with self.subTest(role=role, tier=tier):
+                    check(text, role, block)
+
+            lines = block.splitlines()
+            for broken in (lines[:-1], [*lines[:-2], lines[-1], lines[-2]]):
+                with self.assertRaises(AssertionError):
+                    check(canonical.replace(block, "\n".join(broken)), role, block)
+
+    def test_refusal_files_and_recovery(self):
+        # Each row gets its own ledger. A, B and C are files, P is the plan.
+        # The last column is the file that must still block issuance.
+        rows = (
+            # row, refusal, named files, later design approvals, later plan approvals, blocked
+            ("1",  "DESIGN-REVIEW", "ABC", "A",   "P",  "B"),
+            ("2",  "DESIGN-REVIEW", "ABC", "ABC", "P",  None),
+            ("3",  "DESIGN-REVIEW", "A",   "A",   "P",  None),
+            ("4",  "DESIGN-REVIEW", "B",   "B",   "P",  "A"),
+            ("5a", "PLAN-REVIEW",   "PC",  "",    "P",  "C"),
+            ("5b", "REVIEW",        "PC",  "",    "P",  "C"),
+            ("6a", "PLAN-REVIEW",   "PA",  "",    "PA", "A"),
+            ("6b", "PLAN-REVIEW",   "PA",  "A",   "P",  None),
+            ("7",  "PLAN-REVIEW",   "PC",  "",    "P",  None),
+        )
+        for row, kind, named, design, plan, blocked in rows:
+            with self.subTest(row=row):
+                self.check_refusal_chain(row, kind, named, design, plan, blocked)
+
+    def check_refusal_chain(self, row, kind, named, design, plan, blocked):
+        store = self.store()
+        files = {"A": store.design, "B": store.plan.with_name("second.md"),
+                 "C": store.plan.with_name("check.log"), "P": store.plan}
+        files["B"].write_bytes(b"second design\n")
+        files["C"].write_bytes(b"check output\n")
+
+        def refs(keys):
+            return tuple("file:" + str(files[key]) for key in keys)
+
+        def design_request(parent, keys):
+            template = self.canonical_text("shared/design-request-template.md").split("\n```text\n", 1)[1]
+            return self.fill(template.split("\n```", 1)[0], parent=parent.relay_id, artifacts=refs(keys))
+
+        def approve_design(parent, keys):
+            request = store.submit(design_request(parent, keys))
+            approval = store.submit(self.fill(self.handoff("Template C — "), parent=request.relay_id,
+                                              artifacts=refs(keys)), self.impl)
+            store.verify(approval)
+            completed = store.submit(self.fill(self.handoff("DESIGN-completion SITREP — "),
+                                               parent=approval.relay_id))
+            return store.submit(self.fill(self.handoff("Template D — "), parent=completed.relay_id,
+                                          needs="act"), self.orch)
+
+        def plan_request(parent, keys):
+            return store.submit(self.draft(kind="PLAN", needs="review", to=self.impl.address,
+                                           cc=self.other.address, parent=parent.relay_id, refs=refs(keys)))
+
+        def issue(parent, keys):
+            request = plan_request(parent, keys)
+            approval = store.answer(request, "approve", *(files[key] for key in keys))
+            store.verify(approval)
+            return store.submit(self.fill(self.handoff("Template E — "), parent=approval.relay_id))
+
+        def denied(impl, key):
+            self.assertIsNone(store.slip(impl))
+            store.code("lineage-incomplete")
+            with self.read_guard(store.conn):
+                failure, _, objection = self.evidence(
+                    store.conn, impl.relay_id, self.planner.seat_id, self.impl.seat_id)
+            self.assertEqual(failure, "lineage-incomplete")
+            self.assertIsNotNone(objection)
+            self.assertEqual(objection, (str(files[key]), refusal.relay_id, request.relay_id))
+
+        start = store.submit(self.fill(self.handoff("Template B — ")), self.orch)
+        if kind == "DESIGN-REVIEW":
+            request = store.submit(design_request(start, "A"))
+        else:
+            request = plan_request(approve_design(start, "A"), "PA")
+
+        # Row 7 differs from 5a only in the seat that refuses and withdraws.
+        reviewer = self.other if row == "7" else self.impl
+        finding = "blocking 3 check output" if named == "ABC" else "blocking 1 review"
+        body = "Review the cited files.\n"
+        if row == "3":
+            finding = "advisory background"
+            body = f"Background only: {files['B']}\n"
+        refusal = store.submit(self.draft(kind=kind, verdict="must-revise", parent=request.relay_id,
+                                          to=self.planner.address, refs=refs(named), findings=(finding,),
+                                          body=body), reviewer)
+        withdrawn = store.submit(self.draft(parent=refusal.relay_id, to=self.planner.address,
+                                            resolves=("F1 withdrawn checked again",)), reviewer)
+        self.assertEqual(store.conn.execute("SELECT status FROM findings WHERE handle = 1").fetchone(),
+                         ("withdrawn",))
+
+        # Prove the intermediate refusal in both recovery cases before repairing it.
+        parent = withdrawn
+        if row == "2":
+            parent = issue(approve_design(parent, "A"), "P")
+            denied(parent, "B")
+        elif row == "6b":
+            parent = issue(parent, "PA")
+            denied(parent, "A")
+        if design:
+            parent = approve_design(parent, design)
+        impl = issue(parent, plan)
+        if blocked:
+            denied(impl, blocked)
+        else:
+            slip_id = store.issued(impl)
+            answer = store.act()
+            self.assertEqual(answer.outcome, "allow")
+            self.assertEqual(answer.slip_id, slip_id)
