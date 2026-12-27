@@ -158,7 +158,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-reviewer/SKILL.md",
-    "sha256": "ff76ab1be398ed92344f8b3c4ba358f0dcf0e5dbb72fe917a8dfc240eab07649",
+    "sha256": "ca7b4c4365fe8d6663a1f0ba6868db00792467abc130733ca7ffde67a56d0986",
     "source": "skills/master-reviewer/SKILL.md"
   },
   {
@@ -254,13 +254,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/sitrep-reconciliation.md",
-    "sha256": "c1575f4b33d9af1a68d572dc8944d7246c32a49257214bdfa268d7053b141ffe",
+    "sha256": "b8492761b38feaf56c180906788c4782af428c9bc5407f5a651c31bb5250a3d3",
     "source": "skills/orchestrator-planner/sitrep-reconciliation.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-reviewer/SKILL.md",
-    "sha256": "660b89fc445e0211fda8ac10dd8e9f1877f2baf890923c17b7bfc1c67d9d38b2",
+    "sha256": "f1bcf6ad83c513c392261e5bff5f786d77f8f834904a039423c668092edd98f9",
     "source": "skills/orchestrator-reviewer/SKILL.md"
   },
   {
@@ -1568,13 +1568,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/sitrep-reconciliation.md",
-    "sha256": "c1575f4b33d9af1a68d572dc8944d7246c32a49257214bdfa268d7053b141ffe",
+    "sha256": "b8492761b38feaf56c180906788c4782af428c9bc5407f5a651c31bb5250a3d3",
     "source": "skills/orchestrator-planner/sitrep-reconciliation.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-reviewer/SKILL.md",
-    "sha256": "660b89fc445e0211fda8ac10dd8e9f1877f2baf890923c17b7bfc1c67d9d38b2",
+    "sha256": "f1bcf6ad83c513c392261e5bff5f786d77f8f834904a039423c668092edd98f9",
     "source": "skills/orchestrator-reviewer/SKILL.md"
   },
   {
