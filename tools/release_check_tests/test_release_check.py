@@ -124,6 +124,9 @@ class FixtureRepo:
         self.pids = self.root.parent / (self.root.name + "-pids")
         self.pids.mkdir()
         test_case.addCleanup(shutil.rmtree, self.pids, True)
+        self.seal = self.root.with_name(self.root.name + "-seal")
+        self.seal.mkdir(mode=0o700)
+        test_case.addCleanup(shutil.rmtree, self.seal)
 
     def module(self, name, body):
         source = "import os, sys, time, unittest\n" + DAEMONIZE + textwrap.dedent(body)
@@ -150,10 +153,18 @@ class FixtureRepo:
         return subprocess.run(git[:3] + ["rev-parse", "HEAD"], check=True,
                               capture_output=True, text=True, env=_git_child_env()).stdout.strip()
 
+    @contextlib.contextmanager
+    def private_seal(self):
+        """Keep the inner leg's metadata check local to this fixture."""
+        from relay_engine import approval_seal
+
+        with mock.patch.object(approval_seal, "production_root", return_value=self.seal):
+            yield
+
     def run(self, *args, environ=None, exclusions=()):
         argv = ["full", "--leg", "mac", "--out", str(self.out)] + list(args)
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with self.private_seal(), contextlib.redirect_stderr(err):
             code = rc.main(argv, repo=self.root,
                            environ=dict(os.environ if environ is None else environ),
                            exclusions=tuple(exclusions))
@@ -721,7 +732,12 @@ DRIVER = textwrap.dedent('''
     spec = importlib.util.spec_from_file_location("release_check", sys.argv[1])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    sys.exit(module.main(sys.argv[3:], repo=Path(sys.argv[2]), exclusions=(), history=()))
+    # Resolve the same module as the runner, even without an inherited PYTHONPATH.
+    sys.path.insert(0, str(Path(sys.argv[1]).parent))
+    from relay_engine import approval_seal
+    seal = Path(sys.argv[3])
+    approval_seal.production_root = lambda: seal
+    sys.exit(module.main(sys.argv[4:], repo=Path(sys.argv[2]), exclusions=(), history=()))
 ''')
 
 
@@ -734,7 +750,8 @@ def start_driver(repo, *argv, env=None):
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_DFL)
     """) + DRIVER)
-    return subprocess.Popen([sys.executable, str(driver), str(SCRIPT), str(repo.repo), *argv],
+    return subprocess.Popen([sys.executable, str(driver), str(SCRIPT), str(repo.repo),
+                             str(repo.seal), *argv],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, env=env)
 
@@ -915,6 +932,147 @@ class Interrupts(unittest.TestCase):
         self.assertTrue(wait_gone(int(pidfile.read_text())), "the step was not SIGKILLed")
         self.assertEqual(repo.step("relay_engine.tests.test_a_stubborn")["outcome"], "unfinished")
         self.assertTrue(repo.results()["interrupted"])
+
+
+class FixtureSeal(unittest.TestCase):
+    """Only changes to this fixture's own approval folder affect its leg."""
+
+    def driver(self, repo):
+        repo.repo = repo.root
+        driver = start_driver(repo, "full", "--leg", "mac", "--workers", "1", "--out", str(repo.out))
+        self.addCleanup(stop_driver, driver)
+        return driver
+
+    def check_leg(self, repo, code, output, *, own, interrupted=False):
+        leg = repo.out / "mac"
+        before, after = (json.loads((leg / f"seal-{phase}.json").read_text())
+                         for phase in ("before", "after"))
+        results = repo.results()
+        self.assertEqual(results["interrupted"], interrupted)
+        self.assertEqual([step["outcome"] for step in results["steps"]],
+                         ["unfinished" if interrupted else "pass"])
+        self.assertEqual(code, 2 if own else int(interrupted), output)
+        self.assertEqual(results["exit"], code)
+        if own:
+            self.assertEqual(results["error"], "approval seal metadata changed")
+            self.assertNotIn("added", before["entries"])
+            self.assertIn("added", after["entries"])
+        else:
+            self.assertIsNone(results["error"])
+            self.assertEqual(before, after)
+
+    def change_during_run(self, own):
+        for mode in ("in_process", "driver"):
+            with self.subTest(mode=mode):
+                repo = FixtureRepo(self)
+                target = (repo if own else FixtureRepo(self)).seal / "added"
+                repo.module("test_a_change", f'''
+                    from pathlib import Path
+                    class T(unittest.TestCase):
+                        def test_change(self):
+                            Path({str(target)!r}).touch(exist_ok=False)
+                ''')
+                if mode == "driver":
+                    driver = self.driver(repo)
+                    output, _ = driver.communicate(timeout=60)
+                    code = driver.returncode
+                else:
+                    code, output = repo.run()
+                self.assertTrue(target.is_file(), output)
+                self.check_leg(repo, code, output, own=own)
+
+    def test_change_in_another_fixture_is_ignored(self):
+        self.change_during_run(own=False)
+
+    def test_own_change_gives_exit_2(self):
+        self.change_during_run(own=True)
+
+    def test_second_interrupt_with_a_change(self):
+        for folder in ("other", "own"):
+            with self.subTest(folder=folder):
+                repo = FixtureRepo(self)
+                target = (repo if folder == "own" else FixtureRepo(self)).seal / "added"
+                pidfile = repo.pids / "stubborn"
+                marker = repo.pids / "changed"
+                repo.module("test_a_stubborn", f'''
+                    import signal
+                    from pathlib import Path
+                    class T(unittest.TestCase):
+                        def test_stubborn(self):
+                            def change(signum, frame):
+                                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                                Path({str(target)!r}).touch(exist_ok=False)
+                                Path({str(marker)!r}).touch(exist_ok=False)
+
+                            signal.signal(signal.SIGTERM, change)
+                            signal.alarm(120)
+                            Path({str(pidfile)!r}).write_text(str(os.getpid()))
+                            while True:
+                                signal.pause()
+                ''')
+                driver = self.driver(repo)
+                try:
+                    self.assertTrue(wait_for(pidfile))
+                    pid = int(pidfile.read_text())
+                    driver.send_signal(signal.SIGINT)
+                    self.assertTrue(wait_for_path(marker))
+                    self.assertTrue(target.is_file())
+                    self.assertTrue(alive(pid))
+                    self.assertIsNone(driver.poll())
+                    driver.send_signal(signal.SIGINT)
+                    output, _ = driver.communicate(timeout=60)
+                    self.assertTrue(wait_gone(pid), output)
+                except BaseException:
+                    stop_driver(driver)
+                    kill_pidfile(pidfile)
+                    raise
+                self.check_leg(repo, driver.returncode, output, own=folder == "own", interrupted=True)
+
+    def test_folder_is_restored_and_removed(self):
+        from relay_engine import approval_seal
+
+        original = approval_seal.production_root
+        for mode in ("run", "run_legs", "driver"):
+            with self.subTest(mode=mode):
+                with contextlib.ExitStack() as cleanup:
+                    fixture = LinuxFixture if mode == "run_legs" else FixtureRepo
+                    repo = fixture(SimpleNamespace(addCleanup=cleanup.callback))
+                    self.assertEqual(repo.seal.stat().st_mode & 0o777, 0o700)
+                    if mode == "driver":
+                        # Stop a real driver before it can start a step of its own.
+                        ready = repo.pids / "ready"
+                        pause = (f"open({str(ready)!r}, 'x').close()\n"
+                                 "signal.alarm(120)\nsignal.pause()\n")
+                        with mock.patch.object(sys.modules[__name__], "DRIVER", pause + DRIVER):
+                            driver = self.driver(repo)
+                        try:
+                            self.assertTrue(wait_for_path(ready))
+                        finally:
+                            stop_driver(driver)
+                        self.assertEqual(driver.returncode, -signal.SIGKILL)
+                    else:
+                        seen = []
+
+                        def main(*args, **kwargs):
+                            seen.append(rc._seal_path())
+                            if failure:
+                                raise failure
+                            return 0
+
+                        run = repo.run if mode == "run" else lambda: repo.run_legs("mac")
+                        with mock.patch.object(rc, "main", main):
+                            for failure in (None, RuntimeError, KeyboardInterrupt):
+                                if failure:
+                                    with self.assertRaises(failure):
+                                        run()
+                                else:
+                                    self.assertEqual(run(), (0, ""))
+                                self.assertIs(approval_seal.production_root, original)
+                self.assertFalse(repo.seal.exists())
+                if mode != "driver":
+                    self.assertEqual(len(seen), 3)
+                    for path in seen:
+                        self.assertEqual(path, repo.seal)
 
 
 class UsedOut(unittest.TestCase):
@@ -1602,7 +1760,7 @@ class LinuxFixture(FixtureRepo):
         if self.image is not None:
             argv += ["--image", self.image]
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        with self.private_seal(), contextlib.redirect_stderr(err):
             code = rc.main(argv, repo=self.repo,
                            environ=dict(os.environ if environ is None else environ), exclusions=(),
                            history=history)
