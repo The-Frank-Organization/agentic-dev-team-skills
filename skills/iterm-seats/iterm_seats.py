@@ -252,6 +252,36 @@ class Refused(ValueError):
 class Target:
     mode: str
     window_id: int | None
+    session_id: str | None = None
+
+
+_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+
+
+def parse_session(line: str) -> Target:
+    words = line.split()
+    if len(words) == 3 and words[:2] == ["window", "session"] and _SESSION_ID.fullmatch(words[2]):
+        return Target("session", None, words[2])
+    raise Refused("use window session with one full iTerm session ID and no prefix")
+
+
+_SESSION_REFUSALS = {
+    "R7": "iTerm is not present on this host, so iTerm session ID {session} cannot be used; "
+          "show the table again without a window line",
+    "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm session ID {session} "
+           "cannot be checked; show the table again and choose a window or a session",
+    "R26": "iTerm session ID {session} is not open, has no terminal, or stands in more than one open pane; "
+           "show the table again and choose a window or a session",
+    "R27": "iTerm session ID {session} can no longer be confirmed as the table showed it: it was closed or moved "
+           "to another window, it lost or changed its terminal, more than one pane has this ID, or the iTerm process "
+           "changed or could not be read; show the table again and choose a window or a session",
+}
+
+
+def refusal_text(code: str, target: Target) -> str:
+    if target.mode == "session" and code in _SESSION_REFUSALS:
+        return _SESSION_REFUSALS[code].format(session=target.session_id)
+    return REFUSALS[code].format(window=target.window_id)
 
 
 def default_target(present: bool) -> Target:
@@ -849,6 +879,8 @@ def selection_check(plan: Plan, repo: str, scope: str, target: Target) -> str:
     selection["window_mode"] = target.mode
     if target.mode == "chosen":
         selection["window_id"] = target.window_id
+    elif target.mode == "session":
+        selection["session_id"] = target.session_id
     return _check_part(selection)
 
 

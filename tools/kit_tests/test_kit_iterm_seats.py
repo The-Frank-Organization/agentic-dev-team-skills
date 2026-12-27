@@ -167,6 +167,94 @@ class ItermSeatsCase(KitTreeCase):
         return [s.name for s in plan.seats if not s.left_out]
 
 
+class TestSessionTarget(ItermSeatsCase):
+    session_id = "aBcD0123-4567-89ab-CDEF-0123456789aB"
+
+    def test_session_line(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "parse_session", None)), "A1 requires test_session_line")
+        for sid in (self.session_id, self.session_id.lower(), self.session_id.upper()):
+            target = m.parse_session("window session " + sid)
+            self.assertEqual(target, m.Target("session", None, sid))
+            self.assertEqual((target.mode, target.window_id, target.session_id), ("session", None, sid))
+        for suffix in ("", " new", " abc", " " + self.session_id[:-1], " w0t1p0:" + self.session_id,
+                       " " + self.session_id + " more", " " + self.session_id.replace("a", "g"),
+                       " " + self.session_id.replace("-", ""), " " + self.session_id + "0"):
+            with self.assertRaises(m.Refused) as caught:
+                m.parse_session("window session" + suffix)
+            self.assertEqual(str(caught.exception), "use window session with one full iTerm session ID and no prefix")
+
+    def test_session_value(self):
+        m = self.m
+        self.assertTrue("session_id" in m.Target.__dataclass_fields__, "A1 requires test_session_value")
+        plan = self.plan(["v3-kit.implementer"])
+        session = m.Target("session", None, self.session_id)
+        other = m.Target("session", None, self.session_id[:-1] + "0")
+        window = m.Target("chosen", 7741)
+        pin = m.Pin(self.process, 7741, self.session_id, "/dev/ttys012")
+        parts = [m.selection_check(plan, self.repo, "all", target) for target in
+                 (session, other, window, m.Target("new", None), m.Target("none", None))]
+        self.assertEqual(len(set(parts)), len(parts))
+        first, _, chosen = parts[:3]
+        session_value = first + "-" + m.pin_check(first, pin)
+        window_value = chosen + "-" + m.pin_check(chosen, pin)
+        self.assertIsNone(m.decide(window, window_value, chosen))
+        self.assertEqual(m.decide(session, window_value, first), "R18")
+        self.assertEqual(m.decide(window, session_value, chosen), "R18")
+        m.iterm_process.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+
+    def test_other_values_do_not_change(self):
+        m = self.m
+        seat = m.Seat(1, "v3-kit.implementer@adt-skills", "/fixture/unused", "adt-orchestrator:pair-implementer",
+                      role="implementer", team="v3-kit", group="v3-kit")
+        plan = m.Plan("adt-skills", [seat])
+        for mode, number, expected in (("chosen", 7741, "149519e9"), ("new", None, "73fe7685"),
+                                       ("none", None, "2806f60b")):
+            target = m.Target(mode, number)
+            self.assertEqual(m.selection_check(plan, "/fixture/repo", "all", target), expected)
+            self.assertNotEqual(m.selection_check(plan, "/fixture/other", "all", target), expected)
+
+    def test_session_refusal_texts(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "refusal_text", None)), "A1 requires test_session_refusal_texts")
+        expected = {
+            "R7": "iTerm is not present on this host, so iTerm session ID SESSION cannot be used; show the table again without a window line",
+            "R24": "the iTerm process could not be read, or more than one iTerm process runs, so iTerm session ID SESSION cannot be checked; show the table again and choose a window or a session",
+            "R26": "iTerm session ID SESSION is not open, has no terminal, or stands in more than one open pane; show the table again and choose a window or a session",
+            "R27": "iTerm session ID SESSION can no longer be confirmed as the table showed it: it was closed or moved to another window, it lost or changed its terminal, more than one pane has this ID, or the iTerm process changed or could not be read; show the table again and choose a window or a session",
+        }
+        for sid in (self.session_id, self.session_id.lower()):
+            for code, line in expected.items():
+                self.assertEqual(m.refusal_text(code, m.Target("session", None, sid)), line.replace("SESSION", sid))
+
+    def test_session_is_not_wired(self):
+        m = self.m
+        path = self.temp / "seats.txt"
+        path.write_text(self.seat_file(["v3-kit.implementer"]), encoding="utf-8")
+        line = "window session " + self.session_id
+        reason = ("iterm-seats: refused: use window ID, where ID is the number of a listed iTerm window, "
+                  "or use window new, which needs no list\n")
+        with mock.patch.object(m, "progress_records", side_effect=AssertionError("unexpected launch")) as launch:
+            for changes in ((line,), (line, "window new"), ("window new", line)):
+                flags = [arg for change in changes for arg in ("--set", change)]
+                for command, extra in (("table", []), ("open", ["--dry-run"]), ("open", [])):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        status = m.main([command, str(path), *flags, *extra])
+                    self.assertEqual((status, out.getvalue(), err.getvalue()), (2, "", reason))
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+                m.main(["table", str(path), "--sessions"])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertEqual(out.getvalue(), "")
+            self.assertIn("unrecognized arguments: --sessions", err.getvalue())
+            launch.assert_not_called()
+        m.iterm_present.assert_not_called()
+        m.iterm_process.assert_not_called()
+        m.read_iterm.assert_not_called()
+
+
 class TestSelection(ItermSeatsCase):
     names = ["v3-kit.implementer", "v3-kit.planner"]
 
