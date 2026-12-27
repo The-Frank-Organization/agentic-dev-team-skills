@@ -1487,8 +1487,8 @@ class TestUnfiledGoAheadNotice(unittest.TestCase):
         return records._one(self.c,
             'SELECT state,attempts,next_attempt_at_ms FROM queue_notifications WHERE item_id=?', (notice,))
 
-    def due(self, delay=0):
-        return {n.item_id: n for n in notifier.due_notifications(self.c, self.f.clock + delay, 100)}
+    def due(self, clock_offset=0):
+        return {n.item_id: n for n in notifier.due_notifications(self.c, self.f.clock + clock_offset, 100)}
 
     def dismiss(self, notice):
         result = operations.dismiss(self.c, self.page, notice, 1, 'dismiss-' + notice, self.f.clock)
