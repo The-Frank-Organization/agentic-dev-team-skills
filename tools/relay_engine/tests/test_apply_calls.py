@@ -1438,6 +1438,8 @@ class TestGoAheadNotice(unittest.TestCase):
         real = submit.file_system_notice
         for waive in (False, True):
             with self.subTest(waive=waive), self.waiting() as (f, claim):
+                path = Path(f.conn.execute('PRAGMA database_list').fetchone()[2])
+                merge_cases.attach_renderer(f, f.project, path)
                 chain = approval_seal.current_chain(f.project)
 
                 def snapshot():
