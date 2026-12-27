@@ -228,32 +228,6 @@ class TestSessionTarget(ItermSeatsCase):
             for code, line in expected.items():
                 self.assertEqual(m.refusal_text(code, m.Target("session", None, sid)), line.replace("SESSION", sid))
 
-    def test_session_is_not_wired(self):
-        m = self.m
-        path = self.temp / "seats.txt"
-        path.write_text(self.seat_file(["v3-kit.implementer"]), encoding="utf-8")
-        line = "window session " + self.session_id
-        reason = ("iterm-seats: refused: use window ID, where ID is the number of a listed iTerm window, "
-                  "or use window new, which needs no list\n")
-        with mock.patch.object(m, "progress_records", side_effect=AssertionError("unexpected launch")) as launch:
-            for changes in ((line,), (line, "window new"), ("window new", line)):
-                flags = [arg for change in changes for arg in ("--set", change)]
-                for command, extra in (("table", []), ("open", ["--dry-run"]), ("open", [])):
-                    out, err = io.StringIO(), io.StringIO()
-                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                        status = m.main([command, str(path), *flags, *extra])
-                    self.assertEqual((status, out.getvalue(), err.getvalue()), (2, "", reason))
-            out, err = io.StringIO(), io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
-                m.main(["table", str(path), "--sessions"])
-            self.assertEqual(caught.exception.code, 2)
-            self.assertEqual(out.getvalue(), "")
-            self.assertIn("unrecognized arguments: --sessions", err.getvalue())
-            launch.assert_not_called()
-        m.iterm_present.assert_not_called()
-        m.iterm_process.assert_not_called()
-        m.read_iterm.assert_not_called()
-
 
 class TestSessionRead(ItermSeatsCase):
     sid = "aBcD0123-4567-89ab-CDEF-0123456789aB"
@@ -1185,6 +1159,403 @@ class TestSelection(ItermSeatsCase):
     def test_r18_text_matches_design(self):
         self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
+
+
+class TestSessionCommands(ItermSeatsCase):
+    names = TestSelection.names
+    invoke = TestSelection.invoke
+    window_table = TestSelection.window_table
+    fields = TestSessionRead.fields
+    pane = TestSessionRead.pane
+    sid = TestSessionRead.sid
+    tty = TestSessionRead.tty
+    choice = "session " + sid
+    label = f"iTerm window ID 7741, session ID {sid}, terminal {tty}"
+
+    def ready(self):
+        try:
+            target = self.m.parse_window("window " + self.choice)
+        except self.m.Refused:
+            return False
+        return target == self.m.Target("session", None, self.sid)
+
+    def data(self, entries=None):
+        self.text = self.seat_file(self.names)
+        self.target = self.m.Target("session", None, self.sid)
+        self.entries = [self.pane()] if entries is None else entries
+        self.m.read_iterm.side_effect = self.window_reply
+
+    def window_reply(self, source, argv, timeout_s):
+        if source == self.m.ALL_SESSIONS:
+            self.assertEqual(argv, [])
+            return self.fields(self.entries)
+        if source == self.m.LIST_WINDOWS:
+            return window_record(7741, ("secret tab", [[self.sid, "tty", self.tty]]))
+        if source == self.m.WINDOW_SESSIONS:
+            self.assertEqual(argv, ["7741"])
+            return ["found", self.sid, "tty", self.tty]
+        raise AssertionError(source)
+
+    def table(self, *args):
+        return self.window_table(self.text, self.choice, *args)
+
+    def value(self, *args):
+        return ("--selection-check", table_value(self.table(*args)))
+
+    def open_session(self, *args, **kwargs):
+        return self.invoke("open", self.text, *args, window=self.choice, **kwargs)
+
+    def refusal(self, result, reason, category="timeout"):
+        code, out, err, launch = result
+        message = (self.m.REFUSALS["R9"].format(category=category) if reason == "R9"
+                   else self.m.REFUSALS[reason] if reason in ("R18", "R19")
+                   else self.m.refusal_text(reason, self.target))
+        self.assertEqual((code, out, err), (2, "", f"iterm-seats: refused: {message}\n"))
+        launch.assert_not_called()
+
+    def test_last_window_line_wins_for_each_kind(self):
+        self.assertTrue(self.ready(), "A4 requires test_last_window_line_wins_for_each_kind")
+        self.data()
+        for first, middle, last in itertools.permutations(("7741", "new", self.choice)):
+            args = ("--set", "window " + middle, "--set", "window " + last)
+            table = self.window_table(self.text, first, *args)
+            self.assertEqual(table, self.window_table(self.text, last))
+            check = ("--selection-check", table_value(table))
+            actual = self.invoke("open", self.text, *args, *check, window=first)
+            direct = self.invoke("open", self.text, *check, window=last)
+            self.assertEqual(actual[0], 0)
+            self.assertEqual(actual[:3], direct[:3])
+            actual[3].assert_called_once()
+            self.assertEqual(actual[3].call_args, direct[3].call_args)
+
+    def test_session_value_is_checked_before_the_lookup(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_value_is_checked_before_the_lookup")
+        self.data()
+        check = self.value()[1]
+        other = ("0" if check[0] != "0" else "1") + check[1:]
+        window = table_value(self.window_table(self.text, "7741"))
+        with mock.patch.object(self.m, "layout") as layout:
+            self.m.iterm_process.reset_mock()
+            self.m.read_iterm.reset_mock()
+            for flags in ((), ("--dry-run",)):
+                for value in (None, check[:8], other, window):
+                    args = () if value is None else ("--selection-check", value)
+                    self.refusal(self.open_session(*flags, *args), "R19" if value is None else "R18")
+                    self.refusal(self.open_session(*flags, *args, present=False), "R7")
+            layout.assert_not_called()
+            self.m.read_iterm.assert_not_called()
+            self.m.iterm_process.assert_not_called()
+
+    def test_duplicate_in_the_commands(self):
+        self.assertTrue(self.ready(), "A4 requires test_duplicate_in_the_commands")
+        self.data()
+        check = self.value()
+        good = self.fields(self.entries)
+        for window in (7741, 7742):
+            for terminal in (*TestSessionRead.unusual, None):
+                bad = self.fields([self.pane(), self.pane(window, terminal=terminal)])
+                self.m.read_iterm.side_effect = [bad]
+                self.refusal(self.invoke("table", self.text, window=self.choice), "R26")
+                for flags, reads in ((("--dry-run",), [bad]), ((), [bad]), ((), [good, bad])):
+                    self.m.read_iterm.reset_mock()
+                    self.m.read_iterm.side_effect = reads
+                    self.refusal(self.open_session(*flags, *check), "R27")
+                    self.assertEqual(self.m.read_iterm.call_count, len(reads))
+
+    def test_session_table(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_table")
+        self.data()
+        lines = self.table().splitlines()
+        self.assertEqual(lines[0], f"iterm-seats — project {PROJECT} — 2 seats — window: {self.label}")
+        self.assertEqual(lines[lines.index("Open iTerm sessions:") + 1], f"  window 7741, tab 1: {self.sid}, {self.tty}")
+        self.assertIn("Window:        window 7741, or window new", lines)
+        self.assertRegex(table_value("\n".join(lines)), r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+        self.refusal(self.invoke("table", self.text, window=self.choice, present=False), "R7")
+        for error in (self.m.ProcessUnreadable, self.m.ProcessNotUnique, None):
+            with mock.patch.object(self.m, "iterm_process", side_effect=error, return_value=None):
+                self.refusal(self.invoke("table", self.text, window=self.choice), "R24" if error else "R26")
+        for entries in ([], [self.pane(sid=self.sid.lower())], [self.pane()] * 3,
+                        *([self.pane(terminal=t)] for t in (None, *TestSessionRead.unusual))):
+            self.entries = entries
+            self.refusal(self.invoke("table", self.text, window=self.choice), "R26")
+        for answer, category in ((["7741"], "error number -1700"), (self.m.ItermNoAnswer("timeout"), "timeout")):
+            self.m.read_iterm.side_effect = [answer]
+            self.refusal(self.invoke("table", self.text, window=self.choice), "R9", category)
+
+    def test_one_read_for_the_table(self):
+        self.assertTrue(self.ready(), "A4 requires test_one_read_for_the_table")
+        self.data()
+        for flags in ((), ("--sessions",)):
+            self.m.read_iterm.reset_mock()
+            self.m.read_iterm.side_effect = [self.fields([self.pane()]), self.fields([self.pane(7742)])]
+            table = self.table(*flags)
+            self.m.read_iterm.assert_called_once_with(self.m.ALL_SESSIONS, [], 60)
+            self.assertTrue(table.splitlines()[0].endswith(self.label))
+            self.assertIn(f"  window 7741, tab 1: {self.sid}, {self.tty}\n", table)
+            self.assertIn("Window:        window 7741, or window new\n", table)
+            first, second = table_value(table).split("-")
+            pin = self.m.Pin(self.process, 7741, self.sid, self.tty)
+            self.assertEqual(second, self.m.pin_check(first, pin))
+
+    def test_sessions_option_changes_no_value(self):
+        self.assertTrue(self.ready(), "A4 requires test_sessions_option_changes_no_value")
+        self.data()
+
+        def same(window):
+            plain = self.window_table(self.text, window)
+            detailed = self.window_table(self.text, window, "--sessions")
+            self.assertEqual(table_value(plain), table_value(detailed))
+
+        for window in (None, "7741", "new", self.choice):
+            same(window)
+        ssh = ["remote", "tty", "(framer pane)"]
+        empty = [ABSENT, ["web", "absent", ""]]
+        for tabs in ([("shell", [ABSENT, ANCHOR, OTHER])], [("shell", [ANCHOR, ABSENT, OTHER])],
+                     [("Docs", empty), ("shell", [ANCHOR, OTHER])], [("shell", [ssh, ANCHOR])], [("remote", [ssh])]):
+            for others in ([OTHER], [ABSENT, OTHER]):
+                windows = window_record(7742, ("notes", others)) + window_record(7741, *tabs)
+                entries = [self.pane(window, index, sid, terminal if kind == "tty" else None)
+                           for window, records in ((7742, [("notes", others)]), (7741, tabs))
+                           for index, (_, panes) in enumerate(records, 1) for sid, kind, terminal in panes]
+                self.m.read_iterm.side_effect = [windows, self.fields(entries)]
+                same("7741")
+        for panes, reason in (([self.pane(7742)], "R21"), ([self.pane(terminal=None)], "R25")):
+            self.m.read_iterm.side_effect = [self.fields(panes)]
+            result = self.invoke("table", self.text, "--sessions", window="7741")
+            TestSelection.window_refusal(self, result, reason)
+
+        for problem, reason in ((None, "R21"), (self.m.ProcessUnreadable, "R24"), (self.m.ProcessNotUnique, "R24")):
+            with mock.patch.object(self.m, "iterm_process", side_effect=problem, return_value=None):
+                result = self.invoke("table", self.text, "--sessions", window="7741")
+                TestSelection.window_refusal(self, result, reason)
+        for answer, category in ((self.m.ItermNoAnswer("timeout"), "timeout"), (["7741"], "error number -1700")):
+            self.m.read_iterm.side_effect = [answer]
+            result = self.invoke("table", self.text, "--sessions", window="7741")
+            TestSelection.window_refusal(self, result, "R9", category)
+
+    def test_which_list_the_table_prints(self):
+        self.assertTrue(self.ready(), "A4 requires test_which_list_the_table_prints")
+        other = self.sid.lower()
+        self.data([self.pane(), self.pane(sid=other, terminal="(embedded)"),
+                   self.pane(tab=2, sid="private id", terminal="(framer pane)")])
+        windows = window_record(7741, ("hidden +", [[self.sid, "tty", self.tty], [other, "tty", "(embedded)"]]),
+                                ("hidden *", [["private id", "tty", "(framer pane)"]]))
+        expected = [f"  window 7741, tab 1: {self.sid}, {self.tty}",
+                    f"  window 7741, tab 1: {other} (not usable: no terminal)",
+                    "  window 7741, tab 2: (not usable: no full session ID)"]
+        for window, flags in itertools.product((None, "7741", "new", self.choice), ((), ("--sessions",))):
+            sessions = window == self.choice or bool(flags)
+            self.m.read_iterm.reset_mock()
+            self.m.read_iterm.side_effect = [self.fields(self.entries) if sessions else windows]
+            table = self.window_table(self.text, window, *flags)
+            source = self.m.ALL_SESSIONS if sessions else self.m.LIST_WINDOWS
+            self.m.read_iterm.assert_called_once_with(source, [], 60)
+            rows = [line for line in table.splitlines() if line.startswith("  window ")]
+            self.assertEqual(table.count("Open iTerm windows:"), int(not sessions))
+            self.assertEqual(table.count("Open iTerm sessions:"), int(sessions))
+            if sessions:
+                self.assertEqual(rows, expected)
+                self.assertNotRegex(table, "hidden|embedded|framer pane|private id")
+            else:
+                self.assertEqual(rows, ['  window 7741: 2 tabs, "hidden +", "hidden *"'])
+
+    def test_literal_missing_value_with_sessions(self):
+        self.assertTrue(self.ready(), "A4 requires test_literal_missing_value_with_sessions")
+        self.data()
+        for window in (7741, 7742):
+            for literal in (self.pane(window, terminal="missing value"), self.pane(window, sid="missing value")):
+                self.entries = [self.pane(), literal]
+                result = self.invoke("table", self.text, "--sessions", window="7741")
+                TestSelection.window_refusal(self, result, "R9", "error number -1700")
+
+    def test_session_footer(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_footer")
+        first = self.pane(sid=self.sid.lower(), terminal=None)
+        self.data([first, self.pane(7742)])
+        for window in (None, "new", "7742", self.choice):
+            table = self.window_table(self.text, window, "--sessions")
+            footer = [line for line in table.splitlines() if line.startswith("Window:")]
+            self.assertEqual(footer, ["Window:        window 7742, or window new"])
+        self.entries = [first, self.pane(7742, terminal=None)]
+        self.assertIn("Window:        window new\n", self.window_table(self.text, None, "--sessions"))
+
+        literal = self.pane(sid=self.sid.lower(), terminal="missing value")
+        self.entries = [literal, self.pane(7742)]
+        for window in (None, "new", self.choice):
+            table = self.window_table(self.text, window, "--sessions")
+            self.assertIn("Window:        window 7742, or window new\n", table)
+            self.assertNotIn("missing value", table)
+        self.entries = [literal]
+        table = self.window_table(self.text, None, "--sessions")
+        self.assertIn("Window:        window new\n", table)
+        self.assertNotIn("missing value", table)
+
+    def test_sessions_only_for_table(self):
+        self.data()
+        with self.assertRaises(SystemExit) as error:
+            self.invoke("open", self.text, "--sessions")
+        self.assertEqual(error.exception.code, 2)
+
+    def test_session_open_end_to_end(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_open_end_to_end")
+        self.data()
+        flags = {"claude": "--dangerously-skip-permissions", "codex": "--dangerously-bypass-approvals-and-sandbox"}
+        for make, mode in itertools.product(flags, ("stock", "bypass")):
+            change = ("--set", f"all make={make} mode={mode}")
+            for table_args, open_args in TestSelection.scopes(self):
+                count = 1 if "--seat" in open_args else 2
+                check = self.value(*change, *table_args)
+                self.m.read_iterm.reset_mock()
+                result = self.open_session(*change, *open_args, *check, reply=success(count, not open_args))
+                code, out, err, launch = result
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(out.splitlines()[0], "window: " + self.label)
+                self.assertIn(f" in iTerm window ID 7741, with session ID {self.sid}\n", out)
+                self.assertEqual(self.m.read_iterm.call_args_list, [mock.call(self.m.ALL_SESSIONS, [], 60)] * 2)
+                launch.assert_called_once()
+                self.m.read_iterm.reset_mock()
+                status, dry, errors, start = self.open_session(*change, *open_args, *check, "--dry-run")
+                self.assertEqual((status, errors), (0, ""))
+                self.assertEqual(dry.splitlines()[0], "window: " + self.label)
+                self.assertEqual(dry, out.partition("commands sent: ")[0] + "dry run: nothing opened\n")
+                self.m.read_iterm.assert_called_once_with(self.m.ALL_SESSIONS, [], 60)
+                start.assert_not_called()
+                argv = launch.call_args.args[0]
+                pin = self.m.Pin(self.process, 7741, self.sid, self.tty)
+                prefix = self.m.session_argv([], pin)
+                self.assertEqual(argv[:len(prefix)], prefix)
+                self.assertEqual(prefix[-3:], ["7741", self.sid, self.tty])
+                commands = [arg for arg in argv[len(prefix):] if "adt connect --key" in arg]
+                self.assertEqual(len(commands), count)
+                for command in commands:
+                    self.assertIn(f" && '{make}' ", command)
+                    for client, flag in flags.items():
+                        self.assertEqual(command.count(flag), int(mode == "bypass" and make == client))
+
+    def test_layout_and_refusals(self):
+        self.assertTrue(self.ready(), "A4 requires test_layout_and_refusals")
+        self.data()
+        check = self.value()
+        good = self.fields(self.entries)
+        moved = self.fields([self.pane(7742)])
+        for flags, prior in ((("--dry-run",), []), ((), []), ((), [good])):
+            for bad, reason in (([], "R27"), (moved, "R27"), (self.fields([self.pane(terminal=None)]), "R27"),
+                                (self.fields([self.pane(terminal="/dev/ttys099")]), "R27"),
+                                (self.m.ItermNoAnswer("timeout"), "R9")):
+                self.m.read_iterm.side_effect = [*prior, bad]
+                self.refusal(self.open_session(*flags, *check), reason)
+            for process, reason in ((self.m.ProcessUnreadable, "R24"), (self.m.ProcessNotUnique, "R24"),
+                                    (None, "R27"), (self.m.ItermProcess(101, "later"), "R27")):
+                self.m.read_iterm.side_effect = [*prior, good]
+                with mock.patch.object(self.m, "iterm_process", side_effect=[self.process] * len(prior) + [process]):
+                    self.refusal(self.open_session(*flags, *check), reason)
+        retabbed = self.fields([self.pane(sid=self.sid.lower()), self.pane(tab=2)])
+        self.m.read_iterm.side_effect = [retabbed, good]
+        code, out, err, launch = self.open_session(*check, reply=(progress("refused R27"), 0))
+        self.assertEqual(code, 2)
+        self.assertEqual(out.splitlines()[0], "window: " + self.label)
+        self.assertEqual(err, "iterm-seats: refused: " + self.m.refusal_text("R27", self.target) + "\n")
+        launch.assert_called_once()
+        self.m.read_iterm.side_effect = [good, retabbed]
+        self.assertEqual(self.open_session(*check)[0], 0)
+
+    def test_session_recovery(self):
+        self.assertTrue(self.ready(), "A4 requires test_session_recovery")
+        self.names = ["a.planner", "b.planner", "c.planner", "d.planner"]
+        self.data()
+        sent, unknown, c, d = [name + "@" + PROJECT for name in self.names]
+        stop = progress(*writes(1), "attempt 2", "stop-before 3 9027"), 1
+        code, _, err, launch = self.open_session(*self.value(), reply=stop)
+        self.assertEqual(code, 1)
+        launch.assert_called_once()
+        self.assertIn("the chosen session could not be confirmed", err)
+        self.assertIn(f"commands sent: {sent}\nnot sent: {c} {d}\noutcome unknown: {unknown}\n", err)
+        exclude = ("--set", sent + " out", "--set", unknown + " out")
+        check = self.value("--each-seat", *exclude)
+        for address in (sent, unknown, c, d):
+            code, out, err, launch = self.open_session(*exclude, "--seat", address, *check, reply=success(1, False))
+            if address in (sent, unknown):
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("is left out", err)
+                launch.assert_not_called()
+            else:
+                self.assertEqual((code, err), (0, ""))
+                launch.assert_called_once()
+                argv = launch.call_args.args[0]
+                prefix = self.m.session_argv([], self.m.Pin(self.process, 7741, self.sid, self.tty))
+                self.assertEqual(argv[:len(prefix)], prefix)
+                self.assertEqual(argv[len(prefix) + 3], address.split("@")[0])
+        self.entries = []
+        self.refusal(self.invoke("table", self.text, "--each-seat", *exclude, window=self.choice), "R26")
+
+    def test_environment_changes_nothing(self):
+        self.assertTrue(self.ready(), "A4 requires test_environment_changes_nothing")
+        self.data()
+        forbidden = {"ITERM_SESSION_ID", "TERM_SESSION_ID"}
+
+        class Environment(dict):
+            def __getitem__(env, key):
+                reads.add(key)
+                return super().__getitem__(key)
+
+            def get(env, key, default=None):
+                reads.add(key)
+                return super().get(key, default)
+
+            def __contains__(env, key):
+                reads.add(key)
+                return super().__contains__(key)
+
+        def verify():
+            self.assertFalse(reads & forbidden)
+
+        baseline = None
+        for marker, value in itertools.product((False, True), (None, self.sid, self.sid.lower(), "")):
+            reads = set()
+            env = Environment()
+            if marker:
+                env.update(CODEX_THREAD_ID="thread", ADT_HOST="codex")
+            if value is not None:
+                env.update(dict.fromkeys(forbidden, value))
+            with mock.patch.object(os, "environ", env):
+                table = self.table()
+                check = ("--selection-check", table_value(table))
+                dry = self.open_session(*check, "--dry-run")
+                opened = self.open_session(*check)
+                self.assertEqual((dry[0], opened[0]), (0, 0))
+                output = table, dry[:3], opened[:3], opened[3].call_args, self.window_table(self.text, None)
+                if baseline is None:
+                    baseline = output
+                self.assertEqual(output, baseline)
+                verify()
+                for key in forbidden:
+                    reads.clear()
+                    os.getenv(key)
+                    with self.assertRaises(AssertionError):
+                        verify()
+        sources = (self.m.ITERM_PROCESSES, self.m.ALL_SESSIONS, self.m.LIST_WINDOWS, self.m.WINDOW_SESSIONS,
+                   "\n".join(self.m.session_argv([], self.m.Pin(self.process, 7741, self.sid, self.tty))),
+                   "\n".join(self.m.CHOSEN_APPLESCRIPT))
+        for source in sources:
+            for key in forbidden:
+                self.assertNotIn(key, source)
+            self.assertNotRegex(source.lower(), r"\b(activate|current window|front window)\b")
+        self.assertIn("activate", self.m.APPLESCRIPT)
+
+    def test_sessions_without_a_list(self):
+        self.assertTrue(self.ready(), "A4 requires test_sessions_without_a_list")
+        self.data()
+        for window in (None, "new"):
+            plain = self.window_table(self.text, window, present=False)
+            self.assertEqual(self.window_table(self.text, window, "--sessions", present=False), plain)
+            for error, reason in ((None, "iTerm is not running"), (self.m.ProcessUnreadable, "could not be read"),
+                                  (self.m.ProcessNotUnique, "More than one iTerm process runs")):
+                with mock.patch.object(self.m, "iterm_process", side_effect=error, return_value=None):
+                    table = self.window_table(self.text, window, "--sessions")
+                    self.assertIn(reason, table)
+                    self.assertIn("Window:        window new\n", table)
+            with mock.patch.object(self.m, "list_sessions", side_effect=self.m.ItermNoAnswer("timeout")):
+                self.assertIn("iTerm did not answer (timeout)", self.window_table(self.text, window, "--sessions"))
 
 
 class TestItermProcess(ItermSeatsCase):
