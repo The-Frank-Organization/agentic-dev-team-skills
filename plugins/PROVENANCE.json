@@ -110,13 +110,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/SKILL.md",
-    "sha256": "b0b96e73b5b1177ac86c36459aaf359683a5f9c5ce8a087bcd42a965aed18208",
+    "sha256": "2e2fb54aa51c2a71034a19adb4d3035280df7bc6e446b602f7a7ad018883db4d",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/iterm_seats.py",
-    "sha256": "eb34f14323f88d9801b1845648a7533497544a9d101f51fb601ccef90d37a4f3",
+    "sha256": "b4cdf8a37a8a72b84cff28d1daff721092f2f734990e0282661b20e92c9366d9",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -626,7 +626,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/adt_cli.py",
-    "sha256": "47f9d5aa589cb325f1c2079c923e2b3509689058bc87a0e9938227ba96e7dcdb",
+    "sha256": "14098cbcb0f8e69a2a06173241facd47521c6eb6e0c15b4147a3a3d7371fa465",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -1208,7 +1208,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/queries.py",
-    "sha256": "189d01564cd8e177de2aa6d1b7f8db8def83c3ab3ecb668da37d1490d2ab8318",
+    "sha256": "18673ea1a3a3d44e6a30f314cec9434844f5edcea7e417945184957d11610574",
     "source": "tools/relay_engine/queries.py"
   },
   {
@@ -1502,13 +1502,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/SKILL.md",
-    "sha256": "b0b96e73b5b1177ac86c36459aaf359683a5f9c5ce8a087bcd42a965aed18208",
+    "sha256": "2e2fb54aa51c2a71034a19adb4d3035280df7bc6e446b602f7a7ad018883db4d",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/iterm_seats.py",
-    "sha256": "eb34f14323f88d9801b1845648a7533497544a9d101f51fb601ccef90d37a4f3",
+    "sha256": "b4cdf8a37a8a72b84cff28d1daff721092f2f734990e0282661b20e92c9366d9",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -1940,7 +1940,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/adt_cli.py",
-    "sha256": "47f9d5aa589cb325f1c2079c923e2b3509689058bc87a0e9938227ba96e7dcdb",
+    "sha256": "14098cbcb0f8e69a2a06173241facd47521c6eb6e0c15b4147a3a3d7371fa465",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -2522,7 +2522,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/queries.py",
-    "sha256": "189d01564cd8e177de2aa6d1b7f8db8def83c3ab3ecb668da37d1490d2ab8318",
+    "sha256": "18673ea1a3a3d44e6a30f314cec9434844f5edcea7e417945184957d11610574",
     "source": "tools/relay_engine/queries.py"
   },
   {
@@ -2816,13 +2816,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/SKILL.md",
-    "sha256": "b0b96e73b5b1177ac86c36459aaf359683a5f9c5ce8a087bcd42a965aed18208",
+    "sha256": "2e2fb54aa51c2a71034a19adb4d3035280df7bc6e446b602f7a7ad018883db4d",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/iterm_seats.py",
-    "sha256": "eb34f14323f88d9801b1845648a7533497544a9d101f51fb601ccef90d37a4f3",
+    "sha256": "b4cdf8a37a8a72b84cff28d1daff721092f2f734990e0282661b20e92c9366d9",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -3158,7 +3158,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/adt_cli.py",
-    "sha256": "47f9d5aa589cb325f1c2079c923e2b3509689058bc87a0e9938227ba96e7dcdb",
+    "sha256": "14098cbcb0f8e69a2a06173241facd47521c6eb6e0c15b4147a3a3d7371fa465",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -3740,7 +3740,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/queries.py",
-    "sha256": "189d01564cd8e177de2aa6d1b7f8db8def83c3ab3ecb668da37d1490d2ab8318",
+    "sha256": "18673ea1a3a3d44e6a30f314cec9434844f5edcea7e417945184957d11610574",
     "source": "tools/relay_engine/queries.py"
   },
   {

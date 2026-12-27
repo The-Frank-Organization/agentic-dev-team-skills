@@ -8,6 +8,10 @@ This file is the one home of the kit's test practice (DD-v3-tests § 3.1); other
 
 ## Everyday
 
+Aim for five minutes of command time for the checks of one edit.
+If the checks take longer, run them all.
+Report which checks took the most time and why you needed them.
+
 Run every test through a guarded runner on every host.
 Use `release-check.py batch` for a batch stage and `release-check.py full` for a full leg.
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
@@ -60,6 +64,50 @@ After any change to the API registry, its definitions or `tools/generate-api.py`
 Run the release runner's own tests (they need Docker):
 
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
+
+## Isolated Linux development checks
+
+Use this command for a short development check of an approved module on local Docker with linux/arm64.
+The command needs the existing release check image and a local Unix socket.
+Unset `DOCKER_HOST`, `DOCKER_CONTEXT` and any other Docker variables the command names.
+It uses only the current local context.
+It does not pull or build an image.
+Each worker uses a private container, a synthetic approval seal and the approved files from one Git tree.
+
+    python3 -B tools/release-check.py isolated --name delivery-1 tools.adapters.tests.test_delivery_interface=3
+
+Use a new name of at most 40 lowercase letters, digits or hyphens.
+The default source is HEAD and requires clean tracked files.
+Use `--commit OID` for a specific commit or `--tree OID` for a tree, such as the result of `git write-tree`.
+Use a full object ID.
+Use `--image sha256:ID` to require a specific resolved image.
+The default is two workers and a limit of 1200 seconds per module.
+Use `--workers` for one to four workers and `--cap-seconds` for the time limit.
+Share a maximum of four active workers with native checks.
+Give native work priority.
+The isolated command needs no native guard or pause in approvals because it does not read the native approval seal.
+
+Find the plan, worker records and final `isolated.json` under `~/adt-isolated/NAME` in the account home directory.
+The command keeps the records of each run.
+Remove old result folders when you no longer need them.
+Exit 0 means all modules passed.
+Exit 1 means a test failed with intact evidence.
+Exit 2 means setup, isolation, cleanup or evidence failed and takes precedence over exit 1.
+Without a count for each module, the report says `evidence: false`.
+The report includes this notice.
+
+    Linux development check. No macOS, integration or release evidence.
+
+Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
+For a new module, add a row and have the pair that owns the module review it.
+Run the module alone to prove that its row supplies all inputs.
+Modules in the same command share the staged files.
+Keep all other checks native until a reviewed row and a passing isolated run cover them.
+
+For Adapter, keep the shell portion of `test-adapter.sh` native.
+Also keep `test_window`, `test_relay_monitor`, `test_hook_files`, `test_hooks_cli`, `test_authority_hooks`, `test_pre_tool_use` and `test_act_contract` native.
+Keep `test_connect` and `test_window_key_upgrade` native because they start real followers or processes.
+The complete native checks for a pull request, the integrated candidate and the release stay unchanged.
 
 ## Ordinary batch driver
 
@@ -298,6 +346,19 @@ The rows were measured on the tree against the v3 test audit's reverse map.
 - `README.md`, `llms-install.md`, every other README.md outside the top-level plugins and docs folders and outside any folder whose name starts with a dot, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
 
 Notes on the entries:
+
+- The `tools/**/*.py` row has one exception.
+  It applies only to edits of existing Python tests or helpers in `tools/release_check_tests` or `tools/kit_tests`.
+  Run these three methods of `tools.adapters.tests.test_seat_record.SeatRecordTests` in place of `test-adapter.sh`.
+  1. Check sign-in with `test_every_sign_in_caller_writes_the_seat_record_first`.
+  2. Check record removal with `test_no_record_removal_outside_restore`.
+  3. Check the reader list with `test_only_two_adapter_tests_read_all_tools`.
+
+  Report that you did not run `test-adapter.sh`.
+  Keep all other applicable rows, all whole-tree scans, both generator checks and `check-generate-plugins.py`.
+- Run the full `test-adapter.sh` for a new file, removed file, renamed file, mode change or type change.
+  Run it if coverage is unclear or for a combined integration.
+  Run it on the combined tree before a pull request and for each release candidate.
 
 - A new or removed engine module also changes the engine roster (`version.py` `ROSTER`) and `LOCKED_ENGINE_SET` in `check-generate-plugins.py`, which those tests compare.
 - A new error code also joins `_CODE_VALUES` (`tools/relay_engine/strings.py`), the all-members list the string gate checks.

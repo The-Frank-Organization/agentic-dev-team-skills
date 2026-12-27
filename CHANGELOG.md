@@ -10,8 +10,8 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
+- The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
 - Run `adt operator install-check` after upgrading to add `new_folder_report_confirmation` to the terminal helper.
-- The `iterm-seats` skill opens a v3-engine project's seats in a new iTerm window, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
 - You can revoke an allow in the Allowed always section of the console page or in the terminal.
 - If an engine stops but its start record remains active, `adt engine run` can now clear that record and serve the store.
   A catalogue read during shutdown can leave the record active even after a requested stop.

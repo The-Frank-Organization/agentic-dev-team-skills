@@ -99,15 +99,15 @@ def addressed_to(conn, project_id: str, seat_id: str, *, limit: int,
             raise ValueError("the addressed seat does not belong to the project")
         selected = (
             "SELECT r.id, r.handle, r.created_at, " + party_sql("r.sender_") +
-            " AS sender, r.subject, r.needs, CASE WHEN EXISTS ("
-            " SELECT 1 FROM relays child WHERE child.parent_id=r.id"
-            " AND child.project_id=r.project_id AND child.sender_seat_id=?)"
+            " AS sender, r.subject, r.needs, CASE WHEN r.id IN ("
+            " SELECT child.parent_id FROM relays child WHERE child.project_id=?"
+            " AND child.sender_seat_id=? AND child.parent_id IS NOT NULL)"
             " OR recipient.answered_by IS NOT NULL THEN 'answered'"
             " WHEN r.submission_key IS NULL AND coalesce(r.sender_special, '') != 'system'"
             " THEN 'imported' ELSE 'unanswered' END AS state"
             " FROM recipients recipient JOIN relays r ON r.id=recipient.relay_id"
             " WHERE recipient.role='to' AND recipient.seat_id=? AND r.project_id=?")
-        parameters = (seat_id, seat_id, project_id)
+        parameters = (project_id, seat_id, seat_id, project_id)
         if since_ms is not None:
             selected += " AND r.created_at>=?"
             parameters += (since_ms,)
