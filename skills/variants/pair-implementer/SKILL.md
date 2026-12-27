@@ -120,6 +120,10 @@ A plan carrying implementation or full test bodies is incomplete under the proto
 A post-approve erratum receives a delta review of the erratum alone; the approved base plan is not re-reviewed.
 Code correctness and defects in implementation or test bodies belong to the Implementer's worktree and IMPL or PR review.
 Return `approve`, `must-revise`, `reject-narrow`, or `human-decision-required`.
+In an orchestrated run, put the Orchestrator Planner on `CC` of each PLAN-REVIEW, each revised one included.
+In a standalone run, put `operator` there.
+The seat that files a direct IMPL names your approval as `PARENT`, and the engine refuses that with `E-PARENT-NOT-MEMBER` if the approval does not name the seat.
+`CC` gives no authority and asks for no reply.
 
 ### IMPL
 

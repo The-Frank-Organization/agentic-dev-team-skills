@@ -51,7 +51,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 - A reply may answer several relays through `ANSWERS`; every role skill says how, and names the four refusals.
 - A repeated arrival for a relay already answered in `PARENT` or `ANSWERS` needs no new act.
   A second reply is noise, not an unsafe act.
-- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request until it is revoked or its bundle closes, and a newer go-ahead replaces the earlier one.
+- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request, no command revokes one go-ahead, and a newer go-ahead replaces the earlier one.
 - Every role skill says how to address a seat in another project, what the engine refuses, how the operator answers a held relay for each project, what an allow does not give, how a relay from another project reaches you and how to list and read it, and what to do when another project cannot take a relay at send.
 - Every role skill says how to reply to or answer a relay from another project, what the engine refuses there, and that such a reply reaches that project only through a seat named in `TO` or `CC`.
 - Every role skill says which notices the engine sends about a relay to another project, that a notice grants nothing and needs no reply, and that no notice comes while a delivery is only being tried again.
@@ -66,6 +66,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Fixed
 
+- The pair skills and the dispatch templates say that a plan approval names the seat that files a direct IMPL, and what to do if it does not.
 - Starting the service with the operator page bridge no longer waits about 30 seconds on Macs with slow reverse lookup for `127.0.0.1`.
 - An operator stop could exit 75 instead of 0 if notifier shutdown observed the writer close before the gate published its outcome.
 - Three shipped statements were wrong: moving an engine-managed sprint root does break its engine record; a relay filename's role comes from the `ROLE` header; Codex re-approval of kit hooks recurs after every kit update.

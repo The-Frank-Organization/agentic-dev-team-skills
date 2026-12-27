@@ -95,10 +95,20 @@ The plan relay (file-first) must carry: locked design, scope, acceptance criteri
 8. **Plan review fold** — receive Implementer/human plan-review findings.
 Fold blockers and must-haves, quickly verify the fold, and reissue until approved.
 After approve, a correction that leaves bound items unchanged is an erratum with a delta review of the erratum alone, per the Plan contract section of `protocol.md`; a change to a bound item is a reissue.
-If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds until that go-ahead is revoked or its bundle closes.
+If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds.
 A seat holds one live go-ahead per bundle and repository: a newer one replaces the earlier.
-To stop a seat's work in a bundle, revoke its go-ahead there.
+No command in this build revokes one go-ahead, for a seat or for the operator.
+To stop a seat's work, send that seat a relay with `NEEDS: answer` that tells it to stop, and ask what stopped and which processes still run.
+The answer is a statement of that seat and does not revoke the go-ahead, so the engine can still allow a commit.
+A new session or a new key for the seat does not end the go-ahead.
+Use a newer go-ahead only if the work continues.
+If no answer comes, tell the Orchestrator Planner, or the operator in a standalone run.
+The operator can stop the project, which holds the acts of all its seats.
 No page or command lists a seat's live go-aheads.
+When an approval arrives, check that its `TO` or `CC` names the seat that can file a direct IMPL: the Orchestrator Planner, or `operator` in a standalone run.
+If it does not, file the plan again with the same `PARENT` as before and `NEEDS: review`, and ask for a new approval that names the seat.
+A second approval on the same request does not work, because the first one holds the lock.
+Your report does not make that seat a member of the review.
 9. **Implementation dispatch**
    Implementation authority requires a live implement slip.
    The engine may issue the slip when it admits an IMPL relay with `NEEDS: act`.
@@ -123,7 +133,7 @@ No page or command lists a seat's live go-aheads.
    Stand by for inline questions and blocker relays as the Implementer follows the plan.
    Your next active step is the PR or implementation report.
    When authoring the grant, see `skills/pair-implementer/SKILL.md` § IMPL for the managed-root direct-message rule.
-Use `PARENT` for the applicable plan or review relay and `REF` for locked artifacts.
+For each other relay, use `PARENT` for the applicable plan or review relay, and use `REF` for locked artifacts.
 For continuations, see `skills/pair-implementer/SKILL.md` § Resume checks.
 10. **Adversarial review** — after PR creation, use `review-panels.md`. Use `reviewer-spawn-prompts.md` when the host supports agent teams/subagents.
 11. **REVIEW-FOLD loop** — send blockers/must-haves to the Implementer. Optional findings are Implementer-discretion unless human-directed. After fold-in, run a quick targeted check; do not rerun the full panel unless design/blast radius changed.
