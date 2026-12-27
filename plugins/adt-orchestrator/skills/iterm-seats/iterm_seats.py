@@ -839,6 +839,116 @@ def find_pin(window_id: int, part1: str, part2: str) -> Pin:
     return matches[0]
 
 
+ALL_SESSIONS = _READ_BEGIN + '''repeat with w in windows
+set windowNumber to (id of w as text)
+set tabNumber to 0
+repeat with t in tabs of w
+set tabNumber to tabNumber + 1
+set panesHere to sessions of t
+set end of fieldsOut to windowNumber
+set end of fieldsOut to (tabNumber as text)
+set end of fieldsOut to (count of panesHere) as text
+''' + _READ_PANES + '''end repeat
+end repeat
+''' + _READ_END
+
+
+@dataclass(frozen=True)
+class SessionEntry:
+    window_id: int
+    tab: int
+    session_id: str
+    terminal: str | None
+
+
+def list_sessions() -> list[SessionEntry]:
+    """Read all panes in order. Keep unusual terminal text for the window rule only."""
+    fields = iter(read_iterm(ALL_SESSIONS, [], 60))
+    entries = []
+    seen = set()
+    previous = None
+    expected_tab = 1
+    try:
+        for number in fields:
+            if not re.fullmatch("[1-9][0-9]{0,18}", number):
+                raise ItermNoAnswer("error number -1700")
+            tab = _count(next(fields))
+            if number != previous:
+                if number in seen:
+                    raise ItermNoAnswer("error number -1700")
+                seen.add(number)
+                previous = number
+                expected_tab = 1
+            if tab != expected_tab:
+                raise ItermNoAnswer("error number -1700")
+            expected_tab += 1
+            for _ in range(_count(next(fields))):
+                session, kind, terminal = next(fields), next(fields), next(fields)
+                if not session or not session.isprintable():
+                    raise ItermNoAnswer("error number -1700")
+                if kind == "absent" and not terminal:
+                    terminal = None
+                elif kind != "tty" or not terminal or not terminal.isprintable():
+                    raise ItermNoAnswer("error number -1700")
+                entries.append(SessionEntry(int(number), tab, session, terminal))
+    except StopIteration:
+        raise ItermNoAnswer("error number -1700") from None
+    return entries
+
+
+def local_terminal(text: str | None) -> str | None:
+    return text if text and re.fullmatch(r"/dev/tty[A-Za-z0-9]+", text) else None
+
+
+def session_line(entry: SessionEntry) -> str:
+    prefix = f"  window {entry.window_id}, tab {entry.tab}: "
+    if not _SESSION_ID.fullmatch(entry.session_id):
+        return prefix + "(not usable: no full session ID)"
+    terminal = local_terminal(entry.terminal)
+    if terminal is None:
+        return prefix + entry.session_id + " (not usable: no terminal)"
+    return prefix + f"{entry.session_id}, {terminal}"
+
+
+def session_pin(process: ItermProcess, entries: list[SessionEntry], session_id: str) -> Pin | None:
+    """Count matches before checking the terminal. Even a pane without a tty counts."""
+    matches = [entry for entry in entries if entry.session_id == session_id]
+    if len(matches) != 1:
+        return None
+    entry = matches[0]
+    terminal = local_terminal(entry.terminal)
+    if terminal is None:
+        return None
+    return Pin(process, entry.window_id, session_id, terminal)
+
+
+def window_pin(process: ItermProcess, entries: list[SessionEntry], window_id: int) -> Pin | None:
+    """Apply the original window rule to the same read, including validation of other windows."""
+    anchor = None
+    for entry in entries:
+        if entry.session_id == "missing value" or entry.terminal == "missing value":
+            raise ItermNoAnswer("error number -1700")
+        if entry.window_id == window_id and anchor is None and entry.terminal is not None:
+            anchor = Pin(process, window_id, entry.session_id, entry.terminal)
+    return anchor
+
+
+def find_session_pin(session_id: str, part1: str, part2: str) -> Pin:
+    target = Target("session", None, session_id)
+    if not iterm_present():
+        raise Refused(refusal_text("R7", target))
+    try:
+        process = iterm_process()
+        pin = session_pin(process, list_sessions(), session_id) if process is not None else None
+    except (ProcessUnreadable, ProcessNotUnique):
+        raise Refused(refusal_text("R24", target)) from None
+    except ItermNoAnswer as error:
+        raise Refused(REFUSALS["R9"].format(category=error)) from None
+    if pin is None or pin_check(part1, pin) != part2:
+        raise Refused(refusal_text("R27", target))
+    return pin
+
+
 def _check_part(fields: dict) -> str:
     data = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode("utf-8")).hexdigest()[:8]

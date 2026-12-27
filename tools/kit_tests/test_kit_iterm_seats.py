@@ -255,6 +255,207 @@ class TestSessionTarget(ItermSeatsCase):
         m.read_iterm.assert_not_called()
 
 
+class TestSessionRead(ItermSeatsCase):
+    sid = "aBcD0123-4567-89ab-CDEF-0123456789aB"
+    tty = "/dev/ttys012"
+    part1 = "01234567"
+    unusual = ("missing value", "(framer pane)", "(embedded)")
+
+    def pane(self, window=7741, tab=1, sid=sid, terminal=tty):
+        return self.m.SessionEntry(window, tab, sid, terminal)
+
+    def fields(self, entries):
+        # Each tab has a window number, tab number, count and the pane triples of L2.
+        fields = []
+        for (window, tab), group in itertools.groupby(entries, key=lambda e: (e.window_id, e.tab)):
+            panes = list(group)
+            fields.extend([str(window), str(tab), str(len(panes))])
+            for pane in panes:
+                kind = "absent" if pane.terminal is None else "tty"
+                fields.extend([pane.session_id, kind, pane.terminal or ""])
+        return fields
+
+    def read(self, entries):
+        self.m.read_iterm.side_effect = [self.fields(entries)]
+        return self.m.list_sessions()
+
+    def pin(self):
+        return self.m.Pin(self.process, 7741, self.sid, self.tty)
+
+    def lookup(self, entries):
+        m = self.m
+        m.read_iterm.side_effect = [self.fields(entries)]
+        return m.find_session_pin(self.sid, self.part1, m.pin_check(self.part1, self.pin()))
+
+    def refused(self, code, entries):
+        m = self.m
+        with self.assertRaises(m.Refused) as caught:
+            self.lookup(entries)
+        self.assertEqual(str(caught.exception), m.refusal_text(code, m.Target("session", None, self.sid)))
+
+    def test_session_rows(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_line", None)), "A2 requires test_session_rows")
+        entries = [self.pane(sid=self.sid.lower()), self.pane(tab=2), self.pane(tab=3, terminal=None),
+                   self.pane(tab=4, sid="not a full ID"), self.pane(7742)]
+        self.assertEqual(self.read(entries), entries)
+        m.read_iterm.assert_called_once_with(m.ALL_SESSIONS, [], 60)
+        self.assertEqual([m.session_line(e) for e in entries[1:4]], [
+            f"  window 7741, tab 2: {self.sid}, {self.tty}",
+            f"  window 7741, tab 3: {self.sid} (not usable: no terminal)",
+            "  window 7741, tab 4: (not usable: no full session ID)",
+        ])
+
+    def test_unusual_terminals(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "local_terminal", None)), "A2 requires test_unusual_terminals")
+        chosen = self.pane()
+        local = self.pane(7742, sid=self.sid.upper())
+        for text in (*self.unusual, "private text", "/dev/tty", "/dev/tty1!", "/dev/ttyé", "/dev/ttys0/a"):
+            self.assertIsNone(m.local_terminal(text))
+            near = self.pane(sid=self.sid.lower(), terminal=text)
+            far = self.pane(7742, sid=self.sid.lower(), terminal=text)
+            for panes in ([chosen, near], [chosen, local, far], [near, chosen], [chosen, far]):
+                entries = self.read(panes)
+                self.assertEqual(m.session_pin(self.process, entries, self.sid), self.pin())
+                self.assertEqual(self.lookup(entries), self.pin())
+                for entry in entries:
+                    if entry.terminal == text:
+                        self.assertEqual(m.session_line(entry),
+                                         f"  window {entry.window_id}, tab 1: {entry.session_id} (not usable: no terminal)")
+            entries = self.read([self.pane(terminal=text), local])
+            self.assertIsNone(m.session_pin(self.process, entries, self.sid))
+            self.assertEqual(m.session_line(entries[0]), f"  window 7741, tab 1: {self.sid} (not usable: no terminal)")
+        self.assertIsNone(m.local_terminal(None))
+        for tty in (self.tty, "/dev/ttyA1", "/dev/tty0"):
+            self.assertEqual(m.local_terminal(tty), tty)
+
+    def test_ids_count_over_all_windows(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_pin", None)), "A2 requires test_ids_count_over_all_windows")
+        chosen, far = self.pane(), self.pane(7742)
+
+        def match(*entries):
+            return m.session_pin(self.process, list(entries), self.sid)
+
+        self.assertTrue(match(chosen, far) is None, "Python lookup accepted an ID repeated in another window")
+        self.assertIsNone(match())
+        self.assertIsNone(match(self.pane(sid=self.sid.lower())))
+        self.assertIsNone(match(chosen, self.pane(tab=2)))
+        self.assertIsNone(match(chosen, far, self.pane(7743)))
+        self.assertIsNone(match(chosen, self.pane(terminal=None)))
+        self.assertEqual(match(chosen, self.pane(7742, sid=self.sid.upper())), self.pin())
+
+    def test_duplicate_with_an_unusual_terminal(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "session_pin", None)), "A2 requires test_duplicate_with_an_unusual_terminal")
+        for window in (7741, 7742):
+            for terminal in (*self.unusual, None):
+                duplicate = [self.pane(), self.pane(window, terminal=terminal)]
+                control = [self.pane(), self.pane(window, sid=self.sid.lower(), terminal=terminal)]
+                self.assertIsNone(m.session_pin(self.process, self.read(duplicate), self.sid))
+                self.refused("R27", duplicate)
+                self.assertEqual(m.session_pin(self.process, self.read(control), self.sid), self.pin())
+                self.assertEqual(self.lookup(control), self.pin())
+
+    def test_malformed_session_records(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "list_sessions", None)), "A2 requires test_malformed_session_records")
+        good = self.fields([self.pane()])
+        for prefix, window in (([], "7741"), (good, "7742")):
+            record = [window, "1", "1", self.sid, "tty", self.tty]
+            bad = [record[:-1], record + ["extra"], record[:4] + ["absent", self.tty]]
+            for i, values in enumerate((["", "0", "-1", "01", "1" * 20], ["0", "01", "-1", "a", "1" * 10],
+                                        ["0", "2", "-2"], ["", "bad\nid"], ["unknown"], ["", "bad\tterminal"])):
+                for value in values:
+                    bad.append(record[:i] + [value] + record[i + 1:])
+            for broken in bad:
+                m.read_iterm.side_effect = [prefix + broken]
+                with self.assertRaises(m.ItermNoAnswer):
+                    m.list_sessions()
+
+    def test_session_lookup_table(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "find_session_pin", None)), "A2 requires test_session_lookup_table")
+        panes = [self.pane()]
+        m.iterm_present.return_value = False
+        self.refused("R7", panes)
+        m.iterm_process.assert_not_called()
+        m.iterm_present.return_value = True
+        for error in (m.ProcessUnreadable, m.ProcessNotUnique):
+            m.iterm_process.side_effect = error
+            self.refused("R24", panes)
+        m.iterm_process.side_effect = None
+        m.iterm_process.return_value = None
+        self.refused("R27", panes)
+        m.read_iterm.assert_not_called()
+        m.iterm_process.return_value = self.process
+        for reply, reason in ((m.ItermNoAnswer("no reply in time"), "no reply in time"),
+                              (m.ItermNoAnswer("error number -600"), "error number -600"),
+                              (["7741"], "error number -1700")):
+            m.read_iterm.side_effect = [reply]
+            with self.assertRaises(m.Refused) as caught:
+                m.find_session_pin(self.sid, self.part1, m.pin_check(self.part1, self.pin()))
+            self.assertEqual(str(caught.exception), m.REFUSALS["R9"].format(category=reason))
+        for entries in ([], [self.pane(sid=self.sid.lower())], panes * 2, panes * 3, [self.pane(terminal=None)],
+                        [self.pane(7742)], [self.pane(terminal="/dev/ttys099")]):
+            self.refused("R27", entries)
+        m.iterm_process.return_value = m.ItermProcess(102, self.process.started)
+        self.refused("R27", panes)
+        m.iterm_process.return_value = self.process
+        self.assertEqual(self.lookup(panes), self.pin())
+
+    def test_moves(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "find_session_pin", None)), "A2 requires test_moves")
+        other = self.sid.lower()
+        for entries in ([self.pane(), self.pane(tab=2, sid=other)],
+                        [self.pane(sid=other), self.pane(tab=2)],
+                        [self.pane(sid=other), self.pane()]):
+            self.assertEqual(self.lookup(entries), self.pin())
+        self.refused("R27", [self.pane(sid=other), self.pane(7742)])
+
+    def test_window_pin_from_the_same_read(self):
+        m = self.m
+        self.assertTrue(callable(getattr(m, "window_pin", None)), "A2 requires test_window_pin_from_the_same_read")
+        ssh = ["remote", "tty", "(framer pane)"]
+        empty = [ABSENT, ["web", "absent", ""]]
+        for tabs in ([("shell", [ABSENT, ANCHOR, OTHER])], [("shell", [ANCHOR, ABSENT, OTHER])],
+                     [("Docs", empty), ("shell", [ANCHOR, OTHER])], [("shell", [ssh, ANCHOR])],
+                     [("remote", [ssh])], [("Docs", empty)]):
+            for others in ([OTHER], [ABSENT, OTHER]):
+                fields = window_record(7742, ("notes", others)) + window_record(7741, *tabs)
+                m.read_iterm.side_effect = [fields]
+                windows = m.list_windows()
+                entries = [self.pane(window, index, sid, terminal if kind == "tty" else None)
+                           for window, records in ((7742, [("notes", others)]), (7741, tabs))
+                           for index, (_, panes) in enumerate(records, 1) for sid, kind, terminal in panes]
+                shared = self.read(entries)
+                for w in windows:
+                    expected = m.Pin(self.process, w.window_id, *w.anchor) if w.anchor else None
+                    self.assertEqual(m.window_pin(self.process, shared, w.window_id), expected)
+                if not windows[1].anchor:
+                    m.read_iterm.side_effect = [fields]
+                    with self.assertRaises(m.Refused) as caught:
+                        m.window_list(m.Target("chosen", 7741))
+                    self.assertEqual(str(caught.exception), m.REFUSALS["R25"].format(window=7741))
+        literal = self.pane(terminal="missing value")
+        for panes in ([literal], [self.pane(), literal], [self.pane(), self.pane(7742, terminal="missing value")]):
+            entries = self.read(panes)
+            with self.assertRaises(m.ItermNoAnswer):
+                m.window_pin(self.process, entries, 7741)
+
+    def test_session_source_is_read_only(self):
+        m = self.m
+        self.assertTrue(hasattr(m, "ALL_SESSIONS"), "A2 requires test_session_source_is_read_only")
+        source = m.ALL_SESSIONS
+        self.assertIn(m._READ_PANES, source)
+        self.assertIn('if not (application "iTerm" is running)', source)
+        self.assertIn("repeat with w in windows", source)
+        self.assertIn("sessions of t", source)
+        self.assertNotRegex(source.lower(), r"\b(create|split|write|select|activate|current window|front window)\b")
+
+
 class TestSelection(ItermSeatsCase):
     names = ["v3-kit.implementer", "v3-kit.planner"]
 
