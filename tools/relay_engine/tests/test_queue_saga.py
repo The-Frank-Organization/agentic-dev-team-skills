@@ -1647,7 +1647,14 @@ class TestUnfiledGoAheadNotice(unittest.TestCase):
 
             with mock.patch.object(submit, 'file_system_notice', side_effect=refuse_first):
                 with mock.patch.object(records, 'route_active', return_value=False) as inactive:
-                    self.assertEqual(self.reconcile(), saga.ReconcileReport(2, 1, 1))
+                    try:
+                        report = self.reconcile()
+                    except RuntimeError as exc:
+                        if (type(exc) is not RuntimeError or
+                                str(exc) != 'stopped-answer notice refused: project_not_active'):
+                            raise
+                        raise AssertionError('a refused warning ended the queue pass') from exc
+                    self.assertEqual(report, saga.ReconcileReport(2, 1, 1))
                 self.check_waiting()
                 inactive.assert_called_once_with(self.c, P)
                 self.assertEqual(self.notices(), [])
