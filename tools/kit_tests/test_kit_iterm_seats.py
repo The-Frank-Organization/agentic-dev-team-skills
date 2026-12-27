@@ -3296,8 +3296,65 @@ class TestShipped(KitTreeCase):
         recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0]
         self.assertIn("Repeat the confirmed window line in every call.", recovery)
         self.assertIn("the same selection check", recovery)
-        self.assertIn("in the iTerm window that the operator chooses, or in a new one,",
-                      (ROOT / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()[12])
+        session = ("- The `iterm-seats` skill can target one iTerm session by its full ID. "
+                   "`table --sessions` lists the open sessions with window and terminal.")
+        opening = "- The `iterm-seats` skill opens a v3-engine project's seats"
+        phrase = "in the iTerm window that the operator chooses, or in a new one,"
+
+        def check_notes(notes):
+            releases = re.split(r"^## ", notes, maxsplit=2, flags=re.M)
+            self.assertGreaterEqual(len(releases), 2)
+            sections = re.split(r"^### ", releases[1], flags=re.M)[1:]
+            added = [part for part in sections if part.startswith("Added\n")]
+            self.assertEqual(len(added), 1)
+            lines = added[0].splitlines()[1:]
+            self.assertTrue(lines.count(session) == 1, "A5 requires test_skill_window_lines")
+            windows = [line for line in lines if line.startswith(opening)]
+            self.assertEqual(len(windows), 1)
+            self.assertIn(phrase, windows[0])
+
+        check_notes((ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        heading = "## [Unreleased]\n\n### Added\n\n"
+        window = opening + " " + phrase + " one tab per team.\n"
+        other = "- Another feature.\n"
+        both = session + "\n" + window
+        check_notes(heading + other + both)
+        check_notes(heading + both + other)
+        missing = window.replace(phrase, "")
+        for bad in (
+            window, both + session + "\n", session + "\n", both + window, both + missing,
+            session + "\n## [Earlier]\n### Added\n" + window,
+            session + "\n" + missing,
+            session + "\n" + missing + "- Another feature " + phrase + "\n",
+            session + "\n" + missing + "\n## [Earlier]\n### Added\n" + window,
+            session + "\n### Changed\n" + window,
+            window + "### Changed\n" + session + "\n",
+        ):
+            with self.subTest(notes=bad), self.assertRaises(AssertionError):
+                check_notes(heading + bad)
+
+    def test_skill_session_lines(self):
+        rules = (
+            "Use window session ID if the operator names one iTerm session and wants the launch to stop when that session moves to another window or closes.",
+            "Never take the ID from ITERM_SESSION_ID or TERM_SESSION_ID. In Codex these can belong to another session or to none.",
+            "Use table --sessions to show each session with its terminal and window. Let the operator choose. Do not choose or suggest one.",
+        )
+
+        def check_skill(text):
+            changes = text.split("## Change lines\n")[1].split("\n## ")[0]
+            self.assertIn("`window ID`", changes)
+            lines = [line.strip().removeprefix("- ") for line in changes.splitlines()]
+            self.assertTrue(all(lines.count(rule) == 1 for rule in rules), "A5 requires test_skill_session_lines")
+            recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0]
+            self.assertIn("window session ID", recovery)
+
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        check_skill(text)
+        for rule in rules:
+            with self.subTest(rule=rule), self.assertRaises(AssertionError):
+                check_skill(text.replace(rule, ""))
+            with self.subTest(duplicate=rule), self.assertRaises(AssertionError):
+                check_skill(text.replace(rule, rule + "\n" + rule))
 
     def test_skill_mode_lines(self):
         text = self.canonical_text("skills/iterm-seats/SKILL.md")
