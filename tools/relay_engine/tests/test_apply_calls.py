@@ -1392,11 +1392,122 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
         self.assert_held(requested, request, kind='plan', actor=SECOND.address)
 
 
+class TestGoAheadNotice(unittest.TestCase):
+    @contextmanager
+    def waiting(self):
+        fixture = TestMergeApply()
+        try:
+            fixture.setUp()
+            yield fixture, fixture.requested()
+        finally:
+            fixture.doCleanups()
+
+    def test_go_ahead_tells_slip_holder(self):
+        holder = merge_cases.ORCH
+        for waive, words in ((False, 'go-ahead'), (True, 'go-ahead without review')):
+            with self.waiting() as (f, claim):
+                before = f.conn.execute('SELECT max(handle) FROM relays').fetchone()[0]
+                self.assertEqual(f.queued(claim, without=waive).status, 'applied')
+                rows = f.conn.execute(
+                    'SELECT r.id, r.bundle_id, r.team_instance_id, r.sender_special, r.sender_seat_id,'
+                    ' r.kind, r.needs, r.subject, b.body FROM relays r JOIN bodies b ON b.relay_id=r.id'
+                    ' WHERE r.handle>?', (before,)).fetchall()
+                self.assertEqual(len(rows), 1)
+                relay, *fields = rows[0]
+                body = (
+                    f'Repository: {f.repository}\nPR: {f.pr}\nClaim: {claim}\nHead: {f.head}\n'
+                    f'Target branch: main\nDecision: {words}\n\n'
+                    'This notice grants nothing and needs no reply. It is not the merge check.\n'
+                    f'Next: run adt pr request-slip --claim {claim} and follow its answer.\n'
+                    'The engine can still refuse the merge, for example because of a blocking finding'
+                    ' that came after the decision.\n')
+                self.assertEqual(fields, [
+                    f.bundle_id, holder.team_instance_id, 'system', None, 'SITREP', 'none',
+                    f'PR {f.pr}: the operator gave the go-ahead. Request the merge slip again',
+                    body.encode()])
+                self.assertEqual(f.conn.execute(
+                    'SELECT seat_id, role FROM recipients WHERE relay_id=?', (relay,)
+                ).fetchall(), [(holder.seat_id, 'to')])
+
+    def test_unfiled_notice_leaves_nothing(self):
+        from relay_engine import errors
+
+        unfiled = getattr(merges, 'NoticeUnfiled', None)
+        self.assertIsNotNone(unfiled)
+        self.assertFalse(issubclass(unfiled, (ValueError, approvals.ApplyRefused, approvals.RecordsFault)))
+        real = submit.file_system_notice
+        for waive in (False, True):
+            with self.subTest(waive=waive), self.waiting() as (f, claim):
+                chain = approval_seal.current_chain(f.project)
+
+                def snapshot():
+                    return [f.conn.execute(f'SELECT * FROM {table}').fetchall()
+                            for table in ('authority_events', 'merge_requests', 'merge_intents', 'slips',
+                                          'apply_outcomes', 'relays', 'recipients', 'bodies', 'waivers',
+                                          'waiver_findings')]
+
+                for fault, expected, write in (
+                    (errors.error_for('E-SYSTEM-REVIEW-REFUSED', reason='fixture refusal'), unfiled, False),
+                    (errors.error_for('E-SYSTEM-REVIEW-REFUSED', reason='after filing'), unfiled, True),
+                    (errors.error_for('E-STORE-BUSY'), errors.EngineError, False),
+                    (RuntimeError('unexpected'), RuntimeError, False),
+                ):
+                    def refuse(*args, **kwargs):
+                        if write:
+                            real(*args, **kwargs)
+                        raise fault
+
+                    before = snapshot()
+                    counter = approval_seal.counter_head(f.project, chain)
+                    with mock.patch.object(submit, 'file_system_notice', side_effect=refuse) as filing:
+                        with self.assertRaises(expected) as caught:
+                            f.queued(claim, without=waive)
+                    filing.assert_called_once()
+                    self.assertIs(caught.exception.__cause__ if expected is unfiled else caught.exception, fault)
+                    self.assertFalse(f.conn.in_transaction)
+                    self.assertEqual(approval_seal.counter_head(f.project, chain), counter)
+                    self.assertEqual(snapshot(), before)
+
+    def test_notice_keeps_receipt_and_waiver_border(self):
+        with self.waiting() as (f, claim):
+            before = f.conn.execute('SELECT max(handle) FROM relays WHERE project_id=?',
+                                    (f.project,)).fetchone()[0]
+            outcome = f.queued(claim, without=True)
+            event = f.assert_receipt(outcome, 'merge-go-ahead')
+            self.assertEqual(event.payload['claim_id'], claim)
+            self.assertEqual(f.conn.execute(
+                'SELECT after_handle FROM waivers WHERE claim_relay_id=?', (claim,)
+            ).fetchall(), [(before,)])
+            self.assertEqual(f.conn.execute(
+                "SELECT count(*) FROM relays WHERE project_id=? AND handle>? AND sender_special='system'",
+                (f.project, before)).fetchone(), (1,))
+
+    def test_no_notice_without_applied_go_ahead(self):
+        with self.waiting() as (f, claim):
+            def relay_ids():
+                return f.conn.execute('SELECT id FROM relays ORDER BY handle').fetchall()
+
+            before = relay_ids()
+            self.assertEqual(f.queued(claim, head='b' * 40, apply_key='stale').status, 'stale')
+            self.assertEqual(relay_ids(), before)
+            with self.assertRaises(approvals.ApplyRefused):
+                f.queued('missing', apply_key='unknown')
+            self.assertEqual(relay_ids(), before)
+            outcome = f.queued(claim)
+            self.assertEqual(outcome.status, 'applied')
+            once = relay_ids()
+            self.assertEqual(len(once), len(before) + 1)
+            self.assertEqual(once[:-1], before)
+            self.assertEqual(f.queued(claim), outcome)
+            self.assertEqual(relay_ids(), once)
+
+
 def load_tests(loader, tests, pattern):
     from relay_engine.operator_queue.kinds import ENABLED_TAGS
     # Authority's apply tests run on Task 9. The raiser integration needs the
     # actual PR2 enablement, never an injected enablement set.
-    classes = [TestApplyCensus, TestMergeApply, TestWaiverApply, TestApplyContract, TestRaiserBinding]
+    classes = [TestApplyCensus, TestMergeApply, TestWaiverApply, TestApplyContract, TestRaiserBinding,
+               TestGoAheadNotice]
     if 'pr2' in ENABLED_TAGS:
         classes.extend((TestMergeRaisers, TestVerificationRaisers))
     return unittest.TestSuite(
