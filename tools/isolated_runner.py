@@ -290,7 +290,22 @@ def test_environment(slot):
     return env
 
 
+def guard_modules(modules):
+    """Return guard imports, excluding the running script and its multiprocessing alias."""
+    main = modules.get("__main__")
+    found = []
+    for name, module in tuple(modules.items()):
+        file = getattr(module, "__file__", None)
+        if (name in ("__main__", "__mp_main__") and module is main
+                and file == "/guard/tools/isolated_runner.py"):
+            continue
+        if file and Path(file).resolve().is_relative_to("/guard"):
+            found.append(name)
+    return found
+
+
 def test(slot):
+    main = sys.modules["__main__"]
     check(Path.cwd() == SOURCE and all(not Path(p).resolve().is_relative_to("/guard")
                                       for p in sys.path), "wrong import roots")
     suite = unittest.defaultTestLoader.loadTestsFromName(slot["module"])
@@ -300,12 +315,10 @@ def test(slot):
         record("tests.json", slot, origins=origins, loaded=loaded, outcomes=[], aborted="wrong test IDs")
         return 2
     check(origins == slot["origins"], "wrong origins")
-    for name, module in tuple(sys.modules.items()):
-        file = getattr(module, "__file__", None)
-        # The interpreter runs this script directly. No import may come from the guard.
-        if name == "__main__" and file == "/guard/tools/isolated_runner.py":
-            continue
-        check(not file or not Path(file).resolve().is_relative_to("/guard"), "import from guard")
+    check(sys.modules.get("__main__") is main and main.__file__ == "/guard/tools/isolated_runner.py",
+          "wrong running script")
+    forbidden = guard_modules(sys.modules)
+    check(not forbidden, "import from guard: " + ", ".join(forbidden))
     clock = dict(boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                  time=os.readlink("/proc/self/ns/time"))
     result = Results()

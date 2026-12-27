@@ -176,6 +176,42 @@ class Admission(Control):
 
 
 class Inputs(Control):
+    def test_only_the_running_script_comes_from_the_guard(self):
+        guard_modules = self.runner.guard_modules
+        script = "/guard/tools/isolated_runner.py"
+        main = SimpleNamespace(__file__=script)
+        modules = {"__main__": main, "builtin": SimpleNamespace(),
+                   "source": SimpleNamespace(__file__="/source/tools/example.py")}
+        self.assertEqual(guard_modules(modules), [])
+        modules["__mp_main__"] = main
+        self.assertEqual(guard_modules(modules), [])
+        other = SimpleNamespace(__file__=script)
+        self.assertEqual(guard_modules(dict(modules, __mp_main__=other)), ["__mp_main__"])
+        self.assertEqual(guard_modules(dict(modules, third=main)), ["third"])
+        foreign = SimpleNamespace(__file__="/guard/tools/other.py")
+        self.assertEqual(guard_modules(dict(modules, extra=foreign)), ["extra"])
+        self.assertEqual(guard_modules({"__main__": foreign}), ["__main__"])
+        alias = SimpleNamespace(__file__="/guard/tools/./isolated_runner.py")
+        self.assertEqual(guard_modules({"__main__": alias}), ["__main__"])
+        with (mock.patch.object(self.runner, "SOURCE", Path.cwd()),
+              mock.patch.object(sys.modules["__main__"], "__file__", script, create=True),
+              mock.patch.object(self.runner, "guard_modules", return_value=["x"])):
+            with self.assertRaisesRegex(ValueError, r"\Aimport from guard: x\Z"):
+                self.runner.test(dict(module="types", ids=[], origins={}))
+
+        def replace_main(_name):
+            sys.modules["__main__"] = other
+            return unittest.TestSuite()
+
+        with (mock.patch.dict(sys.modules),
+              mock.patch.object(self.runner, "SOURCE", Path.cwd()),
+              mock.patch.object(sys.modules["__main__"], "__file__", script, create=True),
+              mock.patch.object(self.runner, "guard_modules", return_value=[]),
+              mock.patch.object(unittest.defaultTestLoader, "loadTestsFromName",
+                                side_effect=replace_main)):
+            with self.assertRaisesRegex(ValueError, r"\Awrong running script\Z"):
+                self.runner.test(dict(module="types", ids=[], origins={}))
+
     def test_patterns_stay_in_scope(self):
         row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),))
         with mock.patch.object(self.host, "git", side_effect=AssertionError):
@@ -953,6 +989,7 @@ def orphan(case):
 '''
 
 FIXTURE = r'''
+import multiprocessing
 import os
 import signal
 import unittest
@@ -1109,15 +1146,20 @@ class Other(unittest.TestCase):
         report = read(self.dest / "isolated.json")
         print("container control", plan["run"], plan["index"], plan["image"], report,
               flush=True)
+        for worker in report["workers"]:
+            slot = worker["slot"]
+            log = self.log(slot)
+            print("container output", slot, len(log), flush=True)
+            print(log, end="", flush=True)
         docker = self.rc._docker_binary(os.environ)
         result = subprocess.run([docker, "ps", "-aq", "--filter", "label=adt.run=" + plan["run"]],
                                 env=dict(os.environ, DOCKER_HOST=plan["endpoint"]),
                                 check=True, capture_output=True, timeout=60)
         self.assertEqual(result.stdout.strip(), b"")
-        self.assertEqual(actual, code, report)
-        self.assertEqual(report["exit"], code)
         self.assertFalse((self.dest / "source").exists())
         self.assertFalse((self.dest / "guard").exists())
+        self.assertEqual(actual, code, report)
+        self.assertEqual(report["exit"], code)
         if entered:
             self.assertIn("entered", self.log())
         self.report = report
