@@ -200,7 +200,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/SKILL.md",
-    "sha256": "bf0365fa1580438322dae375753fde147875fdd39c7c041405fd0d20223b1137",
+    "sha256": "374616482a010b5c7d694f12559130d7863ee24dc5b70c3e30cf81af14a6d8df",
     "source": "skills/orchestrator-planner/SKILL.md"
   },
   {
@@ -1514,7 +1514,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/SKILL.md",
-    "sha256": "bf0365fa1580438322dae375753fde147875fdd39c7c041405fd0d20223b1137",
+    "sha256": "374616482a010b5c7d694f12559130d7863ee24dc5b70c3e30cf81af14a6d8df",
     "source": "skills/orchestrator-planner/SKILL.md"
   },
   {
