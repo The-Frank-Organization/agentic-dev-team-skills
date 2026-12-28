@@ -914,6 +914,7 @@ class TestRulesR22(unittest.TestCase):
 
     def test_python_form_other_adt_rows(self):
         for command, effect, context in (
+                ('seat claim planner --project p --team t --parent root --new-team', 'top-seat-init', None),
                 ('seat claim planner --project p --team t', 'top-seat-init', None),
                 ('hooks remove', 'hook-disable', self.context(hooks_dir='/r/.git/hooks')),
                 ('console open --print', 'operator-endpoint', None)):
