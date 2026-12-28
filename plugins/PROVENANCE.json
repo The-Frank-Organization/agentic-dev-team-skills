@@ -116,7 +116,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/iterm_seats.py",
-    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
+    "sha256": "df44ecc86fad079a3da10a88d7ea28c34966f839660cf37d461ac01936945252",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -1508,7 +1508,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/iterm_seats.py",
-    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
+    "sha256": "df44ecc86fad079a3da10a88d7ea28c34966f839660cf37d461ac01936945252",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -2822,7 +2822,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/iterm_seats.py",
-    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
+    "sha256": "df44ecc86fad079a3da10a88d7ea28c34966f839660cf37d461ac01936945252",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {

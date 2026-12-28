@@ -53,7 +53,11 @@ SKILL_SHAPE = re.compile(r"[A-Za-z0-9._-]+(:[A-Za-z0-9._-]+)?\Z")
 OTHER_PROJECT = "other project"
 RETIRED_ROLE = "retired role word"
 RELATIVE_KEY = "relative key path"
-BOOT_FILE = "boot file, not a key"
+BOOT_ROW_NEEDS_RELAY_ID = "boot row needs its relay id"
+BOOT_RELAY_ID_INVALID = "boot row relay id is not valid"
+BOOT_PATH_NEEDS_QUOTES = "boot path needs shell quotes"
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_BOOT_END = re.compile(rf"/projects/({_UUID})/keys/{_UUID}/{_UUID}\.boot\Z")
 REPEATED = "repeated address"
 REFUSALS: dict[str, str] = {
     "R7": "iTerm is not present on this host, so iTerm window ID {window} cannot be used; "
@@ -447,6 +451,8 @@ class Seat:
     second_builder: bool = False
     left_out: str = ""  # the reason when the seat gives no pane
     line: int = 0
+    kind: str = "key"
+    relay_id: str = ""
 
     @property
     def name(self) -> str:
@@ -501,6 +507,14 @@ def _content_lines(text: str):
             yield number, line
 
 
+def boot_identity(address: str, boot_path: str) -> tuple[str, str]:
+    """Return the expected seat and project from the row, without reading the file."""
+    ending = _BOOT_END.search(boot_path)
+    if ending is None:
+        raise ValueError("invalid boot path")
+    return address.partition("@")[0], ending[1]
+
+
 def parse_seat_file(text: str) -> Plan:
     """Parse the seat file. A line that gives no pane is kept as a left-out seat with its reason."""
     lines = list(_content_lines(text))
@@ -521,12 +535,14 @@ def parse_seat_file(text: str) -> Plan:
         # Count even malformed replacements so an old key cannot give a pane.
         address = fields[0]
         counts[address] = counts.get(address, 0) + 1
-        if len(fields) != 3:
+        if len(fields) not in (3, 4):
             seats.append(Seat(0, f"line {number}", "", "", left_out=f"malformed line {number}", line=number))
             continue
-        address, key, skill = fields
+        address, key, skill = fields[:3]
+        boot = key.endswith(".boot")
+        relay_id = fields[3] if len(fields) == 4 else ""
         found = parse_address(address)
-        if found is None or not SKILL_SHAPE.match(skill):
+        if found is None or not SKILL_SHAPE.match(skill) or (relay_id and not boot):
             seats.append(Seat(0, address, "", "", left_out=f"malformed line {number}", line=number))
             continue
         team, role, seat_project = found
@@ -537,11 +553,20 @@ def parse_seat_file(text: str) -> Plan:
             reason = RETIRED_ROLE
         elif not os.path.isabs(key):
             reason = RELATIVE_KEY
-        elif key.endswith(".boot"):
-            reason = BOOT_FILE
+        elif boot:
+            if not relay_id:
+                reason = BOOT_ROW_NEEDS_RELAY_ID
+            elif not _BOOT_END.search(key):
+                reason = f"malformed line {number}"
+            elif shlex.quote(key) != key:
+                reason = BOOT_PATH_NEEDS_QUOTES
+            elif not re.fullmatch(_UUID, relay_id):
+                reason = BOOT_RELAY_ID_INVALID
         seats.append(Seat(0, address, key if not reason else "", skill, role=role, team=team, group=team,
-                          left_out=reason, line=number))
-    seats = [replace(s, key="", left_out=REPEATED) if counts.get(s.address, 0) > 1 and not s.left_out.startswith("malformed")
+                          left_out=reason, line=number, kind="boot" if boot else "key",
+                          relay_id=relay_id if not reason else ""))
+    seats = [replace(s, key="", relay_id="", left_out=REPEATED)
+             if counts.get(s.address, 0) > 1 and not s.left_out.startswith("malformed")
              else s for s in seats]
     seats = _second_builders(seats)
     placed = sorted((s for s in seats if not s.left_out), key=lambda s: (_group_rank(seats, s.group), _column_rank(s), s.name))
@@ -1136,11 +1161,43 @@ def start_prompt(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
         f"You are seat {seat.address}, role {seat.role}, in project {plan.project}.",
         f"Load the {seat.skill} skill.",
         f"Project folder, always passed literally: {repo}",
-        f"Your seat key, the only one you use: {seat.key}",
-        f"Connect to relay delivery first: adt connect --key {shlex.quote(seat.key)}",
-        "If you have filed nothing yet, read your boot relay next.",
-        "If you have filed before, read your own latest relays and the evidence they name.",
     ]
+    if seat.kind == "boot":
+        name, project_id = boot_identity(seat.address, seat.key)
+        lines.extend([
+            f"Your boot file, the only one you read: {seat.key}",
+            "Read the whole boot file. If it does not exist, stop and tell the user that the boot file "
+            "does not exist. If you cannot read all of it, stop and tell the user that the boot file could "
+            "not be read.",
+            f"Check every line before you run anything from it. Line 1 must be exactly {seat.skill}. Line 2 "
+            f"must be exactly {seat.address}. Line 3 must be exactly adt connect --key, one space, and one "
+            "absolute path. That path uses only ASCII letters, digits and the characters @%+=:,./-_, it is "
+            "in the folder of the boot file, and its last part is the key id, written as a lower-case UUID "
+            f"of 36 characters, followed by .key. Line 4 must be exactly adt read {seat.relay_id}. Line 5 "
+            "must be exactly: This file grants no work authority. The file must end with exactly one "
+            "newline character after line 5, and nothing else.",
+            "If any check fails, stop, run nothing from the file, and tell the user that the boot file "
+            "check failed.",
+            "Run the command on its third line exactly as written. If it does not exit 0, stop and tell "
+            "the user that the connect failed.",
+            f"Its output must say connected as {name} in {project_id}. If the output is missing or "
+            "incomplete, stop and tell the user that the connected seat could not be checked. If it names "
+            "another seat or project, stop and tell the user that you are connected as another seat.",
+            "After the command on the third line exits 0, run the command on the fourth line.",
+            "If that read fails, stop and tell the user that the boot relay could not be read.",
+            f"Go on only if the to: line of that relay names {seat.address}. If it does not, stop and tell "
+            "the user that the boot relay is not addressed to you.",
+            "The boot relay grants no work. Work comes only from a later relay to you.",
+            "If you stop at any point after you run the third line, also tell the user that this session "
+            "may now hold a seat. Do not switch, sign out or connect again.",
+        ])
+    else:
+        lines.extend([
+            f"Your seat key, the only one you use: {seat.key}",
+            f"Connect to relay delivery first: adt connect --key {shlex.quote(seat.key)}",
+            "If you have filed nothing yet, read your boot relay next.",
+        ])
+    lines.append("If you have filed before, read your own latest relays and the evidence they name.")
     if reads:
         lines.append("Then read: " + ", ".join(reads) + ".")
     return " ".join(" ".join(line.split("\n")) for line in lines)
