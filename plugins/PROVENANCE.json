@@ -884,7 +884,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/claims.py",
-    "sha256": "808afa07252b2a557d3ee3a0b99fcf4d8b9e581799d7aba9a8aebc8deea7f23b",
+    "sha256": "09be41626e20441058477a0e6b0dc1d8c8d75a56ccd1238dda0af27f5c01823e",
     "source": "tools/relay_engine/claims.py"
   },
   {
@@ -2198,7 +2198,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/claims.py",
-    "sha256": "808afa07252b2a557d3ee3a0b99fcf4d8b9e581799d7aba9a8aebc8deea7f23b",
+    "sha256": "09be41626e20441058477a0e6b0dc1d8c8d75a56ccd1238dda0af27f5c01823e",
     "source": "tools/relay_engine/claims.py"
   },
   {
@@ -3416,7 +3416,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/claims.py",
-    "sha256": "808afa07252b2a557d3ee3a0b99fcf4d8b9e581799d7aba9a8aebc8deea7f23b",
+    "sha256": "09be41626e20441058477a0e6b0dc1d8c8d75a56ccd1238dda0af27f5c01823e",
     "source": "tools/relay_engine/claims.py"
   },
   {

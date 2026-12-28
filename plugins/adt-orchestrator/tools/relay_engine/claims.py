@@ -1,8 +1,10 @@
 """Approval claims and reviewer verification, using admission metadata only."""
-from dataclasses import dataclass, replace
+import sqlite3
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
-from . import approvals, errors, header, queries, refs, restore_cancel, stamps, strings, submit
+from . import addresses, approvals, errors, header, queries, refs, restore_cancel, rules, stamps
+from . import strings, submit
 
 WAIVABLE_KINDS = ('design', 'plan')
 CLAIM_KINDS = (*WAIVABLE_KINDS, 'implementation', 'merge')
@@ -242,9 +244,18 @@ class StandingObjection:
     verdict: str
 
 
+@dataclass(frozen=True)
+class Objection:
+    handle: int
+    review_relay_id: str
+    claim_relay_id: str
+    verdict: str
+    reviewer_seat_id: str
+
+
 def _standing_rows(conn, project_id: str, artifact: str,
-                   content_sha256: str) -> list[tuple[int, str, str, str]]:
-    """Return (handle, review, claim, verdict) per objecting reviewer under the caller's read guard."""
+                   content_sha256: str) -> list[tuple[int, str, str, str, str]]:
+    """Return (handle, review, claim, verdict, reviewer) under the caller's read guard."""
     verdicts = conn.execute(
         STANDING_VERDICTS_SQL,
         (project_id, artifact, content_sha256)).fetchall()
@@ -264,7 +275,7 @@ def _standing_rows(conn, project_id: str, artifact: str,
         if claim in waived or review is None:
             continue
         if reviewer not in newest or handle > newest[reviewer][0]:
-            newest[reviewer] = (handle, review, claim, verdict)
+            newest[reviewer] = (handle, review, claim, verdict, reviewer)
     return [row for row in newest.values() if row[3] != 'approve' and row[0] > frontier]
 
 
@@ -275,8 +286,15 @@ def standing_objection(conn, project_id: str, artifact: str,
         standing = _standing_rows(conn, project_id, artifact, content_sha256)
     if not standing:
         return None
-    _, review, claim, verdict = max(standing)
+    _, review, claim, verdict, _ = max(standing)
     return StandingObjection(review, claim, verdict)
+
+
+def standing_objections(conn, project_id: str, artifact: str, digest: str) -> list[Objection]:
+    """Return one standing objection per objecting reviewer for these locked bytes."""
+    with submit.read_guard(conn):
+        rows = _standing_rows(conn, project_id, artifact, digest)
+    return [Objection(*row) for row in rows]
 
 
 def reviewer_can_answer(conn, seat_id: str | None) -> bool:
@@ -288,6 +306,303 @@ def reviewer_can_answer(conn, seat_id: str | None) -> bool:
             'SELECT 1 FROM seats s JOIN team_instances t ON t.id = s.team_instance_id'
             " WHERE s.id = ? AND s.state != 'stood-down' AND t.closed_at IS NULL",
             (seat_id,)).fetchone() is not None
+
+
+@dataclass(frozen=True, slots=True)
+class ContextChanged:
+    """The item no longer identifies this claim. Return no facts."""
+
+
+@dataclass(frozen=True)
+class ContextClaim:
+    handle: int
+    kind: str
+    origin: Literal['review', 'stamp']
+    subject: str | None = field(repr=False)
+    approver_address: str | None
+
+
+@dataclass(frozen=True)
+class ReviewRequest:
+    handle: int
+
+
+@dataclass(frozen=True)
+class ContextReviewer:
+    address: str | None
+    can_answer: bool | None
+
+
+@dataclass(frozen=True)
+class SnapshotRequest:
+    index: int
+    handle: int
+    subject: str | None = field(repr=False)
+
+
+@dataclass(frozen=True)
+class ContextFile:
+    number: int
+    lock_ref: int
+    label: str | None
+    label_state: Literal['shown', 'withheld']
+    repository: str | None
+    digest: str
+    request_index: int
+
+
+@dataclass(frozen=True)
+class ContextObjection:
+    review_handle: int
+    reviewer_address: str | None
+    verdict: str
+    claim_handle: int
+    claim_approver_address: str | None
+    files: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class MissingField:
+    field: str
+    number: int | None = None
+    request_index: int | None = None
+    review_handle: int | None = None
+
+
+@dataclass(frozen=True)
+class WaiverContext:
+    observed_handle: int
+    claim: ContextClaim
+    review_request: ReviewRequest | None
+    reviewer: ContextReviewer | None
+    checks: tuple[str, ...]
+    state: str
+    requests: tuple[SnapshotRequest, ...]
+    files: tuple[ContextFile, ...]
+    objections_total: int
+    objections: tuple[ContextObjection, ...]
+    missing: tuple[MissingField, ...]
+
+
+def _seat_team(conn, project_id, seat_id):
+    return conn.execute(
+        'SELECT t.name, s.role FROM seats s JOIN team_instances t ON t.id=s.team_instance_id'
+        ' WHERE s.id=? AND t.project_id=?', (seat_id, project_id)).fetchone()
+
+
+def _local_address(row) -> str | None:
+    if row is None or not all(isinstance(value, str) for value in row):
+        return None
+    team, role = row
+    try:
+        return addresses.render(addresses.Address(team=team, role=role))
+    except ValueError:
+        return None
+
+
+def _approver_address(conn, project_id: str, claim_relay_id: str) -> str | None:
+    """Read the approval identity, never the sender of a stamp notice."""
+    relay = conn.execute('SELECT kind FROM relays WHERE project_id=? AND id=?',
+                         (project_id, claim_relay_id)).fetchone()
+    if relay is None:
+        return None
+    if relay[0] == 'SITREP':
+        approval = conn.execute(
+            'SELECT approver_seat_id FROM approvals WHERE project_id=? AND notice_relay_id=?',
+            (project_id, claim_relay_id)).fetchone()
+        if approval is None:
+            return None
+        seat_id, = approval
+    elif relay[0] in ('PLAN-REVIEW', 'DESIGN-REVIEW'):
+        seat_id, special = conn.execute(
+            'SELECT sender_seat_id, sender_special FROM relays WHERE project_id=? AND id=?',
+            (project_id, claim_relay_id)).fetchone()
+        if special == submit.OPERATOR_SEAT_ID:
+            return submit.OPERATOR_SEAT_ID
+    else:
+        return None
+    return _local_address(_seat_team(conn, project_id, seat_id))
+
+
+def _context_reviewer(conn, project_id, reviewer_id, missing):
+    if reviewer_id is None:
+        return None
+    seat = _seat_team(conn, project_id, reviewer_id)
+    address = _local_address(seat)
+    if address is None:
+        missing.append(MissingField('reviewer_address'))
+    # An absent identity is unknown. A known inactive reviewer cannot answer.
+    if seat is None:
+        missing.append(MissingField('can_answer'))
+        return ContextReviewer(None, None)
+    return ContextReviewer(address, reviewer_can_answer(conn, reviewer_id))
+
+
+def _context_subject(conn, project_id, relay_id, missing, index=None):
+    subject, = conn.execute('SELECT subject FROM relays WHERE id=? AND project_id=?',
+                            (relay_id, project_id)).fetchone()
+    if (isinstance(subject, str) and 0 < len(subject) <= header.SUBJECT_CAP
+            and not any(c in subject for c in '\r\n\x00')):
+        return subject
+    name = 'claim_subject' if index is None else 'request_subject'
+    missing.append(MissingField(name, request_index=index))
+    return None
+
+
+def _repository_name(conn, project_id, repository_id):
+    row = conn.execute('SELECT name FROM repositories WHERE project_id=? AND id=?',
+                       (project_id, repository_id)).fetchone()
+    if row is None or not isinstance(row[0], str):
+        return None
+    try:
+        addresses.validate_name('repository', row[0])
+    except addresses.AddressRefused:
+        return None
+    return row[0]
+
+
+def _file_label(kind, path):
+    if not isinstance(path, str) or kind not in ('git', 'path'):
+        return None, 'shown'
+    label = path.rsplit('/', 1)[-1] if kind == 'path' else path
+    if not label or refs._unreadable(label) or (kind == 'path' and '\\' in label):
+        return None, 'withheld'
+    if kind == 'git' and not rules.xroot_valid_relpath(label):
+        return None, 'shown'
+    return label, 'shown'
+
+
+def _context_file(conn, project_id, lock, number, request_index, missing):
+    edge = conn.execute(
+        'SELECT e.target_type, e.target_path, e.target_repository_id'
+        ' FROM snapshots s LEFT JOIN edges e ON e.id=s.edge_id WHERE s.handle=?',
+        (lock.snapshot_handle,)).fetchone()
+    if edge is None:
+        raise sqlite3.DatabaseError('missing claim snapshot')
+    kind, path, repository_id = edge
+    label, state = _file_label(kind, path)
+    if label is None and state == 'shown':
+        missing.append(MissingField('file_label', number=number))
+    repository = None
+    if kind == 'git':
+        repository = _repository_name(conn, project_id, repository_id)
+        if repository is None:
+            missing.append(MissingField('file_repository', number=number))
+    return ContextFile(number, lock.snapshot_handle, label, state, repository,
+                       lock.content_sha256, request_index)
+
+
+def _context_objections(conn, project_id, locks, missing):
+    # Count distinct reviews after merging all affected files, before the display limit.
+    reviews = {}
+    affected = {}
+    for number, lock in enumerate(locks, 1):
+        for row in standing_objections(conn, project_id, lock.artifact, lock.content_sha256):
+            reviews[row.review_relay_id] = row
+            affected.setdefault(row.review_relay_id, []).append(number)
+    newest = sorted(reviews.values(), key=lambda row: row.handle, reverse=True)
+    listed = []
+    for row in newest[:64]:
+        claim = conn.execute('SELECT handle FROM relays WHERE project_id=? AND id=?',
+                             (project_id, row.claim_relay_id)).fetchone()
+        if claim is None:
+            raise sqlite3.DatabaseError('missing objection claim')
+        reviewer = _local_address(_seat_team(conn, project_id, row.reviewer_seat_id))
+        approver = _approver_address(conn, project_id, row.claim_relay_id)
+        if reviewer is None:
+            missing.append(MissingField('objection_reviewer_address', review_handle=row.handle))
+        if approver is None:
+            missing.append(MissingField('objection_claim_approver_address', review_handle=row.handle))
+        listed.append(ContextObjection(row.handle, reviewer, row.verdict, claim[0], approver,
+                                        tuple(affected[row.review_relay_id])))
+    return len(reviews), tuple(listed)
+
+
+def _linked_handle(conn, project_id, relay_id):
+    """A foreign link invalidates the pins. A broken link needs ledger repair."""
+    row = conn.execute('SELECT project_id, handle FROM relays WHERE id=?', (relay_id,)).fetchone()
+    if row is None or row[1] is None:
+        raise sqlite3.DatabaseError('missing verification request relay')
+    return row[1] if row[0] == project_id else None
+
+
+def _read_waiver_context(conn, project_id, pins):
+    claim_id = pins.get('claim_relay_id')
+    kind = pins.get('claim_kind')
+    if not claim_id or kind not in WAIVABLE_KINDS or 'expected_request_relay_id' not in pins:
+        return ContextChanged()
+    claim = conn.execute(
+        'SELECT r.handle, r.kind, v.kind, v.request_relay_id, v.reviewer_seat_id'
+        ' FROM relays r JOIN verification_requests v ON v.claim_relay_id=r.id'
+        ' WHERE r.project_id=? AND r.id=? ORDER BY v.rowid LIMIT 1',
+        (project_id, claim_id)).fetchone()
+    if claim is None:
+        return ContextChanged()
+    handle, relay_kind, recorded_kind, request_id, reviewer_id = claim
+    if recorded_kind != kind or request_id != pins['expected_request_relay_id']:
+        return ContextChanged()
+    if relay_kind not in ('SITREP', kind.upper() + '-REVIEW'):
+        return ContextChanged()
+
+    review_handle = None
+    if request_id is not None:
+        review_handle = _linked_handle(conn, project_id, request_id)
+        if review_handle is None:
+            return ContextChanged()
+    locks = sorted(claim_locks(conn, claim_id), key=lambda lock: lock.snapshot_handle)
+    # Each lock needs at least one REF line in a single admitted header (design 5.7).
+    if not locks or len(locks) > 1170:
+        raise sqlite3.DatabaseError('invalid verification lock count')
+    request_handles = {}
+    for lock in locks:
+        if not lock.snapshot_handle or not lock.content_sha256 or len(lock.content_sha256) != 64:
+            raise sqlite3.DatabaseError('incomplete verification lock')
+        if lock.request_relay_id not in request_handles:
+            linked = _linked_handle(conn, project_id, lock.request_relay_id)
+            if linked is None:
+                return ContextChanged()
+            request_handles[lock.request_relay_id] = linked
+
+    # All pins and project links match. Number distinct requests at their first file.
+    missing = []
+    observed, = conn.execute('SELECT max(handle) FROM relays WHERE project_id=?',
+                             (project_id,)).fetchone()
+    origin = 'stamp' if relay_kind == 'SITREP' else 'review'
+    approver = _approver_address(conn, project_id, claim_id)
+    if approver is None:
+        missing.append(MissingField('claim_approver_address'))
+    subject = _context_subject(conn, project_id, claim_id, missing)
+    reviewer = _context_reviewer(conn, project_id, reviewer_id, missing)
+    requests = []
+    indexes = {}
+    for index, (relay_id, request_handle) in enumerate(request_handles.items(), 1):
+        indexes[relay_id] = index
+        text = _context_subject(conn, project_id, relay_id, missing, index)
+        requests.append(SnapshotRequest(index, request_handle, text))
+    files = tuple(_context_file(conn, project_id, lock, number, indexes[lock.request_relay_id], missing)
+                  for number, lock in enumerate(locks, 1))
+    if sum(len(f.label.encode('utf-8')) for f in files if f.label) > header.HEADER_CAP:
+        raise sqlite3.DatabaseError('claim labels exceed the header bound')
+    total, objections = _context_objections(conn, project_id, locks, missing)
+    return WaiverContext(
+        observed_handle=observed, claim=ContextClaim(handle, kind, origin, subject, approver),
+        review_request=ReviewRequest(review_handle) if review_handle is not None else None,
+        reviewer=reviewer, checks=CLAIM_CHECKS[kind], state=verification_state(conn, claim_id),
+        requests=tuple(requests), files=files, objections_total=total, objections=objections,
+        missing=tuple(missing))
+
+
+def waiver_context(conn, project_id: str, pins) -> WaiverContext | ContextChanged:
+    """Read the pinned approval and its standing objections in one ledger snapshot."""
+    own_snapshot = not conn.in_transaction
+    if own_snapshot:
+        conn.execute('BEGIN').close()
+    try:
+        with submit.read_guard(conn):
+            return _read_waiver_context(conn, project_id, pins)
+    finally:
+        if own_snapshot:
+            conn.rollback()
 
 
 def reviewer_for(conn, team_instance_id):
