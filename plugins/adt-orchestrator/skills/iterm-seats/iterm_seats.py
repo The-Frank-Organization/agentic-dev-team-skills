@@ -72,7 +72,7 @@ REFUSALS: dict[str, str] = {
            "cannot be checked; show the table again and choose a window",
     "R25": "iTerm window ID {window} has no pane with a terminal, so it cannot be checked; "
            "show the table again and choose another window, or window new",
-    "R18": "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
+    "R18": "the repository, launch scope, window, team order, or a seat, its key or boot path, the relay id of a boot row, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again",
     "R19": "open needs --selection-check with the value that the table showed; show the table again",
 }
 
@@ -1118,6 +1118,7 @@ def selection_check(plan: Plan, repo: str, scope: str, target: Target) -> str:
         choice = choice_for(plan, seat)
         if not seat.left_out and not choice.out:
             rows.append(dict(address=seat.address, group=seat.group, skill=seat.skill, make=choice.make,
+                             kind=seat.kind, path=seat.key, relay_id=seat.relay_id,
                              model=choice.model, effort=choice.effort, mode=choice.mode,
                              permission_flag=permission_flag(choice)))
     selection = dict(project=plan.project, repo=os.path.abspath(repo), scope=scope, order=team_order(plan), rows=rows)

@@ -209,8 +209,8 @@ class TestSessionTarget(ItermSeatsCase):
         seat = m.Seat(1, "v3-kit.implementer@adt-skills", "/fixture/unused", "adt-orchestrator:pair-implementer",
                       role="implementer", team="v3-kit", group="v3-kit")
         plan = m.Plan("adt-skills", [seat])
-        for mode, number, expected in (("chosen", 7741, "149519e9"), ("new", None, "73fe7685"),
-                                       ("none", None, "2806f60b")):
+        for mode, number, expected in (("chosen", 7741, "0357d6f0"), ("new", None, "5c5cbce3"),
+                                       ("none", None, "88712a31")):
             target = m.Target(mode, number)
             self.assertEqual(m.selection_check(plan, "/fixture/repo", "all", target), expected)
             self.assertNotEqual(m.selection_check(plan, "/fixture/other", "all", target), expected)
@@ -1156,8 +1156,119 @@ class TestSelection(ItermSeatsCase):
             writes.append(argv[1 + 2 * len(self.m.APPLESCRIPT) + 3])
         self.assertEqual(writes, names[2:])
 
+    def reference_file(self, *rows):
+        return "\n".join([f"project {PROJECT}", *rows]) + "\n"
+
+    def replaced_row(self, before, after):
+        args = self.confirmed(self.reference_file(before))
+        text = self.reference_file(after)
+        for flags in (("--dry-run",), ()):
+            with mock.patch.object(self.m, "layout", wraps=self.m.layout) as layout:
+                self.refuses(self.m.REFUSALS["R18"], text, *args, *flags)
+                layout.assert_not_called()
+
+    def test_replaced_boot_row_needs_a_new_table(self):
+        path = "/other" + BOOT_PATH
+        relay = BOOT_RELAY[:-1] + "e"
+        for changed in (boot_row(path), boot_row(relay=relay), boot_row(path, relay)):
+            self.replaced_row(boot_row(), changed)
+
+    def test_replaced_key_row_needs_a_new_table(self):
+        row = f"{BOOT_ADDRESS} /fixture/old.key {BOOT_SKILL}"
+        self.replaced_row(row, row.replace("old.key", "new.key"))
+
+    def test_row_kind_changes_the_value(self):
+        self.replaced_row(boot_row(), f"{BOOT_ADDRESS} /fixture/seat.key {BOOT_SKILL}")
+
+    def test_left_out_row_changes_nothing(self):
+        key = f"a.planner@{PROJECT} /fixture/seat.key adt-orchestrator:pair-planner"
+        value = self.confirmed(self.reference_file(key))
+        for path in (BOOT_PATH, "/other" + BOOT_PATH):
+            omitted = self.reference_file(key, boot_row(path, None))
+            self.assertEqual(self.confirmed(omitted), value)
+            excluded = self.reference_file(key, boot_row(path))
+            self.assertEqual(self.confirmed(excluded, "--set", "a.implementer out"), value)
+
+    def test_table_shows_no_credential_reference(self):
+        rows, references = [], []
+        states = (("live", PROJECT, "d"), ("excluded", PROJECT, "e"), ("omitted", "elsewhere", "f"))
+        for team, project, suffix in states:
+            path = "/" + team + BOOT_PATH
+            relay = BOOT_RELAY[:-1] + suffix
+            key = f"/fixture/{team}.key"
+            rows.append(boot_row(path, relay, f"{team}.implementer@{project}"))
+            rows.append(f"{team}.planner@{project} {key} adt-orchestrator:pair-planner")
+            references.extend([key, path, relay])
+        args = ("--repo", self.repo, "--set", "excluded.implementer out", "--set", "excluded.planner out")
+        for window in ("new", "7741"):
+            table = self.window_table(self.reference_file(*rows), window, *args)
+            self.assertIn("repository: " + self.repo, table.splitlines())
+            self.assertIn("live.implementer", table)
+            self.assertRegex(table, r"excluded\.implementer\s+[^\n]*\bout\b")
+            self.assertEqual(table.count("left out: other project"), 2)
+            for reference in references:
+                self.assertNotIn(reference, table)
+            value = table_value(table)
+            self.assertRegex(value, r"^[0-9a-f]{8}$" if window == "new" else r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+            self.assertIsNotNone(self.m.parse_value(value))
+
+    def test_each_reference_field_is_an_input(self):
+        m = self.m
+        key = f"a.planner@{PROJECT} /fixture/seat.key adt-orchestrator:pair-planner"
+        plan = m.parse_seat_file(self.reference_file(boot_row(), key))
+        with mock.patch.object(m, "_check_part", wraps=m._check_part) as digest:
+            value = self.check(plan)
+        digest.assert_called_once()
+        rows = digest.call_args.args[0]["rows"]
+        self.assertEqual([(r["address"], r.get("kind"), r.get("path"), r.get("relay_id")) for r in rows], [
+            (BOOT_ADDRESS, "boot", BOOT_PATH, BOOT_RELAY),
+            (f"a.planner@{PROJECT}", "key", "/fixture/seat.key", ""),
+        ])
+        for seat in plan.seats:
+            changes = {"kind": "key" if seat.kind == "boot" else "boot", "key": "/other" + seat.key}
+            if seat.kind == "boot":
+                changes["relay_id"] = BOOT_RELAY[:-1] + "e"
+            for field, replacement in changes.items():
+                changed = m.replace(seat, **{field: replacement})
+                seats = [changed if item is seat else item for item in plan.seats]
+                self.assertNotEqual(self.check(m.replace(plan, seats=seats)), value, (seat.name, field))
+
+    def test_reference_field_omission_controls(self):
+        self.test_each_reference_field_is_an_input()
+        digest = self.m._check_part
+        for missing in ("kind", "path", "relay_id"):
+            def omit(fields):
+                for row in fields["rows"]:
+                    row.pop(missing)
+                return digest(fields)
+
+            with self.subTest(missing=missing), mock.patch.object(self.m, "_check_part", omit):
+                with self.assertRaises(AssertionError):
+                    self.test_each_reference_field_is_an_input()
+
+    def test_recovery_lines(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        procedure = text.split("## Procedure\n")[1].split("\n## ")[0].splitlines()
+        recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0].splitlines()
+        issued = "   If a seat was issued or replaced after the table, show the table again and ask for a new confirmation."
+        checked = [
+            "   The check compares each live row's seat, kind, key or boot path, tab, skill, make, model, effort, mode and permission flag.",
+            "   For a boot row, it also compares the boot relay ID.",
+            "   The table does not show key paths, boot paths or boot relay IDs.",
+        ]
+        for line in (issued, *checked):
+            self.assertEqual(text.splitlines().count(line), 1, line)
+        prior = "   If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue."
+        self.assertEqual(procedure[procedure.index(prior) + 1], issued)
+        start = recovery.index(checked[0])
+        self.assertEqual(recovery[start:start + 3], checked)
+        self.assertNotIn("Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.", text)
+        script = self.canonical_text("skills/iterm-seats/iterm_seats.py")
+        self.assertEqual(script.count(self.m.REFUSALS["R18"]), 1)
+        self.assertNotIn("the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again", script)
+
     def test_r18_text_matches_design(self):
-        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
+        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its key or boot path, the relay id of a boot row, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
 
 

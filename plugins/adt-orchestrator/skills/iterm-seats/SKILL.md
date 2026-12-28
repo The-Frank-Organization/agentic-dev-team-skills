@@ -134,6 +134,7 @@ If the iTerm setting "Enable multi-server daemon" is off, iTerm can run copies o
    If the script refuses the window, stop.
    Never switch to a different window without a new choice and a new confirmed table.
    If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue.
+   If a seat was issued or replaced after the table, show the table again and ask for a new confirmation.
 6. Report the layout that the script printed.
 
 ## Recovery after a partial failure
@@ -179,7 +180,9 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
    Open each remaining address only once.
 5. On R18, show a new table for the changed selection.
    R18 means the repository, launch scope, window, team order or a live row differs from the confirmed table.
-   Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.
+   The check compares each live row's seat, kind, key or boot path, tab, skill, make, model, effort, mode and permission flag.
+   For a boot row, it also compares the boot relay ID.
+   The table does not show key paths, boot paths or boot relay IDs.
    R19 means the selection check is missing.
    On R19, follow the same steps as for R18.
    Use `ADDRESS out` for every address already opened in this recovery.
