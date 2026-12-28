@@ -228,16 +228,25 @@ def seal_guard(out, outcome=None):
             raise
 
 
-def _bounded_child(command, environ, pending, out):
+def _bounded_child(command, environ, pending, out, launch=None):
     if pending:
         return None
-    with subprocess.Popen(command, env=environ, start_new_session=True) as child:
+    start = command
+    if launch is not None:
+        start = launch.start
+        launch.begin()
+    with subprocess.Popen(start, env=environ, start_new_session=True) as child:
         try:
             # start_new_session makes the child's PID its process group ID.
-            _write_json(out / "guarded-child.json",
-                        {"pid": child.pid, "pgid": child.pid, "argv": command})
+            receipt = {"pid": child.pid, "pgid": child.pid, "argv": command}
+            if launch is not None:
+                receipt["start"] = start
+            _write_json(out / "guarded-child.json", receipt)
+            if launch is not None:
+                launch.wait_for_checks(child, pending)
         except BaseException:
-            _signal(child.pid, signal.SIGKILL, group=True)
+            if child.returncode is None:
+                _signal(child.pid, signal.SIGKILL, group=True)
             raise
         while not pending:
             try:
@@ -254,11 +263,57 @@ def _bounded_child(command, environ, pending, out):
             return child.wait()
 
 
+def _run_barrier(barrier, out, quiet, command, environ, pending):
+    launch = barrier.Launch(out, quiet)
+    code = failure = seal_error = None
+    changes = []
+    try:
+        _seal_output(out)
+        before = _seal_snapshot(out, "before")
+        try:
+            launch.prepare(_seal_path(), before, command, environ)
+            code = _bounded_child(command, launch.env, pending, out, launch)
+        except (OSError, ValueError, SetupError) as problem:
+            failure = str(problem)
+        finally:
+            try:
+                failure = launch.finish() or failure
+            except (OSError, ValueError) as problem:
+                failure = str(problem)
+            after = _seal_snapshot(out, "after")
+        changes = barrier.foreign_changes(before, after, quiet)
+    except (OSError, SetupError) as problem:
+        kind = ("seal-output-refused" if isinstance(problem, SealOutputRefused) else
+                "seal-interrupted" if isinstance(problem, InterruptedError) else "seal-read")
+        seal_error = dict(kind=kind, message=str(problem))
+
+    signum = pending[0] if pending else None
+    # Cases 8 and 9 keep the guard signal unless the final exec failed.
+    if signum and not launch.report["checks"] and not launch.exec_failed:
+        failure = None
+    result = barrier.decision(code, signum, launch.report["checks"], failure, changes)
+    result.update(argv=command, start=launch.start, barrier=launch.report)
+    if seal_error:
+        result.update(exit=2, error=failure or seal_error["message"], seal_stop=seal_error)
+    if result["error"]:
+        print(f"release-check guarded: {result['error']}", file=sys.stderr)
+    _write_json(out / "result.json", result)
+    return result["exit"]
+
+
 def _run_bounded(args, parser, environ):
     command = args.argv
     if not command or command[0] != "--" or len(command) < 2:
         parser.error("guarded requires -- followed by a command")
     command = command[1:]
+    if args.barrier != bool(args.quiet_project):
+        parser.error("--barrier and --quiet-project must be used together")
+    if args.barrier:
+        import seal_barrier
+        try:
+            seal_barrier.preflight()
+        except ValueError as problem:
+            parser.error(str(problem))
     out = Path(args.out)
     code, error = None, None
     seal_stop = {}
@@ -279,6 +334,8 @@ def _run_bounded(args, parser, environ):
             if signal.getsignal(sig) != signal.SIG_IGN:
                 previous[sig] = signal.signal(sig, request)
     try:
+        if args.barrier:
+            return _run_barrier(seal_barrier, out, args.quiet_project, command, environ, pending)
         try:
             with seal_guard(out, seal_stop):
                 code = _bounded_child(command, environ, pending, out)
@@ -1829,6 +1886,9 @@ def main(argv=None, *, repo=REPO, environ=None, exclusions=EXCLUSIONS, history=(
     full.add_argument("--image", type=_parse_image_id, help="pin the resolved image by immutable ID")
     bounded = commands.add_parser("guarded", help="run one command with an approval seal metadata guard")
     bounded.add_argument("--out", required=True, help="new evidence directory")
+    bounded.add_argument("--barrier", action="store_true", help="use the macOS write barrier")
+    bounded.add_argument("--quiet-project", action="append", default=[], metavar="ID",
+                         help="require unchanged approval metadata for this project")
     bounded.add_argument("argv", nargs=argparse.REMAINDER)
     stage_r = commands.add_parser("stage-r", help="run named Stage R rows")
     stage_r.add_argument("--rows", required=True, help="comma-separated row names, or all")
