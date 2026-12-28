@@ -1,5 +1,6 @@
 """Pin the alpha engine launch and notification instructions."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -232,8 +233,8 @@ class TestAlphaEngine(unittest.TestCase):
         """Check same-line paths after literal adt.
 
         The test proves that a path parses, not that its options or its words are right.
-        A group with add_help=False (currently act) fails this check even if it exists.
-        If documentation names such a group, update this test to handle it.
+        The act group disables help. With no options it must give its usage reply.
+        All other paths must accept --help.
 
         Implicit commands are invisible. A line break ends the path.
         The generator check covers plugin copies, so scan only canonical sources.
@@ -274,7 +275,19 @@ class TestAlphaEngine(unittest.TestCase):
         for path, places in sorted(locations.items()):
             first_three = list(dict.fromkeys(places))[:3]
             with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(first_three)):
-                result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
+                if path == ('act',):
+                    result = subprocess.run([sys.executable, '-B', 'tools/adt', 'act'],
+                                            cwd=ROOT, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 5)
+                    self.assertEqual(result.stderr, '')
+                    self.assertEqual(result.stdout.count('\n'), 1)
+                    self.assertTrue(result.stdout.endswith('\n'))
+                    self.assertEqual(json.loads(result.stdout)['outcome'], 'usage')
+                    continue
+                # inbox has no subcommands and checks its address before --help.
+                # Later words can be part of an address or prose.
+                help_path = ('inbox',) if path[0] == 'inbox' else path
+                result = subprocess.run([sys.executable, '-B', 'tools/adt', *help_path, '--help'],
                                         cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)

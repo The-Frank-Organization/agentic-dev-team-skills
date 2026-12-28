@@ -181,6 +181,14 @@ A nudge grants nothing, changes no grant and starts no work, and it is no reason
 Set `PARENT` to the IMPL that granted the work in the skeleton below.
 The boot acknowledgment's reuse of its boot id is separate from the report parent edge.
 Report any refusal, hold or incomplete check in the body.
+To record which slip allows a commit, run this command in the worktree before the commit:
+`adt act --effect commit --checkout "$PWD" --ref "$(git symbolic-ref HEAD)" --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`
+In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.
+Run it only on the branch for this work, because the first allow binds that branch to the bundle, as a commit does.
+With `--receipt`, an allow that used a slip also prints `slip_id` and `revision`, and an allow without them used no slip.
+Compare `slip_id` with the slip ID that the issuer of the IMPL relay gives you. If they differ, do not commit. Tell the issuer.
+The output shows the engine's decision at that moment. The hook makes its own check at the commit.
+The output is not signed, and it does not prove a later commit or merge.
 
 ```text
 KIND: IMPL
