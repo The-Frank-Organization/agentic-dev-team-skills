@@ -301,29 +301,80 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
     return result["exit"]
 
 
+def _run_private(barrier, out, command, environ, pending):
+    try:
+        denied = barrier.denied_paths()
+        out = barrier.private_output(out, denied)
+        launch = barrier.PrivateLaunch(out, denied)
+    except (OSError, ValueError) as problem:
+        print(f"release-check guarded: {problem}", file=sys.stderr)
+        return 2
+    code = failure = None
+    try:
+        launch.prepare(command, environ)
+        code = _bounded_child(command, launch.env, pending, out, launch)
+        launch.report["end_ns"] = time.monotonic_ns()
+    except (OSError, ValueError, SetupError) as problem:
+        failure = str(problem)
+    finally:
+        try:
+            failure = launch.finish() or failure
+        except (OSError, ValueError) as problem:
+            failure = str(problem)
+        finally:
+            cleanup = launch.close()
+    signum = pending[0] if pending else None
+    if launch.report["go_ns"] is None or launch.exec_failed:
+        code = None
+    if code is None and not signum and not failure:
+        failure = "incomplete private startup checks"
+    if cleanup:
+        failure = f"{failure}; {cleanup}" if failure else cleanup
+    if failure:
+        status = 2
+    elif signum:
+        status = 128 + signum
+    else:
+        status = code if code >= 0 else 128 - code
+    result = dict(argv=command, start=launch.start, command_exit=code, exit=status,
+                  error=failure, private=launch.report)
+    if signum:
+        result["signal"] = signum
+    if failure:
+        print(f"release-check guarded: {failure}", file=sys.stderr)
+    barrier.atomic(out / "result.json", result)
+    return status
+
+
 def _run_bounded(args, parser, environ):
     command = args.argv
     if not command or command[0] != "--" or len(command) < 2:
         parser.error("guarded requires -- followed by a command")
     command = command[1:]
+    if args.private and (args.barrier or args.quiet_project):
+        parser.error("--private cannot be combined with --barrier or --quiet-project")
     if args.barrier != bool(args.quiet_project):
         parser.error("--barrier and --quiet-project must be used together")
-    if args.barrier:
+    if args.barrier or args.private:
         import seal_barrier
         try:
-            seal_barrier.preflight()
+            if args.private:
+                seal_barrier.preflight("--private")
+            else:
+                seal_barrier.preflight()
         except ValueError as problem:
             parser.error(str(problem))
     out = Path(args.out)
     code, error = None, None
     seal_stop = {}
     pending = []
-    try:
-        _seal_output(out)
-        out.mkdir(mode=0o700, parents=True)
-    except (OSError, SetupError) as problem:
-        print(f"release-check guarded: {problem}", file=sys.stderr)
-        return 2
+    if not args.private:
+        try:
+            _seal_output(out)
+            out.mkdir(mode=0o700, parents=True)
+        except (OSError, SetupError) as problem:
+            print(f"release-check guarded: {problem}", file=sys.stderr)
+            return 2
     def request(signum, _):
         if not pending:
             pending.append(signum)
@@ -334,6 +385,8 @@ def _run_bounded(args, parser, environ):
             if signal.getsignal(sig) != signal.SIG_IGN:
                 previous[sig] = signal.signal(sig, request)
     try:
+        if args.private:
+            return _run_private(seal_barrier, out, command, environ, pending)
         if args.barrier:
             return _run_barrier(seal_barrier, out, args.quiet_project, command, environ, pending)
         try:
@@ -1886,6 +1939,7 @@ def main(argv=None, *, repo=REPO, environ=None, exclusions=EXCLUSIONS, history=(
     full.add_argument("--image", type=_parse_image_id, help="pin the resolved image by immutable ID")
     bounded = commands.add_parser("guarded", help="run one command with an approval seal metadata guard")
     bounded.add_argument("--out", required=True, help="new evidence directory")
+    bounded.add_argument("--private", action="store_true", help="run one listed test in a private macOS worker")
     bounded.add_argument("--barrier", action="store_true", help="use the macOS write barrier")
     bounded.add_argument("--quiet-project", action="append", default=[], metavar="ID",
                          help="require unchanged approval metadata for this project")
