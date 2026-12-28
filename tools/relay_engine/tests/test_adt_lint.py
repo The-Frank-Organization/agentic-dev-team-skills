@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from relay_engine import adt_cli, api_client, errors, header, refs
+from relay_engine import adt_cli, api_client, errors, header, queries, refs
 from relay_engine.tests import test_adt_cli, test_submit
 from relay_engine.tests.test_header import BASE, draft, replace
 
@@ -94,6 +94,8 @@ RULES = {
         (draft(BASE + ["REPO: repo"]), "E-FIELD-FORBIDDEN", 6),
         (draft(IMPL + ["REPO: Bad"]), "E-FIELD-SHAPE", 6),
         (draft(IMPL), "E-FIELD-REQUIRED", None),
+        (draft(replace("BUNDLE", None) + ["PARENT: #12", "ANSWERS: #12"]),
+         "E-ANSWERS-REPEATED", 6),
     ),
     "_verdict": (
         (draft(BASE + ["VERDICT: approve"]), "E-FIELD-FORBIDDEN", 6),
@@ -308,6 +310,40 @@ class SubmitParityTests(test_submit.Store):
     key_path = test_adt_cli.AdtTests.key_path
     begin = test_adt_cli.AdtTests.begin
     run_command = test_adt_cli.AdtTests.run_command
+
+    def test_adt_lint_leaves_aliases_to_submit(self):
+        # Breaks: literal comparison replaces the store's resolved-ID check.
+        sender = test_submit.IMPL
+        candidate = Path(self.enterContext(tempfile.TemporaryDirectory())) / "draft.md"
+
+        def opened():
+            target = self.submit(test_submit.draft(to=sender.address))
+            queries.read(self.conn, target.relay_id, sender.seat_id, self.clock)
+            return target
+
+        def linted(**fields):
+            data = test_submit.draft(**fields)
+            candidate.write_bytes(data)
+            self.assertEqual(lint_in_child(candidate), (0, "", ""))
+            return data
+
+        target = opened()
+        number = f"#{target.handle}"
+        alias = target.relay_id
+        for data, line in ((linted(parent=number, answers=(alias,)), 4),
+                           (linted(answers=(number, alias)), 5)):
+            with self.subTest(line=line):
+                error = self.refused("E-ANSWERS-REPEATED", data, sender=sender, line=line)
+                self.assertEqual(error.params["line"], line)
+
+        parent, other = opened(), opened()
+        reply = self.submit(linted(parent=f"#{parent.handle}", answers=(other.relay_id,)),
+                            sender=sender)
+        for target in (parent, other):
+            row = self.conn.execute(
+                "SELECT answered_by FROM recipients WHERE relay_id = ? AND seat_id = ?",
+                (target.relay_id, sender.seat_id)).fetchone()
+            self.assertEqual(row, (reply.relay_id,))
 
     def test_adt_lint_matches_submit_per_rule(self):
         test_adt_cli.AdtTests.setUp(self)
