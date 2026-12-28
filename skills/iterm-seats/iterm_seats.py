@@ -246,6 +246,7 @@ CHOSEN_APPLESCRIPT = (
 
 # Only process lookup failures and negative checks give 9027. Keep the
 # original error number if iTerm fails while reading the pane or window.
+# iTerm can reject "contents of" a loop reference. Keep only the ID and tty.
 SESSION_APPLESCRIPT = (
     "on run argv",
     "set nextSeat to 1",
@@ -270,22 +271,25 @@ SESSION_APPLESCRIPT = (
     "end considering",
     'tell application "iTerm"',
     "set anchorCount to 0",
+    "set actualID to missing value",
+    "set observedTTY to missing value",
     "considering case",
     "repeat with candidateWindow in windows",
     "repeat with tabRef in tabs of candidateWindow",
     "repeat with sessionRef in sessions of tabRef",
     "if (unique ID of sessionRef) is anchorID then",
     "set anchorCount to anchorCount + 1",
-    "set w to contents of candidateWindow",
-    "set matchedPane to contents of sessionRef",
+    "set actualID to id of candidateWindow",
+    "set observedTTY to tty of sessionRef",
     "end if",
     "end repeat",
     "end repeat",
     "end repeat",
     "if anchorCount is not 1 then error number 9027",
-    "if (id of w) is not wantedID then error number 9027",
-    "if (tty of matchedPane) is not anchorTTY then error number 9027",
+    "if actualID is not wantedID then error number 9027",
+    "if observedTTY is not anchorTTY then error number 9027",
     "end considering",
+    "set w to window id actualID",
     "if firstTab then set originalTab to current tab of w",
     'if isShellTab then log "iterm-seats progress shell attempt"',
     "tell w to set t to (create tab with default profile)",

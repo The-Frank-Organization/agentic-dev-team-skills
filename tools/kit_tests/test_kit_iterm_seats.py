@@ -2304,22 +2304,25 @@ if observedProcess is not expectedProcess then error number 9027
 end considering
 tell application "iTerm"
 set anchorCount to 0
+set actualID to missing value
+set observedTTY to missing value
 considering case
 repeat with candidateWindow in windows
 repeat with tabRef in tabs of candidateWindow
 repeat with sessionRef in sessions of tabRef
 if (unique ID of sessionRef) is anchorID then
 set anchorCount to anchorCount + 1
-set w to contents of candidateWindow
-set matchedPane to contents of sessionRef
+set actualID to id of candidateWindow
+set observedTTY to tty of sessionRef
 end if
 end repeat
 end repeat
 end repeat
 if anchorCount is not 1 then error number 9027
-if (id of w) is not wantedID then error number 9027
-if (tty of matchedPane) is not anchorTTY then error number 9027
+if actualID is not wantedID then error number 9027
+if observedTTY is not anchorTTY then error number 9027
 end considering
+set w to window id actualID
 if firstTab then set originalTab to current tab of w'''.splitlines())
 
 
@@ -2361,34 +2364,56 @@ def walk_session_source(source, answers, shell):
         events.append("process")
         if fake.get("process", "pinned") != "pinned":
             return stop(9027)
-        take(*SESSION_CHECKS[8:11])
-        loop = source[pc]
+        scan = SESSION_CHECKS.index("repeat with candidateWindow in windows")
+        checks = SESSION_CHECKS.index("if anchorCount is not 1 then error number 9027")
+        take(*SESSION_CHECKS[8:scan])
         local = "repeat with candidateWindow in (windows whose id is wantedID)"
-        take(local if loop == local else SESSION_CHECKS[11], *SESSION_CHECKS[12:23])
-        events.append("count")
-        if fake.get("error_at") == "count":
-            return stop(fake["number"])
-        # Each tuple is the window, tab, ID and terminal of one pane.
+        one_window = source[pc] == local
+        take(local if one_window else SESSION_CHECKS[scan], *SESSION_CHECKS[scan + 1:checks])
+
+        # Property reads can fail even on the second match, before the count check.
         panes = fake.get("panes", [(7741, 1, "pinned", "/dev/ttys002")])
-        matches = [p for p in panes if (loop != local or p[0] == 7741) and p[2] == "pinned"]
-        if len(matches) != 1:
+        count = 0
+        actual_id = observed_tty = None
+        fault = fake.get("error_at")
+        for pane, (window, _, session, tty) in enumerate(panes):
+            if one_window and window != 7741:
+                continue
+            if fault == ("pane ID", pane):
+                return stop(fake["number"])
+            if session != "pinned":
+                continue
+            count += 1
+            if fault == ("window ID", pane):
+                return stop(fake["number"])
+            actual_id = window
+            if fault == ("tty", pane):
+                return stop(fake["number"])
+            observed_tty = tty
+
+        take(SESSION_CHECKS[checks])
+        events.append("count")
+        if count != 1:
             return stop(9027)
-        take(SESSION_CHECKS[23])
-        events.append("window")
-        if fake.get("error_at") == "window":
+        # A deleted comparison must change the trace, even if the next line is valid.
+        for line, event, matches in (
+            (SESSION_CHECKS[checks + 1], "window", actual_id == 7741),
+            (SESSION_CHECKS[checks + 2], "terminal", observed_tty == "/dev/ttys002"),
+        ):
+            if source[pc] == line:
+                take(line)
+                events.append(event)
+                if not matches:
+                    return stop(9027)
+        take(*SESSION_CHECKS[checks + 3:-1])
+        events.append("lookup")
+        if fault == "lookup":
             return stop(fake["number"])
-        if matches[0][0] != 7741:
-            return stop(9027)
-        take(*SESSION_CHECKS[24:])
-        events.append("terminal")
-        if fake.get("error_at") == "terminal":
-            return stop(fake["number"])
-        if matches[0][3] != "/dev/ttys002":
-            return stop(9027)
+        take(SESSION_CHECKS[-1])
         take(L1_SOURCE[13], L1_SOURCE[19], "set firstTab to false", "set end of addedTabs to t")
         if is_shell:
             events.append("shell attempt")
-        events.append(("create", matches[0][0]))
+        events.append(("create", actual_id))
         take(*L1_SOURCE[21:74])
         increment = source[pc]
         take(increment if increment == "if k is 1 then set nextSeat to nextSeat + 1" else L1_SOURCE[74])
@@ -2490,7 +2515,7 @@ def walk_source(source, answers, shell=True, shown=None, session=False):
 class TestSessionLaunch(ItermSeatsCase):
     seats = ["a.planner@p", "b.planner@p", "c.planner@p"]
     pinned = (7741, 1, "pinned", "/dev/ttys002")
-    steps = ["process", "count", "window", "terminal"]
+    steps = ["process", "count", "window", "terminal", "lookup"]
     created = ("create", 7741)
 
     def script(self):
@@ -2506,6 +2531,49 @@ class TestSessionLaunch(ItermSeatsCase):
 
     def classify(self, records, status=1):
         return self.m.classify(progress(*records), status, self.seats, True, session=True)
+
+    def test_no_source_asks_iterm_for_contents(self):
+        def sources(namespace):
+            for name, value in namespace.items():
+                if isinstance(value, tuple) and all(isinstance(line, str) for line in value):
+                    value = "\n".join(value)
+                if isinstance(value, str) and 'tell application "iterm"' in value.lower():
+                    yield name, value
+
+        def offenders(texts):
+            return sorted(name for name, text in texts.items() if re.search(r"\bcontents\b", text, re.I))
+
+        # Inspect assembled values, including the read scripts built from private fragments.
+        texts = dict(sources(vars(self.m)))
+        required = {"APPLESCRIPT", "CHOSEN_APPLESCRIPT", "SESSION_APPLESCRIPT",
+                    "LIST_WINDOWS", "WINDOW_SESSIONS", "ALL_SESSIONS", "_READ_BEGIN"}
+        self.assertFalse(required - texts.keys())
+        pin = self.m.Pin(self.process, 7741, "pinned", "/dev/ttys002")
+        for launch, args in ((self.m.osascript_argv, ()), (self.m.chosen_argv, (pin,)),
+                             (self.m.session_argv, (pin,))):
+            argv = launch([], *args)
+            lines = []
+            for i in range(1, len(argv), 2):
+                if argv[i] != "-e":
+                    break
+                lines.append(argv[i + 1])
+            self.assertIn('tell application "iTerm"', lines)
+            texts[launch.__name__] = "\n".join(lines)
+        bad = offenders(texts)
+        self.assertFalse(bad, f"iTerm contents request in {bad}")
+
+        for old in ("set w to contents of candidateWindow", "set matchedPane to contents of sessionRef"):
+            altered = dict(vars(self.m), SESSION_APPLESCRIPT=self.m.SESSION_APPLESCRIPT + (old,))
+            self.assertEqual(offenders(dict(sources(altered))), ["SESSION_APPLESCRIPT"])
+        extra = dict(vars(self.m), _extra=self.m._READ_BEGIN + "get CONTENTS of s\nend tell")
+        self.assertEqual(offenders(dict(sources(extra))), ["_extra"])
+
+    def test_window_gone_after_the_check(self):
+        for index in (0, 1, 3):
+            answers = [{} for _ in range(4)]
+            answers[index] = dict(error_at="lookup", number=-1728)
+            prefix = (self.steps + [self.created]) * index
+            self.assertEqual(self.walk(answers), prefix + self.steps + [f"stop-before {index + 1} -1728"])
 
     def test_session_check_order(self):
         self.assertTrue(callable(getattr(self.m, "session_argv", None)), "A3 requires test_session_check_order")
@@ -2531,12 +2599,18 @@ class TestSessionLaunch(ItermSeatsCase):
             for step, fake in enumerate(negatives):
                 answers = [{}] * index + [fake] + [{}] * (3 - index)
                 self.assertEqual(self.walk(answers), prefix + self.steps[:step + 1] + [failed])
-                if step == 0:
-                    continue
+            for fault in (("pane ID", 0), ("window ID", 0), ("tty", 0), "lookup"):
+                before_error = self.steps if fault == "lookup" else ["process"]
                 for number in (-1712, -1743, -1728):
-                    answers[index] = dict(error_at=self.steps[step], number=number)
-                    self.assertEqual(self.walk(answers), prefix + self.steps[:step + 1]
+                    answers[index] = dict(error_at=fault, number=number)
+                    self.assertEqual(self.walk(answers), prefix + before_error
                                      + [f"stop-before {index + 1} {number}"])
+
+        duplicate = (7742, 1, *self.pinned[2:])
+        error = dict(panes=[self.pinned, duplicate], error_at=("tty", 1), number=-1728)
+        self.assertEqual(self.walk([error, {}]), ["process", "stop-before 1 -1728"])
+        other_case = (7741, 1, "PINNED", self.pinned[3])
+        self.assertEqual(self.walk([dict(panes=[other_case])]), ["process", "count", "refused R27"])
 
     def test_unreadable_process_in_the_launch_run(self):
         self.assertTrue(callable(getattr(self.m, "session_argv", None)),
