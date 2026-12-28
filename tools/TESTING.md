@@ -96,12 +96,22 @@ Exit 2 means setup, isolation, cleanup or evidence failed and takes precedence o
 Without a count for each module, the report says `evidence: false`.
 The report includes this notice.
 
-    Linux development check. No macOS, integration or release evidence.
+    Linux development check. No macOS, integration or release evidence. Process identity uses /proc on Linux.
 
 Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
 Each row gives the test file, input patterns, expected module origins and permitted environment settings.
-Patterns can select only reviewed files or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
-The runner compares the loaded test names with the names from the staged source before it starts a test.
+Only `test_api_service` and `test_operator_daemon_join` select all tracked files under `tools`.
+In all other rows, patterns can select only reviewed files such as `tools/adt` or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
+The service tests inspect the complete set of tools.
+The join tests also need `plugins/adt-orchestrator`, `skills`, `shared`, `vendor`, `LICENSE` and `LICENSES`.
+They compare the plugin inventory and file modes with the canonical sources before installation.
+One Git batch supplies all distinct blobs.
+Each path keeps its own mode and digest.
+
+The runner compares the ordered test names with the staged definitions before module setup, class setup or the first test.
+It writes `first test started ID` once to `output.log` when the first test starts.
+The runner collects orphans that exit during the tests.
+It still checks for living orphans after the test process exits.
 
 | Approved module | Tests |
 |---|---:|
@@ -110,6 +120,21 @@ The runner compares the loaded test names with the names from the staged source 
 | `test_kit_requirements` | 4 |
 | `relay_engine.tests.test_no_bridge_runtime` | 18 |
 | `relay_engine.tests.test_store_create_request` | 26 |
+| `relay_engine.tests.test_api_service` | 171 |
+| `relay_engine.tests.test_operator_daemon_join` | 61 |
+
+Run each of the last two modules alone with one worker.
+Use a limit of 900 seconds for the service tests and 600 seconds for the join tests.
+For these two modules, the command and `isolated.json` list each accepted worker’s known coverage differences by test name.
+These notes do not change the result.
+
+- The service tests check the cache tag on Linux.
+  The `tmutil` branch and the two checks for a remaining `.adt/run` folder require macOS.
+- The join tests use HTTP for the guarded reply.
+  The projects test omits its browser checks.
+  The notifier test uses `/proc` for the custodian inventory.
+  The image has no `ps`, so cleanup that needs it can fail.
+- Keep the native checks, including the checks with a browser and the macOS process checks.
 
 These Engine modules also have a row.
 Take the number of tests from the source that you check.
