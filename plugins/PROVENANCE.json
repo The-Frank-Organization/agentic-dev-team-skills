@@ -56,7 +56,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -68,7 +68,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -86,7 +86,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-reviewer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -98,7 +98,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/domain-reviewer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -134,7 +134,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -146,7 +146,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -164,7 +164,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-reviewer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -176,7 +176,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/master-reviewer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -218,7 +218,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -230,7 +230,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -266,13 +266,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-reviewer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-reviewer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -302,13 +302,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -320,7 +320,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/SKILL.md",
-    "sha256": "cb90e44404982fa900fb45143b9f74c2936459baad9de757d2413f6f02461e67",
+    "sha256": "2ff8ed45199efb12f6f977702655a8e3001d82de458d586710e03abe199ef27e",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -332,13 +332,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -368,7 +368,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/README.md",
-    "sha256": "6b0d72e3e8517d02583e42c51e0814de62f029f85993459d96689b5f92ebdb48",
+    "sha256": "6126eedb811710931635ecbe2b8f5e7fcc5603c6ae190e6feca7d02c3ee5873b",
     "source": "tools/adapters/README.md"
   },
   {
@@ -440,7 +440,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "1dbbf84499f7747dc58b722f3d4ddd7a6ae4167498d9123f434309212b93acf9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -454,6 +454,12 @@
     "path": "adt-master/tools/adapters/delivery_lines.py",
     "sha256": "f6c2dd2dbc714fe2a61df03432c92cda133f806869b658bef8ff1661c633a734",
     "source": "tools/adapters/delivery_lines.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
+    "path": "adt-master/tools/adapters/doorbell_note.py",
+    "sha256": "f1a8eb62d05719c07147eec29f6f3089a56eaaf117c3297397a449c543ad919f",
+    "source": "tools/adapters/doorbell_note.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
@@ -512,13 +518,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -560,7 +566,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/window_record.py",
-    "sha256": "bd3708f114152ef7678f9c1a62748929533dec63364ec54174fd865368cbf8b9",
+    "sha256": "5d35106eed78012b54a73596b40f9f077903c4b8bb093ac22ef437720ab68f11",
     "source": "tools/adapters/window_record.py"
   },
   {
@@ -638,7 +644,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -656,7 +662,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_client.py",
-    "sha256": "df0bd0af900664e327002b5e558df91524d369c519d596f1f0002386428cc310",
+    "sha256": "00f4d440a9b7d4cbf08ad6f03eb787f3104ab023641a165a50478f960667f430",
     "source": "tools/relay_engine/api_client.py"
   },
   {
@@ -800,7 +806,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -998,7 +1004,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/guardrail.py",
-    "sha256": "bcdb5f2ebfe87bfebad8f9ae546e829d731dfd57a5b02cdaca792277d0163adb",
+    "sha256": "d6a26a020b5b83979ee5956e62caf7cae33cd0bc7577d6a715c839907715105a",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -1532,7 +1538,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
@@ -1544,7 +1550,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -1580,13 +1586,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-reviewer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-reviewer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -1616,13 +1622,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -1634,7 +1640,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/SKILL.md",
-    "sha256": "cb90e44404982fa900fb45143b9f74c2936459baad9de757d2413f6f02461e67",
+    "sha256": "2ff8ed45199efb12f6f977702655a8e3001d82de458d586710e03abe199ef27e",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -1646,13 +1652,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -1682,7 +1688,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/README.md",
-    "sha256": "6b0d72e3e8517d02583e42c51e0814de62f029f85993459d96689b5f92ebdb48",
+    "sha256": "6126eedb811710931635ecbe2b8f5e7fcc5603c6ae190e6feca7d02c3ee5873b",
     "source": "tools/adapters/README.md"
   },
   {
@@ -1754,7 +1760,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "1dbbf84499f7747dc58b722f3d4ddd7a6ae4167498d9123f434309212b93acf9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -1768,6 +1774,12 @@
     "path": "adt-orchestrator/tools/adapters/delivery_lines.py",
     "sha256": "f6c2dd2dbc714fe2a61df03432c92cda133f806869b658bef8ff1661c633a734",
     "source": "tools/adapters/delivery_lines.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
+    "path": "adt-orchestrator/tools/adapters/doorbell_note.py",
+    "sha256": "f1a8eb62d05719c07147eec29f6f3089a56eaaf117c3297397a449c543ad919f",
+    "source": "tools/adapters/doorbell_note.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
@@ -1826,13 +1838,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1874,7 +1886,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/window_record.py",
-    "sha256": "bd3708f114152ef7678f9c1a62748929533dec63364ec54174fd865368cbf8b9",
+    "sha256": "5d35106eed78012b54a73596b40f9f077903c4b8bb093ac22ef437720ab68f11",
     "source": "tools/adapters/window_record.py"
   },
   {
@@ -1952,7 +1964,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -1970,7 +1982,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_client.py",
-    "sha256": "df0bd0af900664e327002b5e558df91524d369c519d596f1f0002386428cc310",
+    "sha256": "00f4d440a9b7d4cbf08ad6f03eb787f3104ab023641a165a50478f960667f430",
     "source": "tools/relay_engine/api_client.py"
   },
   {
@@ -2114,7 +2126,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -2312,7 +2324,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/guardrail.py",
-    "sha256": "bcdb5f2ebfe87bfebad8f9ae546e829d731dfd57a5b02cdaca792277d0163adb",
+    "sha256": "d6a26a020b5b83979ee5956e62caf7cae33cd0bc7577d6a715c839907715105a",
     "source": "tools/relay_engine/guardrail.py"
   },
   {
@@ -2834,13 +2846,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -2852,7 +2864,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/SKILL.md",
-    "sha256": "9ebf6a84b9ffa4a156ebd37c0d8b2e6ec77d463951552cdfaf62ef37f52c58fd",
+    "sha256": "beb2b0dd5defe6cdc570b31c080e9ed52789e4d81f4b12b7e4263b7ac6b4aeaf",
     "source": "skills/pair-planner/SKILL.md"
   },
   {
@@ -2864,13 +2876,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/harness-codex.md",
-    "sha256": "a8cfb4742fb2ed2465aabc92ce9f58a555f1985e678f9c550d3279cb5d5508b6",
+    "sha256": "74ddaa3f94e23d4b898e21cee816885c200f03d87727ed4443e760dda954e28e",
     "source": "shared/harness-codex.md"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/protocol.md",
-    "sha256": "8b82d09380563038e243053bd7f89f98273ef15b9f00b0609644d44cd65e14d6",
+    "sha256": "dbb5c7dd72aaab8922a29d70920209a5714a65ace2067715b37a0cf660e15cc2",
     "source": "shared/protocol.md"
   },
   {
@@ -2900,7 +2912,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/README.md",
-    "sha256": "6b0d72e3e8517d02583e42c51e0814de62f029f85993459d96689b5f92ebdb48",
+    "sha256": "6126eedb811710931635ecbe2b8f5e7fcc5603c6ae190e6feca7d02c3ee5873b",
     "source": "tools/adapters/README.md"
   },
   {
@@ -2972,7 +2984,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/connect.py",
-    "sha256": "e085f5a4bceb68825ebd80a1e044b8596baea6f71ad20dadd7110da142d3b678",
+    "sha256": "1dbbf84499f7747dc58b722f3d4ddd7a6ae4167498d9123f434309212b93acf9",
     "source": "tools/adapters/connect.py"
   },
   {
@@ -2986,6 +2998,12 @@
     "path": "adt-pair/tools/adapters/delivery_lines.py",
     "sha256": "f6c2dd2dbc714fe2a61df03432c92cda133f806869b658bef8ff1661c633a734",
     "source": "tools/adapters/delivery_lines.py"
+  },
+  {
+    "kit_version": "3.0.0-alpha.1",
+    "path": "adt-pair/tools/adapters/doorbell_note.py",
+    "sha256": "f1a8eb62d05719c07147eec29f6f3089a56eaaf117c3297397a449c543ad919f",
+    "source": "tools/adapters/doorbell_note.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
@@ -3044,13 +3062,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/pre_tool_use.py",
-    "sha256": "742df2e56638ad09f3567cb88562a34ba34d4caa01c197fd0fcf37acf2afb7c9",
+    "sha256": "b5d15cde90cc327846f7dfa29b241373dfccc995003e9d091eba18a90081487c",
     "source": "tools/adapters/pre_tool_use.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "30bc9647c7ca0bce80322e1cdde3174dbf1122382afe7ed17866aa50657c7411",
+    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -3092,7 +3110,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/window_record.py",
-    "sha256": "bd3708f114152ef7678f9c1a62748929533dec63364ec54174fd865368cbf8b9",
+    "sha256": "5d35106eed78012b54a73596b40f9f077903c4b8bb093ac22ef437720ab68f11",
     "source": "tools/adapters/window_record.py"
   },
   {
@@ -3170,7 +3188,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -3188,7 +3206,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_client.py",
-    "sha256": "df0bd0af900664e327002b5e558df91524d369c519d596f1f0002386428cc310",
+    "sha256": "00f4d440a9b7d4cbf08ad6f03eb787f3104ab023641a165a50478f960667f430",
     "source": "tools/relay_engine/api_client.py"
   },
   {
@@ -3332,7 +3350,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -3530,7 +3548,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/guardrail.py",
-    "sha256": "bcdb5f2ebfe87bfebad8f9ae546e829d731dfd57a5b02cdaca792277d0163adb",
+    "sha256": "d6a26a020b5b83979ee5956e62caf7cae33cd0bc7577d6a715c839907715105a",
     "source": "tools/relay_engine/guardrail.py"
   },
   {

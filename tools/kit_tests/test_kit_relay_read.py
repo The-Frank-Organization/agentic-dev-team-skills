@@ -1,6 +1,11 @@
 """Unit 3 seat documentation checks for relay reads and submissions."""
 
+import ast
+from collections import Counter
 import re
+import runpy
+import sys
+from unittest.mock import patch
 
 from test_kit_stage_a import KitTreeCase, ROOT
 
@@ -27,6 +32,136 @@ def _unlabelled_lines(text, directive, allowed=()):
         if (directive.search(line) and line not in allowed
                 and not label.search(line) and not legacy_section):
             yield f"{number}: {line}"
+
+
+CONFIRMATION = """On Claude Code, only the complete line "relay-monitor: armed for <seat address>" with your address, after your latest connect, confirms alerts.
+A status line, adt connect --doorbell or an earlier line does not.
+Until then, use adt inbox and read each relay with adt read.
+""".encode()
+RECONNECT = """### Reconnect
+
+Use these steps when a command says this window is not connected or sends you here.
+1. If this chat has not run a connect command, run the connect command you were given.
+Run it alone, with no redirection or pipe.
+2. If this chat ran a connect command before, or you are not sure, do not run a key command.
+Tell the operator: "This window is not connected."
+Name the seat address if you know it.
+Keep this chat open.
+The operator decides what happens next.
+3. Never read a key file or a boot file to find out.
+""".encode()
+
+
+def expected_role_paths() -> list[str]:
+    with patch.object(sys, "path", [str(ROOT / "tools"), *sys.path]):
+        generator = runpy.run_path(str(ROOT / "tools/generate-plugins.py"))
+    return [
+        f"plugins/{tier}/skills/{role}/protocol.md"
+        for tier, plugin in generator["PLUGINS"].items()
+        for role in plugin["skills"] if role in generator["ROLE_SKILLS"]
+    ]
+
+
+class TestReturningChat(KitTreeCase):
+    """Step 2 sends a returning chat to the operator on both hosts."""
+
+    def check_policy(self, source):
+        tree = ast.parse(source)
+        reason = "#1645 step 2"
+        name = "RETURNING_CHAT_PASS"
+        stores = [node for node in ast.walk(tree)
+                  if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)]
+        if not stores:
+            helpers = [node for node in ast.walk(tree)
+                       if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                       and node.name == "_returning_chat_pass"]
+            self.assertFalse(helpers, reason)
+            return
+        self.assertEqual(len(stores), 1, reason)
+        assignments = [node for node in tree.body
+                       if isinstance(node, ast.Assign) and node.targets == stores]
+        self.assertEqual(len(assignments), 1, reason)
+        policy = assignments[0].value
+        self.assertIsInstance(policy, ast.Dict, reason)
+        self.assertEqual(len(policy.keys), 2, reason)
+        for host in ("claude-code", "codex"):
+            values = [value for key, value in zip(policy.keys, policy.values)
+                      if isinstance(key, ast.Constant) and key.value == host]
+            message = f"{reason}: {host}"
+            self.assertEqual(len(values), 1, message)
+            self.assertIsInstance(values[0], ast.Constant, message)
+            self.assertIs(values[0].value, False, message)
+
+    def test_returning_chat(self):
+        self.check_policy(self.canonical_text("tools/adapters/pre_tool_use.py"))
+
+    def test_returning_chat_controls(self):
+        helper = "def _returning_chat_pass(host): return RETURNING_CHAT_PASS[host]\n"
+        valid = {'claude-code': False, 'codex': False}
+        self.check_policy("other = False")
+        self.check_policy(helper + f"RETURNING_CHAT_PASS = {valid!r}")
+        for change, policy in (
+            ("codex", {**valid, "codex": True}),
+            ("claude-code", {**valid, "claude-code": True}),
+            ("missing", {"codex": False}),
+            ("helper alone", None),
+            ("extra", {**valid, "other": False}),
+            ("numeric zero", {**valid, "codex": 0}),
+        ):
+            source = helper if policy is None else helper + f"RETURNING_CHAT_PASS = {policy!r}"
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, "#1645 step 2"):
+                self.check_policy(source)
+
+
+class TestReconnect(KitTreeCase):
+    def setUp(self):
+        self.paths = expected_role_paths()
+        self.assertEqual(Counter(p.split("/")[1] for p in self.paths),
+                         {"adt-pair": 2, "adt-orchestrator": 4, "adt-master": 8})
+        self.assertEqual(len(set(self.paths)), 14)
+        self.documents = {p: (ROOT / p).read_bytes() for p in self.paths if (ROOT / p).is_file()}
+        self.documents["shared/protocol.md"] = (ROOT / "shared/protocol.md").read_bytes()
+
+    def check_reconnect(self, documents):
+        self.assertEqual(set(documents), {*self.paths, "shared/protocol.md"}, "missing protocol")
+        for path, data in documents.items():
+            self.assertEqual(data.count(b"\n### Reconnect\n"), 1, path)
+            section = data.partition(b"\n## Addressing and delivery\n")[2]
+            body, following, _ = section.partition(b"\n## ")
+            self.assertTrue(following and body.endswith(b"\n\n" + RECONNECT), path)
+
+    def test_reconnect(self):
+        self.check_reconnect(self.documents)
+
+    def test_current_connect_confirmation(self):
+        for path, data in self.documents.items():
+            with self.subTest(path=path):
+                self.assertEqual(data.count(CONFIRMATION), 1, path)
+                anchor, = (line for line in data.splitlines(True)
+                           if line.startswith(b"Use `adt connect --key <key-path>`"))
+                self.assertIn(anchor + CONFIRMATION, data)
+
+    def test_reconnect_controls(self):
+        # Use a complete fixture so a missing real block cannot mask a broken control.
+        heading = b"\n## Addressing and delivery\n"
+        good = heading + b"Delivery.\n\n" + RECONNECT + b"\n## Next\n"
+        docs = dict.fromkeys([*self.paths, "shared/protocol.md"], good)
+        self.check_reconnect(docs)
+        path = self.paths[-1]
+        for label, replacement in (
+            ("missing", None),
+            ("empty", good.replace(RECONNECT, b"### Reconnect\n")),
+            ("changed step", good.replace(b"Never read", b"Read")),
+            ("misplaced", good.replace(heading, heading + b"\n## Other\n")),
+        ):
+            broken = docs.copy()
+            if replacement is None:
+                del broken[path]
+            else:
+                broken[path] = replacement
+            with self.subTest(label=label), self.assertRaises(AssertionError):
+                self.check_reconnect(broken)
+
 
 class TestRelayRead(KitTreeCase):
     def test_relay_read_lines(self):
@@ -58,7 +193,7 @@ class TestRelayRead(KitTreeCase):
                 self.assertIn("`adt read`", arrivals[0])
                 self.assertFalse("INDEX.md" in text, "file-based index reference in rulebook")
                 self.assertFalse("filed bytes" in text, "old read instruction in rulebook")
-        self.assertLess((ROOT / path).stat().st_size, 15000)
+        self.assertLess((ROOT / path).stat().st_size, 16000)  # R17 recovery text, including a separate cap on each installed copy.
 
     def test_no_connect_only_ring_cap(self):
         texts = self.shipped_text_files()

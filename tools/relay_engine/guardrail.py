@@ -322,6 +322,26 @@ def _patch_disable(text: str, context: ClassifierContext | None,
     return None
 
 
+def _patch_target_match(text: str, refused_paths: Sequence[str], folder_rules: "_FolderRules",
+                        runtime_bases: Sequence[str], context: ClassifierContext | None,
+                        home: str | None, cwd: str | None) -> Match | None:
+    """Apply write checks to each source and move destination in header order."""
+    # Use the same headers as _patch_disable, but include a final unterminated header.
+    if not text.endswith("\n"):
+        text += "\n"
+    sections = re.split(r'^\*\*\* (Add File|Update File|Delete File|Move to): (.+)\n', text, flags=re.M)
+    for i in range(2, len(sections), 3):
+        target = sections[i].strip()
+        if key := _path_match(target, refused_paths, home, cwd, content_reader=False):
+            return key
+        if page := _launch_page_match(target, runtime_bases, home, cwd, content_reader=False):
+            return page
+        if folder := folder_rules.match(target, home=home, cwd=cwd, content_reader=False,
+                                        resolve=context.resolve if context is not None else None):
+            return folder
+    return None
+
+
 def _command_disable(words: list[str], context: ClassifierContext | None,
                      home: str | None, cwd: str | None) -> Match | None:
     if context is None or not words:
@@ -1309,6 +1329,7 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
                 command_words, _, _ = _unwrap(segment, depth)
             except ValueError:
                 command_words = []
+            patch_target = None
             for index, token in enumerate(segment[:-1]):
                 if token == '<<':
                     delimiter = segment[index + 1]
@@ -1321,6 +1342,9 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
                             disabling = _patch_disable(body, context, home, directory)
                             if disabling is not None:
                                 match = disabling
+                            elif patch_target is None:
+                                patch_target = _patch_target_match(body, paths, folder_rules, runtime_bases,
+                                                                   context, home, directory)
             key = _refused(' '.join(segment), paths)
             if key:
                 matches.append(Match('key-file-read', path=key))
@@ -1339,6 +1363,8 @@ def _shell(text: str, paths: Sequence[str], depth: int = 0,
                         break
                 if folder or match:
                     matches.append(folder or match)
+            if patch_target is not None:
+                matches.append(patch_target)
             piped = None
             if word == "|" and segment:
                 if segment[0] == "echo":
@@ -1425,6 +1451,10 @@ def classify_tool(tool_name: str, tool_input: Mapping[str, object], refused_path
             return disabling
         if isinstance(url, str) and _BRIDGE_ADDRESS.search(url):
             return Match("operator-endpoint")
+        if isinstance(patch, str):
+            target = _patch_target_match(patch, refused_paths, folder_rules, runtime_bases, context, home, cwd)
+            if target is not None:
+                return target
         for field, value in tool_input.items():
             for item in value if isinstance(value, list) else (value,):
                 if isinstance(item, str) and (folder := folder_for(field, item, False)):
