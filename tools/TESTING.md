@@ -319,14 +319,14 @@ Require every name of the module in the Linux log, no skip and equal seals.
 | `test_act_contract` | none |
 | `test_pre_tool_use` | `KeyFolderTests.test_key_folders_supplied` |
 | `test_authority_hooks` | in `GitHookTests`: `test_section_9_git_rows`, `test_reftx_prepared_only`, `test_prepush_every_line`, `test_reftx_new_versus_reachable`, `test_reftx_new_versus_reachable_detached_head`, `test_one_deadline_git` |
-| `test_relay_monitor` | `WindowLockTests.test_leader_record_matches_live_process`, `WindowDoorbellTests.test_real_window_path_uses_the_host_record`, `IdleCostTests.test_idle_bound_doorbell_spawns_nothing_per_poll`, `BoundedStatusTests.test_status_bounded_with_hung_ps`, `FifoCallersTests.test_each_unreadable_form_is_a_snapshot_error`, `LandedWindowBindingTests.test_cc_relay_never_rings`, in `DoorbellExitTests`: `test_window_gone_exits_with_one_line`, `test_unbound_doorbell_still_exits_when_window_goes`, `test_pid_reuse_is_not_alive`, `test_sigterm_cleans_up`, in `ApiFollowerProcessTests`: `test_replaced_follower_preserves_its_exit_with_full_pipe`, `test_closed_stdout_records_transport_failure_and_releases_lock` |
+| `test_relay_monitor` | `WindowLockTests.test_leader_record_matches_live_process`, `WindowDoorbellTests.test_real_window_path_uses_the_host_record`, `IdleCostTests.test_idle_bound_doorbell_spawns_nothing_per_poll`, `BoundedStatusTests.test_status_bounded_with_hung_ps`, `FifoCallersTests.test_each_unreadable_form_is_a_snapshot_error`, `LandedWindowBindingTests.test_cc_relay_never_rings`, `ArmedLineTests.test_encoded_limit_includes_lf`, in `DoorbellExitTests`: `test_window_gone_exits_with_one_line`, `test_unbound_doorbell_still_exits_when_window_goes`, `test_pid_reuse_is_not_alive`, `test_sigterm_cleans_up`, in `ApiFollowerProcessTests`: `test_replaced_follower_preserves_its_exit_with_full_pipe`, `test_closed_stdout_records_transport_failure_and_releases_lock` |
 
 These tests use the real macOS form of the process start, `ps`, kqueue, pipes, signals, process groups, the approval folder path, the service identity or the installed Git and shell.
 The list of `test_relay_monitor` relies on `test_window`, which stays complete on this Mac.
 
 Run the complete module on this Mac when a change touches one of its files:
 
-- `test_relay_monitor`: `tools/adapters/window.py`, `tools/adapters/window_record.py`, or the signal, wait or output code of `tools/adapters/relay-monitor.py`.
+- `test_relay_monitor`: `tools/adapters/window.py`, `tools/adapters/window_record.py`, `tools/adapters/doorbell_note.py`, or the signal, wait or output code of `tools/adapters/relay-monitor.py`.
 - `test_pre_tool_use` and `test_authority_hooks`: `tools/adapters/authority_hooks.py`, `authority-hook.py`, `pre_tool_use.py` or `hook_files.py` in the same folder, or `tools/relay_engine/approval_seal.py`.
 
 If you are not sure, run the complete module on this Mac.
