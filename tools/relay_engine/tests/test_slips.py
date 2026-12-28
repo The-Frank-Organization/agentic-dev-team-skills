@@ -168,6 +168,8 @@ class SlipStore(ClaimStore):
     No real TableDirectory, authenticated key rotation, session replacement,
     provider state, or Platform lifecycle admission is built by this fixture.
     """
+    repository = 'repo-1'
+
     def setUp(self):
         super().setUp()
         for tid, project, name, level in [('tm', PROJECT, 'v3-master', 'master'),
@@ -273,7 +275,9 @@ class SlipStore(ClaimStore):
         self.verify(dc)
         return go, dc
 
-    def act(self, seat=IMPL, repo='repo-1', branch='work', digest=None, kind='commit', path=None):
+    def act(self, seat=IMPL, repo=None, branch='work', digest=None, kind='commit', path=None):
+        repo = self.repository if repo is None else repo
+
         def read(file, algorithm='sha256'):
             try:
                 data = Path(file).read_bytes()

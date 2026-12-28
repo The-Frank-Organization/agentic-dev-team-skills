@@ -26,6 +26,8 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Changed
 
+- An approval of a merge claim names the claim, repository, PR, head and target branch in a `MERGE_CLAIM` line, and the engine refuses it if one of them differs.
+- The orchestrator skills record the reviewed commit of the target branch and compare it directly before the merge.
 - The pair skills say which files a refusal blocks, and how to get them approved again after a finding is withdrawn.
 - Explain the project delivery hold and the operator exception, and count the delivery interval before nudging a seat.
 - Label the legacy root and reviewer checkpoint instructions, remove unshipped lint directives, and clarify hook removal refusals.

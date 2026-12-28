@@ -111,6 +111,11 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
 9. **REVIEW-FOLD** — route blockers/must-haves to the Implementer, then quick-check the fold. Do not rerun the full panel unless design/blast radius changed.
 10. **MERGE/LIVE-VERIFY** — in a native v3 run, the serving Orchestrator Planner requests the merge slip.
     A seat's merge needs the engine's act check to allow it at the PR's head and target.
+    If the merge rests on a reviewer's approval, compare its `Reviewed base` commit with the present commit of the target branch directly before the merge.
+    The engine checks the head and the target branch, but not this commit.
+    If the commits differ or the approval has no such line, stop the merge.
+    Ask the reviewer to check the affected evidence and give a new verdict on the same merge claim.
+    Before merging, verify the new approval and compare the target commit again.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
     When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.
