@@ -740,10 +740,12 @@ const { url, expected } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
                 [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'],
                 text=True, timeout=TEST_PROGRESS_S).strip()
             payload = self.browser_reply(browser_module, fresh_launch, payload)
+            print('P-1 reply browser half ran')
         else:
             status, _, body = self.request(origin, '/api/op/queue.answer', payload=payload, headers=signed)
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)['result']['state'], 'applying')
+            print('P-1 reply browser half not run')
         self.wait_until(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
             "SELECT item_id FROM queue_items WHERE item_id=? AND state='resolved'", (item[0],)).fetchone()))
         history = '/api/read/queue.get?item_id=' + item[0] + '&history_page_size=1'
