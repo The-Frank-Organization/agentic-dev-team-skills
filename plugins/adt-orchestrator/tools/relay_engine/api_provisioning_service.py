@@ -179,6 +179,7 @@ class ClaimRequest:
     role: str
     key_id: str
     parent: str | None
+    new_team: bool = False
 
 
 _SECOND_SEAT_ROLES = {
@@ -240,6 +241,8 @@ def _claim_target(conn, request, now_ms):
                (request.project, request.team))
     if row is None:
         return _open_claim_team(conn, request, now_ms)
+    if request.new_team:
+        return _conflict('team_exists')
     role = levels.get(row[4])
     if role != request.role:
         return _conflict('top_role_mismatch')
@@ -537,6 +540,8 @@ class ProvisioningService:
         return _public_result(outcome.value, root, project)
 
     def claim(self, args: Mapping) -> Mapping | ComponentRefusal:
+        if 'only' in args and (args['only'] != 'new_team' or 'parent' not in args):
+            return _INVALID
         key_id = args['key_id']
         try:
             parsed = UUID(key_id)
@@ -578,7 +583,8 @@ class ProvisioningService:
             refusal = self._reserve(project, key_id, now)
             if refusal is not None:
                 return refusal
-            request = ClaimRequest(args['project'], args['team'], args['role'], key_id, args.get('parent'))
+            request = ClaimRequest(args['project'], args['team'], args['role'], key_id,
+                                   args.get('parent'), new_team='only' in args)
             publication = _ClaimPublication()
             outcome = port.submit(project, ProvisionJob(frozenset({port.ledger_file(project)}),
                                         Act.CLAIM, request, None, root, now, publication))
