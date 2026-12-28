@@ -564,6 +564,9 @@ def _close_held(root, recovery_job_id: str, outcome: Literal['declined', 'closed
             journal.checkpoint('restore-close', {'outcome': outcome})
         _pointer_reverse(journal, root)
         for path in (folder / 'store', folder / 'observed', *sorted(folder.glob('observe-work-*'))):
+            # A stale preview keeps its pinned observation as evidence, also on close replay.
+            if path == folder / 'observed' and records.get('restore-close', {}).get('reason') == 'restore-preview-stale':
+                continue
             if os.path.lexists(path):
                 _restore_parents(path / 'unused', folder)
                 shutil.rmtree(path)
@@ -688,6 +691,22 @@ def probe_live(root) -> LiveProbe:
         return _classify_live_copy(folder)
 
 
+def _new_folder_holds(conn):
+    """Read only unended holds. The id identifies the observed raise in its own catalogue."""
+    rows = _rows(conn, 'SELECT i.project_id, i.subject, i.id, i.at, i.fields '
+                 'FROM store_operator_items i WHERE i.kind = ? AND i.ends IS NULL '
+                 'AND NOT EXISTS (SELECT 1 FROM store_operator_items e WHERE e.ends = i.id) '
+                 'ORDER BY i.id', ('project_held_new_folder',))
+    seen = set()
+    for project, subject, *_ in rows:
+        if project is None:
+            raise ValueError('new-folder hold requires a project')
+        if (project, subject) in seen:
+            raise ValueError('duplicate new-folder hold for project and subject')
+        seen.add((project, subject))
+    return rows
+
+
 def _restore_observation(root, job_path):
     partial, observed = job_path / 'observed.partial', job_path / 'observed'
     for path in (partial, observed, *job_path.glob('observe-work-*')):
@@ -753,6 +772,7 @@ def _restore_observation(root, job_path):
         catalogue_file = work / _RESTORE_CATALOGUE[0]
         with closing(sqlite3.connect(catalogue_file.as_uri() + '?mode=rw', uri=True)) as cat:
             payload = dict(
+                new_folder_holds=_new_folder_holds(cat),
                 stops=_rows(cat, 'SELECT * FROM engine_stops ORDER BY row_id'),
                 events=_rows(cat, 'SELECT * FROM engine_stop_events ORDER BY event_id'),
                 sequence=_stop_sequence(cat),
@@ -838,7 +858,7 @@ def _restore_lost_start_row(journal, staged, start):
 
 
 def _restore_carry(journal, staged, payload, *, start):
-    from relay_engine import catalogue, errors
+    from relay_engine import catalogue, errors, store_items
 
     intent, done = _journal_record(journal, 'restore-carry', lambda target: target == 'machine.sqlite3')
     if done is not None:
@@ -865,6 +885,13 @@ def _restore_carry(journal, staged, payload, *, start):
         cat.execute("INSERT INTO sqlite_sequence VALUES('engine_stop_events',?)", (sequence,)).close()
         cat.execute("DELETE FROM queue_highwaters WHERE project_id IS NULL AND source='stop_events'").close()
         cat.executemany('INSERT INTO queue_highwaters VALUES (?,?,?,?,?)', payload['cursor']).close()
+        if payload.get('new_folder_holds'):
+            # The staged catalogue has its own id sequence. Replay matches by scope and subject.
+            present = {(project, subject) for project, subject, *_ in _new_folder_holds(cat)}
+            for project, subject, _, at, fields in payload['new_folder_holds']:
+                if (project, subject) not in present:
+                    store_items.write_raise(cat, kind='project_held_new_folder', project_id=project,
+                                            subject=subject, at_ms=at, fields=json.loads(fields))
         if start.get('start_fields') is not None:
             _raise_restore_start(cat, start, replay=True)
         try:
@@ -1567,6 +1594,61 @@ def _await_report(journal, root, job_path, report, start):
     journal.receipt(ident, {'item_id': item_id})
 
 
+class _StalePreview(store_steps.FenceBreach, RestoreRefused):
+    """Keep the original fence evidence for callers that handle a live-file breach."""
+
+    def __init__(self, breach):
+        self.before, self.after, self.observed = breach.before, breach.after, breach.observed
+        RestoreRefused.__init__(self, 'restore-preview-stale', breach.observed)
+
+
+@contextmanager
+def _restore_jobs_lock(root):
+    try:
+        with jobs_lock(root):
+            yield
+    except JobsBusy as exc:
+        raise RestoreRefused('jobs-busy', None) from exc
+    except JobsLockError as exc:
+        raise RestoreRefused('jobs-lock-error', exc.errno_name) from exc
+
+
+def _freeze_restore_suspension(journal, root, job_id):
+    from . import store_rechain
+
+    intent, _ = _journal_record(journal, 'restore-suspend', lambda target: target == job_id)
+    if intent is None:
+        journal.intent('restore-suspend', job_id, None,
+                       {'pass_job_ids': list(store_rechain.open_passes(root))})
+
+
+def _confirm_restore_preview(journal, root, start):
+    # The pass checks for suspension under the same lock before it can start or resume.
+    job = start['job_id']
+    with _restore_jobs_lock(root):
+        if start['mode'] == 'readable' and not _rows(
+                journal._conn, "SELECT 1 FROM intents WHERE step IN "
+                "('restore-pointer', 'restore-prepare', 'move') LIMIT 1"):
+            try:
+                _restore_fence_live(store_layout.catalogue_path(root), start, allow_prepared=False)
+            except store_steps.FenceBreach as exc:
+                journal.checkpoint('restore-close', {'outcome': 'closed', 'reason': 'restore-preview-stale'})
+                _close_held(root, job, 'closed')
+                raise _StalePreview(exc) from exc
+        _freeze_restore_suspension(journal, root, job)
+
+
+def _end_restore_suspension(journal, root, job_id):
+    from . import store_rechain
+
+    intent, receipt = _journal_record(journal, 'restore-suspend', lambda target: target == job_id)
+    # Legacy in-flight swaps predate the census and must not end a pass.
+    if intent is not None:
+        store_rechain.end_suspended(root, intent.after['pass_job_ids'], by_job_id=job_id)
+        if receipt is None:
+            journal.receipt(intent.id, intent.after)
+
+
 def restore(root, backup_dir, recovery_job_id: str, *, serving_stopped: bool,
             confirm: bool, now_ms: int, stopped_by: str = 'restore',
             expected_mode: Literal['readable', 'lost'] | None = None,
@@ -1688,7 +1770,8 @@ def restore(root, backup_dir, recovery_job_id: str, *, serving_stopped: bool,
             if start.get('minting') is True:
                 _mint_staged(journal, staged, classes, start)
             if readable:
-                _restore_carry(journal, staged, start['payload'], start=start)
+                with _restore_jobs_lock(root):
+                    _restore_carry(journal, staged, start['payload'], start=start)
                 if 'restore-excluded' not in checkpoints:
                     checkpoint('restore-excluded', _restore_excluded(staged, start['payload']))
             elif start.get('start_fields') is not None:
@@ -1703,6 +1786,7 @@ def restore(root, backup_dir, recovery_job_id: str, *, serving_stopped: bool,
         if confirm and 'restore-done' not in checkpoints:
             if 'restore-swapped' not in checkpoints:
                 if 'restore-swap' not in checkpoints:
+                    _confirm_restore_preview(journal, root, start)
                     # New minting jobs arm step 4a even with no mint targets.
                     # Honor step 4a records seeded by the prior pointer-only path.
                     if start.get('minting') is True or ('minting' not in start and _rows(
@@ -1722,6 +1806,7 @@ def restore(root, backup_dir, recovery_job_id: str, *, serving_stopped: bool,
                     _restore_move(journal, root, source, target, len(relative.parts) in (1, 3),
                                   lost_install=not readable and name == 'machine.sqlite3')
                 checkpoint('restore-swapped', True)
+            _end_restore_suspension(journal, root, job_id)
             if not readable:
                 _restore_record_lost_stop(journal, root, stopped_by)
             if start.get('await_confirmation') is True:

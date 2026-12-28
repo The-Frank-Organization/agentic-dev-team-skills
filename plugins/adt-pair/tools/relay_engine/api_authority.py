@@ -93,7 +93,7 @@ class _PrJob:
                      'remedy': errors.authority_remedy(answer.code) if answer.code else None}
             if answer.slip_id is not None:
                 value['slip_id'] = answer.slip_id
-        return JobOutcome(conn.total_changes != before, value)
+        return JobOutcome(conn.total_changes != before, value, records=self.custody.token)
 
 
 class _AuthorityPort:

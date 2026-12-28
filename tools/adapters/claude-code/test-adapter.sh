@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -u
+# With no argument run the full suite. With "shell" run only the shell cases.
+shell_only=0
+if [ "$#" -eq 1 ] && [ "$1" = shell ]; then
+  shell_only=1
+elif [ "$#" -ne 0 ]; then
+  echo "Usage: test-adapter.sh [shell]" >&2
+  exit 2
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOLS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ROOT="$(cd "$TOOLS_DIR/.." && pwd)"
@@ -936,6 +945,10 @@ assert_case_engine_json_origin "e3-plugin-update-keeps-old-hook-engine-json" "$e
 assert_relay_version "e3-plugin-update-keeps-old-version-triad" "$e3_plugin_old/tools/relay" "$e3_plugin_old/tools" "$e3_expected_kit" "$e3_plugin_old_fingerprint" || fail=1
 assert_case_engine_json_origin "e3-plugin-repoint-new-hook-engine-json" "$engine_dirty" "$e3_plugin_new" "$e3_plugin_home" "$PATH_WITH_DECOY" 2 B || fail=1
 assert_relay_version "e3-plugin-repoint-new-version-triad" "$e3_plugin_new/tools/relay" "$e3_plugin_new/tools" "$e3_expected_kit" "$e3_plugin_new_fingerprint" || fail=1
+
+if [ "$shell_only" -eq 1 ]; then
+  exit "$fail"
+fi
 
 adapter_client_log="$tmp/adapter-client-unittest.log"
 adapter_client_pyc_before="$tmp/adapter-client-pyc-before"

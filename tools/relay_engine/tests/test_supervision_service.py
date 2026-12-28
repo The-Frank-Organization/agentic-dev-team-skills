@@ -1,18 +1,25 @@
 """The alpha supervisor is owned by the actual service start and stop."""
 
-from contextlib import ExitStack, closing, redirect_stderr
+from contextlib import ExitStack, closing, contextmanager, redirect_stderr
 from dataclasses import asdict
+import hashlib
+import importlib.util
 from io import StringIO
 import json
 import os
+from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
 from relay_engine import api_act, api_platform, api_schema, api_writer, api_xproject, lifecycle_state, store_layout, supervision
+from relay_engine import lifecycle_paths
 from relay_engine.tests import test_api_service as service_tests
 from relay_engine.api_principals import ServicePrincipal
 from relay_engine.operator_queue import kinds, records
@@ -487,18 +494,35 @@ class SupervisionServiceTests(unittest.TestCase):
             self.service.stop()
 
     def test_supervisor_stop_inside_landed_attempt(self):
+        module = os.path.realpath(__file__)
+        parent = ['parent-module', module, hashlib.sha256(Path(module).read_bytes()).hexdigest(),
+                  sys.dont_write_bytecode, sys.pycache_prefix,
+                  os.path.exists(importlib.util.cache_from_source(module))]
+        # Keep the records separate from unittest progress in a combined log.
+        print('\n' + json.dumps(parent), flush=True)
         for mode in ('blocked', 'idle'):
-            with self.subTest(mode=mode):
+            with _stop_scratch(self) as (root, identity), self.subTest(mode=mode):
                 child = subprocess.run(
                     [sys.executable, '-B', '-c',
                      'from relay_engine.tests.test_supervision_service import run_stop_witness; '
                      'run_stop_witness()'],
-                    env=dict(os.environ, RELAY_7A_STOP_MODE=mode),
+                    env=dict(os.environ, RELAY_7A_STOP_MODE=mode, RELAY_7A_STOP_ROOT=str(root)),
                     capture_output=True, text=True, timeout=60,
                 )
+                self.assertEqual(_directory_identity(root), identity, root)
                 events = [json.loads(line) for line in child.stdout.splitlines() if line.startswith('[')]
                 observed = dict((event[0], event[1:]) for event in events)
                 failure = (child.returncode, child.stdout, child.stderr)
+                self.assertIn('scratch-base', observed, failure)
+                event = observed['scratch-base']
+                name, device, inode, size = event[:4]
+                self.assertLessEqual(size, 104 if sys.platform == 'darwin' else 108, failure)
+                _check_module_origin(self, event, parent)
+                print('\n' + json.dumps(['child-module', mode, *event[4:]]), flush=True)
+                if mode == 'blocked':
+                    _check_blocked_base(self, root, name, device, inode)
+                else:
+                    self.assertEqual(os.listdir(root), [], failure)
                 self.assertIn('supervisor', observed, failure)
                 self.assertIn('writer', observed, failure)
                 names = [event[0] for event in events]
@@ -646,11 +670,82 @@ class SupervisionServiceTests(unittest.TestCase):
             emit('stop-return', time.monotonic(), result, worker.thread.is_alive())
 
 
+def _directory_identity(path):
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise AssertionError(('expected a directory', path, info))
+    return info.st_dev, info.st_ino, info.st_uid
+
+
+@contextmanager
+def _stop_scratch(case):
+    # The blocked child exits without running its cleanup. Its parent owns this tree.
+    root = Path(tempfile.mkdtemp(prefix='e-', dir=os.path.realpath('/tmp')))
+    identity = _directory_identity(root)
+    case.assertEqual(identity[2], os.getuid(), root)
+    try:
+        case.assertEqual(stat.S_IMODE(os.lstat(root).st_mode), 0o700, root)
+        yield root, identity
+    finally:
+        case.assertEqual(_directory_identity(root), identity, root)
+        shutil.rmtree(root)
+        with case.assertRaises(FileNotFoundError):
+            os.lstat(root)
+
+
+def _check_blocked_base(case, root, name, device, inode):
+    case.assertEqual(os.listdir(root), [name])
+    case.assertEqual(_directory_identity(root / name), (device, inode, os.getuid()))
+
+
+def _setup_stop_witness(case, root):
+    factory = tempfile.TemporaryDirectory
+    redirected = False
+
+    def allocate(*args, **kwargs):
+        nonlocal redirected
+        directory = kwargs['dir'] if 'dir' in kwargs else None
+        if len(args) > 2:
+            directory = args[2]
+        if not args and directory == '/tmp' and 'prefix' in kwargs and kwargs['prefix'] == 'as-':
+            case.assertFalse(redirected, 'duplicate stop fixture')
+            redirected = True
+            kwargs['dir'] = root
+        else:
+            if directory is None:
+                directory = tempfile.gettempdir()
+            case.assertEqual(os.path.commonpath((root, os.path.realpath(directory))), str(root))
+        return factory(*args, **kwargs)
+
+    with patch.object(tempfile, 'TemporaryDirectory', side_effect=allocate):
+        case.setUp()
+    case.assertTrue(redirected, 'missing stop fixture')
+    case.assertEqual(case.base.parent, root)
+    case.assertTrue(case.base.name.startswith('as-'))
+
+
+def _check_module_origin(case, event, parent_record):
+    module, digest, no_write, _, _ = event[4:]
+    case.assertEqual(module, parent_record[1])
+    case.assertEqual(digest, parent_record[2])
+    case.assertIs(no_write, True)
+
+
 def run_stop_witness():
     # Blocked mode deliberately exits through the product hard observer in its own process.
     case = SupervisionServiceTests('test_supervisor_stop_inside_landed_attempt')
-    case.setUp()
+    root = Path(os.environ['RELAY_7A_STOP_ROOT'])
     try:
+        _setup_stop_witness(case, root)
+        device, inode, _ = _directory_identity(case.base)
+        path = lifecycle_paths.socket_path(store_layout.read_store_id(case.root), platform=sys.platform,
+                                           environ=os.environ, home=str(case.home))
+        size = len(os.fsencode(path)) + 1
+        module = os.path.realpath(__file__)
+        event = ['scratch-base', case.base.name, device, inode, size, module,
+                 hashlib.sha256(Path(module).read_bytes()).hexdigest(), sys.dont_write_bytecode,
+                 sys.pycache_prefix, os.path.exists(importlib.util.cache_from_source(module))]
+        print(json.dumps(event), flush=True)
         case.stop_witness(os.environ['RELAY_7A_STOP_MODE'])
     finally:
         case.doCleanups()

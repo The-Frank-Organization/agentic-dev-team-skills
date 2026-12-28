@@ -4049,15 +4049,26 @@ threading.Thread(target=deliver_signal, daemon=True).start()
                     child.kill()
                     child.communicate(timeout=3)
 
-    def _wait_for_child_start(self, child):
-        self.assertTrue(select.select([child.stdout], [], [], CHILD_START_S)[0],
-                        'missing child startup marker')
+    def _wait_for_child_start(self, child, *, timeout=CHILD_START_S):
+        self.assertTrue(select.select([child.stdout], [], [], timeout)[0], 'missing child startup marker')
 
     def test_child_start_wait_accepts_delayed_endpoint(self):
-        script = "import time; time.sleep(4); print('endpoint', flush=True)"
-        with subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE) as child:
+        script = "import sys; sys.stdin.readline(); print('endpoint', flush=True)"
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as child:
             try:
-                self._wait_for_child_start(child)
+                real_select = select.select
+
+                def release_and_wait(readers, writers, errors, timeout):
+                    self.assertEqual(timeout, CHILD_START_S)
+                    child.stdin.write(b'go\n')
+                    child.stdin.flush()
+                    return real_select(readers, writers, errors, timeout)
+
+                wait = Mock(side_effect=release_and_wait)
+                with patch.object(sys.modules[__name__], 'select', Mock(select=wait)):
+                    self._wait_for_child_start(child)
+                wait.assert_called_once_with([child.stdout], [], [], CHILD_START_S)
                 self.assertEqual(child.stdout.readline(), b'endpoint\n')
             finally:
                 if child.poll() is None:
@@ -4071,10 +4082,10 @@ threading.Thread(target=deliver_signal, daemon=True).start()
             try:
                 started = time.monotonic()
                 with self.assertRaisesRegex(AssertionError, 'missing child startup marker'):
-                    self._wait_for_child_start(child)
+                    self._wait_for_child_start(child, timeout=1)
                 elapsed = time.monotonic() - started
-                self.assertGreaterEqual(elapsed, CHILD_START_S - 0.1)
-                self.assertLess(elapsed, CHILD_START_S + 5)
+                self.assertGreaterEqual(elapsed, 0.9)
+                self.assertLess(elapsed, 6)
                 self.assertIsNone(child.poll())
             finally:
                 if child.poll() is None:
@@ -4840,14 +4851,26 @@ service.serve_forever()
         if not any(directory.iterdir()):
             directory.rmdir()
 
-    def _make_legacy_neighbour(self, other_root):
-        endpoint = Path(daemon.socket_path(str(other_root), override=''))
+    def _legacy_base(self) -> Path:
+        return self.base / 'le'
+
+    def _make_legacy_neighbour(self, other_root, private_base) -> tuple[Path, tuple[int, int]]:
+        legacy = Path('/tmp/relay-engine')
+        default = Path(daemon.socket_path(str(other_root), override=''))
+        endpoint = private_base / default.relative_to(legacy)
+        self.assertTrue(endpoint.resolve().is_relative_to(self.base), 'endpoint outside private base')
+        self.assertFalse(endpoint.is_relative_to(legacy))
+        self.assertFalse(endpoint.resolve().is_relative_to(legacy.resolve()))
         child = """import os
 import sys
 from pathlib import Path
 from relay_engine import daemon
-endpoint = Path(daemon.socket_path(sys.argv[1], override=''))
-endpoint.parent.parent.mkdir(mode=0o700, exist_ok=True)
+default = Path(daemon.socket_path(sys.argv[1], override=''))
+endpoint, private_base = map(Path, sys.argv[2:])
+if (endpoint != private_base / default.parent.name / 's'
+        or not endpoint.resolve().is_relative_to(private_base.resolve())):
+    raise AssertionError('invalid private neighbour endpoint')
+private_base.mkdir(mode=0o700)
 try:
     endpoint.parent.mkdir(mode=0o700)
 except FileExistsError:
@@ -4861,7 +4884,7 @@ with daemon.prepare_socket(str(endpoint)):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]),
                    PYTHONDONTWRITEBYTECODE='1')
         env.pop('RELAY_SOCKET', None)
-        cmd = [sys.executable, '-c', child, str(other_root)]
+        cmd = [sys.executable, '-c', child, str(other_root), str(endpoint), str(private_base)]
         try:
             completed = subprocess.run(cmd, env=env, capture_output=True, timeout=60)
             status = completed.returncode
@@ -4884,6 +4907,7 @@ with daemon.prepare_socket(str(endpoint)):
         self.assertTrue(stat.S_ISDIR(info.st_mode))
         self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (os.geteuid(), 0o700))
         self.assertTrue(stat.S_ISSOCK(endpoint.lstat().st_mode))
+        return endpoint, identity
 
     def test_no_2_9_7_paths_touched(self):
         self._assert_no_2_9_7_paths(neighbour=False)
@@ -4893,9 +4917,17 @@ with daemon.prepare_socket(str(endpoint)):
 
     def _assert_no_2_9_7_paths(self, *, neighbour):
         legacy = Path('/tmp/relay-engine')
-        bases = (legacy, Path(os.path.realpath(legacy)))
+        private_base = self._legacy_base()
+        bases = (legacy, legacy.resolve(), private_base, private_base.resolve())
         real_mkdir = os.mkdir
         real_bind = socket.socket.bind
+        real_socket_path = daemon.socket_path
+
+        def socket_path(canonical_root, override=None):
+            result = real_socket_path(canonical_root, override=override)
+            if override or not Path(result).is_relative_to(legacy):
+                return result
+            return str(private_base / Path(result).relative_to(legacy))
 
         def deny_legacy(path):
             if not isinstance(path, (str, bytes, os.PathLike)):
@@ -4917,13 +4949,15 @@ with daemon.prepare_socket(str(endpoint)):
             deny_legacy(address)
             return real_bind(sock, address)
 
-        real_start = self.service.start
+        def metadata(path):
+            info = path.lstat()
+            return info.st_dev, info.st_ino, info.st_mode
 
-        def start():
-            if neighbour:
-                with tempfile.TemporaryDirectory() as root:
-                    self._make_legacy_neighbour(Path(root).resolve())
-            return real_start()
+        if neighbour:
+            other_root = self.base / 'other'
+            other_root.mkdir(mode=0o700)
+            endpoint, identity = self._make_legacy_neighbour(other_root, private_base)
+            before = metadata(endpoint), metadata(endpoint.parent)
 
         class Environment(dict):
             def get(self, key, default=None):
@@ -4935,16 +4969,28 @@ with daemon.prepare_socket(str(endpoint)):
                     raise AssertionError('legacy endpoint read')
                 return super().__getitem__(key)
         with (patch.object(os, 'environ', Environment(os.environ)),
-              patch.object(self.service, 'start', start),
+              patch.object(daemon, 'socket_path', socket_path),
               patch.object(os, 'mkdir', mkdir),
               patch.object(socket.socket, 'bind', bind)):
+            private_own = Path(daemon.socket_path(self.service.store_root, override='')).parent
+            self.assertEqual(private_own.parent, private_base)
+            if neighbour:
+                self.assertEqual(daemon.socket_path(str(other_root), override=''), str(endpoint))
+                self.assertNotEqual(private_own.name, endpoint.parent.name)
             self.start()
             runtime = self.service.runtime_dir
             self.service.stop()
+        if neighbour:
+            self.assertTrue(os.path.lexists(endpoint), 'neighbour socket missing')
+            self.assertEqual((metadata(endpoint), metadata(endpoint.parent)), before)
+            self._remove_owned_legacy_socket(endpoint.parent, identity)
+            self.assertFalse(os.path.lexists(endpoint.parent))
         self.assertFalse((self.root / '.engine').exists())
         own_directory = Path(daemon.socket_path(self.service.store_root, override='')).parent
         self.assertFalse(os.path.lexists(own_directory),
                          f'legacy socket directory remains: {own_directory}')
+        self.assertFalse(os.path.lexists(private_own),
+                         f'private legacy socket directory remains: {private_own}')
         self.assertFalse(os.path.lexists(runtime), f'store runtime directory remains: {runtime}')
         parent = self.home / '.adt'
         if sys.platform == 'darwin' and os.path.lexists(parent):
@@ -5976,6 +6022,7 @@ class EngineServeSealSetupTests(unittest.TestCase):
 
     def test_production_records_render_across_restart_and_refuse_old_ledger(self):
         import sqlite3
+        from relay_engine import account_layout, account_paths
         from relay_engine import api_service, approval_seal, approvals, authority, merges, owner_start
         from relay_engine import seal_wiring, slips
         from relay_engine.tests import records_seal, records_support, test_merges
@@ -5986,9 +6033,24 @@ class EngineServeSealSetupTests(unittest.TestCase):
         root, seal_root = base / 'store', base / 'seal'
         self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
+        home = base / 'home'
+        home.mkdir(mode=0o700)
+        self.enterContext(patch.object(account_paths, 'account_home', return_value=str(home)))
+        real_ensure = account_layout.ensure_account_folder
+
+        def ensure_private(destination):
+            self.assertEqual(destination, str(home), 'account home outside private base')
+            return real_ensure(destination)
+
+        ensure = self.enterContext(patch.object(account_layout, 'ensure_account_folder',
+                                                side_effect=ensure_private))
         selection = owner_start.StartSelection.checked(
             str(root), str(uuid4()), P, project_name='production-fixture', initialize=True)
         frame = owner_start.production_birth(selection, lambda *_: None)
+        ensure.assert_called_once_with(str(home))
+        account = (home / '.adt').lstat()
+        self.assertTrue(stat.S_ISDIR(account.st_mode))
+        self.assertEqual((account.st_uid, stat.S_IMODE(account.st_mode)), (os.geteuid(), 0o700))
         receipt = store_layout._decode_idle_receipt(frame)
         ledger = store_layout.ledger_path(root, P)
         # Use the Authority fixtures for seats, repositories and draft context.

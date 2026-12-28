@@ -252,6 +252,8 @@ def apply_authority(target, job: ApplyJob, now_ms: int) -> ApplyResult:
         if outcome.status == 'stale':
             return ApplyResult('stale', None, outcome.stale_pin, None, None)
         raise ValueError('unknown Authority outcome')
+    except merges.NoticeUnfiled:
+        return ApplyResult('transient', None, None, None, 'notice_unfiled')
     except approvals.ApplyRefused as exc:
         return ApplyResult('refused', None, None, exc.code, None)
     except ValueError:
@@ -277,6 +279,43 @@ def _apply_owning_ledger(ledger_conn, kind, name, kwargs, now_ms):
     return call(ledger_conn, now_ms=now_ms, **kwargs)
 
 
+def _unfiled_key(project_id, item_id):
+    return {'project_id': project_id, 'item_id': item_id, 'cause': 'notice_unfiled'}
+
+
+def _warn_unfiled(conn, item_id, apply_key, now_ms) -> None:
+    row = records._one(conn,
+        'SELECT i.project_id,i.actor_address,i.pins,a.answer FROM queue_items i '
+        "JOIN queue_answers a USING(item_id) WHERE i.item_id=? AND i.kind='merge_go_ahead'", (item_id,))
+    if row is None:
+        return
+    project, actor, pins, answer = row
+    decision = {'go_ahead': 'go-ahead', 'go_ahead_without_review': 'go-ahead without review'}[
+        json.loads(answer)['choice']]
+    text = kinds.GO_AHEAD_UNFILED_TEXT.format(decision=decision, pr=json.loads(pins)['pr'])
+    request = records.RaiseRequest('notice', 'answer_faulted', project, {'sentence': text}, {},
+        _unfiled_key(project, item_id), apply_key + ':notice_unfiled', actor_address=actor)
+    # A refused warning must not prevent this pass from applying the next answer.
+    records.raise_item(conn, records.InternalWriter(), request, now_ms, enabled=kinds.ENABLED_TAGS)
+
+
+def _end_unfiled_warning(conn, item, principal, now_ms) -> None:
+    if item['kind'] != 'merge_go_ahead':
+        return
+    project = item['project_id']
+    key = _unfiled_key(project, item['item_id'])
+    warning = records._one(conn,
+        "SELECT item_id FROM queue_conditions WHERE kind='notice' AND subkind='answer_faulted' "
+        "AND project_id=? AND condition_key=? AND raiser=? AND closed_at_ms IS NULL",
+        (project, kinds.condition_key('notice', 'answer_faulted', key), records.principal_scope(principal)[1]))
+    if warning is None:
+        return
+    records.clear_condition(conn, principal, warning[0], 'notice', 'answer_faulted', project, key, now_ms)
+    # Dismissal leaves retries in the outbox. Retain the history of delivered notifications.
+    records._write(conn, "UPDATE queue_notifications SET state='retired',next_attempt_at_ms=NULL "
+                   "WHERE item_id=? AND state IN ('pending','held')", (warning[0],))
+
+
 def confirm(catalogue_conn, item_id, result: ApplyResult, now_ms) -> None:
     conn = catalogue_conn
     answer = records._one(conn, 'SELECT phase,apply_key FROM queue_answers WHERE item_id=?', (item_id,))
@@ -284,6 +323,8 @@ def confirm(catalogue_conn, item_id, result: ApplyResult, now_ms) -> None:
         return
     if result.status == 'transient':
         records._write(conn, 'UPDATE queue_answers SET last_reason=? WHERE item_id=?', (result.reason, item_id))
+        if result.reason == 'notice_unfiled':
+            _warn_unfiled(conn, item_id, answer[1], now_ms)
         return
     states = {'applied': 'resolved', 'stale': 'superseded', 'refused': 'refused', 'faulted': 'faulted'}
     state = states[result.status]
@@ -301,6 +342,7 @@ def confirm(catalogue_conn, item_id, result: ApplyResult, now_ms) -> None:
     condition = records._one(conn, 'SELECT clear_requested,closed_at_ms FROM queue_conditions WHERE item_id=?', (item_id,))
     if condition is not None and condition[1] is None and (result.status == 'stale' or condition[0]):
         records._close_condition(conn, item_id, revision, state, principal, now_ms)
+    _end_unfiled_warning(conn, item, principal, now_ms)
     if result.status == 'faulted':
         request = records.RaiseRequest('notice', 'answer_faulted', item['project_id'],
             {'sentence': kinds.ANSWER_FAULTED_TEXTS[item['kind']]}, {},

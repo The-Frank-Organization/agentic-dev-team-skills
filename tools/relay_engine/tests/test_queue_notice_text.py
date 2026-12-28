@@ -112,6 +112,15 @@ class TestNoticeText(unittest.TestCase):
                                  {'row_id':str(self.counter)},str(self.counter))
         return records.raise_item(self.conn,records.InternalWriter(),req,100,enabled=kinds.ENABLED_TAGS)
 
+    def test_restore_report_text_unchanged(self):
+        path = '/restore/<project>/report.txt'
+        item = self.n.StoreItemRow(1, 'report_awaiting_confirmation', None, 'J', None, 0,
+                                   {'report_path': path})
+        self.assertEqual(self.n.store_item_texts(item), ({
+            'sentence': 'Projects wait until you confirm you have seen the report of restore job J: '
+                        'run adt store confirm-report J. The report is at /restore/<project>/report.txt.'
+        }, {}))
+
     def test_notice_subkinds_match_catalogue(self):
         self.assertEqual(len(kinds.NOTICE_SUBKINDS),32)
         self.assertEqual(len(kinds.NO_PROJECT_SUBKINDS),15)

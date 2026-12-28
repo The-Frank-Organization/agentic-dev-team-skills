@@ -313,8 +313,12 @@ def store_item_texts(row: StoreItemRow) -> tuple[Mapping[str, str], Mapping] | s
             return f'bad_field:{name}'
 
     if row.kind == 'report_awaiting_confirmation':
-        sentence = (f'Projects wait until you confirm you have seen the report of restore job {row.subject}: '
-                    f'run adt store confirm-report {row.subject}. The report is at {fields["report_path"]}.')
+        if row.project_id is None:
+            sentence = (f'Projects wait until you confirm you have seen the report of restore job {row.subject}: '
+                        f'run adt store confirm-report {row.subject}. The report is at {fields["report_path"]}.')
+        else:
+            sentence = (f'Project <project> waits until you confirm the report of new-folder pass {row.subject}: '
+                        f'{fields["report_path"]}.')
         pins = {}
     else:
         command, scope, at = fields['command'], fields['scope'], fields['started_at']

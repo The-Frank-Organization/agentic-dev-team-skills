@@ -131,6 +131,46 @@ class TestDelivery(unittest.TestCase):
             "generation": str(binding.generation if generation is None else generation),
         }, state=state)
 
+    def test_go_ahead_notice_is_offered_again(self):
+        from relay_engine import queries
+        from relay_engine.tests import test_merges as merge_cases
+
+        case = merge_cases.TestMergeClaims()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        seat = merge_cases.ORCH
+        claim = case.merge_claim(target="main")
+        case.assert_operator_pending(case.request_merge(claim))
+        before = case.conn.execute("SELECT max(handle) FROM relays").fetchone()[0]
+
+        def generation(session):
+            return case.conn.execute(
+                "SELECT generation FROM seat_sessions WHERE id=?", (session,)).fetchone()[0]
+
+        def page(generation):
+            return [(row.relay_id, row.reoffer) for row in queries.deliverable_page(
+                case.conn, seat.seat_id, generation, 10, after_handle=before).rows]
+
+        first = queries.record_session(case.conn, "first", "codex", seat.seat_id, case.clock)
+        outcome = merge_cases.merges.operator_go_ahead(
+            case.conn, claim, case.repository, case.pr, case.head, "main", "operator", case.clock,
+            surface="page", apply_key="notice-delivery")
+        self.assertEqual(outcome.status, "applied")
+        original = generation(first)
+        offered = page(original)
+        self.assertEqual(len(offered), 1)
+        notice, again = offered[0]
+        self.assertFalse(again)
+        queries.mark_delivered(case.conn, notice, seat.seat_id, original, case.clock)
+        self.assertEqual(page(original), [])
+        queries.end_session(case.conn, first, case.clock)
+        later = case.submit(merge_cases.draft(to=seat.address, subject="Later relay", bundle="merge-work"))
+        second = queries.record_session(case.conn, "second", "codex", seat.seat_id, case.clock)
+        self.assertEqual(generation(second), original + 1)
+        self.assertEqual(page(generation(second)), [(notice, True), (later.relay_id, False)])
+        queries.mark_opened(case.conn, notice, seat.seat_id, case.clock)
+        self.assertEqual(page(generation(second)), [(later.relay_id, False)])
+
     def test_is_open_answers(self):
         self.assertEqual(self.success(self.is_open()), {"state": "open"})
         self.assertEqual(self.success(self.is_open(generation=999)), {"state": "closed"})

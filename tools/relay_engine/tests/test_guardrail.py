@@ -264,15 +264,234 @@ class TestGuardrail(unittest.TestCase):
         self.assertEqual(fresh["operator_commands"]["stop"], [["adt", "engine", "stop"]])
         self.assertIn("adt engine stop", fresh["effects"]["operator-only"]["command_shapes"])
 
+    def check_search(self, cases):
+        for row, text, home, expected in cases:
+            with self.subTest(row=row, text=text):
+                actual = g.classify_tool("Bash", {"command": text}, REFUSED, home=home)
+                self.assertEqual(actual, expected)
+
+    def test_search_pattern_is_inert(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G1-01", "rg -n 'pr claim|gh pr merge' protocol.md | head -20", "/fake/home", None),
+            ("G1-02", "rg 'pr claim|gh pr merge' docs | head -20", "/fake/home", None),
+            ("G1-03", "rg \"pr claim|gh pr merge\" docs", "/fake/home", None),
+            ("G1-04", "rg -e 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-05", "rg -e'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-06", "rg -e abc -e 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-07", "rg --regexp='pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-08", "grep --regexp 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-09", "rg -in 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-10", "grep -in 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-11", "grep -rn 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-12", "rg -- 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-13", "grep --color 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-14", "rg 'pr claim|gh pr merge' docs 2>/dev/null", "/fake/home", None),
+            ("G1-15", "rg 'pr claim|gh pr merge' docs 2>&1 | wc", "/fake/home", None),
+            ("G1-16", "rg 'pr claim|gh pr merge' docs | grep text", "/fake/home", None),
+            ("G1-17", "rg text docs | rg 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-18", "pwd; rg 'pr claim|gh pr merge' docs && pwd", "/fake/home", None),
+            ("G1-19", "bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G1-20", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | head", "/fake/home", None),
+            ("G1-21", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | tail", "/fake/home", None),
+            ("G1-22", "rg 'pr claim|gh pr merge' docs 2 >/dev/null", "/fake/home", None),
+            ("G1-23", ">/dev/null rg 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-24", "pwd\n\nrg 'pr claim|gh pr merge' docs\n\n", "/fake/home", None),
+            ("G1-25", "rg 'pr claim|gh pr merge' ~/notes", "/fake/home", None),
+            ("G1-26", "rg 'pr claim|gh pr merge' '~/notes'", "/fake/home", None),
+            ("G1-27", "rg 'pr claim|gh pr merge' ~/notes 2>/dev/null", "/fake/home", None),
+            ("G1-28", "for x in a\ndo\nrg 'pr claim|gh pr merge' docs\ndone", "/fake/home", R),
+            ("G1-29", "grep -F 'gh pr merge 12' README.md", "/fake/home", None),
+            ("G1-30", "/usr/bin/egrep -n 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-31", "fgrep 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-32", "rg --color=always 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-33", "rg -g '*.md' 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-34", "grep 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-35", "rg -n -m 1 --hidden --glob=foo 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-36", "rg 'git push' docs", "/fake/home", None),
+            ("G1-37", "rg 'gh api -X PUT' docs", "/fake/home", None),
+            ("G1-38", "grep 'git push' docs", "/fake/home", None),
+            ("G1-39", "grep 'gh api -X PUT' docs", "/fake/home", None),
+            ("G1-40", "rg -e 'git push' docs/", "/fake/home", None),
+            ("G1-41", "pwd && echo start && true && ls . && cat a && head a && tail a && wc a && git log -3 && gh pr view 12 && bash -c true && sh -c true && /bin/zsh -c true && zsh -c true\nrg 'pr claim|gh pr merge' docs", "/fake/home", None),
+        ))
+
+    def test_search_beside_real_effect(self):
+        C = g.Match("pr-merge", flags=frozenset({"unparsed", "compound"}))
+        U = self.command("gh pr merge 12 --repo O/R")
+        PIN = self.command(f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}")
+        PUSH = self.command("git push origin HEAD:refs/heads/main")
+        self.assertEqual(U, g.Match("pr-merge", repository="O/R", pr=12))
+        self.assertEqual(PIN, g.Match("pr-merge", repository="O/R", pr=12, head=HEAD, flags=frozenset({"pinned"})))
+        self.assertEqual(PUSH, g.Match("protected-push", ref="refs/heads/main"))
+        self.check_search((
+            ("G2-01", "gh pr merge 12 --repo O/R; rg 'pr claim|gh pr merge' docs", "/fake/home", U),
+            ("G2-02", "rg 'pr claim|gh pr merge' docs && gh pr merge 12 --repo O/R", "/fake/home", U),
+            ("G2-03", f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}; rg 'pr claim|gh pr merge' docs", "/fake/home", PIN),
+            ("G2-04", f"rg 'pr claim|gh pr merge' docs && gh pr merge 12 --repo O/R --match-head-commit {HEAD}", "/fake/home", PIN),
+            ("G2-05", f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}; gh pr merge 12 --repo O/R; rg 'pr claim|gh pr merge' docs", "/fake/home", C),
+            ("G2-06", "git push origin HEAD:refs/heads/main; rg 'pr claim|gh pr merge' docs", "/fake/home", PUSH),
+            ("G2-07", "git push origin HEAD:refs/heads/main; rg 'git push'", "/fake/home", PUSH),
+            ("G2-08", "git push origin HEAD:refs/heads/main; rg 'gh api -X PUT'", "/fake/home", PUSH),
+        ))
+
+    def test_search_output_must_be_inert(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G3-01", "rg 'pr claim|gh pr merge' docs | sh", "/fake/home", R),
+            ("G3-02", "rg 'pr claim|gh pr merge' docs | head | sh", "/fake/home", R),
+            ("G3-03", "(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-04", "for x in a; do rg 'pr claim|gh pr merge' docs; done | sh", "/fake/home", R),
+            ("G3-05", "rg 'pr claim|gh pr merge' docs |& sh", "/fake/home", R),
+            ("G3-06", "rg 'pr claim|gh pr merge' docs &", "/fake/home", R),
+            ("G3-07", "sort <(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-08", "echo $(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-09", "echo `rg 'pr claim|gh pr merge' docs`", "/fake/home", R),
+            ("G3-10", "eval \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G3-11", "sh <<< \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G3-12", "xargs rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-13", "rg 'pr claim|gh pr merge' docs > 1", "/fake/home", R),
+            ("G3-14", "rg 'pr claim|gh pr merge' docs > file", "/fake/home", R),
+            ("G3-15", "exec > file; rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-16", "bash -lc \"rg 'pr claim|gh pr merge' docs\" > file", "/fake/home", R),
+            ("G3-17", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | sh", "/fake/home", R),
+            ("G3-18", "rg 'pr claim|gh pr merge' docs > /dev/null.more", "/fake/home", R),
+            ("G3-19", "rg 'pr claim|gh pr merge' docs |\nsh", "/fake/home", R),
+            ("G3-20", "rg 'pr claim|gh pr merge' docs |\nhead", "/fake/home", R),
+            ("G3-21", "rg 'pr claim|gh pr merge' docs 12>/dev/null", "/fake/home", R),
+            ("G3-22", "rg 'pr claim|gh pr merge' docs >/dev/null2", "/fake/home", R),
+            ("G3-23", "rg 'pr claim|gh pr merge' docs 2>&12", "/fake/home", R),
+            ("G3-24", "rg 'pr claim|gh pr merge' docs/ >~/null", "/dev", R),
+            ("G3-25", "rg 'pr claim|gh pr merge' docs/ >~/null", "/fake/home", R),
+            ("G3-26", "rg 'pr claim|gh pr merge' docs/ >~/dev/null", "", R),
+            ("G3-27", "rg 'pr claim|gh pr merge' docs/ >~", "/dev/null", R),
+            ("G3-28", "rg 'pr claim|gh pr merge' docs/ >\"/dev\"~", "/null", R),
+            ("G3-29", "bash -lc \"rg 'pr claim|gh pr merge' docs/ >~/null\"", "/dev", R),
+            ("G3-30", "rg 'pr claim|gh pr merge' docs/ | ~", "/fake/head", R),
+            ("G3-31", "rg 'pr claim|gh pr merge' docs/ | ~\n", "/fake/head", R),
+            ("G3-32", "eval 'exec >file'\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-33", "trap 'exec >file' DEBUG\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-34", "source ./setup.sh\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-35", ". ./setup.sh\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-36", "for PATH in ./bin\ndo\nrg 'pr claim|gh pr merge' docs\ndone", "/fake/home", R),
+            ("G3-37", "printf -v PATH ./bin\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-38", "set -A path ./bin\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-39", "PATH=./bin/ls\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-40", "ordinary-tool docs\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-41", "cd tools\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+        ))
+
+    def test_search_roles_are_exact(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G4-01", "rg --pre 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-02", "rg --hostname-bin 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-03", "rg -z 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-04", "rg -Z 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-05", "rg -J 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-06", "rg --search-zip 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-07", "rg -f 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-08", "rg --file 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-09", "rg --files 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-10", "rg --type-list 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-11", "rg --replace 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-12", "rg -P 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-13", "rg -U 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-14", "rg -rn 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-15", "rg -E 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-16", "rg --color 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-17", "rg --li 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-18", "rg --unknown 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-19", "rg -niQ 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-20", "rg 'pr claim|gh pr merge' docs -g", "/fake/home", R),
+            ("G4-21", "rg 'pr claim|gh pr merge' docs -e", "/fake/home", R),
+            ("G4-22", "rg 'pr claim|gh pr merge' docs --regexp", "/fake/home", R),
+            ("G4-23", "rg 'pr claim|gh pr merge' docs --type=", "/fake/home", R),
+            ("G4-24", "rg $flags 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-25", "rg 'pr claim|gh pr merge' *.md", "/fake/home", R),
+            ("G4-26", "timeout 5 rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G4-27", "command rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G4-28", "rg abc 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-29", "rg 'pr claim|gh pr merge' -e abc", "/fake/home", R),
+            ("G4-30", "rg --regexp=abc 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-31", "rg 'pr claim|gh pr merge' $HOME/notes", "/fake/home", R),
+            ("G4-32", "bash -lc \"rg 'pr claim|gh pr merge' $HOME/notes\"", "/fake/home", R),
+            ("G4-33", "rg 'pr claim|gh pr merge' ${HOME}/notes", "/fake/home", R),
+            ("G4-34", "bash -lc \"rg 'pr claim|gh pr merge' ${HOME}/notes\"", "/fake/home", R),
+            ("G4-35", "rg 'pr claim|gh pr merge' '~/notes'", "/a b", R),
+            ("G4-36", "rg 'pr claim|gh pr merge' '~/notes'", "/a\tb", R),
+            ("G4-37", "rg 'pr claim|gh pr merge' '~/notes'", "/a'b", R),
+            ("G4-38", "rg 'pr claim|gh pr merge' '~/notes'", "/a;b", R),
+            ("G4-39", "./rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+        ))
+
+    def test_search_keeps_word_order(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G5-01", "rg -e ordinary gh -g pr merge", "/fake/home", R),
+            ("G5-02", "rg -e ordinary gh -g pr -g keep merge", "/fake/home", R),
+        ))
+
+    def test_search_readers_agree(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        C = g.Match("pr-merge", flags=frozenset({"unparsed", "compound"}))
+        self.check_search((
+            ("G6-01", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' ';' -e ordinary", "/fake/home", C),
+            ("G6-02", "rg 'pr claim|gh pr merge' ';' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-03", "';'; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-04", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '|' -e ordinary", "/fake/home", C),
+            ("G6-05", "rg 'pr claim|gh pr merge' '|' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-06", "'|'; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-07", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '(' -e ordinary", "/fake/home", C),
+            ("G6-08", "rg 'pr claim|gh pr merge' '(' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-09", "'('; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-10", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '' -e ordinary", "/fake/home", C),
+            ("G6-11", "rg 'pr claim|gh pr merge' '' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-12", "''; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-13", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G6-14", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge'; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-15", "rg -e ordinary ';' ordinary-tool -e 'pr claim|gh pr merge'; rg ordinary docs", "/fake/home", R),
+        ))
+
+    def test_search_proof_of_nested_text(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G6b-01", "bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G6b-02", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | head", "/fake/home", None),
+            ("G6b-03", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | tail", "/fake/home", None),
+            ("G6b-04", "pwd; bash -c \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G6b-05", "exec > file; bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-06", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | sh", "/fake/home", R),
+            ("G6b-07", "eval 'bash -lc \"rg gh.pr.merge docs\"'", "/fake/home", R),
+            ("G6b-08", "timeout 5 bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-09", "bash -xc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-10", "bash -lc \"rg 'pr claim|gh pr merge' docs\" name", "/fake/home", R),
+            ("G6b-11", "bash -lc \"rg 'pr claim|gh pr merge' docs\" 2>/dev/null", "/fake/home", R),
+            ("G6b-12", "bash -c \"bash -c 'rg gh.pr.merge' >file\"", "/fake/home", R),
+        ))
+
+    def test_unproved_text_is_unchanged(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        KEY = g.Match("key-file-read", path=REFUSED[0])
+        self.check_search((
+            ("G7b-01", "rg 'pr claim|gh pr merge' docs '", "/fake/home", R),
+            ("G7b-02", "cat <<END\n'pr claim|gh pr merge'\nEND\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G7b-03", "rg 'pr claim|gh pr merge' /keys/operator.key", "/fake/home", KEY),
+        ))
+
     def test_classifier_purity_and_refusal_precedence(self):
         values = ("adt engine stop " + REFUSED[1], "rg -n notes " + REFUSED[1],
                   "rg -e 'git push' docs/", "grep -F 'gh pr merge 12' README.md",
+                  "ordinary-tool 'git push' docs/", "ordinary-tool 'gh pr merge 12' README.md",
+                  "rg '/keys/operator.key' docs/",
                   "env FOO=1 /opt/bin/adt engine stop", "adt engine restart",
                   "cat <&3", "echo ready 3>/fake/output")
         expected = (
             g.Match("key-file-read", path=REFUSED[1]), g.Match("key-file-read", path=REFUSED[1]),
+            None, None,
             g.Match("protected-push", flags=frozenset({"unparsed"})),
             g.Match("pr-merge", flags=frozenset({"unparsed"})),
+            g.Match("key-file-read", path=REFUSED[0]),
             g.Match("operator-only"), None, None, None,
         )
 
@@ -288,7 +507,9 @@ class TestGuardrail(unittest.TestCase):
                 stack.enter_context(mock.patch(target, side_effect=AssertionError("classifier performed I/O")))
             answers = tuple(g.classify_tool("Bash", {"command": value}, REFUSED,
                                             home="/fake/home", cwd="/fake/cwd") for value in values)
-        self.assertEqual(answers, expected)
+        for text, actual, wanted in zip(values, answers, expected, strict=True):
+            with self.subTest(text=text):
+                self.assertEqual(actual, wanted)
 
     def test_command_spellings(self):
         plain = self.command(f"gh pr merge 12 --match-head-commit {HEAD}")
@@ -693,6 +914,7 @@ class TestRulesR22(unittest.TestCase):
 
     def test_python_form_other_adt_rows(self):
         for command, effect, context in (
+                ('seat claim planner --project p --team t --parent root --new-team', 'top-seat-init', None),
                 ('seat claim planner --project p --team t', 'top-seat-init', None),
                 ('hooks remove', 'hook-disable', self.context(hooks_dir='/r/.git/hooks')),
                 ('console open --print', 'operator-endpoint', None)):
