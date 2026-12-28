@@ -106,6 +106,22 @@ The Implementer reviews each file and approves with a `REF` for each one, at the
 The Implementer answers a design request with `DESIGN-REVIEW` and a plan request with `PLAN-REVIEW`. An approval with `KIND: REVIEW` unblocks nothing.
 After a design approval continue with step 6. After a plan approval continue with step 9.
 Never leave a blocked file out to get a slip.
+An approval of a revised file with a new name does not unblock the old file.
+A new name or a new parent alone does not resolve a finding.
+If a revised file replaces a blocked file, keep the old file and each earlier review unchanged, and ask nobody to approve the old file.
+If another seat than the Implementer refused, first ask that seat with `NEEDS: answer` whether the revised files resolve each of its findings. If that seat is gone, ask another independent reviewer.
+Then file a new request for the revised files on the last relay before the refused request in whose parent chain no file is blocked. You must be the sender or a recipient of that relay. If there is no such relay, stop and ask the Orchestrator Planner, or the operator in a standalone run.
+If the refused request itself had no `PARENT`, file the new request also without `PARENT`, with the same `BUNDLE` line.
+Cite the revised files with `REF`, and never an old file that they replace.
+Cite also each other blocked file of the old chain that the work still uses.
+In the body name the refusal, each of its findings, each old file with path and digest, and the answer of the other seat if there is one. For each blocked file that you do not cite, say why the work does not use it.
+The Implementer who is to get the implement slip checks the revised files against each earlier finding, says for each one what resolves it, and approves only if all are resolved.
+For the implement slip the engine does not compare the new chain with the old refusal, so this review is the only check there.
+A blocking finding of the old review that is not closed still holds the merge of the bundle, unless the operator waived the review and the waiver showed this finding. A waiver does not close the finding.
+After the new approval, the seat that raised the finding closes it with `RESOLVE: F<n> withdrawn REASON`, and the reason names the new review. If that seat is gone, an Orchestrator Planner can close it.
+After the approval of a revised design continue with step 6, and file the completion report, the plan and each later relay again.
+After the approval of a revised plan continue with step 9. The delegation before the refused request stays valid.
+No approval of a replaced file moves to the new chain.
 6. **DESIGN completion report and hold** — after `VERDICT: approve`, file `KIND: SITREP` with `NEEDS: none` TO the Orchestrator Planner, or TO the operator for a standalone run.
 Set `PARENT` to the approving review. Record the approved design ID and the operator decisions or defaults in the body.
 Wait for the orchestrator or standalone operator's `PROCEED-TO-PLAN` sequencing relay.

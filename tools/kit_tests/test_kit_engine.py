@@ -50,7 +50,8 @@ FIRST_USE = (
     ('Start your first project', '2. The top Planner runs `adt seat claim ROLE --project NAME --team TEAM [--parent TEAM]` before running `adt connect --key PATH` with the printed key path.', (
         'Use `planner` for `ROLE` in a pair team, and `orchestrator-planner` in an orchestrator team.',
         'By default, with the engine running on this account, adt seat claim, adt connect --key PATH and adt sign-in find it.',
-        "If a command reports `no_session`, run `adt connect --key PATH` with the seat's key path.",
+        "If a command reports `no_session`, follow Reconnect in the role skill's `protocol.md`.",
+        "Run `adt connect --key PATH` only if this chat has not run a connect command and you have the seat's key path.",
     )),
     ('Running the engine', 'In the operator terminal, run `adt engine run --store-root ROOT --project-id ID`.', (
         'Use `~/.adt/store` for `ROOT`.',

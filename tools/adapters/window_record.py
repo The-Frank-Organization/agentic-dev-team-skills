@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+import errno
 import json
 import os
 from pathlib import Path
@@ -52,27 +53,44 @@ def _decode(data: bytes, window_key: str) -> WindowRecord:
     return WindowRecord(**value)
 
 
-def read(window_key: str, *, home: Path) -> WindowRecord | None:
-    """An absent or unreadable record provides no connection identity."""
+@dataclass(frozen=True)
+class Absent:
+    """The record path did not exist at open time."""
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """The record could not be read or validated."""
+
+
+def read_checked(window_key: str, *, home: Path) -> WindowRecord | Absent | Unreadable:
+    """Only ENOENT on the initial open proves absence."""
     path = _path(window_key, home=home)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
+    except OSError as exc:
+        return Absent() if exc.errno == errno.ENOENT else Unreadable()
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600):
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(65537)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                return Unreadable()
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read(65537)
+        finally:
+            os.close(fd)
         if len(data) > 65536:
-            return None
+            return Unreadable()
         return _decode(data, window_key)
     except (OSError, ValueError, TypeError, UnicodeError, RecursionError):
-        return None
-    finally:
-        os.close(fd)
+        return Unreadable()
+
+
+def read(window_key: str, *, home: Path) -> WindowRecord | None:
+    """An absent or unreadable record provides no connection identity."""
+    result = read_checked(window_key, home=home)
+    return result if isinstance(result, WindowRecord) else None
 
 
 def write(record: WindowRecord, *, home: Path) -> None:

@@ -2,6 +2,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,14 @@ class ReadyFile:
 
 
 @dataclass(frozen=True, slots=True)
+class ConnectIdentity:
+    store_id: str
+    runtime_instance_id: str
+    build_id: str
+    schema_digest: str
+
+
+@dataclass(frozen=True, slots=True)
 class SeatKey:
     key_id: str
     key_secret: str = field(repr=False)
@@ -71,6 +80,11 @@ def _valid(name, value):
 
 
 def read_ready_file(path: str) -> ReadyFile:
+    return read_ready_record(path)[0]
+
+
+def read_ready_record(path: str) -> tuple[ReadyFile, str]:
+    """Return the checked values and a digest of the same descriptor read."""
     if not path:
         raise LocalRefusal('endpoint_not_selected')
     try:
@@ -86,7 +100,8 @@ def read_ready_file(path: str) -> ReadyFile:
             actual = os.fstat(stream.fileno())
             if (actual.st_dev, actual.st_ino) != (status.st_dev, status.st_ino):
                 raise LocalRefusal('ready_file_invalid')
-            data = json.loads(stream.read(16385))
+            raw = stream.read(16385)
+            data = json.loads(raw)
         if (type(data) is not dict
                 or not {'format', 'socket', 'store_id', 'build_id', 'schema_digest', 'pid'} <= set(data)
                 or data['format'] != 'adt-ready-v1' or type(data['socket']) is not str
@@ -97,8 +112,9 @@ def read_ready_file(path: str) -> ReadyFile:
                 or not _valid('Digest', data['schema_digest'])
                 or type(data['pid']) is not int or data['pid'] < 1):
             raise LocalRefusal('ready_file_invalid')
-        return ReadyFile(str(target), data['socket'], data['store_id'], data['build_id'],
-                         data['schema_digest'], data['pid'])
+        ready = ReadyFile(str(target), data['socket'], data['store_id'], data['build_id'],
+                          data['schema_digest'], data['pid'])
+        return ready, hashlib.sha256(raw).hexdigest()
     except (OSError, ValueError, TypeError, KeyError):
         raise LocalRefusal('ready_file_invalid') from None
 
@@ -143,6 +159,12 @@ class ApiClient:
         self._request_id = 0
         self._lock = threading.Lock()
         self._decoder = api_wire.ApiFrameDecoder()
+        self._connect_identity: ConnectIdentity | None = None
+
+    @property
+    def connect_identity(self) -> ConnectIdentity | None:
+        """Identity from the validated reply to open, absent on direct construction."""
+        return self._connect_identity
 
     @classmethod
     def open(cls, ready: ReadyFile, *, deadline: float | None = None) -> 'ApiClient':
@@ -164,7 +186,9 @@ class ApiClient:
             raise EndpointUnavailable('not_performed') from None
         client = cls(connection, registry, digest)
         try:
-            client._discover(ready, deadline=deadline)
+            reply = client._discover(ready, deadline=deadline)
+            client._connect_identity = ConnectIdentity(
+                reply['store_id'], reply['runtime_instance_id'], reply['build_id'], reply['schema_digest'])
             return client
         except BaseException:
             client.close()

@@ -856,6 +856,31 @@ def check_r1_harness_copies() -> None:
             expect(not installed.exists(), f"R1 {plugin}/{skill} unexpectedly carries harness-codex.md")
 
 
+def check_protocol_copy_sizes() -> None:
+    # R17 adds recovery instructions. The 16,000-byte limit includes each banner.
+    paths = {
+        PLUGINS_ROOT / plugin / "skills" / role / "protocol.md"
+        for plugin, skills in PLUGINS.items() for role in skills & ROLE_SKILLS
+    }
+
+    def check(sizes: dict[Path, int]) -> None:
+        expect(len(paths) == 14 and sizes.keys() == paths, "incomplete protocol copy set")
+        for path, size in sizes.items():
+            expect(size < 16000, f"{path} has {size} bytes, expected fewer than 16000")
+
+    sizes = {path: len(path.read_bytes()) for path in paths if path.is_file()}
+    check(sizes)
+    sample = min(paths)
+    for label, mutation in (("oversize", {**sizes, sample: 16000}),
+                            ("missing", {p: n for p, n in sizes.items() if p != sample}),
+                            ("empty", {})):
+        try:
+            check(mutation)
+        except AssertionError:
+            continue
+        raise AssertionError(f"protocol size check accepted {label} fixture")
+
+
 def check_r3_protocol_content() -> None:
     protocol = (ROOT / "shared" / "protocol.md").read_text(encoding="utf-8")
     expect(protocol.count(HOST_ADAPTATION_TEXT) == 1, "R3 protocol lacks the exact host-adaptation section")
@@ -1621,6 +1646,7 @@ def main() -> int:
         ("variant derivation", check_variant_derivation),
         ("R1 harness copies", check_r1_harness_copies),
         ("R3 protocol content", check_r3_protocol_content),
+        ("protocol copy sizes", check_protocol_copy_sizes),
         ("R4 README content", check_r4_readme_content),
         ("R5 pdc forward pointer", check_r5_pdc_pointer),
         ("locked engine roster", check_locked_engine_roster),

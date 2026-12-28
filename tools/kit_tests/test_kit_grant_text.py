@@ -502,7 +502,23 @@ If both kinds are necessary, file two requests, the design request first.
 The Implementer reviews each file and approves with a `REF` for each one, at the same bytes as in the request.
 The Implementer answers a design request with `DESIGN-REVIEW` and a plan request with `PLAN-REVIEW`. An approval with `KIND: REVIEW` unblocks nothing.
 After a design approval continue with step 6. After a plan approval continue with step 9.
-Never leave a blocked file out to get a slip."""
+Never leave a blocked file out to get a slip.
+An approval of a revised file with a new name does not unblock the old file.
+A new name or a new parent alone does not resolve a finding.
+If a revised file replaces a blocked file, keep the old file and each earlier review unchanged, and ask nobody to approve the old file.
+If another seat than the Implementer refused, first ask that seat with `NEEDS: answer` whether the revised files resolve each of its findings. If that seat is gone, ask another independent reviewer.
+Then file a new request for the revised files on the last relay before the refused request in whose parent chain no file is blocked. You must be the sender or a recipient of that relay. If there is no such relay, stop and ask the Orchestrator Planner, or the operator in a standalone run.
+If the refused request itself had no `PARENT`, file the new request also without `PARENT`, with the same `BUNDLE` line.
+Cite the revised files with `REF`, and never an old file that they replace.
+Cite also each other blocked file of the old chain that the work still uses.
+In the body name the refusal, each of its findings, each old file with path and digest, and the answer of the other seat if there is one. For each blocked file that you do not cite, say why the work does not use it.
+The Implementer who is to get the implement slip checks the revised files against each earlier finding, says for each one what resolves it, and approves only if all are resolved.
+For the implement slip the engine does not compare the new chain with the old refusal, so this review is the only check there.
+A blocking finding of the old review that is not closed still holds the merge of the bundle, unless the operator waived the review and the waiver showed this finding. A waiver does not close the finding.
+After the new approval, the seat that raised the finding closes it with `RESOLVE: F<n> withdrawn REASON`, and the reason names the new review. If that seat is gone, an Orchestrator Planner can close it.
+After the approval of a revised design continue with step 6, and file the completion report, the plan and each later relay again.
+After the approval of a revised plan continue with step 9. The delegation before the refused request stays valid.
+No approval of a replaced file moves to the new chain."""
 
 
 class TestTemplateAdmission(KitTreeCase):
@@ -847,7 +863,11 @@ class TestTemplateAdmission(KitTreeCase):
                     check(text, role, block)
 
             lines = block.splitlines()
-            for broken in (lines[:-1], [*lines[:-2], lines[-1], lines[-2]]):
+            broken_copies = [lines[:-1], [*lines[:-2], lines[-1], lines[-2]]]
+            if role == "pair-planner":
+                for prefix in ("A blocking finding of the old review", "If the refused request itself"):
+                    broken_copies.append([line for line in lines if not line.startswith(prefix)])
+            for broken in broken_copies:
                 with self.assertRaises(AssertionError):
                     check(canonical.replace(block, "\n".join(broken)), role, block)
 
@@ -871,54 +891,13 @@ class TestTemplateAdmission(KitTreeCase):
                 self.check_refusal_chain(row, kind, named, design, plan, blocked)
 
     def check_refusal_chain(self, row, kind, named, design, plan, blocked):
-        store = self.store()
-        files = {"A": store.design, "B": store.plan.with_name("second.md"),
-                 "C": store.plan.with_name("check.log"), "P": store.plan}
-        files["B"].write_bytes(b"second design\n")
-        files["C"].write_bytes(b"check output\n")
-
-        def refs(keys):
-            return tuple("file:" + str(files[key]) for key in keys)
-
-        def design_request(parent, keys):
-            template = self.canonical_text("shared/design-request-template.md").split("\n```text\n", 1)[1]
-            return self.fill(template.split("\n```", 1)[0], parent=parent.relay_id, artifacts=refs(keys))
-
-        def approve_design(parent, keys):
-            request = store.submit(design_request(parent, keys))
-            approval = store.submit(self.fill(self.handoff("Template C — "), parent=request.relay_id,
-                                              artifacts=refs(keys)), self.impl)
-            store.verify(approval)
-            completed = store.submit(self.fill(self.handoff("DESIGN-completion SITREP — "),
-                                               parent=approval.relay_id))
-            return store.submit(self.fill(self.handoff("Template D — "), parent=completed.relay_id,
-                                          needs="act"), self.orch)
-
-        def plan_request(parent, keys):
-            return store.submit(self.draft(kind="PLAN", needs="review", to=self.impl.address,
-                                           cc=self.other.address, parent=parent.relay_id, refs=refs(keys)))
-
-        def issue(parent, keys):
-            request = plan_request(parent, keys)
-            approval = store.answer(request, "approve", *(files[key] for key in keys))
-            store.verify(approval)
-            return store.submit(self.fill(self.handoff("Template E — "), parent=approval.relay_id))
-
-        def denied(impl, key):
-            self.assertIsNone(store.slip(impl))
-            store.code("lineage-incomplete")
-            with self.read_guard(store.conn):
-                failure, _, objection = self.evidence(
-                    store.conn, impl.relay_id, self.planner.seat_id, self.impl.seat_id)
-            self.assertEqual(failure, "lineage-incomplete")
-            self.assertIsNotNone(objection)
-            self.assertEqual(objection, (str(files[key]), refusal.relay_id, request.relay_id))
-
+        chain = RefusalChain(self)
+        store = chain.store
         start = store.submit(self.fill(self.handoff("Template B — ")), self.orch)
         if kind == "DESIGN-REVIEW":
-            request = store.submit(design_request(start, "A"))
+            request = chain.design_request(start, "A")
         else:
-            request = plan_request(approve_design(start, "A"), "PA")
+            request = chain.plan_request(chain.approve_design(start, "A"), "PA")
 
         # Row 7 differs from 5a only in the seat that refuses and withdraws.
         reviewer = self.other if row == "7" else self.impl
@@ -926,9 +905,9 @@ class TestTemplateAdmission(KitTreeCase):
         body = "Review the cited files.\n"
         if row == "3":
             finding = "advisory background"
-            body = f"Background only: {files['B']}\n"
+            body = f"Background only: {chain.files['B']}\n"
         refusal = store.submit(self.draft(kind=kind, verdict="must-revise", parent=request.relay_id,
-                                          to=self.planner.address, refs=refs(named), findings=(finding,),
+                                          to=self.planner.address, refs=chain.refs(named), findings=(finding,),
                                           body=body), reviewer)
         withdrawn = store.submit(self.draft(parent=refusal.relay_id, to=self.planner.address,
                                             resolves=("F1 withdrawn checked again",)), reviewer)
@@ -938,18 +917,154 @@ class TestTemplateAdmission(KitTreeCase):
         # Prove the intermediate refusal in both recovery cases before repairing it.
         parent = withdrawn
         if row == "2":
-            parent = issue(approve_design(parent, "A"), "P")
-            denied(parent, "B")
+            parent = chain.issue(chain.approve_design(parent, "A"), "P")
+            chain.denied(parent, "B", refusal, request)
         elif row == "6b":
-            parent = issue(parent, "PA")
-            denied(parent, "A")
+            parent = chain.issue(parent, "PA")
+            chain.denied(parent, "A", refusal, request)
         if design:
-            parent = approve_design(parent, design)
-        impl = issue(parent, plan)
+            parent = chain.approve_design(parent, design)
+        impl = chain.issue(parent, plan)
         if blocked:
-            denied(impl, blocked)
+            chain.denied(impl, blocked, refusal, request)
         else:
             slip_id = store.issued(impl)
             answer = store.act()
             self.assertEqual(answer.outcome, "allow")
             self.assertEqual(answer.slip_id, slip_id)
+
+    def test_revised_file_with_new_name(self):
+        # Rows 8 keep the refusal in the parent chain. Rows 9 start before it.
+        for row, key, same_chain in (("8a", "A", True), ("8b", "P", True),
+                                     ("9a", "A", False), ("9b", "P", False), ("9c", "P", False)):
+            with self.subTest(row=row):
+                self.check_revised_file(key, same_chain, direct=row == "9c")
+
+    def check_revised_file(self, key, same_chain, *, direct):
+        chain = RefusalChain(self)
+        store = chain.store
+        revised = key + "2"
+        chain.files[revised] = chain.files[key].with_name(f"{revised}.md")
+        chain.files[revised].write_bytes(b"revised file\n")
+
+        # In 9c both PLAN requests start at BUNDLE b1, without a PARENT or delegation.
+        base = None if direct else store.submit(self.fill(self.handoff("Template B — ")), self.orch)
+        if key == "A":
+            kind = "DESIGN-REVIEW"
+            request = chain.design_request(base, "A")
+        else:
+            kind = "PLAN-REVIEW"
+            if not direct:
+                base = chain.approve_design(base, "A")
+            request = chain.plan_request(base, "P")
+        refusal = store.submit(self.draft(kind=kind, verdict="must-revise", parent=request.relay_id,
+                                          to=self.planner.address, refs=chain.refs(key),
+                                          findings=("blocking 1 review",)), self.impl)
+
+        parent = refusal if same_chain else base
+        if key == "A":
+            new_request = chain.design_request(parent, ("A2",))
+            approval = chain.review_design(new_request, ("A2",))
+            impl = chain.issue(chain.delegate(approval), "P")
+        else:
+            new_request = chain.plan_request(parent, ("P2",))
+            approval = store.answer(new_request, "approve", chain.files["P2"],
+                                    cc=self.orch.address if direct else None)
+            store.verify(approval)
+            impl = store.submit(self.dispatch(approval), self.orch if direct else self.planner)
+
+        if same_chain:
+            chain.denied(impl, key, refusal, request)
+        else:
+            slip_id = store.issued(impl)
+            answer = store.act()
+            self.assertEqual((answer.outcome, answer.slip_id), ("allow", slip_id))
+
+        walk = self.queries.lineage(store.conn, impl.relay_id)
+        ids = [node.id for node in walk]
+        self.assertEqual(refusal.relay_id in ids, same_chain)
+        self.assertIn(new_request.relay_id, ids)
+        self.assertEqual(walk[ids.index(new_request.relay_id)].parent_id,
+                         parent.relay_id if parent else None)
+        old = self.queries.lineage(store.conn, refusal.relay_id)
+        bundle = walk[0].bundle_id
+        self.assertIsNotNone(bundle)
+        self.assertEqual({node.bundle_id for node in old + walk}, {bundle})
+        if direct:
+            self.assertEqual([node.id for node in old], [refusal.relay_id, request.relay_id])
+            self.assertEqual(ids, [impl.relay_id, approval.relay_id, new_request.relay_id])
+
+        # The bundle still has an open finding even when the new chain earned a slip.
+        findings = self.queries.blocking_findings(store.conn, bundle)
+        self.assertEqual([(f.handle, f.raised_in, f.status) for f in findings],
+                         [(1, refusal.relay_id, "open")])
+        store.refused("E-RESOLVE-STATE", self.draft(parent=refusal.relay_id, to=self.planner.address,
+                                                   resolves=("F1 fix-accepted no commit",)), self.impl)
+        self.assertEqual(self.queries.blocking_findings(store.conn, bundle), findings)
+        store.submit(self.draft(parent=refusal.relay_id, to=self.planner.address,
+                                resolves=(f"F1 withdrawn approved in {approval.relay_id}",)), self.impl)
+        self.assertEqual(self.queries.blocking_findings(store.conn, bundle), [])
+        self.assertEqual(store.conn.execute("SELECT status FROM findings WHERE handle = 1").fetchone(),
+                         ("withdrawn",))
+
+
+class RefusalChain:
+    """Build each refusal and its later reviews in a separate fixture store."""
+
+    def __init__(self, case):
+        self.case = case
+        self.store = case.store()
+        store = self.store
+        self.files = {"A": store.design, "B": store.plan.with_name("second.md"),
+                      "C": store.plan.with_name("check.log"), "P": store.plan}
+        self.files["B"].write_bytes(b"second design\n")
+        self.files["C"].write_bytes(b"check output\n")
+
+    def refs(self, keys):
+        return tuple("file:" + str(self.files[key]) for key in keys)
+
+    def design_request(self, parent, keys):
+        template = self.case.canonical_text("shared/design-request-template.md").split("\n```text\n", 1)[1]
+        data = self.case.fill(template.split("\n```", 1)[0], parent=parent.relay_id, artifacts=self.refs(keys))
+        return self.store.submit(data)
+
+    def review_design(self, request, keys):
+        case = self.case
+        approval = self.store.submit(case.fill(case.handoff("Template C — "), parent=request.relay_id,
+                                               artifacts=self.refs(keys)), case.impl)
+        self.store.verify(approval)
+        return approval
+
+    def delegate(self, approval):
+        case = self.case
+        completed = self.store.submit(case.fill(case.handoff("DESIGN-completion SITREP — "),
+                                                parent=approval.relay_id))
+        return self.store.submit(case.fill(case.handoff("Template D — "), parent=completed.relay_id,
+                                           needs="act"), case.orch)
+
+    def approve_design(self, parent, keys):
+        request = self.design_request(parent, keys)
+        return self.delegate(self.review_design(request, keys))
+
+    def plan_request(self, parent, keys):
+        case = self.case
+        return self.store.submit(case.draft(kind="PLAN", needs="review", to=case.impl.address,
+                                            cc=case.other.address, parent=parent.relay_id if parent else None,
+                                            refs=self.refs(keys)))
+
+    def issue(self, parent, keys):
+        request = self.plan_request(parent, keys)
+        approval = self.store.answer(request, "approve", *(self.files[key] for key in keys))
+        self.store.verify(approval)
+        return self.store.submit(self.case.dispatch(approval))
+
+    def denied(self, impl, key, refusal, request):
+        case, store = self.case, self.store
+        case.assertIsNone(store.slip(impl))
+        store.code("lineage-incomplete")
+        with case.read_guard(store.conn):
+            failure, _, objection = case.evidence(
+                store.conn, impl.relay_id, case.planner.seat_id, case.impl.seat_id)
+        case.assertEqual(failure, "lineage-incomplete")
+        case.assertIsNotNone(objection)
+        case.assertEqual(objection, (str(self.files[key]), refusal.relay_id, request.relay_id))

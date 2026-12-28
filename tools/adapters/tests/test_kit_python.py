@@ -94,9 +94,24 @@ class Commands(Fixture):
         result = self.invoke(self.hook('SessionStart')['command'], PLUGIN_ROOT=str(self.plugin),
                              CODEX_THREAD_ID='fixture')
         self.assertEqual(result.returncode, 0, result.stderr)
-        context = json.loads(result.stdout)['hookSpecificOutput']['additionalContext']
-        self.assertIn('follow --host codex', context)
-        return re.search(r'command \x60([^\x60]+follow --host codex[^\x60]+)\x60', context)[1]
+
+    def codex_follow(self):
+        from unittest.mock import patch
+        from tools.adapters.tests.test_connect import ConnectTests
+
+        case = ConnectTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        with (
+            patch.object(case.module(), '__file__', str(self.adapters / 'connect.py')),
+            patch.object(sys, 'executable', str(self.record)),
+        ):
+            rc, output, err = case.run_connect(environ=dict(case.env, CODEX_THREAD_ID='fixture'))
+        self.assertEqual((rc, err), (0, ''))
+        self.assertIn('follow --host codex --session fixture', output)
+        command = re.search(r'action start, command (.+?), and description ', output)
+        self.assertIsNotNone(command)
+        return command[1]
 
     def check_import(self, command, **env):
         self.reorder()
@@ -109,7 +124,7 @@ class Commands(Fixture):
 
     def test_CodexFollowImportsUnderRecordedInterpreter(self):
         self.record.symlink_to(sys.executable)
-        self.check_import(self.startup(), CODEX_THREAD_ID='fixture')
+        self.check_import(self.codex_follow(), CODEX_THREAD_ID='fixture')
 
     def test_ClaudeMonitorImportsUnderRecordedInterpreter(self):
         self.record.symlink_to(sys.executable)

@@ -244,12 +244,15 @@ The follower takes its seat and endpoint only from the connected record for that
 It does not take a seat from a filing, a submit receipt, shell text, a relay root, or environment overrides.
 Until the window is connected, the follower delivers nothing and status and SessionStart say `not connected — ask for your seat name and key`.
 If a host cannot start a monitor, use the operator's hand-off pointer to read the exact relay.
+An idle Codex seat whose doorbell stops notices nothing until its next turn.
+The operator's pointer block stays the fallback.
 
 The note under `${TMPDIR:-/tmp}/adt-relay-monitor/<session>.json` records follower readiness and diagnostics.
 The follower uses a separate lifetime window lock and the service's delivery state, rather than an INDEX cursor in the note.
 At turn end, Codex Stop resumes the connected window from its private record, claims addressed relays from the service, and acknowledges them only after writing the Stop output.
 Stop never reads INDEX or uses `ADT_SEAT`, `ADT_RELAY_ROOT`, or `ADT_RELAY_ANCHOR` to choose a seat.
-On the fork, a connected window without a doorbell gets a conditional re-arm instruction once per absence episode.
+On the fork, Stop prints no re-arm instruction.
+To check the doorbell, run `adt connect --doorbell`.
 Set `ADT_CODEX_FORK=0` for a stock host to suppress the Stop output.
 Operator scan independently reads the requested local INDEX for operator notifications.
 It cannot connect a window.
