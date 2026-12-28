@@ -143,6 +143,8 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
    Ask for the window again for recovery.
    Show the first table with the list, including any window that the failed run opened.
    The operator can choose that window.
+   If the operator previously chose a session, the operator can confirm the same `window session ID` line again.
+   If the table rejects that session, ask the operator to choose again.
    Show a recovery table with `ADDRESS out` for every live address outside the eligible set.
    Put all `ADDRESS out` lines after the other change lines.
 2. Exclude any additional addresses that the operator leaves out.
@@ -172,6 +174,9 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
 ## Change lines
 
 - `window ID` adds tabs to the listed iTerm window with that ID.
+- Use window session ID if the operator names one iTerm session and wants the launch to stop when that session moves to another window or closes.
+  Never take the ID from ITERM_SESSION_ID or TERM_SESSION_ID. In Codex these can belong to another session or to none.
+  Use table --sessions to show each session with its terminal and window. Let the operator choose. Do not choose or suggest one.
 - `window new` opens a new window.
   The last window line sets the target.
 - `N key=value ...` changes row N. `ADDRESS key=value ...` does the same by address.

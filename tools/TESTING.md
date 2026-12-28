@@ -111,6 +111,28 @@ The runner compares the loaded test names with the names from the staged source 
 | `relay_engine.tests.test_no_bridge_runtime` | 18 |
 | `relay_engine.tests.test_store_create_request` | 26 |
 
+These Engine modules also have a row.
+Take the number of tests from the source that you check.
+The second column names what the Linux run does not prove.
+
+| Approved module in `relay_engine.tests` | Native run only |
+|---|---|
+| `test_store_cli` | macOS sync calls, `renameatx_np`, macOS access lists, the ledger path from `F_GETPATH` |
+| `test_records_census` | the SQLite library of the Mac |
+| `test_seal_secret_messages` | the macOS branches of the disk sync and the backup exclusion |
+| `test_seal_worker` | macOS sync calls |
+| `test_principal_construction` | |
+| `test_draft_shape` | the digit U+16130, which Python 3.11 does not know |
+| `test_queue_saga` | macOS sync calls, the volume UUID |
+| `test_checkout_route` | macOS sync calls, the process start and boot value from macOS calls |
+| `test_xproject_answer_entry` | macOS sync calls, the volume UUID |
+| `test_queue_ingest` | macOS sync calls |
+
+`test_seal_secret_messages` runs other test modules inside its one test.
+They get no separate credit.
+The image has Python 3.11, which gives no warning for a SQLite connection that is not closed.
+A native run with Python 3.13 or newer shows such a leak.
+
 For a new module, add a row and have the pair that owns the module review it.
 Run the module alone to prove that its row supplies all inputs.
 Modules in the same command share the staged files.

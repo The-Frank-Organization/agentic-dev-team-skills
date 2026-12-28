@@ -115,6 +115,9 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
     A seat's merge needs the engine's act check to allow it at the PR's head and target.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
+    When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.
+    This notice grants nothing and needs no reply.
+    Run `adt pr request-slip --claim ID` again with that claim, and follow the answer.
     Verify the deploy artifact and SHA, then verify live when required.
     For the 2.9.7 relay engine only, in an adopting run, file Template L and wait for the reviewer’s reply before a merge grant; apply `protocol.md` § Merge and live verification for verdict handling.
 11. **SITREP reconciliation** — incoming sitreps are E0 until checked against PRs, repo state, tasks, memory, deploy/runtime evidence.
