@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 import uuid
 
 from relay_engine.account_layout import store_root
@@ -28,6 +28,7 @@ class Row(NamedTuple):
     patterns: tuple[str, ...]
     origins: tuple[tuple[str, str], ...]
     env: tuple[tuple[str, str], ...] = ()
+    differences: tuple[tuple[str, str], ...] = ()
 
 
 DELIVERY = "tools.adapters.tests.test_delivery_interface"
@@ -35,6 +36,10 @@ SHELL = "tools.adapters.tests.test_shell_lex"
 KIT = "test_kit_requirements"
 BRIDGE = "relay_engine.tests.test_no_bridge_runtime"
 CREATE = "relay_engine.tests.test_store_create_request"
+SERVICE = "relay_engine.tests.test_api_service"
+JOIN = "relay_engine.tests.test_operator_daemon_join"
+JOIN_EXTRA = ("plugins/adt-orchestrator/*", "skills/*", "shared/*", "vendor/*", "LICENSE", "LICENSES/*")
+WIDE = {SERVICE: ("tools/*",), JOIN: ("tools/*", *JOIN_EXTRA)}
 KIT_PATH = "/source:/source/tools:/source/tools/kit_tests"
 ENGINE_INPUTS = ("tools/relay_engine/*", "tools/adapters/*.py", "tools/adt",
                  "tools/adt-operator-check", "tools/relay")
@@ -91,13 +96,35 @@ APPROVED = {
     "relay_engine.tests.test_queue_ingest": engine_row(
         "relay_engine.tests.test_queue_ingest", "operator_queue.ingest", "operator_queue.records",
         "submit", "tests.test_catalogue", "tests.test_submit"),
+    SERVICE: engine_row(SERVICE, "api_service", "api_compose", "api_keys", "api_platform")._replace(
+        patterns=WIDE[SERVICE],
+        differences=(
+            (SERVICE + ".EngineServeSealSetupTests.test_isolated_exclusion_and_renderer_follow_writer_lifetime",
+             "the tmutil branch is macOS only, on Linux the same test takes the cachedir branch"),
+            (SERVICE + ".ApiServiceTests.test_no_2_9_7_paths_touched",
+             "the check of the left .adt/run folder is macOS only"),
+            (SERVICE + ".ApiServiceTests.test_no_2_9_7_paths_touched_beside_a_neighbour_daemon",
+             "the check of the left .adt/run folder is macOS only"),
+        )),
+    JOIN: engine_row(JOIN, "api_client", "api_operator_bridge", "api_service", "lifecycle_paths",
+                     "tests.owner_home", "tests.test_api_service")._replace(
+        patterns=WIDE[JOIN],
+        differences=(
+            (JOIN + ".OperatorDaemonJoinTests.test_real_guarded_reply",
+             "without a browser the answer goes by HTTP"),
+            (JOIN + ".OperatorDaemonJoinTests.test_projects_without_pending_items_or_folders",
+             "the browser half does not run"),
+            (JOIN + ".OperatorDaemonJoinTests.test_installed_cli_delivers_and_reaps_held_notifier_on_term",
+             "the custodian inventory uses /proc and not lsof"),
+        )),
 }
 GUARD = ("tools/release-check.py", "tools/isolated_runner.py", *(
     f"tools/relay_engine/{name}.py" for name in
     ("__init__", "approval_seal", "seal_slots", "seal_files", "seal_types", "jcs",
      "strings", "api_definitions")))
 PLATFORM = "linux/arm64"
-NOTICE = "Linux development check. No macOS, integration or release evidence."
+NOTICE = ("Linux development check. No macOS, integration or release evidence. "
+          "Process identity uses /proc on Linux.")
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 DOCKER_CHILD = ContextVar("DockerChild")
 OVERRIDES = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY",
@@ -155,11 +182,11 @@ def result_dir(home_fd, name):
         os.close(fd)
 
 
-def git(repo, *args):
+def git(repo, *args, stdin=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0")
     command = ["git", "-C", repo, *args]
-    result = subprocess.run(command, env=env, capture_output=True, timeout=60)
+    result = subprocess.run(command, env=env, input=stdin, capture_output=True, timeout=60)
     require(result.returncode == 0, "git failed: " + result.stderr.decode(errors="replace"))
     return result.stdout
 
@@ -193,6 +220,32 @@ def save(target, path, mode, data):
     return dict(path=path, mode=mode, sha256=hashlib.sha256(data).hexdigest())
 
 
+def read_blobs(repo, oids: Sequence[str]) -> dict[str, bytes]:
+    distinct = dict.fromkeys(oids)
+    request = b"".join(oid.encode("ascii") + b"\n" for oid in distinct)
+    reply = git(repo, "cat-file", "--batch", stdin=request)
+    pos = 0
+    blobs = {}
+    for oid in distinct:
+        require(pos < len(reply), "short batch reply")
+        newline = reply.find(b"\n", pos)
+        require(newline >= 0, "missing batch header line end")
+        header = reply[pos:newline].split(b" ")
+        require(header[0] == oid.encode("ascii"), "wrong batch ID")
+        require(header[1:] != [b"missing"], "missing batch object")
+        require(len(header) == 3, "invalid batch header")
+        require(header[1] == b"blob", "wrong batch type")
+        require(re.fullmatch(rb"0|[1-9][0-9]*", header[2]), "wrong batch size")
+        start = newline + 1
+        end = start + int(header[2])
+        require(end <= len(reply), "short batch reply")
+        require(reply[end:end + 1] == b"\n", "missing batch line end")
+        blobs[oid] = reply[start:end]
+        pos = end + 1
+    require(pos == len(reply), "additional batch data")
+    return blobs
+
+
 def stage(repo, tree, patterns, target):
     target.mkdir()
     entries = {}
@@ -206,11 +259,15 @@ def stage(repo, tree, patterns, target):
         matches = fnmatch.filter(entries, pattern)
         require(matches, f"missing input: {pattern}")
         selected.update(matches)
-    files = []
-    for path in sorted(selected):
+    paths = sorted(selected)
+    for path in paths:
         mode, kind, oid = entries[path]
         require(kind == "blob" and mode in ("100644", "100755"), f"invalid mode: {path}")
-        data = git(repo, "cat-file", "blob", oid)
+    blobs = read_blobs(repo, [entries[path][2] for path in paths])
+    files = []
+    for path in paths:
+        mode, _, oid = entries[path]
+        data = blobs[oid]
         digest = hashlib.new("sha1" if len(oid) == 40 else "sha256")
         digest.update(f"blob {len(data)}\0".encode() + data)
         require(oid == digest.hexdigest(), "blob mismatch")
@@ -246,6 +303,8 @@ def check_row(module, row):
             return False
         if any(ch in part for part in (parts[:-1] if pattern else parts) for ch in "*?["):
             return False
+        if pattern and path in WIDE.get(module, ()):
+            return True
         return path in singles or path.startswith(roots)
 
     require(isinstance(row, Row) and valid(row.file), "bad row path")
@@ -285,6 +344,9 @@ def bindings(body, *, top=False):
             for alias in node.names:
                 require(alias.name != "*", "test definition: star import")
                 bind(alias.asname or alias.name.split(".")[0], node)
+        elif (not top and isinstance(node, ast.AnnAssign) and node.simple == 1
+              and isinstance(node.target, ast.Name)):
+            bind(node.target.id, node)
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 require(isinstance(target, ast.Name), "test definition: assignment")
@@ -294,30 +356,52 @@ def bindings(body, *, top=False):
     return names
 
 
-def test_base(base, names, source, chain=()):
-    """Follow only explicit module aliases. The actual loader checks the list again."""
-    if not isinstance(base, ast.Attribute) or not isinstance(base.value, ast.Name):
-        return False
-    alias = base.value.id
-    statement = names.get(alias)
-    if alias == "unittest" and base.attr == "TestCase":
-        return isinstance(statement, ast.Import) and any(
-            a.name == "unittest" and (a.asname or a.name) == alias for a in statement.names)
-    if not isinstance(statement, ast.ImportFrom) or statement.level or not statement.module:
-        return False
-    imported = next(a.name for a in statement.names if (a.asname or a.name) == alias)
-    path = Path(*statement.module.split("."), imported + ".py")
+def imported_file(statement, alias, source):
+    if not isinstance(statement, (ast.Import, ast.ImportFrom)):
+        return None
+    if isinstance(statement, ast.ImportFrom) and (statement.level or not statement.module):
+        return None
+    target = next(a for a in statement.names if (a.asname or a.name.split(".")[0]) == alias)
+    name = target.name
+    if isinstance(statement, ast.ImportFrom):
+        name = statement.module + "." + name
+    elif not target.asname:
+        name = alias
+    path = Path(*name.split(".")).with_suffix(".py")
     candidates = [folder / path for folder in (source, source / "tools", source / "tools/kit_tests")
                   if (folder / path).is_file()]
-    if not candidates:
+    require(len(candidates) <= 1, "test definition: ambiguous base or module")
+    return candidates[0] if candidates else None
+
+
+def test_base(base, names, source, chain=(), *, local=None):
+    """Check the reachable bases before deciding which classes are inert helpers."""
+    if isinstance(base, ast.Name) and local is not None:
+        cls = names.get(base.id)
+        if not isinstance(cls, ast.ClassDef):
+            return False
+        local.add(base.id)
+        key = (None, base.id)
+        parents = names
+    elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+        alias = base.value.id
+        statement = names.get(alias)
+        if alias == "unittest" and base.attr == "TestCase":
+            return isinstance(statement, ast.Import) and any(
+                a.name == "unittest" and (a.asname or a.name) == alias for a in statement.names)
+        if not isinstance(statement, ast.ImportFrom):
+            return False
+        file = imported_file(statement, alias, source)
+        if file is None:
+            return False
+        key = (file, base.attr)
+        parents = bindings(ast.parse(file.read_bytes()).body, top=True)
+        cls = parents.get(base.attr)
+        local = None
+    else:
         return False
-    require(len(candidates) == 1, "test definition: ambiguous base")
-    file, = candidates
-    key = (file, base.attr)
     require(key not in chain, "test definition: base cycle")
     require(len(chain) < 3, "test definition: base depth")
-    parents = bindings(ast.parse(file.read_bytes()).body, top=True)
-    cls = parents.get(base.attr)
     if not isinstance(cls, ast.ClassDef) or not cls.bases:
         return False
     require(not cls.decorator_list and not cls.keywords and len(cls.bases) == 1,
@@ -325,36 +409,52 @@ def test_base(base, names, source, chain=()):
     members = bindings(cls.body)
     require(not any(n.startswith("test") or n == "runTest" for n in members),
             "test definition: base member")
-    return test_base(cls.bases[0], parents, source, (*chain, key))
+    return test_base(cls.bases[0], parents, source, (*chain, key), local=local)
 
 
 def expected_ids(module, row, source):
     names = bindings(ast.parse((source / row.file).read_bytes()).body, top=True)
     classes = {name: node for name, node in names.items() if isinstance(node, ast.ClassDef)}
     for name, node in names.items():
-        require(name not in ("load_tests", "setUpModule", "tearDownModule"),
+        if name == "setUpModule":
+            if isinstance(node, ast.FunctionDef):
+                continue
+            require(isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.value, ast.Attribute) and isinstance(node.value.value, ast.Name),
+                    "test definition: setUpModule")
+            alias = node.value.value.id
+            require(imported_file(names.get(alias), alias, source) is not None,
+                    "test definition: setUpModule source")
+        require(name not in ("load_tests", "tearDownModule"),
                 f"test definition: {name}")
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
             require(node.value.id not in classes, "test definition: class alias")
     ids = []
+    local = set()
+    helpers = {}
     for name, cls in sorted(classes.items()):
         members = bindings(cls.body)
         require("runTest" not in members, "test definition: runTest")
         methods = sorted(n for n in members if n.startswith("test"))
         if not methods:
-            for base in cls.bases:
-                require(not (isinstance(base, ast.Name) and base.id in classes)
-                        and not test_base(base, names, source), "test definition: helper base")
+            helpers[name] = cls
             continue
         require(not cls.decorator_list and not cls.keywords, "test definition: decorated class")
-        require(len(cls.bases) == 1 and test_base(cls.bases[0], names, source),
+        require(len(cls.bases) == 1 and test_base(cls.bases[0], names, source, local=local),
                 "test definition: unknown base")
         for method in methods:
             fn = members[method]
             require(isinstance(fn, ast.FunctionDef) and not fn.decorator_list,
                     f"test definition: unsupported method {method}")
             ids.append(f"{module}.{name}.{method}")
+    for name, cls in helpers.items():
+        if name not in local:
+            for base in cls.bases:
+                require(not (isinstance(base, ast.Name) and base.id in classes)
+                        and not test_base(base, names, source), "test definition: helper base")
     require(ids, "empty test definition")
+    for test, _ in row.differences:
+        require(test in ids, f"unknown difference: {test}")
     return ids
 
 
@@ -659,7 +759,10 @@ def check_evidence(slot, records):
 
 
 def verdict(slot, code, reason):
-    return dict(identity(slot), accepted=code == 0, exit=code, reason=reason)
+    worker = dict(identity(slot), accepted=code == 0, exit=code, reason=reason)
+    if code == 0 and slot.get("differences"):
+        worker["differences"] = slot["differences"]
+    return worker
 
 
 def worker_verdict(plan, slot, folder):
@@ -685,7 +788,7 @@ def prepare(plan, repo, chosen, approved):
         ids = expected_ids(module, row, root / "source")
         origins = {key: "/source/" + path for key, path in row.origins}
         slot = dict(run=run, slot=number, module=module, ids=ids, count=count, origins=origins,
-                    env=dict(row.env),
+                    env=dict(row.env), differences=[list(pair) for pair in row.differences],
                     name=f"adt-isolated-{run}-{number}", labels={"adt.run": run, "adt.slot": number},
                     files=files, cap=plan["cap"], seed=expected_seed(run, number),
                     store=str(store_root("/scratch")))
@@ -847,6 +950,8 @@ def report(plan, completed, errors):
         print("isolated:", error, file=sys.stderr)
     for worker in decisions:
         print(worker["module"], worker["reason"], file=sys.stderr)
+        for name, difference in worker.get("differences", ()):
+            print(name, difference, file=sys.stderr)
     print(root / "isolated.json", NOTICE)
     return code
 
