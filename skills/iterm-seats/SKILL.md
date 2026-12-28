@@ -11,7 +11,7 @@ It uses only the Python standard library and drives iTerm through `osascript`.
 
 The script reads one seat file and checks iTerm for the window selection.
 It calls no daemon and no relay command, and it writes no file.
-It never opens, reads, copies or prints a key file, and it never lists a folder.
+It never opens, reads, copies or prints a key file or a boot file, and it never lists a folder.
 It never registers, issues, replaces or unseats a seat, and it never files a relay.
 
 ## The seat file
@@ -19,11 +19,24 @@ It never registers, issues, replaces or unseats a seat, and it never files a rel
 The operator or the top Planner keeps the seat file.
 Its first line is `project PROJECT`, which names the v3 project.
 Use this format for the seat list.
-Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.
+Each other line is a key row or a boot row.
+A key row is `ADDRESS KEY_PATH SKILL`.
 `adt seat claim` and `adt seat replace-top` print the address and the key path.
-`adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.
+Write the row as that printed line, then a space and the role skill of that seat.
+A boot row is `ADDRESS BOOT_PATH SKILL RELAY_ID`.
+`adt seat issue` and `adt seat replace` print the address and the boot path.
+Write the row as that printed line, then a space and the skill you passed with `--skill`, then a space and the relay id you passed with `--boot`.
+Write every row with your file-edit tool, never with a shell command.
+Never open a key or boot file to fill a row.
+After `adt seat replace`, replace that seat's row in one edit with a new boot row: the new printed line, the skill and the new relay id.
 ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.
-The key path must be absolute and contain no whitespace.
+Each path must be absolute and contain no whitespace.
+A printed path with a space cannot be a row, and a boot path with a character that needs shell quotes cannot be a row either.
+The table then leaves that seat out.
+Offer a start by hand only if one of these two path limits is the boot row's only fault.
+Only for a boot path with one of these two limits, give the operator this start line, for a fresh session in the project folder: `Read BOOT_PATH. Use the skill on its first line. Run the command on its third line. After the command on the third line exits 0, run the command on the fourth line. It reads relay RELAY_ID, which must be TO ADDRESS.`
+A key row with a space stays left out, as today, and gets no start by hand.
+Correct every other left-out row.
 
 The file can also contain one `choice ADDRESS key=value ...` line per seat.
 Use the full address, including `@PROJECT`.
@@ -42,15 +55,17 @@ Blank lines and lines that start with `#` are skipped everywhere, also before th
 ```text
 project PROJECT
 v3.orchestrator-planner@PROJECT KEY_PATH_PRINTED_FOR_THIS_SEAT adt-orchestrator:orchestrator-planner
-v3-kit.planner@PROJECT KEY_PATH_PRINTED_FOR_THIS_SEAT adt-orchestrator:pair-planner
+v3-kit.planner@PROJECT BOOT_PATH_PRINTED_FOR_THIS_SEAT adt-orchestrator:pair-planner RELAY_ID_PASSED_WITH_BOOT
 ```
 
 These lines give no pane, and the table shows each one as left out with its reason:
 
 - a line whose project is not the file's project: "other project";
 - a line with a retired role word, `pair-planner` or `pair-implementer`: "retired role word";
-- a line whose key path is not absolute: "relative key path", because each pane starts in the repository folder;
-- a line whose key path ends in `.boot`: "boot file, not a key";
+- a line whose path is not absolute: "relative key path", because each pane starts in the repository folder;
+- a boot row with no relay id: "boot row needs its relay id";
+- a boot row whose relay id is not a canonical lower-case UUID: "boot row relay id is not valid";
+- a boot row whose path needs shell quotes: "boot path needs shell quotes";
 - every line of an address that the file names more than once: "repeated address", so that an old key never opens a pane;
 - any other line that does not parse: "malformed line N".
 
@@ -117,6 +132,7 @@ If the iTerm setting "Enable multi-server daemon" is off, iTerm can run copies o
    If the script refuses the window, stop.
    Never switch to a different window without a new choice and a new confirmed table.
    If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue.
+   If a seat was issued or replaced after the table, show the table again and ask for a new confirmation.
 6. Report the layout that the script printed.
 
 ## Recovery after a partial failure
@@ -162,7 +178,9 @@ If a client exited, use a separate confirmed table and `--seat ADDRESS` for that
    Open each remaining address only once.
 5. On R18, show a new table for the changed selection.
    R18 means the repository, launch scope, window, team order or a live row differs from the confirmed table.
-   Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.
+   The check compares each live row's seat, kind, key or boot path, tab, skill, make, model, effort, mode and permission flag.
+   For a boot row, it also compares the boot relay ID.
+   The table does not show key paths, boot paths or boot relay IDs.
    R19 means the selection check is missing.
    On R19, follow the same steps as for R18.
    Use `ADDRESS out` for every address already opened in this recovery.
@@ -201,8 +219,10 @@ A value left at `default` adds no flag to the command line.
 ## Each pane
 
 Each pane starts in the repository folder and runs its client with the seat's start prompt as its first prompt.
-The prompt names the full address, the role, the project, the role skill, the repository folder, the key path and the connect command.
-It tells the seat to read its boot relay if it has filed nothing, or else its own latest relays.
+The prompt names the full address, the role, the project, the role skill and the repository folder.
+For a key row it also names the key path and the connect command, and it tells the seat to read its boot relay if it has filed nothing.
+For a boot row it names the boot file and the relay id, and it tells the seat to check the file before it runs a command from it.
+In both cases a seat that filed before reads its own latest relays.
 
 Report these states separately for each seat — window opened, command sent, connected, boot relay answered.
 A sent command does not prove a connection.
