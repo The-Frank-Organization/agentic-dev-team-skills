@@ -8,6 +8,7 @@ PARENT: optional, on any kind
 ANSWERS: repeatable, on any kind
 BUNDLE: optional, on any kind
 VERDICT: optional, on DESIGN-REVIEW, LIVE-VERIFY, MERGE-GATE, PLAN-REVIEW, REVIEW
+MERGE_CLAIM: optional, on REVIEW
 NEEDS: required, on any kind
 REPO: optional, on any kind
 SUBJECT: required, on any kind
@@ -393,6 +394,18 @@ E-KEY-MISMATCH [policy]
   cause: registration tag does not name the current seat occupancy
   remedy: re-register or run from the occupying session
   explanation: the registration tag must identify the current seat occupancy
+E-MERGE-CLAIM-MISMATCH [integrity]
+  cause: line {line}: MERGE_CLAIM differs from the claim of the PARENT in: {fields}
+  remedy: check PARENT first, then compare the reviewed work with the merge claim
+  explanation: the engine compares all five values with the parent claim, and it does not compare the target commit
+E-MERGE-CLAIM-PARENT [integrity]
+  cause: line {line}: PARENT is not a merge claim that a reviewer answers, so MERGE_CLAIM has no claim to match
+  remedy: name the merge claim as PARENT, or remove MERGE_CLAIM
+  explanation: MERGE_CLAIM belongs only to an approval of a merge claim
+E-MERGE-CLAIM-REQUIRED [integrity]
+  cause: line {line}: PARENT {value} is a merge claim, and this approval has no MERGE_CLAIM line
+  remedy: check that this is the right PARENT, then file a REVIEW with MERGE_CLAIM and the values of the work that you reviewed
+  explanation: an approval of a merge claim names the claim, repository, PR, head and target branch that it approves
 E-NO-ROOT [client]
   cause: no relay root at or above {directory}
   remedy: pass --root with the relay root's path

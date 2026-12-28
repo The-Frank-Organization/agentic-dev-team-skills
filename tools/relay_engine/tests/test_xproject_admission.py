@@ -1156,6 +1156,17 @@ class CrossProjectAdmission(_SubmitServiceFixture, unittest.TestCase):
             'SELECT kind,ordinal,source_project_id,target_relay_id,target_handle,spelling'
             ' FROM foreign_edges WHERE relay_id=? ORDER BY ordinal', (relay,))
 
+    def test_merge_claim_line_needs_a_merge_request(self):
+        from relay_engine.tests.test_merges import merge_line
+        target, spelling, _ = self.reply_source()
+        before = self.source_bytes()
+        result = self.send(to='platform.implementer', kind='REVIEW', parent=spelling,
+                           verdict='approve', merge_claim=merge_line(target))
+        self.refused(result, 'integrity', engine='E-MERGE-CLAIM-PARENT')
+        self.assertEqual(self.durable('SELECT code,line FROM refusals ORDER BY id DESC LIMIT 1'),
+                         [('E-MERGE-CLAIM-PARENT', 5)])
+        self.assertEqual(self.source_bytes(), before)
+
     def test_report_on_foreign_parent_is_not_a_grant(self):
         _, spelling, _ = self.reply_source(to='platform.implementer@project')
         data = draft(kind='IMPL', needs='review', to='platform.planner', parent=spelling)

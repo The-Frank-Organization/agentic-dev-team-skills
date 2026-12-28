@@ -62,6 +62,20 @@ If the head, the target revision or the combined result changes, your verdict no
 Check the affected evidence again and give a new verdict.
 Silence approves nothing.
 Answer the engine's merge claim with `KIND: REVIEW`, and an addressed gate review with its own envelope below.
+An approval of a merge claim carries one more header line: `MERGE_CLAIM: <claim> <repository> <PR> <head> <target branch>`.
+Set `PARENT` to the engine's merge claim.
+Its relay ID is the claim, and its body gives the repository ID.
+Take the PR, the full head and the target branch from the work that you reviewed, and compare them with the merge claim before you file.
+The engine refuses an approval without this line or with a value that differs from the claim, and it records no verdict.
+After such a refusal check `PARENT` first.
+Do not copy the values of the merge claim only to pass the check.
+Write the full commit of the target branch that your combined result used into the body, as `Reviewed base: <commit>`.
+The engine does not compare this commit.
+Only an approval carries the `MERGE_CLAIM` line.
+If you approved the wrong merge claim, correct the verdict on that claim with the same `PARENT`.
+The latest verdict for that claim counts.
+If you have not reviewed that claim, file `must-revise` at once and say that the approval was a mistake.
+Review the intended merge claim separately before you answer it.
 Only the reviewer that the merge route assigns gives this verdict, and nobody adds a second approval.
 This review grants no merge right and no waiver.
 
