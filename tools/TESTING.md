@@ -17,9 +17,10 @@ Use `release-check.py batch` for a batch stage and `release-check.py full` for a
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
 On debianHome, invoke the wrapper through `remote-run` so the metadata comes from the account that runs the tests.
 Choose a new evidence directory outside the approval-seal folder.
-The runner records metadata only before and after the tests, never opens files in the seal folder and never lists `keys`.
-Without `--barrier`, a metadata difference stops the run after the last test step.
-Without `--barrier`, the guard detects changes and does not isolate test children from the account's folder.
+Except with `--private`, the runner records metadata only before and after the tests.
+It never opens files in the seal folder and never lists `keys`.
+Without `--barrier` or `--private`, a metadata difference stops the run after the last test step.
+Without one of these options, the guard detects changes and does not isolate test children from the account's folder.
 
 Run the test modules for what you changed, and check the trap list below for tests that read your paths from elsewhere.
 When you are unsure which modules apply, run the whole engine suite.
@@ -69,6 +70,7 @@ Run the release runner's own tests (they need Docker):
 
 Try debianHome or the isolated command first for a new test.
 Give the macOS reason in the order for a native run.
+For a test in `PRIVATE`, use `--private` as described below.
 Use `--barrier` only when the order permits approvals in unrelated projects during the run.
 Keep every other command strict, including the integrated candidate and the release check.
 
@@ -153,6 +155,42 @@ Stop on any unexpected denial, including `EPERM`.
 The limits: a write through a hard link that existed before the start is not shown by the record, and the barrier may not stop it.
 A direct write that changes only the content of an existing file is not shown by the record.
 The barrier must stop it.
+
+### Run a listed test with a private approval folder
+
+Use `--private` for one exact test name from `PRIVATE` in `tools/seal_barrier.py`.
+Approvals in every project and other private runs can go on at the same time.
+The guard does not read the account's approval folder or its metadata.
+The sandbox denies this folder and the account's `.adt` folder to the test and all its descendants.
+Each run has its own account home with its own approval folder below `/private/tmp`.
+
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --private --out "$OUT" -- "$PY" -B -m unittest -v relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal </dev/null
+
+Set `PY` as described above and use it in both places.
+The guard refuses another path to the same interpreter.
+Set `OUT` to a new folder outside the account's approval folder and its `.adt` folder.
+Its path must not contain a symbolic link.
+For a temporary path, use a new folder below `/private/tmp` and not below `/tmp`.
+Use one run for each test name, with its own `OUT`.
+Do not combine this option with `--barrier` or `--quiet-project`.
+If this Mac has a `docker` command, the guard must know its socket, so that it can deny it to the test.
+It knows `/var/run/docker.sock` and `~/.docker/run/docker.sock`.
+For another place, such as Colima, set `DOCKER_HOST` for the guarded run to the output of this command:
+
+    docker context inspect --format '{{.Endpoints.docker.Host}}'
+
+If the guard finds a `docker` command and no known socket, it refuses with `no known Docker socket`.
+The guard proves the isolation before each start.
+If a check fails, it gives exit 2 and never starts the test in another mode.
+If the guard refuses before it creates `OUT`, there is no `result.json`.
+Then read the cause on standard error.
+
+The `private` record in `result.json` gives the row, macOS build, checks, profile digest, worker folder and cleanup.
+There is no `seal-before.json`, `seal-after.json` or `seal_difference`, because the guard does not look at the account's folder.
+So a private result cannot replace a required strict check, an integrated candidate or a release check.
+Exit 2 can also mean that a process of the test stayed or that the worker folder was not removed.
+The record then names the folder.
+Before you add a name to `PRIVATE`, review its files, imports, child processes and account lookups.
 
 ## Isolated Linux development checks
 
