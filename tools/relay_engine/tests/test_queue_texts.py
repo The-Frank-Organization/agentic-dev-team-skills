@@ -116,6 +116,22 @@ class TestQueueTexts(unittest.TestCase):
                          ['terminal-notifier', '-title', '\\' + ALARM_TITLE, '-message', '\\' + ALARM_TEXT])
 
 
+    def test_unfiled_text_byte_for_byte(self):
+        template = getattr(kinds, 'GO_AHEAD_UNFILED_TEXT', None)
+        self.assertIsInstance(template, str)
+        for words, size in (('go-ahead', 185), ('go-ahead without review', 200)):
+            expected = (f'Your {words} for PR 9223372036854775807 is not in effect yet. '
+                        'v3 will retry notifying the agent. No reply is needed. '
+                        'This notice closes on success or if the decision no longer applies.')
+            sentence = template.format(decision=words, pr=9223372036854775807)
+            self.assertEqual(sentence.encode(), expected.encode())
+            self.assertEqual(len(sentence.encode()), size)
+            note = notifier.Notification('i', 1, 'p: console_queue', sentence)
+            for program in ('osascript', 'terminal-notifier', 'notify-send'):
+                argv = notifier.notification_argv(note, program)
+                self.assertEqual(argv[-1], ('\\' if program == 'terminal-notifier' else '') + expected)
+                self.assertNotIn(' … [cut:', argv[-1])
+
     def test_authority_texts_byte_for_byte(self):
         expected = "v3 stopped an answer you gave: a different version had already been sent to this agent, which only a fault in v3 can cause. Open the question on v3's page to check it."
         authority = ("v3 stopped an answer you gave: it could not be applied as v3 recorded it, which only"

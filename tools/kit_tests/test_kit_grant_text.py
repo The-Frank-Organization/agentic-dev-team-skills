@@ -251,6 +251,43 @@ class TestGrantText(KitTreeCase):
             self.assertEqual(lines.count(sentence), 1, sentence)
         self.assertIn("\n".join(IC3), "\n".join(lines))
 
+    def test_go_ahead_notice_lines(self):
+        waiting = "    " + IC3[4]
+        notice = (
+            "    When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.",
+            "    This notice grants nothing and needs no reply.",
+            "    Run `adt pr request-slip --claim ID` again with that claim, and follow the answer.",
+        )
+
+        def check(text, path):
+            lines = text.splitlines()
+            self.assertEqual(lines.count(waiting), 1, path)
+            index = lines.index(waiting)
+            self.assertEqual(lines[index + 1:index + 4], list(notice), path)
+            steps = [i for i, line in enumerate(lines) if re.match(r"^\d+\. ", line)]
+            previous = max((i for i in steps if i < index), default=-1)
+            following = min((i for i in steps if i > index), default=-1)
+            self.assertGreaterEqual(previous, 0, path)
+            self.assertGreater(following, index + 3, path)
+            self.assertTrue(lines[previous].startswith("10. **MERGE/LIVE-VERIFY**"), path)
+            self.assertTrue(lines[following].startswith("11. **SITREP reconciliation**"), path)
+            for sentence in notice:
+                self.assertEqual(text.count(sentence.strip()), 1, path)
+
+        copies = list(self.copies("orchestrator-planner"))
+        for path, text in copies:
+            check(text, path)
+        for path, text in copies:
+            for sentence in notice:
+                with self.assertRaises(AssertionError, msg=path):
+                    check(text.replace(sentence + "\n", "", 1), path)
+            block = "\n".join(notice) + "\n"
+            moved = text.replace(block, "", 1).splitlines()
+            step = next(i for i, line in enumerate(moved) if line.startswith("11. **SITREP reconciliation**"))
+            moved[step + 1:step + 1] = notice
+            with self.assertRaises(AssertionError, msg=path):
+                check("\n".join(moved), path)
+
     def test_merge_slip_rule(self):
         for where, text in self.copies("orchestrator-planner"):
             with self.subTest(where=where):
