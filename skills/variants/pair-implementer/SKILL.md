@@ -120,6 +120,10 @@ A plan carrying implementation or full test bodies is incomplete under the proto
 A post-approve erratum receives a delta review of the erratum alone; the approved base plan is not re-reviewed.
 Code correctness and defects in implementation or test bodies belong to the Implementer's worktree and IMPL or PR review.
 Return `approve`, `must-revise`, `reject-narrow`, or `human-decision-required`.
+In an orchestrated run, put the Orchestrator Planner on `CC` of each PLAN-REVIEW, each revised one included.
+In a standalone run, put `operator` there.
+The seat that files a direct IMPL names your approval as `PARENT`, and the engine refuses that with `E-PARENT-NOT-MEMBER` if the approval does not name the seat.
+`CC` gives no authority and asks for no reply.
 
 ### IMPL
 
@@ -251,6 +255,20 @@ Out-of-scope preserved: engine, linter and release identity unchanged.
 Remaining risk: reviewer acceptance and merge remain outstanding.
 Next requested action: review the implementation report.
 ```
+
+## Files in a refusal
+
+A refusal is a review with a verdict other than `approve`.
+A `DESIGN-REVIEW` refusal counts from any seat.
+A `PLAN-REVIEW` or `REVIEW` refusal counts only from the Implementer who is to get the implement slip.
+A reply to a claim verification has its own rule and is not meant here. The engine holds each commit until that claim is approved or waived.
+An IMPL relay of a Planner gets no implement slip while a file in its parent chain is blocked.
+A refusal that counts blocks each file that it cites with `REF`, also a design of another team or the output of a check.
+If it cites no file of its request, it also blocks the files of the request.
+Only in that case, a file of the request that is already locked with the same bytes stays free.
+A `REF` to a relay is not a file.
+So cite each file that you refuse, and name background files in the body, with path and digest.
+Keep each `REF` that a blocking finding needs, and say in the body that this file needs a review too.
 
 ## Ready work and real dependencies
 
