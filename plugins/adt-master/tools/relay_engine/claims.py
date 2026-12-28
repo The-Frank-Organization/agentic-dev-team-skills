@@ -242,22 +242,21 @@ class StandingObjection:
     verdict: str
 
 
-def standing_objection(conn, project_id: str, artifact: str,
-                       content_sha256: str) -> StandingObjection | None:
-    """Newest standing reviewer objection over the project's same locked bytes."""
-    with submit.read_guard(conn):
-        verdicts = conn.execute(
-            STANDING_VERDICTS_SQL,
-            (project_id, artifact, content_sha256)).fetchall()
-        waivers = conn.execute(
-            STANDING_WAIVERS_SQL,
-            (project_id, artifact, content_sha256)).fetchall()
-        cut = restore_cancel.cut_of(conn, project_id)
-        if cut is not None:
-            handles, imported = restore_cancel.marks(
-                conn, [row[0] for row in verdicts], [row[2] for row in verdicts if row[2] is not None])
-            verdicts = [row for row in verdicts if row[3] != 'approve' or
-                        restore_cancel.approve_counts(cut, handles[row[0]], row[4], row[2] in imported)]
+def _standing_rows(conn, project_id: str, artifact: str,
+                   content_sha256: str) -> list[tuple[int, str, str, str]]:
+    """Return (handle, review, claim, verdict) per objecting reviewer under the caller's read guard."""
+    verdicts = conn.execute(
+        STANDING_VERDICTS_SQL,
+        (project_id, artifact, content_sha256)).fetchall()
+    waivers = conn.execute(
+        STANDING_WAIVERS_SQL,
+        (project_id, artifact, content_sha256)).fetchall()
+    cut = restore_cancel.cut_of(conn, project_id)
+    if cut is not None:
+        handles, imported = restore_cancel.marks(
+            conn, [row[0] for row in verdicts], [row[2] for row in verdicts if row[2] is not None])
+        verdicts = [row for row in verdicts if row[3] != 'approve' or
+                    restore_cancel.approve_counts(cut, handles[row[0]], row[4], row[2] in imported)]
     waived = {claim for claim, _ in waivers}
     frontier = max((after_handle for _, after_handle in waivers), default=0)
     newest = {}
@@ -266,7 +265,14 @@ def standing_objection(conn, project_id: str, artifact: str,
             continue
         if reviewer not in newest or handle > newest[reviewer][0]:
             newest[reviewer] = (handle, review, claim, verdict)
-    standing = [row for row in newest.values() if row[3] != 'approve' and row[0] > frontier]
+    return [row for row in newest.values() if row[3] != 'approve' and row[0] > frontier]
+
+
+def standing_objection(conn, project_id: str, artifact: str,
+                       content_sha256: str) -> StandingObjection | None:
+    """Newest standing reviewer objection over the project's same locked bytes."""
+    with submit.read_guard(conn):
+        standing = _standing_rows(conn, project_id, artifact, content_sha256)
     if not standing:
         return None
     _, review, claim, verdict = max(standing)

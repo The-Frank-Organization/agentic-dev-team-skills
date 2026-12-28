@@ -683,3 +683,108 @@ class TestRuleHClaims(ClaimStore):
         self.assertEqual(len(reads), 1, trace)
         self.assertLess(begin, reads[0], trace)
         self.assertLess(reads[0], end, trace)
+
+
+class TestStandingObjection(ClaimStore):
+    """Characterize the singular result over claims for the same locked bytes."""
+
+    def standing(self, project=PROJECT):
+        return claims.standing_objection(self.conn, project, str(self.plan),
+                                         hashlib.sha256(self.plan.read_bytes()).hexdigest())
+
+    def waive(self, claim):
+        return claims.waive(self.conn, claim.relay_id, 'plan', submit.OPERATOR_SEAT_ID,
+                            'waive this claim', self.clock, surface='page')
+
+    def object_to(self, claim):
+        self.assertEqual(self.request(claim)[1], REVIEWER.seat_id)
+        review = self.verify(claim, 'must-revise')
+        return review, claims.StandingObjection(review.relay_id, claim.relay_id, 'must-revise')
+
+    def test_cut_preserves_objection(self):
+        _, claim = self.claim()
+        review, expected = self.object_to(claim)
+        cut = restore_cancel.cancel_all(self.conn, PROJECT, 'cut-objection', self.clock)
+        self.assertLessEqual(review.handle, cut.cut_handle)
+
+        trace = []
+        digest = hashlib.sha256(self.plan.read_bytes()).hexdigest()
+        self.conn.set_trace_callback(trace.append)
+        try:
+            actual = claims.standing_objection(self.conn, PROJECT, str(self.plan), digest)
+        finally:
+            self.conn.set_trace_callback(None)
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(trace), 4, trace)
+        # SQLite expands bound values in its trace. Match the three fixed reads in order.
+        reads = (claims.STANDING_VERDICTS_SQL, claims.STANDING_WAIVERS_SQL, restore_cancel.CUT_SQL)
+        for statement, sql in zip(trace[:3], reads):
+            self.assertTrue(statement.startswith(sql.partition('?')[0]), statement)
+        self.assertIn('FROM imported_relays i WHERE i.relay_id = r.id', trace[3])
+        self.assertIn('FROM relays r WHERE r.id IN (', trace[3])
+        self.assertIn(claim.relay_id, trace[3])
+        self.assertIn(review.relay_id, trace[3])
+
+    def test_cut_approval_does_not_replace_objection(self):
+        _, first = self.claim()
+        review, expected = self.object_to(first)
+        _, second = self.claim()
+        self.assertEqual(self.request(second)[1], REVIEWER.seat_id)
+        approval = self.verify(second)
+        self.assertLess(review.handle, approval.handle)
+        cut = restore_cancel.cancel_all(self.conn, PROJECT, 'cut-approval', self.clock)
+        self.assertLessEqual(second.handle, cut.cut_handle)
+        self.assertEqual(self.standing(), expected)
+
+    def test_newest_approval_replaces_own_objection(self):
+        _, first = self.claim()
+        review, expected = self.object_to(first)
+        self.assertEqual(self.standing(), expected)
+        _, second = self.claim()
+        self.assertEqual(self.request(second)[1], REVIEWER.seat_id)
+        approval = self.verify(second)
+        self.assertLess(review.handle, approval.handle)
+        self.assertIsNone(self.standing())
+
+    def test_waived_claim_excludes_later_objection(self):
+        _, claim = self.claim()
+        waiver = self.waive(claim)
+        review, _ = self.object_to(claim)
+        self.assertGreater(review.handle, waiver.after_handle)
+        self.assertIsNone(self.standing())
+
+    def test_sibling_at_frontier_does_not_stand(self):
+        _, first = self.claim()
+        _, sibling = self.claim()
+        self.assertNotEqual(first.relay_id, sibling.relay_id)
+        review, expected = self.object_to(sibling)
+        self.assertEqual(self.standing(), expected)
+        waiver = self.waive(first)
+        self.assertEqual(review.handle, waiver.after_handle)
+        self.assertIsNone(self.standing())
+
+    def test_sibling_above_frontier_stands(self):
+        _, first = self.claim()
+        waiver = self.waive(first)
+        _, sibling = self.claim()
+        review, expected = self.object_to(sibling)
+        self.assertGreater(review.handle, waiver.after_handle)
+        self.assertEqual(self.standing(), expected)
+
+    def test_waived_approval_cannot_mask_sibling(self):
+        _, first = self.claim()
+        waiver = self.waive(first)
+        _, sibling = self.claim()
+        review, expected = self.object_to(sibling)
+        self.assertGreater(review.handle, waiver.after_handle)
+        self.assertEqual(self.standing(), expected)
+        self.assertEqual(self.request(first)[1], REVIEWER.seat_id)
+        approval = self.verify(first)
+        self.assertGreater(approval.handle, review.handle)
+        self.assertEqual(self.standing(), expected)
+
+    def test_other_project_excludes_objection(self):
+        _, claim = self.claim()
+        _, expected = self.object_to(claim)
+        self.assertEqual(self.standing(), expected)
+        self.assertIsNone(self.standing(PROJECT_Q))
