@@ -89,7 +89,7 @@ class FakeDirectory:
 
 def draft(kind="SITREP", to="v3-engine.planner", needs="none", subject="s", bundle="b1",
           parent=None, cc=None, verdict=None, refs=(), findings=(), fixes=(), resolves=(),
-          body="body\n", answers=()):
+          body="body\n", answers=(), merge_claim=None):
     lines = ["KIND: " + kind, "TO: " + to]
     if cc:
         lines.append("CC: " + cc)
@@ -100,6 +100,8 @@ def draft(kind="SITREP", to="v3-engine.planner", needs="none", subject="s", bund
     lines += ["ANSWERS: " + answer for answer in answers]
     if verdict:
         lines.append("VERDICT: " + verdict)
+    if merge_claim is not None:
+        lines.append("MERGE_CLAIM: " + merge_claim)
     lines += ["NEEDS: " + needs, "SUBJECT: " + subject]
     lines += ["REF: " + ref for ref in refs]
     lines += ["FINDING: " + finding for finding in findings]
@@ -1138,6 +1140,52 @@ class TestActivity(Store):  # PR-3 fold R6
 
 
 class TestDigest(Store):
+    def test_meta_digest_merge_claim(self):
+        from relay_engine.tests.test_merges import MERGE_DIFFERENCES, merge_line
+        claim = "10000000-0000-4000-8000-00000000000b"
+
+        def digest(line):
+            try:
+                parsed = header.parse(draft(kind="REVIEW", parent=claim, verdict="approve", merge_claim=line))
+            except errors.EngineError as error:
+                self.fail(error.as_dict())
+            return submit.meta_digest(parsed, parent_id=claim)
+
+        original = digest(None)
+        self.assertEqual(original, "34eeead6b9220b13caaa6997034f477a3f2abb2cda3063c95a2477efa471faa2")
+        named = digest(merge_line(claim))
+        self.assertNotEqual(original, named)
+        for fields, changes in (*MERGE_DIFFERENCES[1:], ("claim", {"claim": "a" * 8 + claim[8:]}),
+                                ("max pr", {"pr": 2**63 - 1})):
+            with self.subTest(fields=fields):
+                self.assertNotEqual(named, digest(merge_line(**({"claim": claim} | changes))))
+
+    def test_merge_ruling_replay_before_the_rule(self):
+        from relay_engine.tests.test_claims import REVIEWER
+        from relay_engine.tests.test_merges import TestMergeClaims
+        fixture = TestMergeClaims()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        claim = fixture.merge_claim()
+        data = draft(kind="REVIEW", parent=claim, verdict="approve")
+        ctx = fixture.ctx(REVIEWER, submission_key="old-approval")
+        # Bypass only the new check once to file the original approval through the real hook.
+        with mock.patch.object(submit, "_require_merge_ruling", create=True):
+            receipt = submit.submit(fixture.conn, ctx, data)
+        self.assertEqual(fixture.ruling_state(claim), "approved")
+        before = fixture.conn.total_changes
+        for checked in (False, True):
+            with self.subTest(checked=checked):
+                check = mock.Mock(return_value=None) if checked else None
+                try:
+                    replay = submit.submit(fixture.conn, replace(ctx, sender_check=check), data)
+                except errors.EngineError as error:
+                    self.fail(error.as_dict())
+                self.assertEqual(replay, receipt)
+                self.assertEqual(fixture.conn.total_changes, before)
+                if checked:
+                    check.assert_called_once_with(fixture.conn)
+
     def test_metadata_digest_converges(self):  # erratum E1
         tight = self.submit(draft(to="v3-engine.planner,v3-engine.implementer"))
         spaced = self.submit(draft(to="v3-engine.planner, v3-engine.implementer"))

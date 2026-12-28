@@ -56,9 +56,12 @@ class TestRegistry(unittest.TestCase):
     def test_fields_registry_names_reader(self):
         names = [spec.name for spec in header.FIELDS]
         self.assertEqual(sorted(names), sorted({
-            "KIND", "TO", "CC", "PARENT", "ANSWERS", "BUNDLE", "VERDICT", "NEEDS",
+            "KIND", "TO", "CC", "PARENT", "ANSWERS", "BUNDLE", "VERDICT", "MERGE_CLAIM", "NEEDS",
             "SUBJECT", "REF", "FINDING", "FIXES", "RESOLVE", "REPO"}))
         self.assertEqual(len(names), len(set(names)))
+        self.assertIn(header.FieldSpec("MERGE_CLAIM", "0-1", frozenset({"REVIEW"}),
+                                       "submit._require_merge_ruling -> comparison with merge_claims"),
+                      header.FIELDS)
         for spec in header.FIELDS:
             self.assertTrue(spec.reader, spec.name)
             self.assertIn(spec.count, {"1", "0-1", "0-n"}, spec.name)
