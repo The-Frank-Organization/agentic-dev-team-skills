@@ -1,12 +1,14 @@
 """Seat-session PR claim and slip requests on a served, sealed Store ledger."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
+from functools import wraps
 from itertools import count
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -20,6 +22,20 @@ from relay_engine.tests.test_api_service import P, admitted_store_fixture, runti
 
 CLAIM = 'authority.pr-claim'
 REQUEST = 'authority.pr-slip-request'
+
+
+def both_commands(check):
+    @wraps(check)
+    def run(self):
+        for operation in (CLAIM, REQUEST):
+            with self.subTest(operation=operation):
+                if operation == REQUEST:
+                    # Each fault needs a new service, ledger and seal.
+                    self.doCleanups()
+                    self.setUp()
+                self.prepare_notice_route()
+                check(self, operation, self.claimed() if operation == REQUEST else None)
+    return run
 
 
 class TestAuthorityPrRoute(unittest.TestCase):
@@ -257,6 +273,73 @@ class TestAuthorityPrRoute(unittest.TestCase):
         self.assertEqual(response.get('result'), {'outcome': 'head-branch-unbound'}, response)
         self.assertEqual(self.snapshot(), before)
 
+    def merge_repository(self):
+        from relay_engine.tests.test_merges import MERGE_REPOSITORY
+        self.change("INSERT INTO repositories VALUES (?, ?, 'reviewed')", (MERGE_REPOSITORY, P))
+        self.change("INSERT INTO branch_bindings VALUES (?, 'work', 'implementer', 'bundle', 1)",
+                    (MERGE_REPOSITORY,))
+        return MERGE_REPOSITORY
+
+    def merge_row(self, claim):
+        with self.ledger() as conn:
+            conn.row_factory = sqlite3.Row
+            return dict(conn.execute('SELECT * FROM merge_claims WHERE id=?', (claim,)).fetchone())
+
+    def review(self, claim, key, line=None, verdict='approve'):
+        from base64 import b64encode
+        from relay_engine.tests.test_submit import draft
+        data = draft(kind='REVIEW', to='pair.planner', parent=claim, verdict=verdict, merge_claim=line)
+        return self.call('relay.submit', {'draft_base64': b64encode(data).decode(),
+                                          'submission_key': key}, 'reviewer')
+
+    def test_merge_ruling_broad_claim_without_waiver(self):
+        from relay_engine import api_submit, claims
+        from relay_engine.tests.test_merges import merge_line
+        repo = self.merge_repository()
+        full = self.claimed(repository_id=repo)
+        reply = self.review(full, 'full', merge_line(full))
+        self.assertIn('result', reply, reply)
+        with self.ledger() as conn:
+            self.assertEqual(claims.verification_state(conn, full), 'approved')
+
+        short = self.claimed(repository_id=repo, pr='25', head='a' * 7)
+        before = self.merge_row(short)
+        self.assertEqual(tuple(before[k] for k in ('repository_id', 'pr', 'head', 'target_branch')),
+                         (repo, 25, 'a' * 7, 'v3'))
+        for code, line in [('E-FIELD-SHAPE', merge_line(short, pr=25, head='a' * 7)),
+                           ('E-MERGE-CLAIM-MISMATCH', merge_line(short, pr=25)),
+                           ('E-MERGE-CLAIM-REQUIRED', None)]:
+            with self.subTest(code=code), mock.patch.object(
+                    api_submit, 'map_refusal', wraps=api_submit.map_refusal) as mapped:
+                response = self.review(short, code, line)
+                self.assertIn('error', response, response)
+                self.assertEqual(response['error']['cause'], {'kind': 'integrity', 'engine_code': code})
+                if code == 'E-MERGE-CLAIM-MISMATCH':
+                    self.assertEqual(mapped.call_args.args[0].params, {'line': 5, 'fields': 'head'})
+        objection = self.review(short, 'object', verdict='must-revise')
+        self.assertIn('result', objection, objection)
+        self.assertEqual(self.merge_row(short), before)
+        with self.ledger() as conn:
+            self.assertEqual(claims.verification_state(conn, short), 'objected')
+            now = next(self.clock)
+            merges.pr_closed(conn, 'issuer', short, now)
+        self.assertEqual(self.merge_row(short), before | dict(state='closed', close_reason='pr-closed',
+                                                             closed_at=now))
+
+    def test_merge_ruling_broad_claim_operator_go_ahead(self):
+        repo = self.merge_repository()
+        claim = self.claimed(repository_id=repo, head='a' * 7, target_branch='main')
+        identity = (repo, 24, 'a' * 7, 'main')
+        waiting = self.request(claim)
+        self.assertEqual((waiting['decision'], waiting['code']), ('held', 'authority.operator-pending'))
+        with self.ledger() as conn:
+            result = merges.operator_go_ahead_without_review(
+                conn, claim, *identity, 'pending', (), 'fixture waiver', 'operator',
+                next(self.clock), surface='page', apply_key='short-waive')
+        self.assertEqual(result.status, 'applied')
+        self.assertEqual(self.rows('SELECT repository_id,pr,head,target_branch FROM merge_claims'
+                                   ' WHERE id=?', (claim,)), [identity])
+
     def test_pr_claim_operation_files_claim(self):
         cid = self.claimed()
         self.assertEqual(self.rows(
@@ -418,6 +501,248 @@ class TestAuthorityPrRoute(unittest.TestCase):
                 self.assertEqual(self.rows('SELECT id FROM slips WHERE issued_in=?', (waiting,)), [])
                 with self.ledger() as conn:
                     self.assertIn(waiting, [item.claim_id for item in merges.operator_pending(conn, P)])
+
+    def prepare_notice_route(self):
+        # The embedded fixture has no foreground epoch or renderer. Use the
+        # service writer's error path and acknowledge drains unless faulted.
+        epoch = SimpleNamespace(attempt=None, admission_closed=False)
+        self.enterContext(mock.patch.object(self.writer, '_epoch', epoch))
+        self.enterContext(mock.patch.object(approval_seal._installed(), 'drain', return_value=None))
+
+    def pr_call(self, operation, claim):
+        if operation == CLAIM:
+            return self.claim(pr='25')
+        return self.call(REQUEST, {'claim_id': claim}, 'issuer')
+
+    def assert_pr_result(self, response, operation, claim):
+        self.assertIn('result', response)
+        result = response['result']
+        if operation == CLAIM:
+            self.assertEqual(result['outcome'], 'claimed')
+            self.assertEqual(self.rows('SELECT id FROM merge_claims WHERE pr=25'),
+                             [(result['claim_id'],)])
+        else:
+            self.assertEqual((result['decision'], result['code']),
+                             ('held', 'authority.verification-pending'))
+            self.assertEqual(self.rows('SELECT claim_id FROM merge_requests'), [(claim,)])
+            self.assertEqual(self.rows('SELECT claim_id, slip_id FROM merge_intents'),
+                             [(claim, result['slip_id'])])
+
+    def fail_after_reservation(self, operation, claim):
+        record = approvals.record
+        reserved = []
+
+        def fail(conn, project, kind, payload, **kwargs):
+            number = record(conn, project, kind, payload, **kwargs)
+            reserved.append(number)
+            raise RuntimeError('after the reservation')
+
+        before = self.snapshot()
+        with mock.patch.object(approvals, 'record', side_effect=fail):
+            self.assert_internal(self.pr_call(operation, claim))
+        self.assertEqual(len(reserved), 1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.rows('SELECT id FROM merge_claims WHERE pr=25'), [])
+        self.assertEqual(self.rows('SELECT claim_id FROM merge_requests'), [])
+        if claim is not None:
+            self.assertEqual(self.rows('SELECT id FROM merge_claims'), [(claim,)])
+        entry, = self.open_entries(reserved[0])
+        self.assertEqual((entry.number, entry.kind),
+                         (reserved[0], 'claim-recorded' if operation == CLAIM else 'merge-requested'))
+        self.assertEqual(entry.runtime_instance_id, approval_seal.runtime_instance_id())
+        return entry
+
+    def open_entries(self, first):
+        return approval_seal.reservations_above(P, approval_seal.current_chain(P), first - 1)
+
+    def assert_events(self, first, *kinds):
+        self.assertEqual(self.rows(
+            'SELECT number, kind FROM authority_events WHERE project_id=? AND chain_id=? '
+            'AND number>=? ORDER BY number', (P, approval_seal.current_chain(P), first)),
+            list(enumerate(kinds, first)))
+
+    def assert_undone(self, *entries):
+        rows = self.rows(
+            'SELECT o.occasion, o.chain_id, o.runtime_instance_id, o.transaction_ordinal, '
+            'e.number, e.kind, e.subject FROM lifecycle_outbox o LEFT JOIN lifecycle_outbox_events e '
+            'ON e.project_id=o.project_id AND e.position=o.position '
+            "WHERE o.project_id=? AND o.subkind='settlement_undone' ORDER BY o.position, e.event_index",
+            (P,))
+        self.assertEqual(rows, [
+            ('running', approval_seal.current_chain(P), entry.runtime_instance_id,
+             entry.transaction, entry.number, entry.kind, entry.subject) for entry in entries])
+
+    @contextmanager
+    def writer_results(self):
+        # Observe the job before the route ends its custody of the token.
+        run = self.writer._run_job
+        results = []
+
+        def capture(job, **kwargs):
+            result, error = run(job, **kwargs)
+            if not hasattr(job, 'custody'):
+                return result, error
+            token = job.custody.token
+            with approvals._mark_mutex:
+                mark = approvals._runtime_marks().get(token.ordinal)
+                results.append((token, result, error, self.writer._active_request.committing,
+                                mark.outcome if mark else None))
+            return result, error
+
+        with mock.patch.object(self.writer, '_run_job', side_effect=capture):
+            yield results
+
+    @both_commands
+    def test_pr_route_keeps_undone_notice(self, operation, claim):
+        entry = self.fail_after_reservation(operation, claim)
+        self.assert_pr_result(self.pr_call(operation, claim), operation, claim)
+        self.assert_events(entry.number, 'void', entry.kind)
+        self.assert_undone(entry)
+
+    @both_commands
+    def test_reviewer_verdict_keeps_undone_notice(self, operation, claim):
+        if claim is None:
+            claim = self.claimed()
+        entry = self.fail_after_reservation(operation, claim)
+        response = self.review(claim, 'object', verdict='must-revise')
+        self.assertIn('result', response)
+        self.assert_events(entry.number, 'void', 'verification-objected')
+        self.assert_undone(entry)
+
+    @both_commands
+    def test_pr_route_uses_complete_commit(self, operation, claim):
+        with self.writer_results() as results, \
+                mock.patch.object(approvals, 'commit', wraps=approvals.commit) as commit, \
+                mock.patch.object(approval_seal, 'committed', wraps=approval_seal.committed) as signal:
+            self.assert_pr_result(self.pr_call(operation, claim), operation, claim)
+        (token, result, error, _, mark), = results
+        self.assertIsNotNone(token)
+        commit.assert_called_once_with(mock.ANY, transaction=token)
+        self.assertIsNone(error)
+        self.assertTrue(result.commit)
+        signal.assert_called_once_with(P, approval_seal.current_chain(P))
+        self.assertEqual(mark, 'committed')
+
+    @both_commands
+    def test_pr_route_refused_commit_writes_nothing(self, operation, claim):
+        entry = self.fail_after_reservation(operation, claim)
+        before = self.snapshot()
+        fault = RuntimeError('notice storage refused')
+        with self.writer_results() as results, mock.patch.object(
+                approvals.lifecycle_outbox, 'append_settlement_row', side_effect=fault) as append:
+            response = self.pr_call(operation, claim)
+        append.assert_called_once()
+        (_, result, error, committing, _), = results
+        self.assertIsNone(result)
+        self.assertIsInstance(error, approvals.CommitRefused)
+        self.assertIs(error.__cause__, fault)
+        self.assertFalse(committing)
+        self.assert_internal(response)
+        self.assertEqual(self.snapshot(), before)
+        first, second = self.open_entries(entry.number)
+        self.assertEqual(first, entry)
+        self.assertEqual((second.kind, second.number), (entry.kind, entry.number + 1))
+        self.assert_pr_result(self.pr_call(operation, claim), operation, claim)
+        self.assert_events(entry.number, 'void', 'void', entry.kind)
+        self.assert_undone(first, second)
+
+    @both_commands
+    def test_pr_route_failed_commit_stays_unknown(self, operation, claim):
+        denied = []
+        permit = self.writer._permit_commit
+
+        def authorize(action, argument, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and argument == 'COMMIT' and not denied:
+                denied.append(argument)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def arm():
+            allowed = permit()
+            self.writer._conn.set_authorizer(authorize)
+            return allowed
+
+        before = self.snapshot()
+        with self.writer_results() as results, mock.patch.object(self.writer, '_permit_commit', side_effect=arm):
+            self.assert_internal(self.pr_call(operation, claim))
+        self.assertEqual(denied, ['COMMIT'])
+        (_, result, error, committing, mark), = results
+        self.assertIsNone(error)
+        self.assertEqual((result.fault, result.indeterminate, committing), ('commit_unknown', True, True))
+        self.assertIsInstance(result.value, sqlite3.DatabaseError)
+        self.assertEqual(self.snapshot(), before)
+        self.assert_pr_result(self.pr_call(operation, claim), operation, claim)
+        self.assertEqual(mark, 'commit-raised')
+
+    @both_commands
+    def test_pr_route_drain_seal_fault_keeps_success(self, operation, claim):
+        entry = self.fail_after_reservation(operation, claim)
+        fault = approvals.SealUnusable('fixture', approval_seal.current_chain(P))
+        with mock.patch.object(approval_seal, 'drain', side_effect=fault) as drain:
+            response = self.pr_call(operation, claim)
+        drain.assert_called_once_with(P, approval_seal.current_chain(P), through=entry.number + 1)
+        self.assert_pr_result(response, operation, claim)
+        self.assert_undone(entry)
+
+    @both_commands
+    def test_pr_route_drain_other_fault_is_unknown(self, operation, claim):
+        entry = self.fail_after_reservation(operation, claim)
+        fault = RuntimeError('drain interrupted')
+        with self.writer_results() as results, mock.patch.object(
+                approval_seal, 'drain', side_effect=fault) as drain:
+            response = self.pr_call(operation, claim)
+        drain.assert_called_once_with(P, approval_seal.current_chain(P), through=entry.number + 1)
+        self.assert_internal(response)
+        (_, result, error, _, mark), = results
+        self.assertIsNone(error)
+        self.assertEqual((result.fault, result.indeterminate, mark), ('commit_unknown', True, 'committed'))
+        self.assertIs(result.value, fault)
+        self.assert_events(entry.number, 'void', entry.kind)
+        self.assert_undone(entry)
+        before = self.snapshot()
+        self.assert_pr_result(self.pr_call(operation, claim), operation, claim)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_pr_claim_two_jobs_commit_separately(self):
+        self.prepare_notice_route()
+        old = self.claimed()
+        entry = self.fail_after_reservation(CLAIM, old)
+        commit = approvals.commit
+        checkpoints = []
+
+        def observe(conn, *, transaction):
+            answer = commit(conn, transaction=transaction)
+            checkpoints.append((transaction, self.rows('SELECT state FROM merge_claims ORDER BY head'),
+                                self.rows("SELECT count(*) FROM lifecycle_outbox WHERE subkind='settlement_undone'")))
+            return answer
+
+        with self.writer_results() as results, mock.patch.object(approvals, 'commit', side_effect=observe):
+            new = self.claimed(head='b' * 40)
+        self.assertNotEqual(old, new)
+        first, second = [row[0] for row in results]
+        self.assertNotEqual(first, second)
+        self.assertEqual(checkpoints, [(first, [('closed',)], [(1,)]),
+                                       (second, [('closed',), ('open',)], [(1,)])])
+        self.assert_events(entry.number, 'void', 'merge-claim-closed', 'claim-recorded')
+        self.assert_undone(entry)
+
+    def test_pr_claim_first_job_drain_fault(self):
+        self.prepare_notice_route()
+        old = self.claimed()
+        entry = self.fail_after_reservation(CLAIM, old)
+        with mock.patch.object(approval_seal, 'drain', side_effect=RuntimeError('close drain')) as drain:
+            response = self.claim(head='b' * 40)
+        drain.assert_called_once_with(P, approval_seal.current_chain(P), through=entry.number + 1)
+        self.assert_internal(response)
+        self.assertEqual(self.rows('SELECT id, state, close_reason FROM merge_claims'),
+                         [(old, 'closed', 'head-moved')])
+        self.assert_events(entry.number, 'void', 'merge-claim-closed')
+        self.assert_undone(entry)
+        new = self.claimed(head='b' * 40)
+        self.assertEqual(self.rows('SELECT id, state FROM merge_claims ORDER BY head'),
+                         [(old, 'closed'), (new, 'open')])
+        self.assert_events(entry.number, 'void', 'merge-claim-closed', 'claim-recorded')
+        self.assert_undone(entry)
 
     def test_pr_route_in_writer_turn(self):
         new_turn = approvals._new_turn

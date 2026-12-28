@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Callable, ContextManager, Protocol
 from relay_engine import account_paths, addresses, approvals
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine import errors
+from relay_engine import guardrail
 from relay_engine import header
 from relay_engine import jcs
 from relay_engine import refs
@@ -1218,6 +1219,8 @@ def _admit(conn, ctx, data, now, *, _system=False, _turn=False, _attempt=None,
                 raise errors.error_for("E-PARENT-NOT-GRANT",
                                        line=lines.of("PARENT"), value=header._display(draft.parent))
             _require_report_grant(conn, sender, draft, lines, local_parent)
+        if not _system:
+            _require_merge_ruling(conn, draft, lines, local_parent)
         if opens_import_bundle:
             local_parent = _parent(conn, sender, draft, lines, before_lock=False, **reply_checks)
             _require_unbundled_import(conn, local_parent, draft, lines)
@@ -1378,6 +1381,8 @@ def meta_digest(draft, parent_id=None, targets=(), answers=(), repository_id=Non
         "fixes": [list(fix) for fix in draft.fixes],
         "resolves": [list(resolve) for resolve in draft.resolves],
     }
+    if draft.merge_claim is not None:
+        fields["merge_claim"] = list(draft.merge_claim)
     if answers:
         fields["answers"] = list(answers)
     if repository_id is not None:
@@ -1515,6 +1520,41 @@ def _authenticated_implementation_report(conn, checked, sender, draft):
         return False
     with closing(conn.execute("SELECT role FROM seats WHERE id = ?", (sender.seat_id,))) as cursor:
         return cursor.fetchone() == ("implementer",)
+
+
+def _require_merge_ruling(conn, draft, lines, parent):
+    """Compare with the local request under the admission lock, even after a claim closes."""
+    if draft.verdict != "approve":
+        return
+    row = None
+    if parent is not None:
+        with closing(conn.execute(
+            "SELECT c.id, c.repository_id, c.pr, c.head, c.target_branch"
+            " FROM verification_requests v LEFT JOIN merge_claims c ON c.id = v.claim_relay_id"
+            " WHERE v.request_relay_id = ? AND v.kind = 'merge'", (parent[0],),
+        )) as cursor:
+            row = cursor.fetchone()
+    if draft.merge_claim is None:
+        if row is not None:
+            raise errors.error_for("E-MERGE-CLAIM-REQUIRED", line=lines.of("PARENT"),
+                                   value=header._display(draft.parent))
+        return
+    line = lines.of("MERGE_CLAIM")
+    if row is None or row[0] is None:
+        raise errors.error_for("E-MERGE-CLAIM-PARENT", line=line)
+
+    claim, repository, pr, head, target = draft.merge_claim
+    differences = [
+        name for name, differs in (
+            ("claim", claim != row[0]),
+            ("repository", repository != row[1]),
+            ("pr", pr != str(row[2])),
+            ("head", head != row[3]),
+            ("target", not guardrail.same_branch(target, row[4])),
+        ) if differs
+    ]
+    if differences:
+        raise errors.error_for("E-MERGE-CLAIM-MISMATCH", line=line, fields=", ".join(differences))
 
 
 def _require_report_grant(conn, sender, draft, lines, parent):

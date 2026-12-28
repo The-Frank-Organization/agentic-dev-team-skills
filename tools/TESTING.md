@@ -17,9 +17,10 @@ Use `release-check.py batch` for a batch stage and `release-check.py full` for a
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
 On debianHome, invoke the wrapper through `remote-run` so the metadata comes from the account that runs the tests.
 Choose a new evidence directory outside the approval-seal folder.
-The runner records metadata only before and after the tests, never opens files in the seal folder and never lists `keys`.
-A metadata difference stops the run after the last test step.
-The guard detects changes and does not isolate test children from the account's folder.
+Except with `--private`, the runner records metadata only before and after the tests.
+It never opens files in the seal folder and never lists `keys`.
+Without `--barrier` or `--private`, a metadata difference stops the run after the last test step.
+Without one of these options, the guard detects changes and does not isolate test children from the account's folder.
 
 Run the test modules for what you changed, and check the trap list below for tests that read your paths from elsewhere.
 When you are unsure which modules apply, run the whole engine suite.
@@ -65,6 +66,132 @@ Run the release runner's own tests (they need Docker):
 
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
 
+## Approval protection for a bounded Mac run
+
+Try debianHome or the isolated command first for a new test.
+Give the macOS reason in the order for a native run.
+For a test in `PRIVATE`, use `--private` as described below.
+Use `--barrier` only when the order permits approvals in unrelated projects during the run.
+Keep every other command strict, including the integrated candidate and the release check.
+
+The host check (C13, #29340) covers only the Codex host on macOS build 25F80.
+It gives no proof for a Claude session.
+Before use on another host, repeat C13 there.
+After a macOS update, repeat the host check and the barrier controls before using the option.
+The guard requires `/usr/bin/sandbox-exec` and must start outside a sandbox.
+
+### Protect the project
+
+Run from the checkout root with the results environment in Everyday.
+Set `PY` to the output of `python3 -B -c 'import sys; print(sys.executable)'`.
+Do not use `-S` there, because Homebrew sets this path in its site files.
+Set `OUT` to a new evidence directory outside the seal folder.
+Set `PROJECT_ID` to your project's canonical UUID from the order.
+Give the guard standard input from `/dev/null`, because it refuses an open file that no longer has a path.
+
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --out "$OUT" --barrier --quiet-project "$PROJECT_ID" -- "$PY" -B -m unittest -v relay_engine.tests.test_strings_gate </dev/null
+
+A quiet project must have no approvals during the run.
+Always protect your own project.
+Repeat `--quiet-project ID` for each additional protected project.
+Each ID must name a project directory in the first seal record.
+The guard cannot tell whether an existing ID is the right one.
+Both the order and the driver must name the IDs.
+The driver must compare them with `barrier.quiet` in `result.json`.
+
+### Choose one approved module
+
+Use one or more module, class or test names from a single row of `APPROVED` in `tools/seal_barrier.py`.
+
+| Module | Child processes |
+|---|---|
+| `relay_engine.tests.test_strings_gate` | None |
+| `relay_engine.tests.test_version` | The same interpreter for `relay version` and an import of `relay_engine.rules` |
+
+Use the same absolute interpreter path twice, with the same spelling.
+The child accepts `-B -m unittest`, optional `-v`, then the names.
+The first entry in its `PYTHONPATH` must be `tools` or the absolute path to this checkout's `tools`.
+The child command can also start with `/usr/bin/env`, optional `-i` and one or more `NAME=VALUE` assignments.
+Use each name once.
+The guard resolves those assignments itself and starts the interpreter directly through the sandbox launcher.
+A module that opens a network connection to a port outside its own test gets no row.
+
+Each row pins the SHA-256 of the test and its direct and indirect support files under `relay_engine/tests`.
+A mismatch gives exit 2 with the file and its new digest.
+Review the changed files, imports and child processes before updating the row.
+The digests exclude product code, which can introduce new helpers.
+The version test also loads `generate-plugins.py` and `check-generate-plugins.py`.
+The sandbox denies known helpers, so a change can cause a test error.
+The rules against Apple events and against opening programs through LaunchServices have no direct proof, because a real test would ask another program to act.
+The controls show only that the profile starts with these rules.
+These two rows do not establish coverage for a larger suite.
+
+### Read the evidence
+
+Compare `seal-before.json` and `seal-after.json`.
+The guard records metadata differences and cannot count or identify approvals.
+An approval in a quiet project stops the run.
+Only `mtime_ns` may change, and only on existing directories of unrelated projects.
+For a normal exit with complete checks, such a change preserves the test exit code, even for a failed test.
+A signal or setup failure with any difference stops the run with exit 2.
+
+In `result.json`, `foreign_changes` lists unrelated project IDs with both times when only those timestamps differ.
+`seal_difference` remains true for an accepted change.
+`seal_stop` records a seal refusal.
+Compare the requested `argv` and actual `start` in `guarded-child.json` and `result.json`.
+The `barrier` record in `result.json` gives the quiet IDs, row, macOS build, profile digest and checks.
+`barrier.json` records the launch inputs.
+The launcher has 10 seconds to write `barrier-checks.json`.
+`barrier-refused.json` can explain a failed check.
+
+Missing checks or `barrier-failed.json` mean the test did not start.
+Read the cause in `result.json` if the guard created it.
+For a refusal before the guard creates the directory, read the argument error on standard error.
+A signal to the guard can leave a child status without proof that the test started.
+Give no credit for a signal, a guard error or incomplete checks.
+For an expected failure, compare each test name and its exact cause with the order.
+Stop on any unexpected denial, including `EPERM`.
+
+The limits: a write through a hard link that existed before the start is not shown by the record, and the barrier may not stop it.
+A direct write that changes only the content of an existing file is not shown by the record.
+The barrier must stop it.
+
+### Run a listed test with a private approval folder
+
+Use `--private` for one exact test name from `PRIVATE` in `tools/seal_barrier.py`.
+Approvals in every project and other private runs can go on at the same time.
+The guard does not read the account's approval folder or its metadata.
+The sandbox denies this folder and the account's `.adt` folder to the test and all its descendants.
+Each run has its own account home with its own approval folder below `/private/tmp`.
+
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --private --out "$OUT" -- "$PY" -B -m unittest -v relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal </dev/null
+
+Set `PY` as described above and use it in both places.
+The guard refuses another path to the same interpreter.
+Set `OUT` to a new folder outside the account's approval folder and its `.adt` folder.
+Its path must not contain a symbolic link.
+For a temporary path, use a new folder below `/private/tmp` and not below `/tmp`.
+Use one run for each test name, with its own `OUT`.
+Do not combine this option with `--barrier` or `--quiet-project`.
+If this Mac has a `docker` command, the guard must know its socket, so that it can deny it to the test.
+It knows `/var/run/docker.sock` and `~/.docker/run/docker.sock`.
+For another place, such as Colima, set `DOCKER_HOST` for the guarded run to the output of this command:
+
+    docker context inspect --format '{{.Endpoints.docker.Host}}'
+
+If the guard finds a `docker` command and no known socket, it refuses with `no known Docker socket`.
+The guard proves the isolation before each start.
+If a check fails, it gives exit 2 and never starts the test in another mode.
+If the guard refuses before it creates `OUT`, there is no `result.json`.
+Then read the cause on standard error.
+
+The `private` record in `result.json` gives the row, macOS build, checks, profile digest, worker folder and cleanup.
+There is no `seal-before.json`, `seal-after.json` or `seal_difference`, because the guard does not look at the account's folder.
+So a private result cannot replace a required strict check, an integrated candidate or a release check.
+Exit 2 can also mean that a process of the test stayed or that the worker folder was not removed.
+The record then names the folder.
+Before you add a name to `PRIVATE`, review its files, imports, child processes and account lookups.
+
 ## Isolated Linux development checks
 
 Use this command for a short development check of an approved module on local Docker with linux/arm64.
@@ -96,12 +223,22 @@ Exit 2 means setup, isolation, cleanup or evidence failed and takes precedence o
 Without a count for each module, the report says `evidence: false`.
 The report includes this notice.
 
-    Linux development check. No macOS, integration or release evidence.
+    Linux development check. No macOS, integration or release evidence. Process identity uses /proc on Linux.
 
 Only `APPROVED` in `tools/release_check_isolated.py` selects eligible modules and their input files.
 Each row gives the test file, input patterns, expected module origins and permitted environment settings.
-Patterns can select only reviewed files or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
-The runner compares the loaded test names with the names from the staged source before it starts a test.
+Only `test_api_service` and `test_operator_daemon_join` select all tracked files under `tools`.
+In all other rows, patterns can select only reviewed files such as `tools/adt` or files in `tools/adapters`, `tools/kit_tests` and `tools/relay_engine`.
+The service tests inspect the complete set of tools.
+The join tests also need `plugins/adt-orchestrator`, `skills`, `shared`, `vendor`, `LICENSE` and `LICENSES`.
+They compare the plugin inventory and file modes with the canonical sources before installation.
+One Git batch supplies all distinct blobs.
+Each path keeps its own mode and digest.
+
+The runner compares the ordered test names with the staged definitions before module setup, class setup or the first test.
+It writes `first test started ID` once to `output.log` when the first test starts.
+The runner collects orphans that exit during the tests.
+It still checks for living orphans after the test process exits.
 
 | Approved module | Tests |
 |---|---:|
@@ -110,6 +247,21 @@ The runner compares the loaded test names with the names from the staged source 
 | `test_kit_requirements` | 4 |
 | `relay_engine.tests.test_no_bridge_runtime` | 18 |
 | `relay_engine.tests.test_store_create_request` | 26 |
+| `relay_engine.tests.test_api_service` | 171 |
+| `relay_engine.tests.test_operator_daemon_join` | 61 |
+
+Run each of the last two modules alone with one worker.
+Use a limit of 900 seconds for the service tests and 600 seconds for the join tests.
+For these two modules, the command and `isolated.json` list each accepted worker’s known coverage differences by test name.
+These notes do not change the result.
+
+- The service tests check the cache tag on Linux.
+  The `tmutil` branch and the two checks for a remaining `.adt/run` folder require macOS.
+- The join tests use HTTP for the guarded reply.
+  The projects test omits its browser checks.
+  The notifier test uses `/proc` for the custodian inventory.
+  The image has no `ps`, so cleanup that needs it can fail.
+- Keep the native checks, including the checks with a browser and the macOS process checks.
 
 These Engine modules also have a row.
 Take the number of tests from the source that you check.

@@ -19,7 +19,9 @@ import unittest
 from unittest import mock
 
 from relay_engine import api_service, api_writer, approvals, store_layout, store_steps, strings, submit, catalogue, restore_cancel
-from relay_engine.tests import owner_home
+from relay_engine import api_authority, approval_seal
+from relay_engine.tests import owner_home, records_seal
+from relay_engine.tests.wait_support import wait_until
 from relay_engine.tests.writer_support import serve_for_test
 
 setUpModule = owner_home.guard_module
@@ -1566,6 +1568,152 @@ class ProjectWriterFixture(unittest.TestCase):
             return real_close(conn)
 
         return mock.patch.object(writer, '_close_handle', side_effect=close)
+
+
+class JobCommitTests(ProjectWriterFixture):
+    def service_writer(self):
+        writer = self.writer()
+        writer.bind_service_owner(None, SimpleNamespace(attempt=None, admission_closed=False))
+        return writer
+
+    def test_normal_job_failed_commit_unchanged(self):
+        writer = self.service_writer()
+        denied = []
+
+        def authorize(action, argument, *_):
+            if action == sqlite3.SQLITE_TRANSACTION and argument == 'COMMIT' and not denied:
+                denied.append(argument)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        def run(conn):
+            conn.set_authorizer(authorize)
+            return self.success(conn)
+
+        outcome = writer.submit(P, self.job(run))
+        self.assertEqual(denied, ['COMMIT'])
+        self.assertEqual((outcome.commit, outcome.indeterminate, outcome.fault),
+                         (False, True, 'commit_unknown'))
+        self.assertIsInstance(outcome.value, sqlite3.DatabaseError)
+        self.assertEqual(self.value(), 'before')
+        self.assertTrue(writer.submit(P, self.job(self.success)).commit)
+        self.assertEqual(self.value(), 'after')
+
+    def test_normal_job_without_records_uses_plain_commit(self):
+        writer = self.service_writer()
+        statements = []
+
+        def run(conn):
+            conn.set_trace_callback(statements.append)
+            return self.success(conn)
+
+        with mock.patch.object(approvals, 'commit', wraps=approvals.commit) as commit, \
+                mock.patch.object(approval_seal, 'committed') as signal:
+            outcome = writer.submit(P, self.job(run))
+        self.assertEqual(outcome, api_writer.JobOutcome(True, 'value'))
+        self.assertEqual(self.value(), 'after')
+        self.assertEqual(statements.count('COMMIT'), 1)
+        commit.assert_not_called()
+        signal.assert_not_called()
+
+    def stop_at_commit(self, point):
+        # Keep the real record, commit, rollback and stop publication. Only the
+        # failing operation and the order of publication are under test control.
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            records_seal.bind_existing_ledger(self, conn)
+        writer = self.service_writer()
+        holder = submit.HookState(ledger_path=str(store_layout.ledger_path(self.root, P)))
+        self.addCleanup(approvals.end_turn, holder, 'discarded')
+        entered, resume, finished = threading.Event(), threading.Event(), threading.Event()
+        observed = []
+        drain = point == 'drain'
+        fault = RuntimeError(point)
+        run_job, rollback = writer._run_job, writer._rollback
+
+        def job(conn):
+            self.change(conn)
+            approvals.record(conn, P, 'slip-revoked', {'slip_id': 'fixture'}, custody=holder)
+            if drain:
+                approvals.note_settlement(conn, P, holder.token.chain_id, custody=holder)
+            return api_writer.JobOutcome(True, None, records=holder.token)
+
+        def pause():
+            entered.set()
+            wait_until(resume.is_set, describe=lambda: (point, 'waiting for stop publication'))
+
+        def fail(*args, **kwargs):
+            if point != 'after-reset':
+                pause()
+            raise fault
+
+        def observe_rollback(error=None, **kwargs):
+            if point == 'after-reset' and isinstance(error, approvals.CommitRefused):
+                pause()
+            return rollback(error, **kwargs)
+
+        def observe_job(current):
+            try:
+                observed.append(run_job(current))
+                return observed[0]
+            finally:
+                finished.set()
+
+        owner, name = (approval_seal, 'drain') if drain else (approvals, 'close_transaction')
+        with mock.patch.object(owner, name, side_effect=fail) as injected, \
+                mock.patch.object(writer, '_rollback', side_effect=observe_rollback), \
+                mock.patch.object(writer, '_run_job', side_effect=observe_job), \
+                self.pool(1, resume) as pool:
+            result = pool.submit(writer.submit, P, self.job(job))
+            # On the old path the writer finishes without reaching the fault.
+            wait_until(lambda: entered.is_set() or result.done(),
+                       describe=lambda: (point, entered.is_set(), finished.is_set()))
+            if not entered.is_set():
+                self.fail(f'{point} was not reached: {result.result()!r}')
+            with writer._lock:
+                request = writer._active_request
+                self.assertFalse(request.done.is_set())
+                writer._publish_stop_outcome(request)
+                published = request.result
+            resume.set()
+            answer = result.result()
+            wait_until(finished.is_set, describe=lambda: (point, observed))
+        injected.assert_called_once()
+        # A following writer turn proves that final delivery completed.
+        writer.submit(P, self.job(lambda conn: api_writer.JobOutcome(False, None)))
+        self.assertIs(answer, published)
+        self.assertIs(request.result, published)
+        self.assertIsNone(request.error)
+        uncertain = point != 'after-reset'
+        self.assertEqual(answer, api_writer.JobOutcome(
+            False, None, uncertain, 'stop_commit_unknown' if uncertain else 'stop_unwritten'))
+        (outcome, error), = observed
+        if drain:
+            self.assertIsNone(error)
+            self.assertEqual(outcome, api_writer.JobOutcome(False, fault, True, 'commit_unknown'))
+        else:
+            self.assertIsNone(outcome)
+            self.assertIsInstance(error, approvals.CommitRefused)
+            self.assertIs(error.__cause__, fault)
+        self.assertEqual(self.value(), 'after' if drain else 'before')
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            with closing(conn.execute("SELECT kind FROM authority_events WHERE kind='slip-revoked'")) as rows:
+                self.assertEqual(rows.fetchall(), [('slip-revoked',)] if drain else [])
+        return answer
+
+    def assert_pr_refusal(self, outcome, code, cause):
+        port = SimpleNamespace(ledger_file=lambda project: 'fixture', submit=lambda project, job: outcome)
+        route = api_authority._AuthorityPort(SimpleNamespace(port=port, clock=lambda: 1))
+        response = route.pr_route(api_authority.PR_CLAIM, SimpleNamespace(project_id=P), {'pr': '24'})
+        self.assertEqual((response.code, response.cause_kind), (code, cause))
+
+    def test_stop_published_before_refusal_reset(self):
+        self.assert_pr_refusal(self.stop_at_commit('before-reset'), 'E_API_INTERNAL', 'handler_fault')
+
+    def test_stop_published_after_refusal_reset(self):
+        self.assert_pr_refusal(self.stop_at_commit('after-reset'), 'E_API_UNAVAILABLE', 'runtime_not_ready')
+
+    def test_stop_published_during_drain_fault(self):
+        self.stop_at_commit('drain')
 
 
 class ProjectViewTests(ProjectWriterFixture):

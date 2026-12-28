@@ -185,7 +185,60 @@ def coverage_delta(rows):
     return expected - actual, actual - expected
 
 
+def protocol_target_line(path, number):
+    # Frozen census coordinates precede the H1 additions after lines 96 and 98.
+    if path != 'shared/protocol.md' or number <= 96:
+        return number
+    return number + (3 if number <= 98 else 15)
+
+
 class TestRulebook(KitTreeCase):
+    def test_protocol_target_boundaries(self):
+        for original, expected in ((96, 96), (97, 100), (98, 101), (99, 114)):
+            with self.subTest(original=original):
+                self.assertEqual(protocol_target_line('shared/protocol.md', original), expected)
+        self.assertEqual(protocol_target_line('skills/pair-implementer/SKILL.md', 105), 105)
+
+    def check_target(self, lines, target_line, expected, target):
+        self.assertTrue(1 <= target_line <= len(lines), target)
+        start = target_line - 1
+        self.assertIn(expected, '\n'.join(lines[start:start + len(expected.splitlines())]), target)
+
+    def test_protocol_target_controls(self):
+        protocol = 'shared/protocol.md'
+        other = 'skills/pair-implementer/SKILL.md'
+        rows = {}
+        counts = Counter()
+        for row in read_census():
+            if row['disposition'] not in ('kept', 'moved', 'rewritten'):
+                continue
+            path, location = row['target'].split(':', 1)
+            number, _, replacement = location.partition(' ')
+            if path == protocol:
+                counts[row['disposition']] += 1
+            if row['disposition'] != 'kept':
+                expected = replacement if row['disposition'] == 'rewritten' else row['sentence']
+                rows.setdefault((path, int(number)), expected)
+        self.assertEqual(counts, {'moved': 7, 'rewritten': 209, 'kept': 29})
+        for path, number, wrong in (
+            (protocol, 94, 97), (protocol, 97, 97),
+            (protocol, 98, 113), (protocol, 110, 113),
+            (other, 109, 124), (protocol, 209, 209),
+        ):
+            with self.subTest(path=path, number=number):
+                expected = rows[path, number]
+                lines = self.canonical_text(path).splitlines()
+                target = protocol_target_line(path, number)
+                self.check_target(lines, target, expected, path)
+                with self.assertRaises(AssertionError):
+                    self.check_target(lines, wrong, expected, path)
+                if number == 209:
+                    # The original first miss. Moving it one line must still fail.
+                    lines[target - 1], lines[target] = lines[target], lines[target - 1]
+                    self.check_target(lines, target + 1, expected, path)
+                    with self.assertRaises(AssertionError):
+                        self.check_target(lines, target, expected, path)
+
     def test_census_covers_every_sentence(self):
         self.assertEqual(coverage_delta(read_census()), (Counter(), Counter()))
 
@@ -251,14 +304,11 @@ class TestRulebook(KitTreeCase):
                     self.assertIn(expected, text)
                 else:
                     lines = text.splitlines()
-                    target_line = int(match[2])
-                    self.assertTrue(1 <= target_line <= len(lines), row['target'])
-                    start = target_line - 1
-                    self.assertIn(expected, '\n'.join(lines[start:start + len(expected.splitlines())]),
-                                  row['target'])
+                    target_line = protocol_target_line(match[1], int(match[2]))
+                    self.check_target(lines, target_line, expected, row['target'])
 
     def test_rulebook_size(self):
-        self.assertLess(len((ROOT / 'shared/protocol.md').read_bytes()), 15000)
+        self.assertLess(len((ROOT / 'shared/protocol.md').read_bytes()), 16000)  # R17 recovery text, including a separate cap on each installed copy.
 
     def test_rulebook_mechanics_headings_absent(self):
         headings = {line.lstrip('#').strip() for line in self.canonical_text('shared/protocol.md').splitlines() if line.startswith('#')}

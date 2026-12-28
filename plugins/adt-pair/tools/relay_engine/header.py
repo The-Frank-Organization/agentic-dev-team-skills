@@ -50,6 +50,7 @@ class Draft:
     resolves: tuple
     body: bytes
     header_bytes: int
+    merge_claim: tuple[str, str, str, str, str] | None = None
 
 
 KINDS = frozenset(
@@ -83,6 +84,8 @@ FIELDS = (
     FieldSpec("BUNDLE", "0-1", None, "submit.submit -> bundles"),
     FieldSpec("VERDICT", "0-1", frozenset(VERDICTS),
               "submit.submit -> relays.verdict"),
+    FieldSpec("MERGE_CLAIM", "0-1", frozenset({"REVIEW"}),
+              "submit._require_merge_ruling -> comparison with merge_claims"),
     FieldSpec("NEEDS", "1", None, "submit.submit -> relays.needs"),
     FieldSpec("REPO", "0-1", None, "submit.submit -> relays.repository_id"),
     FieldSpec("SUBJECT", "1", None, "submit.submit -> relays.subject"),
@@ -490,6 +493,7 @@ def _validate(values, seen, body, header_bytes, validate_address):
         raise _refuse("E-FIELD-REQUIRED", field="REPO",
                       rule="an IMPL with NEEDS: act names the repository its go-ahead is for")
     verdict = _verdict(kind, needs, first.get("VERDICT"))
+    merge_claim = _merge_claim(kind, verdict, first.get("MERGE_CLAIM"))
     refs = tuple(value for _, value in lists["REF"])
     findings = _findings(kind, needs, lists["FINDING"], refs)
     fixes = _fixes(kind, lists["FIXES"])
@@ -498,7 +502,7 @@ def _validate(values, seen, body, header_bytes, validate_address):
                  answers=tuple(value for _, value in lists["ANSWERS"]), bundle=bundle,
                  verdict=verdict, needs=needs, repo=repo, subject=subject, refs=refs,
                  findings=findings, fixes=fixes, resolves=resolves,
-                 body=body, header_bytes=header_bytes)
+                 body=body, header_bytes=header_bytes, merge_claim=merge_claim)
 
 
 def _verdict(kind, needs, entry):
@@ -517,6 +521,23 @@ def _verdict(kind, needs, entry):
         raise _refuse("E-FIELD-REQUIRED", field="VERDICT",
                       rule="a %s reply (NEEDS other than review) carries VERDICT" % kind)
     return _enum(entry[0], "VERDICT", entry[1], allowed)
+
+
+def _merge_claim(kind, verdict, entry):
+    if entry is None:
+        return None
+    number, value = entry
+    if kind != "REVIEW" or verdict != "approve":
+        raise _refuse("E-FIELD-FORBIDDEN", line=number, field="MERGE_CLAIM",
+                      rule="only a REVIEW with VERDICT: approve carries MERGE_CLAIM")
+    parts = value.split(" ")
+    if not (len(parts) == 5 and _UUID.fullmatch(parts[0]) and _UUID.fullmatch(parts[1])
+            and re.fullmatch(r"[1-9][0-9]{0,18}", parts[2]) and int(parts[2]) < 2**63
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", parts[3])
+            and re.fullmatch(r"\S+", parts[4])):
+        _shape(number, "MERGE_CLAIM", value,
+               "<claim UUID> <repository UUID> <PR number> <full head commit> <target branch>")
+    return tuple(parts)
 
 
 def _findings(kind, needs, entries, ref_values):

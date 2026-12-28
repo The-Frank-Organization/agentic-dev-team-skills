@@ -122,6 +122,20 @@ class TestHooksReadme(KitTreeCase):
             with self.subTest(sentence=sentence):
                 self.assertTrue(sentence in install, f"missing Install line: {sentence}")
 
+    def test_reconnect_in_install_and_upgrade(self):
+        text = self.canonical_text("README.md")
+        install = _section(text, "## Install").splitlines()
+        anchor = "After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`."
+        reconnect = "If you are not sure whether the chat already ran a connect command, follow Reconnect in the role skill's `protocol.md` instead."
+        resume = "- A resumed Codex session starts no doorbell by itself, so in its first turn run `adt connect --doorbell` and do what it prints."
+        for line in (anchor, reconnect, resume):
+            with self.subTest(line=line):
+                self.assertEqual(text.splitlines().count(line), 1)
+        self.assertIn(anchor, install)
+        start = install.index(anchor)
+        self.assertEqual(install[start:start + 2], [anchor, reconnect])
+        self.assertIn(resume, _section(text, "## Upgrade").splitlines())
+
     def test_registration_hooks(self):
         def check(text, *, adapter):
             self.assertNotIn("registering a checkout does not install", text)

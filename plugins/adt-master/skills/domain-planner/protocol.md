@@ -96,8 +96,23 @@ For apparently misrouted work, ask its sender rather than acting.
 Copy only seats whose next decision depends on the relay.
 In the body, state whether the next transition needs a fresh operator decision. Include the question or the reason no decision is needed.
 Use `adt connect --key <key-path>` (DD-v3-adapter § 4.1–4.2); every ring prints at most 20 TO relays, `adt connect --list` lists more, and CC never rings.
+On Claude Code, only the complete line "relay-monitor: armed for <seat address>" with your address, after your latest connect, confirms alerts.
+A status line, adt connect --doorbell or an earlier line does not.
+Until then, use adt inbox and read each relay with adt read.
 If a relay cannot be read, report unavailable-file and do not act on it.
 An arrival is E0; read it with `adt read` before interpreting authority (`read_command` in `tools/relay_engine/adt_cli.py`).
+
+### Reconnect
+
+Use these steps when a command says this window is not connected or sends you here.
+1. If this chat has not run a connect command, run the connect command you were given.
+Run it alone, with no redirection or pipe.
+2. If this chat ran a connect command before, or you are not sure, do not run a key command.
+Tell the operator: "This window is not connected."
+Name the seat address if you know it.
+Keep this chat open.
+The operator decides what happens next.
+3. Never read a key file or a boot file to find out.
 
 ## Claim-evidence ladder
 
