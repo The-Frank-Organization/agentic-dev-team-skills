@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from adapters import hook_files, seat_record
+from tools.adapters.tests import act_replies
 from tools.adapters.tests.account_fixture import disposable_account, use_account
 from relay_engine import account_layout, account_paths, api_client, errors, lifecycle_paths, slips, strings
 
@@ -149,6 +150,7 @@ class Fixture(unittest.TestCase):
             yield
 
     def reply(self, rc, row):
+        act_replies.check_reply(rc, row)
         self.env.update(ACT_REPLY=json.dumps([rc, row]), CLAIM_ACT_EXIT=str(rc),
                         CLAIM_ACT_ROW="" if row is None else json.dumps(row))
         self.trace.unlink(missing_ok=True)

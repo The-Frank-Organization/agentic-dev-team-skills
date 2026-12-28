@@ -19,6 +19,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "tools.adapters.tests.test_delivery_interface"
+SERVICE = "relay_engine.tests.test_api_service"
+JOIN = "relay_engine.tests.test_operator_daemon_join"
 FILES = ("tools/adapters/__init__.py", "tools/adapters/delivery_interface.py",
          "tools/adapters/tests/__init__.py", "tools/adapters/tests/test_delivery_interface.py")
 IDS = [MODULE + ".DeliveryInterfaceTests.test_" + name for name in
@@ -316,12 +318,189 @@ class Inputs(Control):
         with self.assertRaisesRegex(ValueError, "helper"):
             names(first + last)
 
+    def test_batch_read_is_exact(self):
+        read_blobs = self.host.read_blobs
+        payload = b"abc\n" + b"f" * 40 + b" blob 4\n\x00xyz\n"
+        modes = {"a": 0o644, "b": 0o755, "c": 0o755}
+        for name, mode in modes.items():
+            path = self.repo / name
+            path.write_bytes(b"" if name == "b" else payload)
+            path.chmod(mode)
+        commit(self.repo)
+        ids = [git(self.repo, "rev-parse", "HEAD:" + name) for name in modes]
+        self.assertEqual(ids[0], ids[2])
+        self.assertNotEqual(ids[0], ids[1])
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            rows = self.stage(("b", "c", "a"))
+        batches = [call for call in calls.call_args_list if "--batch" in call.args[0]]
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0].args[0][-2:], ["cat-file", "--batch"])
+        self.assertEqual(batches[0].kwargs["input"], ("\n".join(ids[:2]) + "\n").encode())
+        self.assertEqual(batches[0].kwargs["timeout"], 60)
+        self.assertTrue(batches[0].kwargs["capture_output"])
+        self.assertEqual([r["path"] for r in rows], list(modes))
+        for record, oid in zip(rows, ids):
+            name = record["path"]
+            staged = self.home / "source" / name
+            data = (self.repo / name).read_bytes()
+            self.assertEqual(staged.read_bytes(), data)
+            self.assertEqual(stat.S_IMODE(staged.stat().st_mode), modes[name])
+            self.assertEqual(record, dict(path=name, mode=modes[name], blob=oid,
+                                          sha256=hashlib.sha256(data).hexdigest()))
+
+        oid = ids[0].encode()
+        frame = oid + b" blob 1\nx\n"
+        for reply, status, reason in (
+                (oid + b" missing\n", 0, "missing batch object"),
+                (oid + b" tree 1\nx\n", 0, "wrong batch type"),
+                (ids[1].encode() + b" blob 1\nx\n", 0, "wrong batch ID"),
+                (oid + b" blob -1\nx\n", 0, "wrong batch size"),
+                (oid + b" blob 01\nx\n", 0, "wrong batch size"),
+                (oid + b" blob 1", 0, "missing batch header line end"),
+                (frame[:-1], 0, "missing batch line end"),
+                (oid + b" blob 3\nx", 0, "short batch reply"),
+                (frame + b"x", 0, "additional batch data"),
+                (frame, 1, "git failed")):
+            with self.subTest(reason=reason), mock.patch.object(
+                    subprocess, "run", return_value=subprocess.CompletedProcess([], status, reply, b"")):
+                with self.assertRaisesRegex(ValueError, reason):
+                    read_blobs(self.repo, ids[:1])
+        with mock.patch.object(self.host, "read_blobs", return_value={ids[0]: b"wrong"}):
+            with self.assertRaisesRegex(ValueError, "blob mismatch"):
+                self.host.stage(self.repo, "HEAD", ("a",), self.home / "wrong")
+
+    def test_wide_patterns_need_their_row(self):
+        rows = self.host.APPROVED
+        service = rows[SERVICE]
+        join = rows[JOIN]
+        extra = ("plugins/adt-orchestrator/*", "skills/*", "shared/*", "vendor/*", "LICENSE", "LICENSES/*")
+        self.assertEqual(service.patterns, ("tools/*",))
+        self.assertEqual(join.patterns, ("tools/*", *extra))
+        for name, row in rows.items():
+            self.host.check_row(name, row)
+            for pattern in (*join.patterns, "tools/?", "plugins/*", "skills/a*", "LICENSE*"):
+                if pattern in row.patterns:
+                    continue
+                with self.assertRaisesRegex(ValueError, "pattern", msg=(name, pattern)):
+                    self.host.check_row(name, row._replace(patterns=(*row.patterns, pattern)))
+
+    def test_join_inputs_are_complete(self):
+        row = self.host.APPROVED[JOIN]
+        root = self.home / "staged"
+        tree = git(ROOT, "rev-parse", "HEAD^{tree}")
+        self.host.stage(ROOT, tree, row.patterns, root)
+        probe = """
+from pathlib import Path
+import runpy
+import sys
+
+root = Path.cwd().resolve()
+tools = root / 'tools'
+sys.path.insert(0, str(tools))
+checks = runpy.run_path(str(tools / 'check-generate-plugins.py'))
+plugin = checks['PLUGINS_ROOT'] / 'adt-orchestrator'
+assert checks['ROOT'] == root == Path(sys.argv[1])
+assert plugin.resolve(strict=True) == root / 'plugins/adt-orchestrator'
+for name, module in sys.modules.items():
+    if name == 'relay_engine' or name.startswith('relay_engine.'):
+        assert Path(module.__file__).resolve().is_relative_to(tools), name
+print(root, plugin, flush=True)
+checks['validate_plugin_metadata']('adt-orchestrator', plugin)
+"""
+        def validate():
+            result = subprocess.run([sys.executable, "-IB", "-S", "-c", probe, str(root)],
+                                    cwd=root, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.stdout.strip(), f"{root} {root}/plugins/adt-orchestrator", result)
+            return result
+
+        good = validate()
+        self.assertEqual((good.returncode, good.stderr), (0, ""))
+        groups = ("skills", "shared", "vendor", "LICENSE", "LICENSES")
+        for missing in (groups, *((name,) for name in groups)):
+            with self.subTest(missing=missing), contextlib.ExitStack() as stack:
+                for name in missing:
+                    outside = self.home / name
+                    (root / name).rename(outside)
+                    stack.callback(outside.rename, root / name)
+                bad = validate()
+                self.assertEqual(bad.returncode, 1)
+                reason = bad.stderr.splitlines()[-1]
+                self.assertRegex(reason, r"^AssertionError: canonical (input|shared asset) is missing: ")
+                path = reason.split(": ", 2)[2]
+                self.assertIn(path.split("/")[0], missing)
+                self.assertFalse((root / path).exists())
+                self.assertTrue((self.home / path).exists())
+
+    def test_local_base_and_module_setup(self):
+        row = self.host.APPROVED[MODULE]
+
+        def names(text):
+            (self.repo / row.file).write_text("import unittest\n" + text)
+            return self.host.expected_ids(MODULE, row, self.repo)
+
+        base = "class Base(unittest.TestCase): pass\n"
+        cases = "".join(f"class {name}(Base):\n    def test_one(self): pass\n" for name in "CAB")
+        ids = [MODULE + f".{name}.test_one" for name in "ABC"]
+        valid = base + cases
+        self.assertEqual(names(valid), ids)
+        setup = "def setUpModule(): pass\n"
+        imported = "from tools.adapters import delivery_interface as impl\nsetUpModule = impl.prepare\n"
+        fields = "from dataclasses import dataclass\n@dataclass\nclass Data:\n    x: int\n    y: int = 0\n"
+        chain = "class Root(unittest.TestCase): pass\nclass Parent(Root): pass\nclass Base(Parent): pass\n"
+        for text in (setup + valid, imported + valid, fields + valid, chain + cases):
+            self.assertEqual(names(text), ids)
+        for text, reason in (
+                ("class Base(unittest.TestCase):\n    def test_extra(self): pass\n" + cases, "base member"),
+                (valid + "class Empty(unittest.TestCase): pass", "helper base"),
+                ("class Start(unittest.TestCase): pass\n" + chain.replace("unittest.TestCase", "Start")
+                 + cases, "depth"),
+                (valid + "def tearDownModule(): pass", "tearDownModule"),
+                (valid + setup + imported, "duplicate setUpModule"),
+                (valid + "impl = None\nsetUpModule = impl.prepare", "setUpModule"),
+                (valid + "setUpModule = missing.prepare", "setUpModule"),
+                (valid + fields + "    x: str", "duplicate x"),
+                (valid + fields + "    runTest: int", "runTest"),
+                (valid + "    test_x: int = 1", "test_x"),
+                (valid + "x: int", "unsupported statement"),
+                (valid + fields + "    (z): int", "unsupported statement"),
+                (valid + fields + "    obj.z: int", "unsupported statement")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                names(text)
+
+    def test_differences_name_real_tests(self):
+        row = self.host.Row(FILES[-1], FILES, ((MODULE, FILES[-1]),),
+                            differences=((IDS[0], "fixture difference"),))
+        self.assertEqual(self.host.expected_ids(MODULE, row, self.repo), IDS)
+        with self.assertRaisesRegex(ValueError, "unknown difference"):
+            self.host.expected_ids(MODULE, row._replace(differences=(("absent", "x"),)), self.repo)
+        for module in (SERVICE, JOIN):
+            actual = self.host.APPROVED[module]
+            ids = self.host.expected_ids(module, actual, ROOT)
+            self.assertEqual(len(dict(actual.differences)), 3)
+            slot = dict(run="example", module=module, slot="1", count=len(ids),
+                        differences=[list(pair) for pair in actual.differences])
+            plan = dict(run="example", start=1, slots=[slot], folder=str(self.home))
+            for status in (0, 1):
+                worker = self.host.verdict(slot, status, "ok" if not status else "test failure")
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(self.host.report(plan, {"1": worker}, []), status)
+                report = read(self.home / "isolated.json")
+                self.assertIn("/proc", report["notice"])
+                self.assertIn("/proc", out.getvalue())
+                expected = slot["differences"] if not status else []
+                self.assertEqual(report["workers"][0].get("differences", []), expected)
+                for name, text in actual.differences:
+                    self.assertIn(name, ids)
+                    self.assertTrue(text)
+                    self.assertEqual(f"{name} {text}" in err.getvalue(), status == 0)
+
     def test_rows_match_this_checkout(self):
         delivery = self.host.APPROVED[MODULE].file
         self.assertEqual(delivery, FILES[-1])
         counts = {MODULE: 3, "tools.adapters.tests.test_shell_lex": 8,
                   "test_kit_requirements": 4, "relay_engine.tests.test_no_bridge_runtime": 18,
-                  "relay_engine.tests.test_store_create_request": 26}
+                  "relay_engine.tests.test_store_create_request": 26, SERVICE: 171, JOIN: 61}
         import fnmatch
         modules = (
             MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",
@@ -336,6 +515,7 @@ class Inputs(Control):
             "relay_engine.tests.test_checkout_route",
             "relay_engine.tests.test_xproject_answer_entry",
             "relay_engine.tests.test_queue_ingest",
+            SERVICE, JOIN,
         )
         for module in modules:
             row = self.host.APPROVED[module]
@@ -373,6 +553,7 @@ class Inputs(Control):
             "relay_engine.tests.test_checkout_route",
             "relay_engine.tests.test_xproject_answer_entry",
             "relay_engine.tests.test_queue_ingest",
+            SERVICE, JOIN,
         })
         path = self.repo / FILES[1]
         path.chmod(0o755)
@@ -975,6 +1156,10 @@ def mark(word):
         print(word, time.monotonic_ns(), file=stream, flush=True)
 
 
+def prepare():
+    mark("imported setup marker")
+
+
 def barrier(word):
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -988,6 +1173,47 @@ def change():
     path = next((seal / "projects").iterdir())
     os.utime(path, ns=(2000000000, 2000000000))
     mark("changed")
+
+
+def two_orphans(test):
+    import signal
+    test.assertNotIn(signal.SIGCHLD, signal.pthread_sigmask(signal.SIG_BLOCK, set()))
+    intermediate = os.fork()
+    if not intermediate:
+        try:
+            for _ in range(2):
+                pid = os.fork()
+                if pid == 0:
+                    barrier("first go")
+                    os._exit(0)
+                mark("created pid " + str(pid))
+            os._exit(0)
+        finally:
+            os._exit(3)
+    test.assertEqual(os.waitpid(intermediate, 0), (intermediate, 0))
+    pids = {int(line.split()[2]) for line in log.read_text().splitlines()
+            if line.startswith("created pid ")}
+    test.assertEqual(len(pids), 2)
+    for pid in pids:
+        os.kill(pid, 0)
+        state, parent = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[:2]
+        test.assertNotIn(state, ("Z", "X"))
+        test.assertEqual(int(parent), os.getppid())
+        mark(f"adopted pid {pid} parent {parent}")
+    mark("both ready")
+    barrier("first go")
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        for pid in tuple(pids):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pids.remove(pid)
+        if not pids:
+            mark("orphans gone")
+            return
+        time.sleep(0.01)
+    test.fail("orphan still visible")
 
 
 def orphan(case):
@@ -1020,16 +1246,29 @@ import multiprocessing
 import os
 import signal
 import unittest
-from subject import barrier, change, mark, orphan, seal
+from subject import barrier, change, mark, orphan, seal, two_orphans
 
 class Example(unittest.TestCase):
     def test_fixture(self):
         case = CASE_NAME
         mark("entered")
-        if case == "add":
+        if case == "two":
+            two_orphans(self)
+        elif case == "add":
             (seal / "extra").touch()
         elif case == "time":
             change()
+        elif case == "child":
+            pid = os.fork()
+            if not pid:
+                try:
+                    change()
+                    mark(f"changed by child {os.getpid()}")
+                    os._exit(0)
+                finally:
+                    os._exit(3)
+            self.assertEqual(os.waitpid(pid, 0), (pid, 0))
+            mark(f"collected child {pid}")
         elif case == "freeze":
             os.kill(os.getppid(), signal.SIGSTOP)
             barrier("never")
@@ -1078,6 +1317,67 @@ def control_command():
                         approved=approved, home=home)
 
 
+class Waiting(Control):
+    def test_every_event_order(self):
+        wait = self.runner.await_test
+        block = ("mask", ("block", {17}), {9})
+        restore = ("mask", ("restore", {9}), {17, 9})
+        clock = lambda value: ("time", (), value)
+        look = lambda pid: ("look", (5, 0, 7), SimpleNamespace(si_pid=pid) if pid else None)
+        reap = lambda pid: ("reap", (pid, 0), (pid, 256))
+        wake = lambda left: ("wake", ({17}, left), object())
+        done = lambda status: [look(42), ("wait", (), status)]
+
+        def check(events, expected, error=None):
+            script = [block, *events]
+            if error == "mask":
+                script = [block]
+            elif error and error != "restore":
+                index = next(i for i, row in enumerate(script) if row[0] == error)
+                script = script[:index + 1]
+            if error != "mask":
+                script.append(restore)
+
+            def call(name):
+                def step(*args):
+                    action, arguments, result = script.pop(0)
+                    self.assertEqual((name, args), (action, arguments))
+                    if name == error or (error == "restore" and action == "mask"
+                                         and args[0] == "restore"):
+                        raise OSError(error)
+                    return result
+                return step
+
+            child = SimpleNamespace(pid=42, wait=call("wait"))
+            system = SimpleNamespace(P_ALL=5, WEXITED=1, WNOHANG=2, WNOWAIT=4,
+                                     waitid=call("look"), waitpid=call("reap"))
+            signals = SimpleNamespace(SIGCHLD=17, SIG_BLOCK="block", SIG_SETMASK="restore",
+                                      pthread_sigmask=call("mask"), sigtimedwait=call("wake"))
+            with mock.patch.multiple(self.runner, os=system, signal=signals,
+                                     time=SimpleNamespace(monotonic=call("time"))):
+                if error:
+                    with self.assertRaisesRegex(OSError, "^" + error + "$"):
+                        wait(child, 100)
+                else:
+                    self.assertEqual(wait(child, 100), expected)
+                self.assertEqual(script, [])
+
+        for code in (0, 1, -15):
+            with self.subTest(before_mask=code):
+                check([clock(1), *done(code)], code)
+        pending = [clock(2), look(None), wake(98)]
+        check([*pending, clock(3), *done(0)], 0)
+        check([*pending, clock(3), look(8), reap(8), clock(4), *done(1)], 1)
+        check([*pending, clock(3), look(None), wake(97), clock(4), *done(0)], 0)
+        check([clock(1), look(8), reap(8), clock(2), look(7), reap(7), clock(100)], None)
+        check([clock(1), look(None), ("wake", ({17}, 99), None), clock(100)], None)
+        # No second clock read before the wait, even if the next reading is too late.
+        check([clock(99.5), look(None), wake(0.5), clock(101)], None)
+        for name in ("mask", "time", "look", "wake", "reap", "wait", "restore"):
+            with self.subTest(error=name):
+                check([*pending, clock(3), look(8), reap(8), clock(4), *done(0)], None, name)
+
+
 class Containers(Control):
     def test_two_workers_are_active_together(self):
         self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
@@ -1095,8 +1395,23 @@ class Containers(Control):
 
     def test_wrong_ids_start_no_test(self):
         self.assertIsInstance(self.host.APPROVED[MODULE], self.host.Row)
-        self.launch("alias")
+        for case in ("alias", "alias_function", "alias_imported"):
+            with self.subTest(case=case):
+                self.wrong_ids(case)
+        for case in ("function", "imported"):
+            with self.subTest(case=case):
+                self.launch(case)
+                self.assertTrue(self.finish(0)["accepted"])
+                log = self.log()
+                marker = case + " setup marker"
+                self.assertEqual(log.count(marker), 1)
+                self.assertLess(log.index(marker), log.index("first test started "))
+                self.assertLess(log.index("first test started "), log.index("entered"))
+
+    def wrong_ids(self, case):
+        self.launch(case)
         worker = self.finish(2, entered=False)
+        self.assertNotIn("first test started ", self.log())
         self.assertNotIn("entered", self.log())
         self.assertNotIn("setup marker", self.log())
         self.assertEqual(worker["reason"], "wrong test IDs")
@@ -1130,13 +1445,18 @@ class Other(unittest.TestCase):
     def test_hidden(self):
         mark("entered")
 """
-        (folder / "subject.py").write_text(SUBJECT + (extra if "alias" in cases else ""))
+        hidden = any(case.startswith("alias") for case in cases)
+        (folder / "subject.py").write_text(SUBJECT + (extra if hidden else ""))
         modules = []
         for i, case in enumerate(cases):
             module = f"fixture_{i}"
             modules.append(module)
             source = FIXTURE.replace("CASE_NAME", repr(case))
-            if case == "alias":
+            if case.endswith("function"):
+                source += "\ndef setUpModule():\n    mark('function setup marker')\n"
+            elif case.endswith("imported"):
+                source += "\nimport subject as helper\nsetUpModule = helper.prepare\n"
+            if case.startswith("alias"):
                 source += "\nfrom subject import Other as Alias\n"
             (folder / (module + ".py")).write_text(source)
         commit(self.repo)
@@ -1185,6 +1505,9 @@ class Other(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), b"")
         self.assertFalse((self.dest / "source").exists())
         self.assertFalse((self.dest / "guard").exists())
+        if actual == 1 and code == 0:
+            tests = read(self.evidence() / "tests.json")
+            print("unexpected failure", tests["outcomes"], report["workers"][0], flush=True)
         self.assertEqual(actual, code, report)
         self.assertEqual(report["exit"], code)
         if entered:
@@ -1232,6 +1555,16 @@ class Other(unittest.TestCase):
             self.assertEqual(self.finish(2)["reason"], "seal difference")
             self.assertTrue(read(self.evidence() / "guard/result.json")["seal_difference"])
 
+    def test_seal_change_by_a_child_is_refused(self):
+        self.launch("child")
+        self.assertEqual(self.finish(2)["reason"], "seal difference")
+        self.assertTrue(read(self.evidence() / "guard/result.json")["seal_difference"])
+        self.assertEqual(read(self.evidence() / "runner.json")["test_exit"], 0)
+        log = self.log()
+        pid = int(log.split("changed by child ")[1].split()[0])
+        self.assertLess(log.index("changed by child "), log.index(f"collected child {pid} "))
+        self.assertLess(log.index(f"collected child {pid} "), log.index("drain started"))
+
     def test_failure_keeps_the_other_worker(self):
         self.launch("bad", "gate")
         self.until("entered", 2)
@@ -1241,6 +1574,32 @@ class Other(unittest.TestCase):
         self.assertEqual(self.finish(1)["reason"], "test failure")
         self.assertTrue(self.report["workers"][1]["accepted"])
         self.assertIn("released", self.log(2))
+
+    def test_ended_orphans_are_gone_during_the_test(self):
+        self.launch("two", cap=240)
+        self.until("both ready")
+        before = self.log()
+        self.assertNotIn("first go", before)
+        self.assertNotIn("drain started", before)
+        self.send("first go")
+        self.assertTrue(self.finish(0)["accepted"])
+        runner = read(self.evidence() / "runner.json")
+        self.assertTrue(runner["adopted"] and runner["drained"])
+        rows = [line.split() for line in before.splitlines() if line.startswith("adopted pid ")]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({int(row[4]) for row in rows}, {runner["pid"]})
+        pids = {int(row[2]) for row in rows}
+        self.assertEqual(len(pids), 2)
+        self.assertTrue(pids.isdisjoint(p["pid"] for p in runner["first"]))
+        log = self.log()
+        start = "first test started fixture_0.Example.test_fixture"
+        self.assertIn(start + "\n", before)
+        self.assertEqual(log.count("first test started "), 1)
+        marks = (start, "entered", "both ready", "first go", "orphans gone", "drain started")
+        for word in marks:
+            self.assertEqual(log.count(word), 1)
+        positions = [log.index(word) for word in marks]
+        self.assertEqual(positions, sorted(positions))
 
     def test_orphan_that_ends_in_time(self):
         self.launch("brief")

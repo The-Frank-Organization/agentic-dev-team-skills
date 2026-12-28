@@ -116,7 +116,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/iterm_seats.py",
-    "sha256": "05e9835805b1df5609f3be04c53e9e261fdb30c61b1bed2f03d3cd51ffb0806f",
+    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -212,7 +212,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/orchestrator-planner/handoff-templates.md",
-    "sha256": "fc467391f2ca3001b5fffc7dd727a738245213ac197ca4254d43b1d246e5add4",
+    "sha256": "a023af8c1095619ba2879393e128db413e6f8cd23740e943dab8377a038c1992",
     "source": "skills/orchestrator-planner/handoff-templates.md"
   },
   {
@@ -296,7 +296,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-implementer/SKILL.md",
-    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
+    "sha256": "f8f881187ad67d9deb3f4514163ef0ca500f2c38f2d5e3bef5227e9cd51c9536",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
@@ -320,7 +320,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/pair-planner/SKILL.md",
-    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
+    "sha256": "cb90e44404982fa900fb45143b9f74c2936459baad9de757d2413f6f02461e67",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -1508,7 +1508,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/iterm_seats.py",
-    "sha256": "05e9835805b1df5609f3be04c53e9e261fdb30c61b1bed2f03d3cd51ffb0806f",
+    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
@@ -1526,7 +1526,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/orchestrator-planner/handoff-templates.md",
-    "sha256": "fc467391f2ca3001b5fffc7dd727a738245213ac197ca4254d43b1d246e5add4",
+    "sha256": "a023af8c1095619ba2879393e128db413e6f8cd23740e943dab8377a038c1992",
     "source": "skills/orchestrator-planner/handoff-templates.md"
   },
   {
@@ -1610,7 +1610,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-implementer/SKILL.md",
-    "sha256": "050349b6db667e6f9acf75af1f0a6a9c3b96d320ae218d264657122bd72b7a3e",
+    "sha256": "f8f881187ad67d9deb3f4514163ef0ca500f2c38f2d5e3bef5227e9cd51c9536",
     "source": "skills/variants/pair-implementer/SKILL.md"
   },
   {
@@ -1634,7 +1634,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/pair-planner/SKILL.md",
-    "sha256": "024a0ddd82fe77959c5e35eaca763b5350c32eee6a384e0b978c952dad8ec8fd",
+    "sha256": "cb90e44404982fa900fb45143b9f74c2936459baad9de757d2413f6f02461e67",
     "source": "skills/variants/pair-planner/SKILL.md"
   },
   {
@@ -2822,13 +2822,13 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/iterm_seats.py",
-    "sha256": "05e9835805b1df5609f3be04c53e9e261fdb30c61b1bed2f03d3cd51ffb0806f",
+    "sha256": "3915f52fcd6f5d9050b06c7e9ccfb7f2e1e16713a233d76c63ae1fee13dc1ca7",
     "source": "skills/iterm-seats/iterm_seats.py"
   },
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-implementer/SKILL.md",
-    "sha256": "cf4e98fe4413615984aaa9f3a2f6535c010f20f31c4dcd60915cd2ca78fc3057",
+    "sha256": "28fd69c5073fdf892d4f3f87518fd98dc98a92ac9633168d97b556c0ddc0db03",
     "source": "skills/pair-implementer/SKILL.md"
   },
   {
@@ -2852,7 +2852,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/pair-planner/SKILL.md",
-    "sha256": "9abd11956a692940a38c639b7cf2e0cb7b669216fdc99a454d5dd10d5ee5a969",
+    "sha256": "9ebf6a84b9ffa4a156ebd37c0d8b2e6ec77d463951552cdfaf62ef37f52c58fd",
     "source": "skills/pair-planner/SKILL.md"
   },
   {

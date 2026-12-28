@@ -255,6 +255,8 @@ class Results(unittest.TestResult):
 
     def startTest(self, test):
         super().startTest(test)
+        if not self.outcomes:
+            print("first test started", test.id(), flush=True)
         self.outcomes.append([test.id(), "incomplete"])
 
     def addSuccess(self, test):
@@ -393,6 +395,27 @@ def validate(slot, code):
     return "test failure" if code else "ok"
 
 
+def await_test(child: subprocess.Popen, end: float) -> int | None:
+    """Reap ended orphans without taking the test process's status from Popen."""
+    signals = {signal.SIGCHLD}
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    try:
+        while True:
+            now = time.monotonic()
+            if now >= end:
+                return None
+            info = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if info is None:
+                # A signal may be stale or cover several exits. Always look again.
+                signal.sigtimedwait(signals, end - now)
+            elif info.si_pid == child.pid:
+                return child.wait()
+            else:
+                os.waitpid(info.si_pid, 0)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 def run(slot):
     isolation(slot)
     adopted = adopt()
@@ -401,10 +424,9 @@ def run(slot):
     env = test_environment(slot)
     cmd = ["python3", "-B", "-P", "/guard/tools/isolated_runner.py", "test", slot["module"]]
     child = subprocess.Popen(cmd, cwd=SOURCE, env=env)
-    try:
-        code = child.wait(timeout=max(0, end - time.monotonic()))
-        reason = None
-    except subprocess.TimeoutExpired:
+    code = await_test(child, end)
+    reason = None
+    if code is None:
         reason = "test limit"
         child.kill()
         code = child.wait()
