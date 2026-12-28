@@ -18,8 +18,8 @@ For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWR
 On debianHome, invoke the wrapper through `remote-run` so the metadata comes from the account that runs the tests.
 Choose a new evidence directory outside the approval-seal folder.
 The runner records metadata only before and after the tests, never opens files in the seal folder and never lists `keys`.
-A metadata difference stops the run after the last test step.
-The guard detects changes and does not isolate test children from the account's folder.
+Without `--barrier`, a metadata difference stops the run after the last test step.
+Without `--barrier`, the guard detects changes and does not isolate test children from the account's folder.
 
 Run the test modules for what you changed, and check the trap list below for tests that read your paths from elsewhere.
 When you are unsure which modules apply, run the whole engine suite.
@@ -64,6 +64,93 @@ After any change to the API registry, its definitions or `tools/generate-api.py`
 Run the release runner's own tests (they need Docker):
 
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
+
+## Approval protection for a bounded Mac run
+
+Try debianHome or the isolated command first for a new test.
+Give the macOS reason in the order for a native run.
+Use `--barrier` only when the order permits approvals in unrelated projects during the run.
+Keep every other command strict, including the integrated candidate and the release check.
+
+The host check (C13, #29340) covers only the Codex host on macOS build 25F80.
+It gives no proof for a Claude session.
+Before use on another host, repeat C13 there.
+After a macOS update, repeat the host check and the barrier controls before using the option.
+The guard requires `/usr/bin/sandbox-exec` and must start outside a sandbox.
+
+### Protect the project
+
+Run from the checkout root with the results environment in Everyday.
+Set `PY` to the absolute `sys.executable` path of the interpreter that runs the guard.
+Set `OUT` to a new evidence directory outside the seal folder.
+Set `PROJECT_ID` to your project's canonical UUID from the order.
+
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --out "$OUT" --barrier --quiet-project "$PROJECT_ID" -- "$PY" -B -m unittest -v relay_engine.tests.test_strings_gate
+
+A quiet project must have no approvals during the run.
+Always protect your own project.
+Repeat `--quiet-project ID` for each additional protected project.
+Each ID must name a project directory in the first seal record.
+The guard cannot tell whether an existing ID is the right one.
+Both the order and the driver must name the IDs.
+The driver must compare them with `barrier.quiet` in `result.json`.
+
+### Choose one approved module
+
+Use one or more module, class or test names from a single row of `APPROVED` in `tools/seal_barrier.py`.
+
+| Module | Child processes |
+|---|---|
+| `relay_engine.tests.test_strings_gate` | None |
+| `relay_engine.tests.test_version` | The same interpreter for `relay version` and an import of `relay_engine.rules` |
+
+Use the same absolute interpreter path twice, with the same spelling.
+The child accepts `-B -m unittest`, optional `-v`, then the names.
+The first entry in its `PYTHONPATH` must be `tools` or the absolute path to this checkout's `tools`.
+The child command can also start with `/usr/bin/env`, optional `-i` and one or more `NAME=VALUE` assignments.
+Use each name once.
+The guard resolves those assignments itself and starts the interpreter directly through the sandbox launcher.
+A module that opens a network connection to a port outside its own test gets no row.
+
+Each row pins the SHA-256 of the test and its direct and indirect support files under `relay_engine/tests`.
+A mismatch gives exit 2 with the file and its new digest.
+Review the changed files, imports and child processes before updating the row.
+The digests exclude product code, which can introduce new helpers.
+The version test also loads `generate-plugins.py` and `check-generate-plugins.py`.
+The sandbox denies known helpers, so a change can cause a test error.
+The rules against Apple events and against opening programs through LaunchServices have no direct proof, because a real test would ask another program to act.
+The controls show only that the profile starts with these rules.
+These two rows do not establish coverage for a larger suite.
+
+### Read the evidence
+
+Compare `seal-before.json` and `seal-after.json`.
+The guard records metadata differences and cannot count or identify approvals.
+An approval in a quiet project stops the run.
+Only `mtime_ns` may change, and only on existing directories of unrelated projects.
+For a normal exit with complete checks, such a change preserves the test exit code, even for a failed test.
+A signal or setup failure with any difference stops the run with exit 2.
+
+In `result.json`, `foreign_changes` lists unrelated project IDs with both times when only those timestamps differ.
+`seal_difference` remains true for an accepted change.
+`seal_stop` records a seal refusal.
+Compare the requested `argv` and actual `start` in `guarded-child.json` and `result.json`.
+The `barrier` record in `result.json` gives the quiet IDs, row, macOS build, profile digest and checks.
+`barrier.json` records the launch inputs.
+The launcher has 10 seconds to write `barrier-checks.json`.
+`barrier-refused.json` can explain a failed check.
+
+Missing checks or `barrier-failed.json` mean the test did not start.
+Read the cause in `result.json` if the guard created it.
+For a refusal before the guard creates the directory, read the argument error on standard error.
+A signal to the guard can leave a child status without proof that the test started.
+Give no credit for a signal, a guard error or incomplete checks.
+For an expected failure, compare each test name and its exact cause with the order.
+Stop on any unexpected denial, including `EPERM`.
+
+The limits: a write through a hard link that existed before the start is not shown by the record, and the barrier may not stop it.
+A direct write that changes only the content of an existing file is not shown by the record.
+The barrier must stop it.
 
 ## Isolated Linux development checks
 
