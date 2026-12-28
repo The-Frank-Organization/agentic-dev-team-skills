@@ -61,10 +61,13 @@ def _claim_args(parser):
     parser.add_argument('--project', required=True)
     parser.add_argument('--team', required=True)
     parser.add_argument('--parent')
+    parser.add_argument('--new-team', action='store_true')
     parser.add_argument('--ready')
 
 
-def _claim(args, resolver):
+def _claim(args, resolver, parser):
+    if args.new_team and args.parent is None:
+        parser.error('--new-team requires --parent')
     ready = args.ready if args.ready is not None else os.environ.get('ADT_READY_FILE')
     if ready is None and resolver is not None:
         window = resolver()
@@ -76,6 +79,8 @@ def _claim(args, resolver):
                'key_id': new_uuid7(time.time_ns() // 1000000)}
     if args.parent is not None:
         request['parent'] = args.parent
+    if args.new_team:
+        request['only'] = 'new_team'
     try:
         client = api_client.ApiClient.open(api_client.read_ready_file(ready))
         try:
@@ -94,7 +99,7 @@ def _claim(args, resolver):
 def run_seat_claim(argv: list[str]) -> int:
     parser = ArgumentParser(prog='adt seat claim')
     _claim_args(parser)
-    return _claim(parser.parse_args(argv), None)
+    return _claim(parser.parse_args(argv), None, parser)
 
 
 def _replace_top(args, confirm):
@@ -333,7 +338,7 @@ def _unseat(args, confirm):
 def add_commands(subparsers, *, resolver=None, confirm=None):
     claim = subparsers.add_parser('claim')
     _claim_args(claim)
-    claim.set_defaults(handler=lambda args: _claim(args, resolver))
+    claim.set_defaults(handler=lambda args: _claim(args, resolver, claim))
     issue = subparsers.add_parser('issue')
     _issue_args(issue)
     issue.set_defaults(handler=lambda args: _issue(args, resolver))
