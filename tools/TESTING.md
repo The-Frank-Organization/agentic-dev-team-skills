@@ -81,11 +81,13 @@ The guard requires `/usr/bin/sandbox-exec` and must start outside a sandbox.
 ### Protect the project
 
 Run from the checkout root with the results environment in Everyday.
-Set `PY` to the absolute `sys.executable` path of the interpreter that runs the guard.
+Set `PY` to the output of `python3 -B -c 'import sys; print(sys.executable)'`.
+Do not use `-S` there, because Homebrew sets this path in its site files.
 Set `OUT` to a new evidence directory outside the seal folder.
 Set `PROJECT_ID` to your project's canonical UUID from the order.
+Give the guard standard input from `/dev/null`, because it refuses an open file that no longer has a path.
 
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --out "$OUT" --barrier --quiet-project "$PROJECT_ID" -- "$PY" -B -m unittest -v relay_engine.tests.test_strings_gate
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --out "$OUT" --barrier --quiet-project "$PROJECT_ID" -- "$PY" -B -m unittest -v relay_engine.tests.test_strings_gate </dev/null
 
 A quiet project must have no approvals during the run.
 Always protect your own project.
