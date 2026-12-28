@@ -644,7 +644,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -806,7 +806,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -1964,7 +1964,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -2126,7 +2126,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
@@ -3188,7 +3188,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_authority.py",
-    "sha256": "fa8d5d32cb139dfe49d96200abde59f8c977cf1e34e76e1f2269cfdf08b0ea0c",
+    "sha256": "b75f943912c62976bd88b5ba4f003d88f4d3c3e455e37c76fca0986b729dee87",
     "source": "tools/relay_engine/api_authority.py"
   },
   {
@@ -3350,7 +3350,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/api_writer.py",
-    "sha256": "008a09de571fc1f27feb41426d13c492962b0aab6eec2b8be831274df1c3051a",
+    "sha256": "9b97221057a5e699f8514b16696ce235e7d785e2dd041cf0c462c23948baab44",
     "source": "tools/relay_engine/api_writer.py"
   },
   {
