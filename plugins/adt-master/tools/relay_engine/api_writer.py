@@ -2877,14 +2877,17 @@ class StoreWriter:
                 if not self._permit_commit():
                     failure = rollback()
                     return JobOutcome(False, None, False, 'stop_unwritten'), failure
-                if commit is None:
+                if commit is None and outcome.records is None:
                     self._conn.execute('COMMIT').close()
                 else:
                     try:
-                        commit(self._conn)
+                        if commit is None:
+                            approvals.commit(self._conn, transaction=outcome.records)
+                        else:
+                            commit(self._conn)
                     except approvals.CommitRefused:
-                        if self._active_request.kind in ('hold_release', 'join_submit'):
-                            # Both paths use approvals.commit's definite preflight refusal.
+                        if commit is None or self._active_request.kind in ('hold_release', 'join_submit'):
+                            # Preflight refused before COMMIT. A published stop stays final.
                             with self._lock:
                                 self._active_request.committing = False
                         raise
