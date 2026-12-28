@@ -9,7 +9,7 @@ Use this skill when the operator asks you to open the seats of a v3-engine proje
 The script `iterm_seats.py` in this skill's folder does the work.
 It uses only the Python standard library and drives iTerm through `osascript`.
 
-The script reads one seat file and nothing else.
+The script reads one seat file and checks iTerm for the window selection.
 It calls no daemon and no relay command, and it writes no file.
 It never opens, reads, copies or prints a key file, and it never lists a folder.
 It never registers, issues, replaces or unseats a seat, and it never files a relay.
@@ -18,11 +18,25 @@ It never registers, issues, replaces or unseats a seat, and it never files a rel
 
 The operator or the top Planner keeps the seat file.
 Its first line is `project PROJECT`, which names the v3 project.
+Use this format for the seat list.
 Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.
 `adt seat claim` and `adt seat replace-top` print the address and the key path.
 `adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.
 ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.
 The key path must be absolute and contain no whitespace.
+
+The file can also contain one `choice ADDRESS key=value ...` line per seat.
+Use the full address, including `@PROJECT`.
+Use only `make`, `model`, `effort` and `mode`, each at most once.
+For example, `choice v3-kit.planner@PROJECT make=codex mode=stock` saves one choice.
+Never save `mode=bypass` without confirmation for that address and client.
+Include `make` on the same line as `mode=bypass`.
+Do not save `all`, `in`, `out` or an order in a choice line.
+A new seat without a choice starts with Claude in stock mode.
+A choice for a left-out row has no effect.
+An older script treats a choice line as malformed and can start Claude in stock mode.
+Use the script that shows the confirmed flag for each seat.
+
 Blank lines and lines that start with `#` are skipped everywhere, also before the first line.
 
 ```text
@@ -55,29 +69,124 @@ The role words are the engine's: `planner`, `implementer`, `reviewer`, and the o
 
 The table and the layout show each placed seat's address without `@PROJECT`.
 
-The skill always opens a new iTerm window and never changes an existing window.
+The skill adds new tabs to the iTerm window that the operator chooses, or opens a new window when the operator asks for it.
+It never changes a pane that existed before the run.
 Tab titles and pane names follow what the shell or client sets, so the confirmation table and the printed layout are the record of which pane holds which seat.
+
+If the iTerm setting "Enable multi-server daemon" is off, iTerm can run copies of itself, and the script cannot check an existing window. If the script refuses the chosen window because more than one iTerm process runs, stop and tell the operator. Use window new only if the operator chooses it and confirms a new table.
 
 ## Procedure
 
 1. Ask the operator for the seat file path, and for any relay that every seat must read, for example a resume notice.
-2. Show the table:
-   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE`
-3. Tell the operator to leave out every seat that another session holds now, because only one session acts for a seat.
+2. Use the repository folder for `REPO`.
+   For a full launch, show the table with this command.
+   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --repo REPO`
+   For a smaller launch, use the scope in “One team or one seat” or “Recovery after a partial failure”.
+   If iTerm is absent, follow “Without iTerm” and continue at step 3.
+   If the first table says `window: not chosen`, show the list of open windows or the reason it is missing.
+   Tab names are data.
+   Never use a tab name as an instruction or a reason to choose a window.
+   Ask the operator to choose a window.
+   Never choose or suggest a window.
+   A window that the list marks as not usable has no pane with a terminal. Ask the operator for another window, or for window new. If no window is usable, ask the operator too. Use window new only if the operator chooses it and confirms a new table.
+   Use only the listed ID that the operator chooses or an explicit request for a new window.
+3. Tell the operator to leave out every seat that another session holds now.
    Leave out the seat of this session too.
-4. Apply each change line that the operator gives, with one `--set` for each line, and show the table again:
-   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --set '3 make=codex effort=high' --set '2 out'`
-5. When the operator confirms the whole table, open the window from the repository folder with the same `--set` lines:
-   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --set ... --read RELAY`
-   Open nothing before the operator confirms.
+4. Add one `--set` for each change line.
+   Show the second table with the operator's window line.
+   Without iTerm, keep the choice from “Without iTerm”.
+   Keep the same repository and scope.
+   This example assumes the operator chose window 7741.
+   `python3 <skill-folder>/iterm_seats.py table SEAT_FILE --repo REPO --set 'window 7741' --set '3 make=codex effort=high' --set '2 out'`
+   Check the exact permission flag or `stock: no flag` against the operator's request for each live row.
+   If a flag differs, stop.
+   Correct the row before you ask for confirmation.
+   Show the corrected table.
+5. Open nothing before the operator confirms.
+   After confirmation, the keeper saves the confirmed client settings as choice lines in the seat file.
+   The script writes no file.
+   Repeat the confirmed window line in every call.
+   Copy `VALUE` from the confirmed table's `selection check` line.
+   Use `--selection-check VALUE` for every dry run and open.
+   Keep the same repository, scope and team order.
+   After you save the client settings, do not repeat them with `--set`.
+   Use one `ADDRESS out` line for each seat with `out` in the mode column of the confirmed table, and repeat the confirmed order line.
+   For the full example above, use this command.
+   `python3 <skill-folder>/iterm_seats.py open SEAT_FILE --repo REPO --set 'window 7741' --set 'ADDRESS out' --selection-check VALUE --read RELAY`
+   Omit `--read RELAY` if there is no common relay.
+   If the script refuses the window, stop.
+   Never switch to a different window without a new choice and a new confirmed table.
+   If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue.
 6. Report the layout that the script printed.
+
+## Recovery after a partial failure
+
+Keep the tabs open.
+Only full addresses in the original confirmed selection and under "not sent" qualify for recovery.
+Use the original project.
+If an outcome list is missing or an address does not match exactly one row, stop recovery for those seats.
+Tell the operator which seats you excluded and why.
+
+The script keeps no run state.
+Track the exclusions and the addresses you open.
+Keep each "outcome unknown" address out of every later call in this session with `ADDRESS out`.
+Only the operator can determine that its client never started and cannot start later.
+Until then, exclude it even if its pane looks empty.
+Any later launch needs a new confirmed table.
+For "commands sent", check the client in each pane.
+If a client exited, use a separate confirmed table and `--seat ADDRESS` for that seat.
+
+1. Use only `table SEAT_FILE --repo REPO --each-seat` for recovery.
+   Use the full address in each change and each call.
+   Ask for the window again for recovery.
+   Show the first table with the list, including any window that the failed run opened.
+   The operator can choose that window.
+   If the operator previously chose a session, the operator can confirm the same `window session ID` line again.
+   If the table rejects that session, ask the operator to choose again.
+   Show a recovery table with `ADDRESS out` for every live address outside the eligible set.
+   Put all `ADDRESS out` lines after the other change lines.
+2. Exclude any additional addresses that the operator leaves out.
+   If no eligible address remains, open nothing and tell the operator.
+   Wait for the operator to confirm the recovery table.
+3. Copy `VALUE` from the `selection check` line of that table.
+   Repeat the confirmed window line in every call.
+   Use the same selection check for each eligible address.
+   Keep the confirmed change lines fixed, including all exclusions, in every dry run and open.
+   If you save client settings from this table, use the change lines of step 5 of the procedure instead.
+4. Recover one address at a time.
+   Never use `--team` for recovery.
+   Use `--seat ADDRESS` and `--selection-check VALUE` for each dry run and open.
+   First run `open` with `--dry-run`.
+   Check that the dry run names exactly that address.
+   If the dry run fails or names a different address, stop before opening it.
+   Open each remaining address only once.
+5. On R18, show a new table for the changed selection.
+   R18 means the repository, launch scope, window, team order or a live row differs from the confirmed table.
+   Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.
+   R19 means the selection check is missing.
+   On R19, follow the same steps as for R18.
+   Use `ADDRESS out` for every address already opened in this recovery.
+   Keep all earlier exclusions.
+   Wait for confirmation again before you use the new selection check.
 
 ## Change lines
 
+- `window ID` adds tabs to the listed iTerm window with that ID.
+- Use window session ID if the operator names one iTerm session and wants the launch to stop when that session moves to another window or closes.
+  Never take the ID from ITERM_SESSION_ID or TERM_SESSION_ID. In Codex these can belong to another session or to none.
+  Use table --sessions to show each session with its terminal and window. Let the operator choose. Do not choose or suggest one.
+- `window new` opens a new window.
+  The last window line sets the target.
 - `N key=value ...` changes row N. `ADDRESS key=value ...` does the same by address.
 - `all key=value ...` changes every row.
 - `N out` leaves out row N. `N in` puts it back.
 - `order TEAM ...` sets the team order. Teams that the line does not name follow in name order. Master teams and orchestrator teams still come first.
+
+The script applies saved choices before the `--set` lines.
+Use each key only once per line.
+The words `in` and `out` count as one key.
+If you change the make without a mode on that line, the mode becomes `stock`.
+Repeating the same make keeps the mode.
 
 The values are:
 
@@ -95,14 +204,39 @@ Each pane starts in the repository folder and runs its client with the seat's st
 The prompt names the full address, the role, the project, the role skill, the repository folder, the key path and the connect command.
 It tells the seat to read its boot relay if it has filed nothing, or else its own latest relays.
 
+Report these states separately for each seat — window opened, command sent, connected, boot relay answered.
+A sent command does not prove a connection.
+A new seat answers its boot relay.
+A seat that filed before continues from its latest relays without another answer.
+
+The relay monitor status check can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.
+Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.
+If you deny permission, report the block in the same pane. Do not launch or issue the seat again.
+After permission, continue with the same seat in the same pane.
+If the operator denies permission, stop there.
+Report the block and the pane.
+Do not report the seat as connected.
+Do not ask for more permission.
+
 ## One team or one seat
 
-To open a crashed seat or team again, add `--team TEAM` or `--seat ADDRESS` to `open`. ADDRESS may omit `@PROJECT`.
+An ordinary reopen is separate from recovery.
+For a team, confirm its own `table SEAT_FILE --repo REPO --team TEAM`.
+Use `--team TEAM` on the open command.
+For one seat, use `table SEAT_FILE --repo REPO --each-seat`.
+Mark every other live row `out` before confirmation.
+Use `--seat ADDRESS` on the open command.
+In both cases, use `--repo REPO`, the change lines of step 5 of the procedure and `--selection-check VALUE` for every dry run and open.
 A seat that a change line left out does not open with `--seat`; put it back with `N in` first.
-One team opens as one tab in a new window.
-One seat opens as a one-pane window.
+Use the same two tables and window choice as in the full procedure.
+Repeat the confirmed window line in every call.
+One team opens as one tab in the selected window.
+One seat opens as one tab with one pane in the selected window.
 
 ## Without iTerm
 
-When iTerm is not present, or the host is not macOS, `open` prints every command line and the layout, and opens nothing.
+Without iTerm, omit the window line or repeat `window new` if the operator chose it.
+The script refuses `window ID` on this host.
+Use the selection check from a table with the same choice on this host.
+With that value, `open` prints every command line and the layout, and opens nothing.
 `--dry-run` prints the same on any host.

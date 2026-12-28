@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 TOOLS = Path(__file__).parents[2]
 PATH = TOOLS / 'adt-operator-check'
@@ -14,7 +15,7 @@ HELPER = runpy.run_path(str(PATH))
 PURPOSES = (
     'engine_stop', 'engine_start', 'project_stop', 'project_start',
     'restore', 'migrate_start', 'migrate_continue', 'migrate_undo', 'migrate_cancel', 'unmark', 'adopt_restored', 'abandonment',
-    'new_folder_pass', 'answer_5d', 'report_confirmation',
+    'new_folder_pass', 'answer_5d', 'report_confirmation', 'new_folder_report_confirmation',
     'authority.release_restore',
     'queue.allows', 'queue.revoke', 'queue.answer', 'queue.open', 'queue.dismiss', 'queue.dismiss_all',
     'checkout_register', 'checkout_unregister', 'queue.go_ahead_without_review',
@@ -33,6 +34,18 @@ class OperatorCheckHelperTests(unittest.TestCase):
                         b'authority.assign_reviewer'):
             with self.subTest(purpose=purpose), self.assertRaises(ValueError):
                 HELPER['parse_message'](b'\0'.join(FIELDS[:1] + (purpose,) + FIELDS[2:]))
+
+    def test_old_helper_refuses_new_folder_purpose(self):
+        purpose = 'new_folder_report_confirmation'
+        old = tuple(name for name in PURPOSES if name != purpose)
+        parse = HELPER['parse_message']
+        raw = b'\0'.join(FIELDS[:1] + (purpose.encode('ascii'),) + FIELDS[2:])
+        with patch.dict(parse.__globals__, PURPOSES=old):
+            self.assertEqual(parse(b'\0'.join(FIELDS)).purpose, 'engine_start')
+            with self.assertRaisesRegex(ValueError, 'unknown purpose'):
+                parse(raw)
+        self.assertIn(purpose, HELPER['PURPOSES'])
+        self.assertEqual(parse(raw).purpose, purpose)
 
     def test_helper_parse(self):
         self.assertEqual(HELPER['parse_message'](b'\0'.join(FIELDS)).store_id, 'store')

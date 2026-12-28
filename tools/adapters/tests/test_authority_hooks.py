@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.adapters import hook_files, seat_record
+from tools.adapters.tests import act_replies
 from tools.adapters.tests.account_fixture import use_account
 
 
@@ -78,7 +79,8 @@ class GitHookTests(unittest.TestCase):
                     if k not in markers and not k.startswith("GIT_")}
         self.env.update(HOME=str(self.home), TMPDIR=str(tmpdir), CODEX_HOME=str(self.codex_home),
                         GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-                        ACT_TRACE=str(self.trace), ACT_REPLY=json.dumps({"default": [0, ALLOW]}))
+                        ACT_TRACE=str(self.trace))
+        self.reply(0, ALLOW)
         self.git("init", "-b", "topic")
         self.git("config", "user.name", "Hook test")
         self.git("config", "user.email", "hook@example.invalid")
@@ -109,7 +111,10 @@ class GitHookTests(unittest.TestCase):
     def record(self, host="claude-code", session="fixture-session"):
         seat_record.write(host, session, "test-seat", "fixture.implementer", "fixture", home=self.home)
 
-    def reply(self, status, row, **hosts):
+    def reply(self, status, row, *, malformed=False, **hosts):
+        act_replies.check_reply(status, row, malformed=malformed)
+        for reply in hosts.values():
+            act_replies.check_reply(*reply)
         self.env["ACT_REPLY"] = json.dumps({"default": [status, row], **hosts})
         self.trace.unlink(missing_ok=True)
 
@@ -365,11 +370,20 @@ class GitHookTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_lookup_forms(self):
+        checked = self.enterContext(patch.object(act_replies, "check_reply", wraps=act_replies.check_reply))
+
+        def assert_lookup(want):
+            self.assert_hook(self.hook(), 0 if want is None else 1, want)
+            self.assertEqual(len(self.calls()), 1)
+            argv, _, git_vars = self.calls()[0]
+            self.assertEqual(argv[argv.index("--effect") + 1], "lookup")
+            self.assertIn("--no-record", argv)
+            self.assertEqual(git_vars, [])
+
         self.mark()
         for status, row, want in [
             (3, NO_SEAT, None), ("crash", None, None), (0, None, None),
             (6, {"outcome": "seat", "code": "seat", "seat": "test-seat"}, "authority.protected-ref-push"),
-            (0, {"outcome": "seat", "code": "seat", "seat": "test-seat"}, "fault"),
             (2, HELD, HELD["code"]), (5, {"outcome": "usage", "code": "usage"}, "fault"),
             *[(4, {"outcome": "unavailable", "code": code}, None)
               for code in ("no-service", "connect-refused", "deadline", "fault")],
@@ -378,12 +392,15 @@ class GitHookTests(unittest.TestCase):
         ]:
             with self.subTest(status=status, row=row):
                 self.reply(status, row)
-                self.assert_hook(self.hook(), 0 if want is None else 1, want)
-                self.assertEqual(len(self.calls()), 1)
-                argv, _, git_vars = self.calls()[0]
-                self.assertEqual(argv[argv.index("--effect") + 1], "lookup")
-                self.assertIn("--no-record", argv)
-                self.assertEqual(git_vars, [])
+                assert_lookup(want)
+
+        with self.subTest(case="malformed"):
+            self.reply(0, {"outcome": "seat", "code": "seat", "seat": "test-seat"}, malformed=True)
+            assert_lookup("fault")
+
+        marked = [(call.args[0], call.args[1]["outcome"]) for call in checked.call_args_list
+                  if call.kwargs.get("malformed") is True]
+        self.assertEqual(marked, [act_replies.MALFORMED])
 
     def test_codex_git_marking(self):
         self.mark("codex", "root-id")

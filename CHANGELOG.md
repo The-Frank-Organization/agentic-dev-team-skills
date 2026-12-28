@@ -10,7 +10,11 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
-- The `iterm-seats` skill opens a v3-engine project's seats in a new iTerm window, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
+- The `iterm-seats` skill can target one iTerm session by its full ID. `table --sessions` lists the open sessions with window and terminal.
+- The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.
+- Run `adt operator install-check` after upgrading to add `new_folder_report_confirmation` to the terminal helper.
+- `adt seat claim` accepts `--new-team` together with `--parent`.
+  The claim then only opens a new team, and the engine refuses it if the project already has a team with that name, open or closed.
 - You can revoke an allow in the Allowed always section of the console page or in the terminal.
 - If an engine stops but its start record remains active, `adt engine run` can now clear that record and serve the store.
   A catalogue read during shutdown can leave the record active even after a requested stop.
@@ -24,6 +28,9 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Changed
 
+- An approval of a merge claim names the claim, repository, PR, head and target branch in a `MERGE_CLAIM` line, and the engine refuses it if one of them differs.
+- The orchestrator skills record the reviewed commit of the target branch and compare it directly before the merge.
+- The pair skills say which files a refusal blocks, and how to get them approved again after a finding is withdrawn.
 - Explain the project delivery hold and the operator exception, and count the delivery interval before nudging a seat.
 - Label the legacy root and reviewer checkpoint instructions, remove unshipped lint directives, and clarify hook removal refusals.
 - Document the shipped authority hook boundaries and direct reviewers to the engine claim checks.
@@ -48,7 +55,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 - A reply may answer several relays through `ANSWERS`; every role skill says how, and names the four refusals.
 - A repeated arrival for a relay already answered in `PARENT` or `ANSWERS` needs no new act.
   A second reply is noise, not an unsafe act.
-- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request until it is revoked or its bundle closes, and a newer go-ahead replaces the earlier one.
+- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request, no command revokes one go-ahead, and a newer go-ahead replaces the earlier one.
 - Every role skill says how to address a seat in another project, what the engine refuses, how the operator answers a held relay for each project, what an allow does not give, how a relay from another project reaches you and how to list and read it, and what to do when another project cannot take a relay at send.
 - Every role skill says how to reply to or answer a relay from another project, what the engine refuses there, and that such a reply reaches that project only through a seat named in `TO` or `CC`.
 - Every role skill says which notices the engine sends about a relay to another project, that a notice grants nothing and needs no reply, and that no notice comes while a delivery is only being tried again.
@@ -57,9 +64,14 @@ The README's "Migrating existing installs" section lists its migration steps.
 - Every plugin ships a paper-airplane icon, drawn by the generator.
 - README gains an `## Upgrade` section covering session and daemon restart order, Codex hook re-approval and cache deletion, resumed Codex sessions, and the Python version.
 - The skills and README say that the operator answers a waiting pull request and a held design or plan verification on the page, and they name the actor in orchestrator-planner step 6 and the Template L heading.
+- The `orchestrator-reviewer` and `master-reviewer` skills tell these roles to oversee development passively and to give one independent review with an explicit verdict immediately before a merge.
+  The engine still holds some acts until a reviewer answers its verification request.
+- In a v3 run, the Orchestrator Planner files no review request for an audit round and waits for no reply.
 
 ### Fixed
 
+- When the operator gives the go-ahead for a waiting pull request, the engine sends the Orchestrator Planner a notice, and the orchestrator-planner skill says what to do next.
+- The pair skills and the dispatch templates say that a plan approval names the seat that files a direct IMPL, and what to do if it does not.
 - Starting the service with the operator page bridge no longer waits about 30 seconds on Macs with slow reverse lookup for `127.0.0.1`.
 - An operator stop could exit 75 instead of 0 if notifier shutdown observed the writer close before the gate published its outcome.
 - Three shipped statements were wrong: moving an engine-managed sprint root does break its engine record; a relay filename's role comes from the `ROLE` header; Codex re-approval of kit hooks recurs after every kit update.

@@ -15,7 +15,7 @@ from relay_engine.tests import records_support
 from relay_engine.tests.test_claims import REVIEWER, SECOND
 from relay_engine.tests.test_records_slips import attach_renderer
 from relay_engine.tests.test_slips import SlipStore
-from relay_engine.tests.test_submit import IMPL, ORCH, OTHER, PLANNER, PROJECT, draft
+from relay_engine.tests.test_submit import GIT_STATE, IMPL, ORCH, OTHER, PLANNER, PROJECT, draft
 
 
 class TestMergeSchema(unittest.TestCase):
@@ -128,8 +128,43 @@ def _read_fixture_session(conn):
     conn.execute('SELECT 1').close()
 
 
-class TestMergeClaims(SlipStore):
-    repository = 'repo-1'
+MERGE_REPOSITORY = '10000000-0000-4000-8000-00000000000a'
+MERGE_DIFFERENCES = (
+    ('claim', {'claim': '10000000-0000-4000-8000-00000000000b'}),
+    ('repository', {'repository': '10000000-0000-4000-8000-00000000000c'}),
+    ('pr', {'pr': 99}),
+    ('head', {'head': 'b' * 40}),
+    ('target', {'target': 'next'}),
+    ('pr, head', {'pr': 99, 'head': 'b' * 40}),
+)
+
+
+def merge_line(claim, repository=MERGE_REPOSITORY, pr=24, head='a' * 40, target='v3'):
+    return f'{claim} {repository} {pr} {head} {target}'
+
+
+class MergeStore(SlipStore):
+    def setUp(self):
+        super().setUp()
+        self.repository = MERGE_REPOSITORY
+        with self.conn:
+            self.conn.execute("UPDATE repositories SET id=? WHERE id='repo-1'", (self.repository,))
+
+    def ctx(self, sender=PLANNER, **kwargs):
+        kwargs.setdefault('git_state', replace(GIT_STATE, repository_id=self.repository))
+        return super().ctx(sender, **kwargs)
+
+    def approval_line(self, claim, verdict):
+        if verdict == 'approve':
+            row = self.conn.execute(
+                'SELECT id,repository_id,pr,head,target_branch FROM merge_claims WHERE id=?',
+                (claim,)).fetchone()
+            if row:
+                return ' '.join(map(str, row))
+        return None
+
+
+class TestMergeClaims(MergeStore):
     head = 'a' * 40
     head_branch = 'work'
     target_branch = 'v3'
@@ -164,19 +199,21 @@ class TestMergeClaims(SlipStore):
         self.assertEqual(self.conn.total_changes, before)
         self.assertFalse(self.conn.in_transaction)
 
-    def bind_branch(self, branch, *, seat=IMPL, repo='repo-1'):
+    def bind_branch(self, branch, *, seat=IMPL, repo=None):
+        repo = self.repository if repo is None else repo
         answer = self.act(seat=seat, repo=repo, branch=branch)
         self.assertEqual(answer.outcome, 'allow', answer)
         return self.conn.execute(
             'SELECT bundle_id FROM branch_bindings WHERE repository_id=? AND branch=? AND seat_id=?',
             (repo, branch, seat.seat_id)).fetchone()[0]
 
-    def bind_other_bundle(self, branch, *, owner=PLANNER, holder=IMPL, repo='repo-1'):
+    def bind_other_bundle(self, branch, *, owner=PLANNER, holder=IMPL, repo=None):
+        repo = self.repository if repo is None else repo
         from relay_engine.tests.test_slips import with_repo
         self.submit(draft(to=ORCH.address, bundle='second-work'), owner)
         operator = submit.SeatRef('operator', 'operator', 'operator', None, PROJECT)
         grant = self.submit(with_repo(draft(kind='IMPL', needs='act', bundle='second-work',
-                                            to=holder.address), 'bivpak' if repo == 'repo-1' else 'other'),
+                                            to=holder.address), 'bivpak' if repo == self.repository else 'other'),
                             operator)
         other = self.bind_branch(branch, seat=holder, repo=repo)
         self.assertEqual(other, self.relay(grant.relay_id)['bundle_id'])
@@ -1195,7 +1232,163 @@ class TestMergeClaims(SlipStore):
             (claim,)).fetchone()
         self.assertEqual(seat, SECOND.seat_id)
         return self.submit(draft(kind='REVIEW', parent=request, verdict=verdict, to=PLANNER.address,
-                                 **kwargs), SECOND)
+                                 merge_claim=self.approval_line(claim, verdict), **kwargs), SECOND)
+
+    def rule(self, claim, line=None, verdict='approve'):
+        try:
+            return self.submit(draft(kind='REVIEW', parent=claim, verdict=verdict,
+                                     merge_claim=line), REVIEWER)
+        except errors.EngineError as error:
+            self.fail(error.as_dict())
+
+    def ruling_state(self, claim):
+        return claims.verification_state(self.conn, claim)
+
+    def test_merge_ruling_accepts_the_named_claim(self):
+        claim = self.merge_claim()
+        reply = self.rule(claim, merge_line(claim))
+        self.assertEqual(self.relay(reply.relay_id)['parent_id'], claim)
+        self.assertEqual(self.ruling_state(claim), 'approved')
+
+    def test_merge_ruling_names_each_difference(self):
+        for pr, (fields, changes) in enumerate(MERGE_DIFFERENCES, 31):
+            with self.subTest(fields=fields):
+                claim = self.merge_claim(pr=pr)
+                line = merge_line(**({'claim': claim, 'pr': pr} | changes))
+                data = draft(kind='REVIEW', parent=claim, verdict='approve', merge_claim=line)
+                error = self.refused('E-MERGE-CLAIM-MISMATCH', data, REVIEWER, line=5)
+                self.assertEqual(error.params, {'line': 5, 'fields': fields})
+                self.assertEqual(error.as_dict(), {
+                    'code': 'E-MERGE-CLAIM-MISMATCH', 'cls': 'integrity',
+                    'cause': 'line 5: MERGE_CLAIM differs from the claim of the PARENT in: ' + fields,
+                    'remedy': 'check PARENT first, then compare the reviewed work with the merge claim',
+                })
+
+    def refusal_before_writes(self, claim, kind, line, code, number):
+        data = draft(kind=kind, parent=claim, verdict='approve', merge_claim=line)
+        hook = mock.Mock()
+        ctx = replace(self.ctx(REVIEWER), after_admit=hook)
+        trace = []
+        self.conn.set_trace_callback(trace.append)
+        try:
+            with self.assertRaises(errors.EngineError, msg='approval admitted') as caught:
+                submit.submit(self.conn, ctx, data)
+        finally:
+            self.conn.set_trace_callback(None)
+        self.assertEqual(caught.exception.code, code)
+        if line is None:
+            self.assertEqual(caught.exception.params, {'line': number, 'value': claim})
+        writes = [sql for sql in trace if re.match(r'(?i)^\s*(INSERT|UPDATE|DELETE|REPLACE)\b', sql)]
+        self.assertEqual(len(writes), 1, writes)
+        self.assertRegex(writes[0], r'(?i)^\s*INSERT\s+INTO\s+refusals\b')
+        hook.assert_not_called()
+        self.assertEqual(self.conn.execute(
+            'SELECT code,line FROM refusals ORDER BY id DESC LIMIT 1').fetchone(), (code, number))
+        self.assertEqual(self.ruling_state(claim), 'pending')
+
+    def test_merge_ruling_refuses_before_any_write(self):
+        for pr, (fields, changes) in enumerate(MERGE_DIFFERENCES, 31):
+            with self.subTest(fields=fields):
+                claim = self.merge_claim(pr=pr)
+                line = merge_line(**({'claim': claim, 'pr': pr} | changes))
+                self.refusal_before_writes(claim, 'REVIEW', line, 'E-MERGE-CLAIM-MISMATCH', 5)
+
+    def test_merge_ruling_requires_the_line(self):
+        for pr, kind in enumerate(('REVIEW', 'DESIGN-REVIEW', 'PLAN-REVIEW'), 31):
+            with self.subTest(kind=kind):
+                self.refusal_before_writes(self.merge_claim(pr=pr), kind, None,
+                                           'E-MERGE-CLAIM-REQUIRED', 3)
+
+    def test_merge_ruling_mismatch_keeps_earlier_ruling(self):
+        for pr, verdict in enumerate(('approve', 'must-revise'), 31):
+            with self.subTest(verdict=verdict):
+                claim = self.merge_claim(pr=pr)
+                line = merge_line(claim, pr=pr) if verdict == 'approve' else None
+                reply = self.rule(claim, line, verdict)
+
+                def answers():
+                    return (self.conn.execute('SELECT * FROM verification_answers ORDER BY event_number').fetchall(),
+                            self.conn.execute('SELECT answered_by FROM recipients WHERE relay_id=? AND seat_id=?',
+                                              (claim, REVIEWER.seat_id)).fetchone(), self.ruling_state(claim))
+
+                before = answers()
+                self.assertEqual(before[1:], ((reply.relay_id,), 'approved' if line else 'objected'))
+                self.refused('E-MERGE-CLAIM-MISMATCH', draft(kind='REVIEW', parent=claim,
+                             verdict='approve', merge_claim=merge_line(claim, pr=99)), REVIEWER, line=5)
+                self.assertEqual(answers(), before)
+
+    def test_merge_ruling_wrong_request(self):
+        first = self.merge_claim()
+        for pr, line, code in ((25, merge_line(first), 'E-MERGE-CLAIM-MISMATCH'),
+                               (26, None, 'E-MERGE-CLAIM-REQUIRED')):
+            with self.subTest(code=code):
+                other = self.merge_claim(pr=pr)
+                self.refused(code, draft(kind='REVIEW', verdict='approve', parent=other,
+                                         merge_claim=line), REVIEWER, line=5 if line else 3)
+                self.assertEqual(self.ruling_state(other), 'pending')
+
+    def test_merge_claim_line_needs_a_merge_request(self):
+        line = merge_line(self.merge_claim())
+        self.merge_report()
+        requests = dict(self.conn.execute(
+            "SELECT kind,request_relay_id FROM verification_requests WHERE kind!='merge'"))
+        self.assertEqual(set(requests), {'design', 'plan', 'implementation'})
+        self.stand_down_reviewer()
+        notice = self.merge_claim(pr=25)
+        cases = [(kind, parent, REVIEWER) for kind, parent in requests.items()]
+        cases += [('bundle', None, PLANNER), ('notice', notice, ORCH)]
+        for kind, parent, sender in cases:
+            with self.subTest(kind=kind):
+                data = draft(kind='REVIEW', verdict='approve', parent=parent, merge_claim=line,
+                             bundle='fresh-review')
+                error = self.refused('E-MERGE-CLAIM-PARENT', data, sender, line=5)
+                self.assertIn('a merge claim that a reviewer answers', error.cause)
+
+    def test_merge_objection_needs_no_line(self):
+        for pr, verdict in enumerate(('must-revise', 'reject-narrow', 'human-decision-required'), 31):
+            with self.subTest(verdict=verdict):
+                claim = self.merge_claim(pr=pr)
+                self.rule(claim, verdict=verdict)
+                self.assertEqual(self.ruling_state(claim), 'objected')
+
+    def test_merge_ruling_order(self):
+        claim = self.merge_claim()
+        for verdict, expected in [('approve', 'approved'), ('must-revise', 'objected'), ('approve', 'approved')]:
+            self.rule(claim, merge_line(claim) if verdict == 'approve' else None, verdict)
+            self.assertEqual(self.ruling_state(claim), expected)
+
+    def test_merge_ruling_target_names(self):
+        for pr, (stored, given) in enumerate((('v3', 'refs/heads/v3'), ('refs/heads/v3', 'v3')), 31):
+            with self.subTest(target=stored):
+                claim = self.merge_claim(pr=pr, target=stored)
+                self.rule(claim, merge_line(claim, pr=pr, target=given))
+                self.assertEqual(self.ruling_state(claim), 'approved')
+        claim = self.merge_claim()
+        self.refused('E-MERGE-CLAIM-MISMATCH', draft(kind='REVIEW', parent=claim, verdict='approve',
+                     merge_claim=merge_line(claim, target='v3x')), REVIEWER, line=5)
+
+    def test_merge_ruling_after_head_moved(self):
+        old = self.merge_claim()
+        new = self.merge_claim(head='b' * 40)
+        self.refused('E-MERGE-CLAIM-MISMATCH', draft(kind='REVIEW', parent=old, verdict='approve',
+                     merge_claim=merge_line(old, head='b' * 40)), REVIEWER, line=5)
+        self.rule(old, merge_line(old))
+        self.assertEqual((self.ruling_state(old), self.ruling_state(new)), ('approved', 'pending'))
+
+    def test_merge_ruling_and_new_claim_in_each_order(self):
+        ledger = self.conn.execute('PRAGMA database_list').fetchone()[2]
+        with closing(sqlite3.connect(ledger)) as second:
+            second.execute('PRAGMA foreign_keys = ON')
+            for pr, first in enumerate((True, False), 31):
+                with self.subTest(approval_first=first):
+                    old = self.merge_claim(pr=pr)
+                    if first:
+                        self.rule(old, merge_line(old, pr=pr))
+                    with mock.patch.object(self, 'conn', second):
+                        new = self.merge_claim(pr=pr, head='b' * 40)
+                    if not first:
+                        self.rule(old, merge_line(old, pr=pr))
+                    self.assertEqual((self.ruling_state(old), self.ruling_state(new)), ('approved', 'pending'))
 
     def merge_report(self):
         return self.submit(draft(kind='IMPL', needs='review', parent=self.merge_grant), IMPL).relay_id
@@ -1704,8 +1897,512 @@ class TestMergeClaims(SlipStore):
         self.assertEqual(self.events('merge-claim-closed'), [])
 
 
-class TestLiveSlipAfterLanding(SlipStore):
-    repository = 'repo-1'
+class TestClaimTeam(MergeStore):
+    """Actual bundle openers, operator grants and branch bindings in the slip fixture."""
+
+    head = 'a' * 40
+    target_branch = 'v3'
+    operator = submit.SeatRef('operator', 'operator', 'operator', None, PROJECT)
+    merge_claim = TestMergeClaims.merge_claim
+    assert_refused = TestMergeClaims.assert_refused
+    request_merge = TestMergeClaims.request_merge
+    merge_effect_answer = TestMergeClaims.merge_effect_answer
+
+    def setUp(self):
+        super().setUp()
+        self.pr = 100
+        with self.conn:
+            self.conn.execute("UPDATE team_instances SET level='orchestrator' WHERE id='t3'")
+            self.conn.execute("UPDATE team_instances SET parent_instance_id='t3' WHERE id IN ('tm','t2')")
+        self.domain = self.add_team('domain', 'domain-planner')
+        self.near = self.add_team('orchestrator', 'orchestrator-reviewer')
+
+    def add_team(self, level, role):
+        name = 'v3-' + level
+        seat = submit.SeatRef('seat-' + level, name + '.' + role, role, level, PROJECT)
+        with self.conn:
+            self.conn.execute("INSERT INTO team_instances (id,project_id,name,level,opened_at,opened_by)"
+                              " VALUES (?,?,?,?,1,'operator')", (level, PROJECT, name, level))
+            self.conn.execute("INSERT INTO seats VALUES (?,?,?,'occupied')", (seat.seat_id, level, role))
+            self.conn.execute("INSERT INTO seat_occupants (id,seat_id,key_id,key_verifier,issued_at)"
+                              " VALUES (?,?,?,'v',1)", ('o-' + level, seat.seat_id, 'k-' + level))
+        resolve = self.directory.resolve
+        self.directory.resolve = lambda address, sender: seat if address == seat.address else resolve(address, sender)
+        return seat
+
+    def grant(self, holder=IMPL, repo='bivpak', bundle=None):
+        from relay_engine.tests.test_slips import with_repo
+        grant = self.submit(with_repo(draft(kind='IMPL', needs='act', to=holder.address,
+                                            bundle=bundle or self.head_branch), repo), self.operator)
+        self.issued(grant)
+        return grant
+
+    def bind(self, branch, holder=IMPL):
+        answer = self.act(seat=holder, branch=branch)
+        self.assertEqual(answer.outcome, 'allow', answer)
+        row = self.conn.execute('SELECT bundle_id,seat_id FROM branch_bindings WHERE repository_id=? AND branch=?',
+                                (self.repository, branch)).fetchone()
+        self.assertEqual(row, (self.bundle_id, holder.seat_id))
+
+    def open_work(self, opener=ORCH, holder=IMPL):
+        self.pr += 1
+        self.clock += 1
+        self.head_branch = 'team-' + str(self.pr)
+        self.start = self.submit(draft(to=holder.address, bundle=self.head_branch), opener).relay_id
+        self.bundle_id = self.relay(self.start)['bundle_id']
+        self.assertEqual(self.conn.execute('SELECT team_instance_id FROM bundles WHERE id=?',
+                                          (self.bundle_id,)).fetchone(), (opener.team_instance_id,))
+        self.dispatch = self.grant(holder)
+        self.bind(self.head_branch, holder)
+
+    def claim_ok(self, **kwargs):
+        try:
+            return self.merge_claim(**kwargs)
+        except merges.MergeClaimRefused as exc:
+            self.fail(f'expected claim, got {exc.code}')
+
+    def assert_route(self, claim, planner, reviewer):
+        row = self.conn.execute(
+            "SELECT c.bundle_id,c.claimer_seat_id,v.reviewer_seat_id,r.seat_id FROM merge_claims c"
+            " JOIN verification_requests v ON v.claim_relay_id=c.id"
+            " JOIN recipients r ON r.relay_id=v.request_relay_id AND r.role='to' WHERE c.id=?",
+            (claim,)).fetchall()
+        self.assertEqual(row, [(self.bundle_id, planner.seat_id, reviewer.seat_id, reviewer.seat_id)])
+
+    def withdraw(self):
+        answer = slips.revoke(self.conn, self.issued(self.dispatch), 'operator', 'stop', self.clock, surface='page')
+        self.assertEqual(answer.outcome, 'allow')
+
+    def test_root_opened_bundle_claim(self):
+        from relay_engine.tests.test_slips import MASTER
+        for opener in (ORCH, MASTER, self.domain):
+            with self.subTest(opener=opener.role):
+                self.open_work(opener)
+                self.assert_route(self.claim_ok(), PLANNER, REVIEWER)
+
+    def test_operator_opened_bundle_claim(self):
+        with self.subTest(opener='operator'):
+            self.open_work(self.operator)
+            self.assert_route(self.claim_ok(), PLANNER, REVIEWER)
+
+    def test_root_opened_wrong_team(self):
+        self.open_work()
+        for sender in (OTHER, IMPL, ORCH):
+            with self.subTest(sender=sender.address):
+                self.assert_refused('not-planner', sender=sender)
+
+    def test_root_opened_withdrawn_assignment(self):
+        self.open_work()
+        self.withdraw()
+        self.assert_refused('not-planner')
+        with self.subTest(retry=True):
+            self.open_work()
+            claim = self.claim_ok()
+            self.withdraw()
+            self.assert_refused('not-planner')
+            self.assertEqual(self.conn.execute("SELECT state FROM merge_claims WHERE id=?", (claim,)).fetchone(),
+                             ('open',))
+
+    def test_root_opened_other_slip(self):
+        self.open_work()
+        self.withdraw()
+        self.submit(draft(bundle='another', to=IMPL.address), ORCH)
+        self.grant(bundle='another')
+        self.grant(repo='other')
+        self.grant(SECOND)
+        self.assert_refused('not-planner')
+        with self.subTest(superseded=True):
+            first = self.grant()
+            self.grant()
+            self.assertEqual(self.conn.execute('SELECT end_reason FROM slips WHERE id=?',
+                                              (self.issued(first),)).fetchone(), ('superseded',))
+            self.assert_route(self.claim_ok(), PLANNER, REVIEWER)
+
+    def test_root_opened_stale_binding(self):
+        self.open_work()
+        with self.conn:
+            self.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?", (IMPL.seat_id,))
+        self.assert_refused('not-planner')
+        with self.conn:
+            self.conn.execute("UPDATE seats SET state='occupied' WHERE id=?", (IMPL.seat_id,))
+            self.conn.execute("UPDATE team_instances SET closed_at=5 WHERE id='t1'")
+        self.assert_refused('not-planner')
+        with self.conn:
+            self.conn.execute("UPDATE team_instances SET closed_at=NULL WHERE id='t1'")
+            self.conn.execute("UPDATE bundles SET closed_at=? WHERE id=?", (self.clock, self.bundle_id))
+        self.assert_refused('head-branch-unbound')
+
+    def test_pair_opened_cross_team_holder(self):
+        self.open_work(PLANNER, SECOND)
+        self.assert_refused('not-planner', sender=OTHER)
+        self.assert_route(self.claim_ok(), PLANNER, REVIEWER)
+
+    def test_pair_opened_no_fallback(self):
+        self.open_work(PLANNER, SECOND)
+        with self.conn:
+            self.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?", (PLANNER.seat_id,))
+        self.assert_refused('not-planner', sender=OTHER)
+        with self.conn:
+            self.conn.execute("UPDATE seats SET state='occupied' WHERE id=?", (PLANNER.seat_id,))
+            self.conn.execute("UPDATE team_instances SET closed_at=5 WHERE id='t1'")
+        self.assert_refused('not-planner', sender=OTHER)
+
+    def test_pair_opened_slip_unchanged(self):
+        self.open_work(PLANNER)
+        self.withdraw()
+        self.assert_route(self.claim_ok(), PLANNER, REVIEWER)
+
+    def test_root_opened_act_remedies(self):
+        for opener in (ORCH, self.operator):
+            with self.subTest(opener=opener.role):
+                self.open_work(opener)
+                answer = self.request_merge(self.claim_ok())
+                self.assertEqual(answer.code, 'authority.verification-pending')
+                for effect in (dict(head='b' * 40), dict(target='different')):
+                    held = self.merge_effect_answer(**effect)
+                    self.assertEqual(held.unblocker, PLANNER.address)
+                    self.assertIn(held.code, ('authority.head-moved', 'authority.target-moved'))
+
+    def test_claim_review_uses_claim_team(self):
+        with self.conn:
+            self.conn.execute("UPDATE team_instances SET parent_instance_id=? WHERE id='t2'",
+                              (self.near.team_instance_id,))
+        for assigned in (False, True):
+            if assigned:
+                for team, reviewer in (('t1', self.near), ('t2', REVIEWER)):
+                    claims.assign_reviewer(self.conn, team, reviewer.seat_id, 'operator', self.clock, surface='page')
+            for opener, planner in ((ORCH, OTHER), (PLANNER, PLANNER)):
+                with self.subTest(opener=opener.role, assigned=assigned):
+                    self.open_work(opener, SECOND)
+                    reviewer = self.near if (planner == OTHER) != assigned else REVIEWER
+                    self.assert_route(self.claim_ok(sender=planner), planner, reviewer)
+
+    def owner_retry(self, opener, planner, same_bundle, state):
+        self.open_work(opener)
+        wrong = 'wrong-' + self.head_branch
+        holder = SECOND if same_bundle or planner == OTHER else IMPL
+        if same_bundle:
+            self.grant(holder)
+            self.bind(wrong, holder)
+        else:
+            self.submit(draft(bundle=wrong, to=holder.address), planner)
+            self.grant(holder, bundle=wrong)
+            self.assertEqual(self.act(branch=wrong, seat=holder).outcome, 'allow')
+        claim = self.claim_ok()
+        sid = self.request_merge(claim).slip_id
+        self.assertIsNotNone(sid)
+        if state == 'cut':
+            restore_cancel.cancel_all(self.conn, PROJECT, 'cut-' + self.head_branch, self.clock)
+            restore_cancel.release(self.conn, PROJECT, 'operator', self.clock, surface='page')
+            if opener == ORCH:
+                self.grant()
+                self.grant(holder)
+
+        def snapshot():
+            return self.conn.execute(
+                'SELECT c.*,v.*,i.*,s.* FROM merge_claims c JOIN verification_requests v ON v.claim_relay_id=c.id'
+                ' JOIN merge_intents i ON i.claim_id=c.id JOIN slips s ON s.id=i.slip_id'
+                ' WHERE c.id=? AND s.id=?', (claim, sid)).fetchall()
+
+        before = snapshot()
+        self.assertEqual(len(before), 1)
+        self.assert_refused('not-planner', sender=planner, branch=wrong,
+                            head='b' * 40 if state == 'moved' else self.head)
+        self.assertEqual(snapshot(), before)
+        if state == 'cut':
+            self.assertNotEqual(self.claim_ok(), claim)
+        else:
+            self.assertEqual(self.claim_ok(), claim)
+
+    def test_existing_claim_other_claimer(self):
+        for same in (False, True):
+            for state in ('unchanged', 'moved', 'cut'):
+                with self.subTest(same_bundle=same, state=state):
+                    self.owner_retry(ORCH if same else PLANNER, OTHER, same, state)
+
+    def test_existing_claim_other_bundle_or_holder(self):
+        for same in (False, True):
+            for state in ('unchanged', 'moved', 'cut'):
+                with self.subTest(same_bundle=same, state=state):
+                    self.owner_retry(PLANNER, PLANNER, same, state)
+
+    def commits(self):
+        from relay_engine.tests.test_refs import Repo, clean_git_environment, git
+        clean_git_environment(self)
+        repo = Repo({'one': 'one', 'two': 'two'}, {'one': 'changed'})
+        self.addCleanup(repo.close)
+        self.directory.checkouts.update(bivpak=repo.path, other=repo.path)
+        self.head = git(repo.path, 'rev-parse', 'main')
+        self.other_head = git(repo.path, 'rev-parse', 'fix@v2')
+        self.here = f'bivpak@{self.head}:one'
+        self.there = f'bivpak@{self.other_head}:one'
+
+    def approve(self, claim, **kwargs):
+        request, reviewer = self.conn.execute(
+            'SELECT request_relay_id,reviewer_seat_id FROM verification_requests WHERE claim_relay_id=?',
+            (claim,)).fetchone()
+        self.assertEqual(reviewer, REVIEWER.seat_id)
+        self.submit(draft(kind='REVIEW', parent=request, verdict='approve',
+                          merge_claim=self.approval_line(claim, 'approve'), **kwargs), REVIEWER)
+
+    def report(self, *refs, holder=IMPL, grant=None, approved=False):
+        self.clock += 1
+        data = draft(kind='IMPL', needs='review', parent=(grant or self.dispatch).relay_id, refs=refs)
+        claim = self.submit(data, holder).relay_id
+        if approved:
+            self.approve(claim)
+        return claim
+
+    def reviewed(self, **kwargs):
+        claim = self.claim_ok(**kwargs)
+        self.approve(claim)
+        return claim
+
+    def waiver(self, expected, *, check_pins=False, pending=None):
+        pr = self.pr + 1000
+        claim = self.reviewed(pr=pr, target='main')
+        self.assertEqual(self.request_merge(claim).code, 'authority.operator-pending')
+
+        def waive(key, **changes):
+            args = dict(claim_id=claim, repository_id=self.repository, pr=pr, head=self.head,
+                        target_branch='main', shown_state='approved', shown_findings=(),
+                        words='Proceed without review', by_principal='operator', now_ms=self.clock,
+                        surface='page', apply_key=f'{claim}-{key}')
+            return merges.operator_go_ahead_without_review(self.conn, **(args | changes))
+
+        if check_pins:
+            for pin, changes in [('head_moved', dict(head=self.other_head)),
+                                 ('target_changed', dict(target_branch='v3')),
+                                 ('verification_changed', dict(shown_state='pending'))]:
+                self.assertEqual(waive(pin, **changes).stale_pin, pin)
+        if pending is not None:
+            self.submit(draft(kind='REVIEW', parent=pending, verdict='must-revise',
+                              refs=('file:' + str(self.plan),), findings=('blocking 1 check the target',)), REVIEWER)
+            self.assertEqual(waive('findings').stale_pin, 'findings_changed')
+            shown = tuple(f.id for f in queries.blocking_findings(self.conn, self.bundle_id))
+            self.assertEqual(len(shown), 1)
+        else:
+            shown = ()
+        result = waive('final', shown_findings=shown)
+        self.assertEqual((result.status, result.stale_pin), expected)
+        if result.status == 'applied':
+            effect = slips.Effect('pr-merge', self.repository, pr=pr, head=self.head, target='main')
+            self.assertEqual(slips.act(self.conn, ORCH.seat_id, effect, self.clock, digest=None).outcome, 'allow')
+        else:
+            plain = merges.operator_go_ahead(self.conn, claim, self.repository, pr, self.head,
+                                            'main', 'operator', self.clock, surface='page', apply_key=claim)
+            self.assertEqual(plain.status, 'applied')
+
+    def test_report_of_branch_holder(self):
+        self.commits()
+        for opener in (ORCH, PLANNER):
+            for case in ('other-approved', 'other-pending', 'unbound', 'other-repository'):
+                with self.subTest(opener=opener.role, case=case):
+                    self.open_work(opener)
+                    claim = self.reviewed()
+                    own_pending = case in ('other-approved', 'other-repository')
+                    # A single matching binding must suffice even without a commit reference.
+                    refs = () if case in ('other-pending', 'other-repository') else (self.here,)
+                    own = self.report(*refs, approved=not own_pending)
+                    if case == 'other-repository':
+                        other = self.grant(repo='other')
+                        branch = 'other-' + self.head_branch
+                        bound = self.act(seat=IMPL, repo='repo-2', branch=branch)
+                        self.assertEqual(bound.outcome, 'allow', bound)
+                        row = self.conn.execute(
+                            'SELECT bundle_id,seat_id FROM branch_bindings WHERE repository_id=? AND branch=?',
+                            ('repo-2', branch),
+                        ).fetchone()
+                        self.assertEqual(row, (self.bundle_id, IMPL.seat_id))
+                        self.report(f'other@{self.head}:one', grant=other, approved=True)
+                    else:
+                        other = self.grant(SECOND)
+                        if case != 'unbound':
+                            self.bind('other-' + self.head_branch, SECOND)
+                        self.report(self.there, holder=SECOND, grant=other, approved=own_pending)
+                    answer = self.request_merge(claim)
+                    if own_pending:
+                        self.assertEqual(answer.code, 'authority.verification-pending')
+                        self.waiver(('applied', None))
+                        self.approve(own)
+                        self.assertEqual(self.merge_effect_answer().outcome, 'allow')
+                    else:
+                        self.assertEqual(answer.outcome, 'allow')
+                        self.waiver(('stale', 'verification_changed'))
+
+    def unclear(self, answer):
+        from relay_engine import api_act
+        wire = api_act.act_answer_wire(answer)
+        self.assertEqual(wire['code'], 'authority.verification-pending')
+        self.assertEqual(wire['unblocker'], PLANNER.address)
+        self.assertIn(f'REF: bivpak@{self.head}:<path>', wire['reason'])
+        self.assertIn('Then its recorded reviewer verifies it', wire['reason'])
+        self.assertEqual(wire['remedy'], errors.authority_remedy('authority.verification-pending'))
+        self.assertIn('ask the recorded reviewer to verify', wire['remedy'])
+
+    def test_report_of_holder_with_two_branches(self):
+        self.commits()
+        for opener in (ORCH, PLANNER):
+            for case in ('other-pending', 'other-approved', 'missing', 'mixed', 'no-head', 'moved'):
+                with self.subTest(opener=opener.role, case=case):
+                    self.open_work(opener)
+                    second = 'second-' + self.head_branch
+                    self.bind(second)
+                    pending = self.claim_ok(branch=second, pr=self.pr + 2000, head=self.other_head)
+                    claim = self.reviewed()
+                    if case != 'no-head':
+                        self.report(self.here, f'bivpak@{self.head}:two',
+                                    f'other@{self.other_head}:one', approved=True)
+                        self.assertEqual(self.request_merge(claim).outcome, 'allow')
+                    if case == 'other-pending':
+                        self.report(self.there)
+                        self.assertEqual(self.merge_effect_answer().outcome, 'allow')
+                        self.waiver(('stale', 'verification_changed'))
+                        self.report(self.here)
+                        self.assertEqual(self.merge_effect_answer().code, 'authority.verification-pending')
+                    elif case == 'other-approved':
+                        self.report(self.here)
+                        self.report(self.there, approved=True)
+                        self.assertEqual(self.merge_effect_answer().code, 'authority.verification-pending')
+                    elif case == 'moved':
+                        previous = self.head
+                        try:
+                            self.head = self.other_head
+                            self.unclear(self.request_merge(self.reviewed()))
+                        finally:
+                            self.head = previous
+                    else:
+                        refs = {'missing': (), 'mixed': (self.here, self.there), 'no-head': (self.there,)}
+                        self.report(*refs[case], approved=True)
+                        self.unclear(self.request_merge(claim))
+                        self.waiver(('applied', None), check_pins=True, pending=pending)
+
+    def test_second_branch_after_claim(self):
+        self.commits()
+        # Leave two branches in the first bundle before testing the report without a commit.
+        for exact in (True, False):
+            with self.subTest(exact=exact):
+                self.open_work(PLANNER)
+                claim = self.reviewed()
+                self.report(*([self.here] if exact else []), approved=True)
+                self.assertEqual(self.request_merge(claim).outcome, 'allow')
+                self.bind('second-' + self.head_branch)
+                if not exact:
+                    self.unclear(self.merge_effect_answer())
+                    report = self.report(self.here)
+                    self.assertEqual(self.merge_effect_answer().code, 'authority.verification-pending')
+                    self.approve(report)
+                self.assertEqual(self.merge_effect_answer().outcome, 'allow')
+
+
+class TestGoAheadNoticeRules(unittest.TestCase):
+    def fixture(self):
+        case = TestMergeClaims()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        return case
+
+    def waiting(self, case):
+        claim = case.merge_claim(target='main')
+        case.assert_operator_pending(case.request_merge(claim))
+        return claim
+
+    def check_notice(self, case, claim, holder):
+        before = case.conn.execute('SELECT max(handle) FROM relays').fetchone()[0]
+        sid = case.record_operator_go_ahead(claim, waive=True)
+        self.assertIsNotNone(sid)
+        self.assertEqual(case.conn.execute(
+            'SELECT r.sender_special, r.kind, r.team_instance_id, c.seat_id, c.role, c.opened_at'
+            ' FROM relays r JOIN recipients c ON c.relay_id=r.id WHERE r.handle>?',
+            (before,)).fetchall(), [('system', 'SITREP', holder.team_instance_id,
+                                     holder.seat_id, 'to', None)])
+        answer = case.request_merge(claim, seat=holder)
+        self.assertEqual((answer.outcome, answer.slip_id), ('allow', sid))
+        return sid
+
+    def test_notice_skips_other_requester(self):
+        case = self.fixture()
+        claim = self.waiting(case)
+        holder = replace(ORCH, seat_id='other-orch', team_instance_id='other-team',
+                         address='v3-second.orchestrator-planner')
+        with case.conn:
+            case.conn.execute(
+                'INSERT INTO team_instances (id, project_id, name, level, opened_at, opened_by)'
+                " VALUES (?, ?, 'v3-second', 'orchestrator', ?, 'operator')",
+                (holder.team_instance_id, PROJECT, case.clock))
+            case.conn.execute(
+                "INSERT INTO seats (id, team_instance_id, role, state) VALUES (?, ?, ?, 'occupied')",
+                (holder.seat_id, holder.team_instance_id, holder.role))
+            case.conn.execute(
+                'INSERT INTO seat_occupants (id, seat_id, key_id, key_verifier, issued_at)'
+                " VALUES ('o-second', ?, 'k-second', 'v', ?)", (holder.seat_id, case.clock))
+        sid = self.check_notice(case, claim, holder)
+        refused = case.request_merge(claim)
+        self.assertEqual((refused.outcome, refused.code), ('deny', 'authority.slip-missing'))
+        self.assertEqual(case.conn.execute(
+            "SELECT id, seat_id FROM slips WHERE kind='merge'").fetchall(), [(sid, holder.seat_id)])
+
+    def test_notice_allows_nothing(self):
+        case = self.fixture()
+        case.assign_merge_reviewer()
+        claim = self.waiting(case)
+        sid = case.record_operator_go_ahead(claim)
+
+        def held(code, **pins):
+            answer = case.merge_effect_answer(**({'target': 'main'} | pins))
+            self.assertEqual((answer.outcome, answer.code, answer.slip_id),
+                             ('held', 'authority.' + code, sid))
+            return answer.reason
+
+        held('head-moved', head='b' * 40)
+        held('target-moved', target='other')
+        self.assertIn('merge', held('verification-pending'))
+        case.verify_merge_claim(claim)
+        self.assertIn('implementation', held('verification-pending'))
+        case.verify_merge_claim(case.merge_report())
+        self.assertEqual(case.merge_effect_answer(target='main').outcome, 'allow')
+
+        case.doCleanups()
+        waived = self.fixture()
+        waived.assign_merge_reviewer()
+        claim = self.waiting(waived)
+        waived.record_operator_go_ahead(claim, waive=True)
+        waived.verify_merge_claim(claim, 'must-revise', refs=('file:' + str(waived.plan),),
+                                  findings=('blocking 1 not shown before waiver',))
+        answer = waived.merge_effect_answer(target='main')
+        self.assertEqual((answer.outcome, answer.code, answer.unblocker),
+                         ('held', 'authority.findings-open', PLANNER.address))
+
+    def test_notice_reaches_closed_and_replaced_seat(self):
+        from relay_engine import api_provisioning_service
+
+        for replaced in (False, True):
+            case = self.fixture()
+            claim = self.waiting(case)
+            session = queries.record_session(case.conn, 'window', 'codex', ORCH.seat_id, case.clock)
+            if replaced:
+                old, = case.conn.execute(
+                    'SELECT occupant_id FROM seat_sessions WHERE id=?', (session,)).fetchone()
+                with case.conn:
+                    self.assertNotEqual(old, 'o-next')
+                    self.assertEqual(api_provisioning_service._end_occupant(
+                        case.conn, old, case.clock), (session,))
+                    case.conn.execute(
+                        'INSERT INTO seat_occupants (id, seat_id, key_id, key_verifier, issued_at)'
+                        " VALUES ('o-next', ?, 'k-next', 'v', ?)", (ORCH.seat_id, case.clock))
+                self.assertEqual(case.conn.execute(
+                    'SELECT id FROM seat_occupants WHERE seat_id=? AND ended_at IS NULL',
+                    (ORCH.seat_id,)).fetchall(), [('o-next',)])
+            else:
+                queries.end_session(case.conn, session, case.clock)
+            self.assertEqual(case.conn.execute(
+                'SELECT count(*) FROM seat_sessions WHERE seat_id=? AND ended_at IS NULL',
+                (ORCH.seat_id,)).fetchone(), (0,))
+            self.check_notice(case, claim, ORCH)
+            case.doCleanups()
+
+
+class TestLiveSlipAfterLanding(MergeStore):
     head = 'a' * 40
     head_branch = 'work'
     target_branch = 'main'

@@ -11,7 +11,7 @@ import unittest
 from relay_engine import cli, strings
 
 
-FORBIDDEN_ATTRS = {"__closure__", "__globals__", "__dict__", "__wrapped__",
+FORBIDDEN_ATTRS = {"__closure__", "__globals__", "__code__", "__dict__", "__wrapped__",
                    "__getattribute__"}
 FORBIDDEN_IMPORTS = {"logging", "subprocess", "inspect"}
 SINK_ATTRS = {"stdout", "stderr", "__stdout__", "__stderr__"}
@@ -671,6 +671,8 @@ class TestGate(unittest.TestCase):
 
     def test_function_reflection_is_detected(self):
         self.check_bad("from relay_engine import strings\nx = strings.emit.__closure__\n",
+                       "reflective attribute")
+        self.check_bad("from relay_engine import strings\nx = strings.emit.__code__\n",
                        "reflective attribute")
         self.check_bad("import inspect\n", "forbidden import")
 

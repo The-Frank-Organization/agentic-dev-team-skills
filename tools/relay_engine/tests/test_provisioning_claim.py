@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, redirect_stderr, redirect_stdout
 import errno
+import hashlib
 from io import StringIO
 from itertools import repeat
 import os
@@ -24,6 +25,37 @@ from relay_engine.tests.test_submit import draft
 TEAM = 'b30dece0-2fd8-7040-96c8-61649fad200c'
 TOP = 'c1b4db12-6a9e-719c-8002-7c3a918d2c41'
 MEMBER = 'b7c4858f-a89e-7a2b-bfd9-3577a6acac8f'
+
+
+def _claim_snapshot(root):
+    def rows(conn, table):
+        with closing(conn.execute(f'SELECT * FROM "{table}"')) as result:
+            return sorted(result.fetchall(), key=repr)
+
+    with closing(store_layout.open_catalogue_readonly(root)) as conn:
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        catalogue = {name: rows(conn, name) for name, in tables}
+    with closing(store_layout.open_ledger_readonly(root, fixture.PROJECT)) as conn:
+        ledger = {table: rows(conn, table) for table in (
+            'projects', 'team_instances', 'seats', 'seat_occupants', 'seat_sessions', 'lifecycle_outbox')}
+    keys = root / 'projects' / fixture.PROJECT / 'keys'
+    files = {p.relative_to(keys): (p.stat().st_mode, hashlib.sha256(p.read_bytes()).digest()
+                                  if p.is_file() else None) for p in (keys, *keys.rglob('*')) if p.exists()}
+    return ledger, files, catalogue
+
+
+def _unchanged_refusal(test, request, cause='team_exists', code='E_API_CONFLICT', *, reserve=True):
+    before = _claim_snapshot(test.root)
+    answer = test.claim(request)
+    test.refuse(answer, code, cause)
+    after = _claim_snapshot(test.root)
+    old, new = before[2]['key_routes'], after[2]['key_routes']
+    if reserve and not any(row[0] == request['key_id'] for row in old):
+        [route] = [row for row in new if row[0] == request['key_id']]
+        test.assertEqual(route[:2], (request['key_id'], fixture.PROJECT))
+        new.remove(route)
+    test.assertEqual(after, before)
+    return answer
 
 
 class ClaimTests(unittest.TestCase):
@@ -71,6 +103,64 @@ class ClaimTests(unittest.TestCase):
         self.write(lambda conn: conn.execute(
             'UPDATE seat_occupants SET issued_at=? WHERE seat_id=? AND ended_at IS NULL',
             (next(self.clock) - milliseconds, TOP)).close())
+
+    def test_new_team_refuses_every_existing_team(self):
+        project = submit.new_uuid7(next(self.clock))
+        self.enterContext(patch.object(fixture, 'PROJECT', project))
+
+        def seed(conn):
+            # Import the vacant top seat as in the ordinary migration control.
+            with closing(sqlite3.connect(':memory:')) as source:
+                source.execute('PRAGMA foreign_keys=ON').close()
+                schema.init_v3(source)
+                with source:
+                    source.execute('BEGIN IMMEDIATE').close()
+                    identity_import.import_identities_step(
+                        source, project_id=fixture.PROJECT, project_name='project', created_at=1,
+                        instances=(identity_import.ImportedTeamInstance(
+                            TEAM, 'claim-team', 'pair', None, 1, None),),
+                        seats=(identity_import.ImportedSeat(TOP, TEAM, 'planner'),
+                               identity_import.ImportedSeat(MEMBER, TEAM, 'implementer')),
+                        top_seat_id=TOP)
+                conn.executemany('INSERT INTO team_instances VALUES (?,?,?,?,?,?,?,?)',
+                                 source.execute('SELECT * FROM team_instances')).close()
+                conn.executemany('INSERT INTO seats VALUES (?,?,?,?)',
+                                 source.execute('SELECT * FROM seats')).close()
+            conn.execute('UPDATE projects SET top_seat_id=?', (TOP,)).close()
+            conn.execute("INSERT INTO team_instances(id,project_id,name,level,opened_at,opened_by,closed_at)"
+                         " VALUES ('former',?,'former','pair',1,'operator',2)", (fixture.PROJECT,)).close()
+
+        def prepare(root):
+            with closing(store_layout.open_ledger(root, project)) as conn, conn:
+                conn.execute('BEGIN IMMEDIATE').close()
+                conn.execute("INSERT INTO team_instances(id,project_id,name,level,opened_at,opened_by)"
+                             " VALUES ('team',?,'platform','pair',1,'operator')", (project,)).close()
+                seed(conn)
+
+        receipt = fixture.admitted_store_fixture(self.root, project,
+                                                 project_name='project', seed=prepare).receipt
+        self.start(receipt=receipt)
+
+        def reject(state, **changes):
+            with self.subTest(state=state):
+                request = self.request() | dict(parent='platform', only='new_team') | changes
+                _unchanged_refusal(self, request)
+
+        self.assertEqual(self.occupants(), [])
+        reject('migrated vacant')
+        reject('closed team', team='former')
+        reject('wrong role', role='domain-planner')
+        first = self.success(self.claim())
+        self.age_current_key(600_001)
+        reject('aged without sign-in')
+        key = api_client.read_key_file(first['key_path'])
+        with _session(self.ready, 'new-team-open', first['key_path']) as (client, session_id):
+            reject('open session')
+            self.success(client.call('session.end', {
+                'key_id': key.key_id, 'key_secret': key.key_secret,
+                'session_id': session_id, 'operation_key': 'new-team-end',
+            }))
+        reject('closed session')
 
     def test_claim_rules(self):
         self.start_claim()

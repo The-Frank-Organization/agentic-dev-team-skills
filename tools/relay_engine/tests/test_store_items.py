@@ -50,9 +50,9 @@ class TestStoreItems(unittest.TestCase):
         self.assertEqual((read_second.id, read_second.end_id, read_second.fields),
                          (second, None, {'path': 'second'}))
         self.assertIsNone(store_items.read_item(conn, second + 100))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
             store_items.find_raise(conn, **hold_key)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
             store_items.ensure_raise(conn, **hold_key, fields={}, at_ms=27)
 
         replay_key = dict(kind='restore_command_started', project_id=None, subject='job-b')
@@ -93,6 +93,68 @@ class TestStoreItems(unittest.TestCase):
         self.assertEqual(read(conn, kind=kind, project_id=project), second)
         store_items.write_end(conn, raise_id=second, fields={}, at_ms=4)
         self.assertIsNone(read(conn, kind=kind, project_id=project))
+
+
+class NewFolderHoldTests(unittest.TestCase):
+    def setUp(self):
+        from relay_engine import store_items
+
+        self.items = store_items
+        self.conn = sqlite3.connect(':memory:')
+        self.addCleanup(self.conn.close)
+        self.conn.execute('PRAGMA foreign_keys=ON').close()
+        catalogue.init_catalogue(self.conn)
+        self.conn.commit()
+        self.key = dict(kind='project_held_new_folder', project_id='project-a', subject='job-a')
+
+    def test_held_new_folder_null_project_refused(self):
+        changes = self.conn.total_changes
+        for write in (self.items.write_raise, self.items.ensure_raise):
+            with self.subTest(write=write.__name__):
+                with self.assertRaises(ValueError):
+                    write(self.conn, **dict(self.key, project_id=None), fields={}, at_ms=1)
+                self.assertEqual(self.conn.total_changes, changes)
+
+    def test_held_new_folder_null_reader_fault(self):
+        self.items.write_raise(self.conn, **self.key, fields={}, at_ms=1)
+        self.conn.execute(
+            'INSERT INTO store_operator_items (kind, project_id, subject, at, fields) '
+            'VALUES (?, NULL, ?, ?, ?)', (self.key['kind'], 'bad', 2, '{}')).close()
+        report = self.items.write_raise(self.conn, kind='report_awaiting_confirmation',
+                                        project_id=None, subject='restore', fields={}, at_ms=3)
+        for project in ('project-a', 'project-b'):
+            with self.subTest(project=project):
+                self.assertEqual(self.items.lowest_unended_raise(
+                    self.conn, kind='report_awaiting_confirmation', project_id=project), report)
+                with self.assertRaises(ValueError):
+                    self.items.lowest_unended_raise(self.conn, kind=self.key['kind'], project_id=project)
+
+    def test_held_new_folder_equal_replay(self):
+        fields = {'path': 'one'}
+        first = self.items.ensure_raise(self.conn, **self.key, fields=fields, at_ms=1)
+        other = self.items.ensure_raise(self.conn, **dict(self.key, project_id='project-b'),
+                                        fields=fields, at_ms=2)
+        self.assertNotEqual(first, other)
+        changes = self.conn.total_changes
+        self.assertEqual(self.items.ensure_raise(self.conn, **self.key, fields=fields, at_ms=3), first)
+        with self.assertRaises(store_steps.FenceBreach):
+            self.items.ensure_raise(self.conn, **self.key, fields={'path': 'two'}, at_ms=4)
+        self.assertEqual(self.conn.total_changes, changes)
+
+    def test_held_new_folder_ended_refuses(self):
+        first = self.items.write_raise(self.conn, **self.key, fields={}, at_ms=1)
+        end = self.items.write_end(self.conn, raise_id=first, fields={}, at_ms=2)
+        changes = self.conn.total_changes
+        self.assertEqual(self.items.find_raise(self.conn, **self.key).end_id, end)
+        with self.assertRaises(ValueError):
+            self.items.ensure_raise(self.conn, **self.key, fields={}, at_ms=3)
+        self.assertEqual(self.conn.total_changes, changes)
+
+    def test_held_new_folder_two_rows_fault(self):
+        for at in (1, 2):
+            self.items.write_raise(self.conn, **self.key, fields={}, at_ms=at)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            self.items.find_raise(self.conn, **self.key)
 
 
 class ReservationItemTests(unittest.TestCase):

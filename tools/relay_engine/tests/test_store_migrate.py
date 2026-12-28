@@ -1341,6 +1341,47 @@ class StoreMigrationCopyTests(unittest.TestCase):
             self.assertEqual(turns.run(store_steps.Declared('read', {}), lambda conns:
                 conns['catalogue'].execute(f'SELECT count(*) FROM {table}').fetchone()), (0,))
 
+    def test_import_keeps_approval_without_line(self):
+        from relay_engine import imports
+        from relay_engine.tests.test_submit import IMPL, PLANNER, PROJECT, Store
+
+        fixture = Store()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        conn = fixture.conn
+        ids = [f'10000000-0000-7000-8000-{i:012d}' for i in range(1, 5)]
+        parent, answered, approval, edge = ids
+        raw = b'PHASE: REVIEW\nVERDICT: approve\n'
+        body = raw + b'\nLegacy approval.\n'
+
+        def record(i, sender, recipient, kind, header, **kwargs):
+            return imports.ImportedRelay(
+                fixture.clock + i, kind, 'approve' if kind == 'REVIEW' else None, 'history',
+                sender.seat_id, sender.role, sender.team_instance_id, (recipient.seat_id,), (),
+                kwargs.get('parent'), kwargs.get('spelling'), header + b'\nLegacy approval.\n',
+                len(header), hashlib.sha256(header).hexdigest(), kwargs.get('answers', ()))
+
+        history = [record(i, PLANNER, IMPL, 'SITREP', b'PHASE: SITREP\n') for i in (1, 2)]
+        history.append(record(3, IMPL, PLANNER, 'REVIEW', raw, parent=parent, spelling='#1',
+                              answers=(answered,)))
+        with conn, mock.patch.object(imports.submit, 'new_uuid7', side_effect=ids):
+            conn.execute('BEGIN IMMEDIATE')
+            actual = [imports.import_relay_step(conn, PROJECT, item, marked_at_ms=fixture.clock + 4)
+                      for item in history]
+        self.assertEqual(actual, ids[:3])
+        self.assertEqual(conn.execute(
+            'SELECT r.handle,r.kind,r.verdict,r.parent_id,r.meta_sha256,b.body FROM relays r'
+            ' JOIN bodies b ON b.relay_id=r.id WHERE r.id=?', (approval,)).fetchone(),
+            (3, 'REVIEW', 'approve', parent,
+             '181a038674bfba3338e8841637ec9c5ef4a56536574ee7cab1d196a098706737', body))
+        self.assertEqual(conn.execute(
+            'SELECT id,from_relay_id,kind,spelling,target_relay_id FROM edges').fetchall(),
+            [(edge, approval, 'parent', '#1', parent)])
+        self.assertEqual(conn.execute(
+            'SELECT relay_id,answered_by FROM recipients ORDER BY relay_id').fetchall(),
+            [(parent, None), (answered, approval), (approval, None)])
+        self.assertEqual(conn.execute('SELECT * FROM verification_answers').fetchall(), [])
+
     def test_imported_approve_issues_nothing(self):
         from relay_engine import authority, imports, slips
         from relay_engine.tests.test_slips import IMPL, ORCH, PLANNER, SlipStore, draft

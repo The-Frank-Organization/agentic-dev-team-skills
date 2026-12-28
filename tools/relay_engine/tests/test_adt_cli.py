@@ -390,10 +390,27 @@ class PrCommandTests(unittest.TestCase):
 
     def test_nonclaimed_pr_outcome_exits_one(self):
         code, out, err, calls, launches, _, _ = self.invoke(claim_outcome='not-planner')
-        self.assertEqual((code, err), (1, ''))
-        self.assertIn('not-planner', out)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, '{"outcome":"not-planner"}\n')
         self.assertEqual(calls[-1][0], 'authority.pr-claim')
         self.assertEqual(len(launches), 1)
+        remedy = (
+            "This seat cannot file the claim for this PR. If a pair team opened the bundle, "
+            "the Planner of that team files the claim. If not, the Planner of the pair team "
+            "that holds the PR's source branch files it, and the seat that holds the branch "
+            "needs a live implement slip for this bundle and repository. An open claim for the PR "
+            "can be filed again only by the seat that filed it, for the same bundle and the same "
+            "branch holder. Check the project, team, role and state of this seat, and any open "
+            "claim for this PR, before you try again."
+        )
+        self.assertEqual(err, '{"local":"pr-claim-not-planner","remedy":"' + remedy + '"}\n')
+
+    def test_other_claim_outcomes_have_no_planner_text(self):
+        for outcome in ('no-orchestrator', 'no-reviewer', 'reviewer-withheld',
+                        'head-branch-unbound', 'repository-unknown'):
+            with self.subTest(outcome=outcome):
+                code, _, err, _, _, _, _ = self.invoke(claim_outcome=outcome)
+                self.assertEqual((code, err), (1, ''))
 
     def test_request_slip_refusals_exit_one(self):
         for answer in ({'decision': 'deny', 'code': 'authority.denied', 'remedy': 'ask the operator'},

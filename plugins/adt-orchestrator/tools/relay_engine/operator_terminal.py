@@ -22,7 +22,7 @@ _MAX_FRAME = 4096
 PURPOSES = (
     'engine_stop', 'engine_start', 'project_stop', 'project_start',
     'restore', 'migrate_start', 'migrate_continue', 'migrate_undo', 'migrate_cancel', 'unmark', 'adopt_restored', 'abandonment',
-    'new_folder_pass', 'answer_5d', 'report_confirmation',
+    'new_folder_pass', 'answer_5d', 'report_confirmation', 'new_folder_report_confirmation',
     'authority.release_restore',
     'queue.allows', 'queue.revoke', 'queue.answer', 'queue.open', 'queue.dismiss', 'queue.dismiss_all',
     'checkout_register', 'checkout_unregister', 'queue.go_ahead_without_review',

@@ -257,6 +257,73 @@ class TestAuthorityPrRoute(unittest.TestCase):
         self.assertEqual(response.get('result'), {'outcome': 'head-branch-unbound'}, response)
         self.assertEqual(self.snapshot(), before)
 
+    def merge_repository(self):
+        from relay_engine.tests.test_merges import MERGE_REPOSITORY
+        self.change("INSERT INTO repositories VALUES (?, ?, 'reviewed')", (MERGE_REPOSITORY, P))
+        self.change("INSERT INTO branch_bindings VALUES (?, 'work', 'implementer', 'bundle', 1)",
+                    (MERGE_REPOSITORY,))
+        return MERGE_REPOSITORY
+
+    def merge_row(self, claim):
+        with self.ledger() as conn:
+            conn.row_factory = sqlite3.Row
+            return dict(conn.execute('SELECT * FROM merge_claims WHERE id=?', (claim,)).fetchone())
+
+    def review(self, claim, key, line=None, verdict='approve'):
+        from base64 import b64encode
+        from relay_engine.tests.test_submit import draft
+        data = draft(kind='REVIEW', to='pair.planner', parent=claim, verdict=verdict, merge_claim=line)
+        return self.call('relay.submit', {'draft_base64': b64encode(data).decode(),
+                                          'submission_key': key}, 'reviewer')
+
+    def test_merge_ruling_broad_claim_without_waiver(self):
+        from relay_engine import api_submit, claims
+        from relay_engine.tests.test_merges import merge_line
+        repo = self.merge_repository()
+        full = self.claimed(repository_id=repo)
+        reply = self.review(full, 'full', merge_line(full))
+        self.assertIn('result', reply, reply)
+        with self.ledger() as conn:
+            self.assertEqual(claims.verification_state(conn, full), 'approved')
+
+        short = self.claimed(repository_id=repo, pr='25', head='a' * 7)
+        before = self.merge_row(short)
+        self.assertEqual(tuple(before[k] for k in ('repository_id', 'pr', 'head', 'target_branch')),
+                         (repo, 25, 'a' * 7, 'v3'))
+        for code, line in [('E-FIELD-SHAPE', merge_line(short, pr=25, head='a' * 7)),
+                           ('E-MERGE-CLAIM-MISMATCH', merge_line(short, pr=25)),
+                           ('E-MERGE-CLAIM-REQUIRED', None)]:
+            with self.subTest(code=code), mock.patch.object(
+                    api_submit, 'map_refusal', wraps=api_submit.map_refusal) as mapped:
+                response = self.review(short, code, line)
+                self.assertIn('error', response, response)
+                self.assertEqual(response['error']['cause'], {'kind': 'integrity', 'engine_code': code})
+                if code == 'E-MERGE-CLAIM-MISMATCH':
+                    self.assertEqual(mapped.call_args.args[0].params, {'line': 5, 'fields': 'head'})
+        objection = self.review(short, 'object', verdict='must-revise')
+        self.assertIn('result', objection, objection)
+        self.assertEqual(self.merge_row(short), before)
+        with self.ledger() as conn:
+            self.assertEqual(claims.verification_state(conn, short), 'objected')
+            now = next(self.clock)
+            merges.pr_closed(conn, 'issuer', short, now)
+        self.assertEqual(self.merge_row(short), before | dict(state='closed', close_reason='pr-closed',
+                                                             closed_at=now))
+
+    def test_merge_ruling_broad_claim_operator_go_ahead(self):
+        repo = self.merge_repository()
+        claim = self.claimed(repository_id=repo, head='a' * 7, target_branch='main')
+        identity = (repo, 24, 'a' * 7, 'main')
+        waiting = self.request(claim)
+        self.assertEqual((waiting['decision'], waiting['code']), ('held', 'authority.operator-pending'))
+        with self.ledger() as conn:
+            result = merges.operator_go_ahead_without_review(
+                conn, claim, *identity, 'pending', (), 'fixture waiver', 'operator',
+                next(self.clock), surface='page', apply_key='short-waive')
+        self.assertEqual(result.status, 'applied')
+        self.assertEqual(self.rows('SELECT repository_id,pr,head,target_branch FROM merge_claims'
+                                   ' WHERE id=?', (claim,)), [identity])
+
     def test_pr_claim_operation_files_claim(self):
         cid = self.claimed()
         self.assertEqual(self.rows(
