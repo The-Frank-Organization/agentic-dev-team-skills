@@ -3,10 +3,10 @@
 
 The script reads one seat file and checks iTerm for the window selection.
 The seat file's first line is ``project PROJECT``.
-A seat line is ``ADDRESS KEY_PATH SKILL``: the address and the absolute key path
-that the engine printed, as ``TEAM.ROLE@PROJECT KEY_PATH``, then the role skill.
+A key row is ``ADDRESS KEY_PATH SKILL``.
+A boot row is ``ADDRESS BOOT_PATH SKILL RELAY_ID``.
 A choice line saves client settings for one full address: ``choice ADDRESS key=value ...``.
-The script never opens, reads, copies or prints a key file, and it never lists a folder.
+The script never opens, reads, copies or prints a key file or a boot file, and it never lists a folder.
 It calls no daemon and no relay command, and it writes no file.
 
 Subcommands:
