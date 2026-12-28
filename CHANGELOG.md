@@ -65,6 +65,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Fixed
 
+- When the operator gives the go-ahead for a waiting pull request, the engine sends the Orchestrator Planner a notice, and the orchestrator-planner skill says what to do next.
 - Starting the service with the operator page bridge no longer waits about 30 seconds on Macs with slow reverse lookup for `127.0.0.1`.
 - An operator stop could exit 75 instead of 0 if notifier shutdown observed the writer close before the gate published its outcome.
 - Three shipped statements were wrong: moving an engine-managed sprint root does break its engine record; a relay filename's role comes from the `ROLE` header; Codex re-approval of kit hooks recurs after every kit update.

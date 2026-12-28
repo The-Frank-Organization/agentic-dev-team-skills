@@ -2102,6 +2102,113 @@ class TestClaimTeam(SlipStore):
                 self.assertEqual(self.merge_effect_answer().outcome, 'allow')
 
 
+class TestGoAheadNoticeRules(unittest.TestCase):
+    def fixture(self):
+        case = TestMergeClaims()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        return case
+
+    def waiting(self, case):
+        claim = case.merge_claim(target='main')
+        case.assert_operator_pending(case.request_merge(claim))
+        return claim
+
+    def check_notice(self, case, claim, holder):
+        before = case.conn.execute('SELECT max(handle) FROM relays').fetchone()[0]
+        sid = case.record_operator_go_ahead(claim, waive=True)
+        self.assertIsNotNone(sid)
+        self.assertEqual(case.conn.execute(
+            'SELECT r.sender_special, r.kind, r.team_instance_id, c.seat_id, c.role, c.opened_at'
+            ' FROM relays r JOIN recipients c ON c.relay_id=r.id WHERE r.handle>?',
+            (before,)).fetchall(), [('system', 'SITREP', holder.team_instance_id,
+                                     holder.seat_id, 'to', None)])
+        answer = case.request_merge(claim, seat=holder)
+        self.assertEqual((answer.outcome, answer.slip_id), ('allow', sid))
+        return sid
+
+    def test_notice_skips_other_requester(self):
+        case = self.fixture()
+        claim = self.waiting(case)
+        holder = replace(ORCH, seat_id='other-orch', team_instance_id='other-team',
+                         address='v3-second.orchestrator-planner')
+        with case.conn:
+            case.conn.execute(
+                'INSERT INTO team_instances (id, project_id, name, level, opened_at, opened_by)'
+                " VALUES (?, ?, 'v3-second', 'orchestrator', ?, 'operator')",
+                (holder.team_instance_id, PROJECT, case.clock))
+            case.conn.execute(
+                "INSERT INTO seats (id, team_instance_id, role, state) VALUES (?, ?, ?, 'occupied')",
+                (holder.seat_id, holder.team_instance_id, holder.role))
+            case.conn.execute(
+                'INSERT INTO seat_occupants (id, seat_id, key_id, key_verifier, issued_at)'
+                " VALUES ('o-second', ?, 'k-second', 'v', ?)", (holder.seat_id, case.clock))
+        sid = self.check_notice(case, claim, holder)
+        refused = case.request_merge(claim)
+        self.assertEqual((refused.outcome, refused.code), ('deny', 'authority.slip-missing'))
+        self.assertEqual(case.conn.execute(
+            "SELECT id, seat_id FROM slips WHERE kind='merge'").fetchall(), [(sid, holder.seat_id)])
+
+    def test_notice_allows_nothing(self):
+        case = self.fixture()
+        case.assign_merge_reviewer()
+        claim = self.waiting(case)
+        sid = case.record_operator_go_ahead(claim)
+
+        def held(code, **pins):
+            answer = case.merge_effect_answer(**({'target': 'main'} | pins))
+            self.assertEqual((answer.outcome, answer.code, answer.slip_id),
+                             ('held', 'authority.' + code, sid))
+            return answer.reason
+
+        held('head-moved', head='b' * 40)
+        held('target-moved', target='other')
+        self.assertIn('merge', held('verification-pending'))
+        case.verify_merge_claim(claim)
+        self.assertIn('implementation', held('verification-pending'))
+        case.verify_merge_claim(case.merge_report())
+        self.assertEqual(case.merge_effect_answer(target='main').outcome, 'allow')
+
+        case.doCleanups()
+        waived = self.fixture()
+        waived.assign_merge_reviewer()
+        claim = self.waiting(waived)
+        waived.record_operator_go_ahead(claim, waive=True)
+        waived.verify_merge_claim(claim, 'must-revise', refs=('file:' + str(waived.plan),),
+                                  findings=('blocking 1 not shown before waiver',))
+        answer = waived.merge_effect_answer(target='main')
+        self.assertEqual((answer.outcome, answer.code, answer.unblocker),
+                         ('held', 'authority.findings-open', PLANNER.address))
+
+    def test_notice_reaches_closed_and_replaced_seat(self):
+        from relay_engine import api_provisioning_service
+
+        for replaced in (False, True):
+            case = self.fixture()
+            claim = self.waiting(case)
+            session = queries.record_session(case.conn, 'window', 'codex', ORCH.seat_id, case.clock)
+            if replaced:
+                old, = case.conn.execute(
+                    'SELECT occupant_id FROM seat_sessions WHERE id=?', (session,)).fetchone()
+                with case.conn:
+                    self.assertNotEqual(old, 'o-next')
+                    self.assertEqual(api_provisioning_service._end_occupant(
+                        case.conn, old, case.clock), (session,))
+                    case.conn.execute(
+                        'INSERT INTO seat_occupants (id, seat_id, key_id, key_verifier, issued_at)'
+                        " VALUES ('o-next', ?, 'k-next', 'v', ?)", (ORCH.seat_id, case.clock))
+                self.assertEqual(case.conn.execute(
+                    'SELECT id FROM seat_occupants WHERE seat_id=? AND ended_at IS NULL',
+                    (ORCH.seat_id,)).fetchall(), [('o-next',)])
+            else:
+                queries.end_session(case.conn, session, case.clock)
+            self.assertEqual(case.conn.execute(
+                'SELECT count(*) FROM seat_sessions WHERE seat_id=? AND ended_at IS NULL',
+                (ORCH.seat_id,)).fetchone(), (0,))
+            self.check_notice(case, claim, ORCH)
+            case.doCleanups()
+
+
 class TestLiveSlipAfterLanding(SlipStore):
     repository = 'repo-1'
     head = 'a' * 40
