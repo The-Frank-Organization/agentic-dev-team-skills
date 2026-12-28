@@ -1392,19 +1392,19 @@ def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int 
             return records + [""], 1
 
 
-def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool,
+def classify(records: list[str], exit_code: int | None, seats: list[str], expects_shell: bool,
              session: bool = False) -> LaunchResult:
     """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
     if len(records) == 1 and exit_code is not None:
         pattern = r"refused (R27)" if session else r"refused (R21|R23)"
         refusal = re.fullmatch(PROGRESS + pattern, records[0])
         if refusal:
-            return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
+            return LaunchResult((), tuple(seats), (), "not created" if expects_shell else "",
                                 refusal[1], None, False)
 
     written = 0
     attempting = False
-    shell = "outcome unknown" if full_launch else ""
+    shell = "outcome unknown" if expects_shell else ""
     shell_started = False
     category = "no reply in time" if exit_code is None else "lost progress"
     for i, record in enumerate(records):
@@ -1415,7 +1415,7 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
         elif attempting and record == f"{PROGRESS}written {k}":
             written += 1
             attempting = False
-        elif full_launch and written == len(seats) and not shell_started and record == PROGRESS + "shell attempt":
+        elif expects_shell and written == len(seats) and not shell_started and record == PROGRESS + "shell attempt":
             shell_started = True
         elif shell_started and shell != "created" and record == PROGRESS + "shell created":
             shell = "created"
@@ -1435,7 +1435,7 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
                 else:
                     reasons["9021"] = reasons["9023"] = "the chosen window changed"
                 category = reasons.get(number, f"error number {number}")
-                if full_launch and not shell_started:
+                if expects_shell and not shell_started:
                     shell = "not created"
                 return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
                                     tuple(seats[written:first_unattempted]), shell, None, category, False)
@@ -1445,7 +1445,8 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
     return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, category, False)
 
 
-def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None) -> str:
+def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None,
+                   *, kind: str = "issued") -> str:
     if result.refused:
         reason = refusal_text(result.refused, target)
         return "iterm-seats: refused: " + reason
@@ -1458,8 +1459,13 @@ def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pi
         panes = "seat pane" if count == 1 else "seat panes"
         tabs = "tab" if seat_tabs == 1 else "tabs"
         shell = ", and the shell tab," if result.shell_tab else ""
-        return (f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {destination}\n"
-                "A sent command does not show that a seat is connected. Look at each pane. A new seat also answers its boot relay. A reopened seat does not answer it again.")
+        if kind == "new teams":
+            note = ("A sent command does not show that a team is claimed. "
+                    "Each new Planner reports to its parent team after it connects. Look at each pane for a refusal.")
+        else:
+            note = ("A sent command does not show that a seat is connected. Look at each pane. "
+                    "A new seat also answers its boot relay. A reopened seat does not answer it again.")
+        return f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {destination}\n{note}"
 
     lines = [
         f"iterm-seats: stopped after a failure ({result.category})",
@@ -1469,15 +1475,24 @@ def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pi
     ]
     if result.shell_tab:
         lines.append("shell tab: " + result.shell_tab)
-    lines.extend([
-        "The tabs that this run created stay open.",
-        'A sent command does not show that its client runs. Look at the pane of each address under "commands sent".',
-        "Do not open a seat again while its pane runs its client.",
-        'A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
-        "The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.",
-        'For seats under "not sent", show a new table and wait for confirmation.',
-        'Use --seat for each address under "not sent", one at a time.',
-    ])
+    lines.append("The tabs that this run created stay open.")
+    if kind == "new teams":
+        lines.extend([
+            'A sent command does not show that a team is claimed. Look at the pane of each address under "commands sent".',
+            'A team under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
+            "The skill does not open such a team again. A later launch of that team is the operator's decision and needs a new confirmed table.",
+            'For teams under "not sent", show a new table with table-new --each-team and leave out every other team. Wait for confirmation.',
+            'Then use open-new --team TEAM for each team under "not sent", one at a time, with a dry run before each.',
+        ])
+    else:
+        lines.extend([
+            'A sent command does not show that its client runs. Look at the pane of each address under "commands sent".',
+            "Do not open a seat again while its pane runs its client.",
+            'A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
+            "The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.",
+            'For seats under "not sent", show a new table and wait for confirmation.',
+            'Use --seat for each address under "not sent", one at a time.',
+        ])
     return "\n".join(lines)
 
 
@@ -1647,20 +1662,20 @@ def main(argv: list[str] | None = None) -> int:
     if target.mode == "none" or (target.mode == "new" and not iterm_present()):
         print("iTerm is not present on this host: nothing opened")
         return 0
-    full_launch = args.seat is None and args.team is None
+    expects_shell = args.seat is None and args.team is None
     seats = launch_targets(plan, tabs)
     if target.mode == "session":
         argv = session_argv(tabs, pin)
     else:
         argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
-    return run_launch(argv, seats, full_launch, target, len(tabs) - int(full_launch), pin)
+    return run_launch(argv, seats, expects_shell, target, len(tabs) - int(expects_shell), pin)
 
 
-def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int,
-               pin: Pin | None = None) -> int:
+def run_launch(argv: list[str], seats: list[str], expects_shell: bool, target: Target, seat_tabs: int,
+               pin: Pin | None = None, *, kind: str = "issued") -> int:
     records, exit_code = progress_records(argv, timeout_s=120)
-    result = classify(records, exit_code, seats, full_launch, session=target.mode == "session")
-    report = render_outcome(result, target, seat_tabs, pin)
+    result = classify(records, exit_code, seats, expects_shell, session=target.mode == "session")
+    report = render_outcome(result, target, seat_tabs, pin, kind=kind)
     print(report, file=sys.stdout if result.complete else sys.stderr)
     if result.refused:
         return 2

@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.util
+import inspect
 import io
 import itertools
 import os
@@ -3070,6 +3071,102 @@ class TestChosenLaunch(ItermSeatsCase):
         self.assertEqual(args[2:1 + 2 * len(self.source):2], list(self.source))
         self.assertEqual(args[1 + 2 * len(self.source):],
                          [self.m.ITERM_PROCESSES, "99 stamp", "7741", "abc", "/dev/ttys002"])
+
+
+class TestLaunchReports(ItermSeatsCase):
+    teams = ["a.planner@p", "b.planner@p", "c.planner@p", "d.planner@p"]
+
+    def test_expects_shell_is_independent(self):
+        self.assertIn("expects_shell", inspect.signature(self.m.classify).parameters)
+        reply = success(4, full=False)
+        without = self.m.classify(*reply, self.teams, expects_shell=False)
+        self.assertTrue(without.complete)
+        self.assertEqual(without.sent, tuple(self.teams))
+        self.assertEqual(without.shell_tab, "")
+        with_shell = self.m.classify(*reply, self.teams, expects_shell=True)
+        self.assertFalse(with_shell.complete)
+        self.assertEqual(with_shell.sent, without.sent)
+        self.assertEqual(with_shell.shell_tab, "outcome unknown")
+
+    def check_report_kind(self):
+        params = inspect.signature(self.m.render_outcome).parameters
+        self.assertIn("kind", params)
+        self.assertEqual(params["kind"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(params["kind"].default, "issued")
+
+    def test_issued_report_is_unchanged(self):
+        self.check_report_kind()
+        target = self.m.Target("new", None)
+        seats = ["a.planner@p", "a.implementer@p", "b.planner@p"]
+        for scope, selected, tabs, count in (
+            ("full", seats, 2, "3 seat panes in 2 tabs, and the shell tab,"),
+            ("team", seats[:2], 1, "2 seat panes in 1 tab"),
+            ("seat", seats[:1], 1, "1 seat pane in 1 tab"),
+        ):
+            full = scope == "full"
+            complete = self.m.classify(*success(len(selected), full), selected, full)
+            stopped = self.m.classify(progress("stop-before 1 -42"), 1, selected, full)
+            shell = "shell tab: not created\n" if full else ""
+            sent = (f"commands sent: {count} in a new iTerm window\n"
+                    "A sent command does not show that a seat is connected. Look at each pane. "
+                    "A new seat also answers its boot relay. A reopened seat does not answer it again.")
+            failed = f"""iterm-seats: stopped after a failure (error number -42)
+commands sent: none
+not sent: {' '.join(selected)}
+outcome unknown: none
+{shell}The tabs that this run created stay open.
+A sent command does not show that its client runs. Look at the pane of each address under "commands sent".
+Do not open a seat again while its pane runs its client.
+A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.
+The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.
+For seats under "not sent", show a new table and wait for confirmation.
+Use --seat for each address under "not sent", one at a time."""
+            for result, expected in ((complete, sent), (stopped, failed)):
+                with self.subTest(scope=scope, complete=result.complete):
+                    self.assertEqual(self.m.render_outcome(result, target, tabs, kind="issued"), expected)
+                    self.assertEqual(self.m.render_outcome(result, target, tabs), expected)
+
+    def new_report(self, reply):
+        self.check_report_kind()
+        result = self.m.classify(*reply, self.teams, False)
+        return self.m.render_outcome(result, self.m.Target("new", None), 4, kind="new teams")
+
+    def test_new_team_failure_report(self):
+        report = self.new_report((progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1))
+        self.assertEqual(report, """iterm-seats: stopped after a failure (error number -42)
+commands sent: a.planner@p
+not sent: c.planner@p d.planner@p
+outcome unknown: b.planner@p
+The tabs that this run created stay open.
+A sent command does not show that a team is claimed. Look at the pane of each address under "commands sent".
+A team under "outcome unknown" can still start later. An empty pane does not prove that the command failed.
+The skill does not open such a team again. A later launch of that team is the operator's decision and needs a new confirmed table.
+For teams under "not sent", show a new table with table-new --each-team and leave out every other team. Wait for confirmation.
+Then use open-new --team TEAM for each team under "not sent", one at a time, with a dry run before each.""")
+
+    def test_new_team_success_report(self):
+        report = self.new_report(success(4, full=False))
+        self.assertEqual(report, (
+            "commands sent: 4 seat panes in 4 tabs in a new iTerm window\n"
+            "A sent command does not show that a team is claimed. "
+            "Each new Planner reports to its parent team after it connects. Look at each pane for a refusal."
+        ))
+
+    def test_report_asserts_no_claim(self):
+        self.assertIn("kind", inspect.signature(self.m.run_launch).parameters)
+        mixed = progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1
+        for reply in (success(4, full=False), mixed):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(self.m, "progress_records", return_value=reply) as writer, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = self.m.run_launch([], self.teams, False, self.m.Target("new", None), 4, kind="new teams")
+            writer.assert_called_once()
+            self.assertEqual(code, reply[1])
+            report = err.getvalue() if code else out.getvalue()
+            self.assertEqual(report, self.new_report(reply) + "\n")
+            self.assertEqual(report.count("claimed"), 1)
+            self.assertIn("A sent command does not show that a team is claimed.", report)
+            self.assertNotIn("connected", report)
 
 
 class TestProgress(ItermSeatsCase):
