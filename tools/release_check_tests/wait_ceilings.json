@@ -121,6 +121,26 @@
   },
   {
     "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.test_interrupt_stops_reader_and_git.<script>",
+    "call": "exec /bin/sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "Git stays alive until the interruption. The launcher ends by itself if cleanup fails.",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.test_interrupt_stops_reader_and_git",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "An unrelated child must survive the group signal. The test ends it in finally.",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
     "function": "HookFileTests.test_replaced_clone_hooks_untouched.<script>",
     "call": "while [ ! -e DYNAMIC_VALUE ]; do /bin/sleep .02; done",
     "value": 0.02,

@@ -464,7 +464,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/hook_files.py",
-    "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
+    "sha256": "df30d6bfb8c2a95514eb873feb056f60fec37092f54a3eed6d078d22e3f8c729",
     "source": "tools/adapters/hook_files.py"
   },
   {
@@ -1784,7 +1784,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/hook_files.py",
-    "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
+    "sha256": "df30d6bfb8c2a95514eb873feb056f60fec37092f54a3eed6d078d22e3f8c729",
     "source": "tools/adapters/hook_files.py"
   },
   {
@@ -3008,7 +3008,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/hook_files.py",
-    "sha256": "6cf26ee64de969c3022c70cfc96847c612b1de502575c5ab01bb12b5b2f54425",
+    "sha256": "df30d6bfb8c2a95514eb873feb056f60fec37092f54a3eed6d078d22e3f8c729",
     "source": "tools/adapters/hook_files.py"
   },
   {
