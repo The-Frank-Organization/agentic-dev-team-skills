@@ -666,7 +666,8 @@ def parse_new_teams(text: str) -> NewTeams:
             raise Refused(f"line {number}: a new team row is TEAM SKILL, with no key path")
         team, skill = words
         if not NAME_SHAPE.fullmatch(team) or len(team) > TEAM_LIMIT:
-            raise Refused(f"line {number}: invalid team name")
+            raise Refused(f"line {number}: a team name has at most 64 characters, "
+                          "only a to z, 0 to 9 and -, and starts with a letter or a digit")
         if skill not in ("adt-orchestrator:pair-planner", "adt-master:pair-planner"):
             raise Refused(f"line {number}: the skill must be adt-orchestrator:pair-planner or adt-master:pair-planner")
         if team == parent[0]:
@@ -676,7 +677,7 @@ def parse_new_teams(text: str) -> NewTeams:
         seen.add(team)
         rows.append(NewTeam(len(rows) + 1, project, team, skill))
     if not rows:
-        raise Refused("the file must name at least one new team")
+        raise Refused("this file has no row for a new team")
     plan = NewTeams(project, second[1], rows)
     _saved_choices(plan.selection, saved, {r.address for r in rows}, "new teams file")
     return plan
@@ -1289,6 +1290,56 @@ def start_prompt(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
     return " ".join(" ".join(line.split("\n")) for line in lines)
 
 
+NOT_OPENED = (
+    "team_exists", "seat_unknown", "project_held", "invalid_args", "endpoint_not_selected",
+    "ready_file_invalid", "ready_file_mismatch", "not_performed", "endpoint_mismatch",
+)
+
+
+def new_team_prompt(plan: NewTeams, row: NewTeam, repo: str) -> str:
+    """The new Planner runs the claim in its own session. The launcher has no key."""
+    parent = plan.parent.partition(".")[0]
+    claim = shlex.join(["adt", "seat", "claim", "planner", "--project", plan.project,
+                        "--team", row.team, "--parent", parent, "--new-team"])
+    folder = repo if repo.splitlines() == [repo] else repr(repo)
+    return " ".join([
+        f"You are {row.address}, role planner, in project {plan.project}, under parent team {parent}.",
+        f"Use this project folder literally: `{folder}`.",
+        f"Load the {row.skill} skill.",
+        f"Run this command once: `{claim}`",
+        "Continue only on exit 0 with the address and key path.",
+        "On a refusal, an unknown flag or no confirmation, stop and report in this pane as specified below.",
+        "Do not run a claim again before the operator decides.",
+        "At each step, continue only after a printed confirmation. Otherwise stop before the next step.",
+        "Run adt connect --key PATH as a separate command. Use the key path printed by the claim.",
+        "File one boot relay for the Implementer of your team.",
+        "Issue the Implementer with that relay as the skill directs.",
+        "Give the boot-file path to the operator on a separate line.",
+        f"Send one SITREP with NEEDS: none to {plan.parent}.",
+        f"Include {row.address} and the last confirmed stage. Include no key path.",
+        "At a stop or after the report, print two lines in this pane with no key path.",
+        f"`last confirmed stage for {row.address}: STAGE`",
+        "`next step: STEP, RESULT`",
+        "Use the last stage that a printed answer confirms.",
+        "STAGE: none, claimed, connected, boot relay filed, Implementer issued, reported.",
+        "STEP: claim, connect, boot relay, issue, report.",
+        "Use the first unconfirmed step.",
+        "After reported, use this second line instead: `next step: wait for a dispatch`",
+        "Set RESULT by these rules.",
+        "For the claim, only these answers mean refused (CODE): " + ", ".join(NOT_OPENED)
+        + ", or a usage error with exit 2 (including an unknown flag).",
+        "Every other claim error or missing answer is unknown.",
+        "For CODE use the printed refusal code or exit 2 for a usage error.",
+        "For later steps, only a printed refusal with a code means refused.",
+        "The codes unknown, handler_fault and runtime_not_ready never mean refused.",
+        "Neither a closed connection nor a time limit proves a refusal.",
+        "A step can finish before its answer is lost. A lost answer does not prove a refusal.",
+        "For any other error or a lost answer at any step, use not confirmed, it may have worked.",
+        "Add the code or exit status if available. Put it in parentheses.",
+        "After both lines, stop. Do not repeat a step. Do not start another session.",
+    ])
+
+
 def permission_flag(choice: Choice) -> str | None:
     if choice.mode == "stock":
         return None
@@ -1391,6 +1442,27 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
     tabs = [_tab(name, team_seats(plan, name), plan, repo, reads) for name in names]
     if team is None:
         tabs.append(Tab("shell", (Pane("shell", typed_command("cd -- " + shell_word(repo))),), ()))
+    return tabs
+
+
+def new_team_layout(plan: NewTeams, repo: str, team: str | None) -> list[Tab]:
+    """One Planner pane per included team. Keep the full address for the launch report."""
+    rows = {row.team: row for row in plan.rows}
+    names = team_order(plan.selection)
+    if team is not None:
+        if team not in rows:
+            raise Refused(f"no team {team} in this new teams file")
+        if team not in names:
+            raise Refused(f"team {team} is left out")
+        names = [team]
+    if not names:
+        raise Refused("every team is left out")
+    tabs = []
+    for name in names:
+        row = rows[name]
+        argv = client_argv(choice_for(plan, row), new_team_prompt(plan, row, repo))
+        pane = Pane(row.address, command_line(repo, argv))
+        tabs.append(Tab(name, (pane,), ()))
     return tabs
 
 
@@ -1686,6 +1758,7 @@ def new_teams_check(plan: NewTeams, repo: str, scope: str, target: Target) -> st
 def render_new_table(plan: NewTeams, repo: str, scope: str, target: Target,
                      windows: tuple[list[str], Pin | None, str]) -> str:
     lines, pin, example = windows
+    width = max([len(row.team) for row in plan.rows] + [24])
     if target.mode == "not chosen":
         value = "none, because no window is chosen"
     else:
@@ -1703,14 +1776,14 @@ def render_new_table(plan: NewTeams, repo: str, scope: str, target: Target,
         "opens: " + opens,
         "selection check: " + value,
         "",
-        f"{'#':>2}  {'team':<24}  role     {'skill':<29}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
+        f"{'#':>2}  {'team':<{width}}  role     {'skill':<29}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
     ]
     warn = False
     for row in plan.rows:
         c = choice_for(plan, row)
         mode, stock_codex = _table_mode(c)
         warn = warn or stock_codex
-        out.append(f"{row.number:>2}  {row.team:<24}  planner  {row.skill:<29}  "
+        out.append(f"{row.number:>2}  {row.team:<{width}}  planner  {row.skill:<29}  "
                    f"{c.make:<6}  {c.model:<8}  {c.effort:<7}  {mode}")
     out.append("This launch is only for teams that do not exist yet. Leave out every team that exists. "
                "If you include an existing team, the claim fails. The team stays unchanged.")
@@ -1761,7 +1834,45 @@ def build_plan(seat_file: str, changes: list[str]) -> Plan:
     return plan
 
 
-def new_teams_command(args: argparse.Namespace) -> int:
+def _open_pin(args: argparse.Namespace, target: Target, part1: str) -> Pin | None:
+    pin = None
+    if target.mode == "session":
+        part2 = args.selection_check.split("-")[1]
+        pin = find_session_pin(target.session_id, part1, part2)
+        if not args.dry_run and find_session_pin(target.session_id, part1, part2) != pin:
+            raise Refused(refusal_text("R27", target))
+    elif target.mode == "chosen":
+        part2 = args.selection_check.split("-")[1]
+        pin = find_pin(target.window_id, part1, part2)
+        if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
+            raise Refused(REFUSALS["R23"].format(window=target.window_id))
+    return pin
+
+
+def _open_layout(plan: Plan | NewTeams, args: argparse.Namespace, tabs: list[Tab],
+                 target: Target, pin: Pin | None) -> int:
+    if args.dry_run or isinstance(plan, Plan):
+        sys.stdout.write(render_layout(tabs, target, pin))
+    if args.dry_run:
+        print("dry run: nothing opened")
+        return 0
+    if target.mode == "none" or (target.mode == "new" and not iterm_present()):
+        print("iTerm is not present on this host: nothing opened")
+        return 0
+    if target.mode == "session":
+        argv = session_argv(tabs, pin)
+    else:
+        argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
+    if isinstance(plan, NewTeams):
+        seats = [pane.address for tab in tabs for pane in tab.left + tab.right]
+        return run_launch(argv, seats, False, target, len(tabs), pin, kind="new teams")
+    expects_shell = args.seat is None and args.team is None
+    seats = launch_targets(plan, tabs)
+    return run_launch(argv, seats, expects_shell, target, len(tabs) - int(expects_shell), pin)
+
+
+def new_teams_command(args: argparse.Namespace) -> tuple[NewTeams, list[Tab], Target, Pin | None] | None:
+    """Print the table or prepare the launch without calling the writer."""
     with open(args.team_file, encoding="utf-8") as handle:
         plan = parse_new_teams(handle.read())
     for line in args.set:
@@ -1777,16 +1888,16 @@ def new_teams_command(args: argparse.Namespace) -> int:
         scope = "each team" if args.each_team else "all"
         windows = _table_list(target, False) if present else ([], None, "window new")
         sys.stdout.write(render_new_table(plan, repo, scope, target, windows))
-        return 0
+        return None
 
     scope = "each team" if args.team is not None else "all"
     part1 = new_teams_check(plan, repo, scope, target)
     refusal = decide(target, args.selection_check, part1)
     if refusal:
         raise Refused(refusal_text(refusal, target))
-    if target.mode == "chosen":
-        find_pin(target.window_id, part1, args.selection_check.split("-")[1])
-    raise Refused("open-new cannot launch new teams yet")
+    tabs = new_team_layout(plan, repo, args.team)
+    pin = _open_pin(args, target, part1)
+    return plan, tabs, target, pin
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1816,49 +1927,31 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command in ("table-new", "open-new"):
-            return new_teams_command(args)
-        plan = build_plan(args.seat_file, args.set)
-        repo = os.path.abspath(args.repo)
-        scope = "all" if args.team is None else f"team {args.team}"
-        if args.command == "table":
-            sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope, sessions=args.sessions))
-            return 0
-        if args.seat is not None:
-            scope = "each seat"
-        target = plan.target or default_target(iterm_present())
-        part1 = selection_check(plan, repo, scope, target)
-        refusal = decide(target, args.selection_check, part1)
-        if refusal:
-            raise Refused(refusal_text(refusal, target))
-        tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
-        pin = None
-        if target.mode == "session":
-            part2 = args.selection_check.split("-")[1]
-            pin = find_session_pin(target.session_id, part1, part2)
-            if not args.dry_run and find_session_pin(target.session_id, part1, part2) != pin:
-                raise Refused(refusal_text("R27", target))
-        elif target.mode == "chosen":
-            part2 = args.selection_check.split("-")[1]
-            pin = find_pin(target.window_id, part1, part2)
-            if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
-                raise Refused(REFUSALS["R23"].format(window=target.window_id))
+            prepared = new_teams_command(args)
+            if prepared is None:
+                return 0
+            plan, tabs, target, pin = prepared
+        else:
+            plan = build_plan(args.seat_file, args.set)
+            repo = os.path.abspath(args.repo)
+            scope = "all" if args.team is None else f"team {args.team}"
+            if args.command == "table":
+                sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope, sessions=args.sessions))
+                return 0
+            if args.seat is not None:
+                scope = "each seat"
+            target = plan.target or default_target(iterm_present())
+            part1 = selection_check(plan, repo, scope, target)
+            refusal = decide(target, args.selection_check, part1)
+            if refusal:
+                raise Refused(refusal_text(refusal, target))
+            tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
+            pin = _open_pin(args, target, part1)
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2
-    sys.stdout.write(render_layout(tabs, target, pin))
-    if args.dry_run:
-        print("dry run: nothing opened")
-        return 0
-    if target.mode == "none" or (target.mode == "new" and not iterm_present()):
-        print("iTerm is not present on this host: nothing opened")
-        return 0
-    expects_shell = args.seat is None and args.team is None
-    seats = launch_targets(plan, tabs)
-    if target.mode == "session":
-        argv = session_argv(tabs, pin)
-    else:
-        argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
-    return run_launch(argv, seats, expects_shell, target, len(tabs) - int(expects_shell), pin)
+    # Once the writer starts, an OS error cannot prove that nothing opened.
+    return _open_layout(plan, args, tabs, target, pin)
 
 
 def run_launch(argv: list[str], seats: list[str], expects_shell: bool, target: Target, seat_tabs: int,
