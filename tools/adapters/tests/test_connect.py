@@ -38,7 +38,8 @@ WINDOW_MISMATCH = ("adt connect: this window's record names a different project 
 RETIRED = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "credential_rejected"}, "sign_in_first")
 D1 = "adt connect: this Codex gives no session id (CODEX_SESSION_ID); connect is not possible from it"
 NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox "
-              "lane-b.implementer and read each relay with adt read <relay_id>. "
+              "lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. "
+              "PROJECT is the project name in your boot file or in your first message, not the project ID. "
               "The operator may also paste a pointer.")
 CLAUDE_HINT = ('If your role skill is not loaded, load it now. It starts the doorbell. '
                'Until you see "relay-monitor: armed for lane-b.implementer" with your own address, '
@@ -54,9 +55,10 @@ def codex_success(count="0 deliverable now", *, root=Path(__file__).resolve().pa
         f'follow --host codex --session {THREAD} --plugin-root "{root}", '
         'and description "Relay arrivals for the seat bound to this session".\n'
         'Until you see "relay-monitor: armed for lane-b.implementer" with your own address, '
-        'check with adt inbox lane-b.implementer and read each relay with adt read <relay_id>.\n'
+        'check with adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. '
+        'PROJECT is the project name in your boot file or in your first message, not the project ID.\n'
         'If the monitor tool is absent, make no call against it. No doorbell starts in this chat. '
-        'Check with adt inbox lane-b.implementer and read each relay with adt read <relay_id>. '
+        'Check with adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. '
         'Do not run adt connect again.\n'
     )
 
@@ -2623,7 +2625,237 @@ def doorbell_route_lines(route):
         return owner.lines()
 
 
+PROJECT_HELP = (
+    "PROJECT is the project name in your boot file or in your first message, not the project ID."
+)
+W1 = (
+    "doorbell: no active follower confirmed in this window"
+)
+W2 = (
+    "Notices for this chat are not confirmed. Do not start a monitor now. If this was your first "
+    "check, wait 30 seconds, run adt connect --doorbell a second time and do what it prints. If "
+    "this was your second check, tell the operator. Until an arrival line appears here, check with "
+    "adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. PROJECT is "
+    "the project name in your boot file or in your first message, not the project ID."
+)
+W3 = (
+    "doorbell: not confirmed — the state of this window's follower cannot be read"
+)
+W4 = (
+    "Call the monitor tool with action list. If it lists a running watch of relay-monitor.py follow "
+    "--host codex --session stable-thread, the monitor runs. If it does not, or if the call fails, "
+    "do not start a monitor now. If this was your first check, wait 30 seconds, run adt connect "
+    "--doorbell a second time and do what it prints. If this was your second check, tell the "
+    "operator and check with adt inbox lane-b.implementer@PROJECT. PROJECT is the project name in "
+    "your boot file or in your first message, not the project ID."
+)
+W5 = (
+    "If the list call fails, or if the list shows a watch that already runs this follower, start "
+    "nothing, tell the operator and check with adt inbox lane-b.implementer@PROJECT. Otherwise "
+    "start one monitor only. After the start, wait 20 seconds and run adt connect --doorbell to "
+    "confirm. After this confirmation start nothing and do not run adt connect again now, whatever "
+    "it prints. If it says armed and the monitor tool lists this watch, the monitor runs. In every "
+    "other case tell the operator. The line \"relay-monitor: armed for lane-b.implementer\" does not "
+    "appear again in the same session. Until an arrival line appears here, check with adt inbox "
+    "lane-b.implementer@PROJECT when you begin each task and read each relay with adt read "
+    "<relay_id>. PROJECT is the project name in your boot file or in your first message, not the "
+    "project ID."
+)
+W6 = (
+    "This line is only for a chat without the monitor tool. Make no call against that tool and "
+    "start nothing. Tell the operator. Check with adt inbox lane-b.implementer@PROJECT and read "
+    "each relay with adt read <relay_id>. PROJECT is the project name in your boot file or in your "
+    "first message, not the project ID. Do not run adt connect again now. The next lines are only "
+    "for a chat with the monitor tool."
+)
+ARMED = "doorbell: armed for lane-b.implementer (a follower reported in the last 10 s)"
+START = codex_success().splitlines()[1]
+
+
+def recovery_cases(host):
+    from .test_relay_monitor import DoorbellOwner, HolderCases
+
+    data = HolderCases()
+    live = data.live
+    other = dict(live, start_id=data.other)
+    timed = dict(instance="a", pid=123, start_time=data.spaced)
+    start = [W6, START, W5] if host == "codex" else [CLAUDE_HINT]
+    heard = [ARMED, W6, W4] if host == "codex" else [ARMED]
+    absent = [W1, *start]
+    uncertain = [W3, W2]
+    cases = [
+        ("missing-stamp", None, {}, absent),
+        ("zero bytes", b"", {}, absent),
+        ("whitespace", b"  \n", {}, uncertain),
+        ("unreadable", "unreadable", {}, uncertain),
+        ("bad object", b'{"instance":', {}, uncertain),
+        ("spaces", timed, {}, uncertain),
+        ("leading zero", dict(live, start_id=data.padded), {}, uncertain),
+        ("other instant", other, {}, absent),
+        ("old", b"a", {}, heard),
+        ("lost leader", b"a", dict(leader=None), uncertain),
+        ("permission", live, dict(probe="eperm"), heard),
+        ("permission reused", other, dict(probe="eperm"), absent),
+        ("unknown pid", live, dict(probe="unknown"), uncertain),
+        ("unknown with time", dict(timed, start_time=data.when), dict(probe="unknown"), heard),
+        ("not started", live, dict(note="missing", probe="dead"), ["doorbell: not started in this window", *start]),
+        ("live without note", live, dict(note="missing"), uncertain),
+        ("unknown", live, dict(note="bad"), [UNKNOWN_LINE]),
+        ("not connected", live, dict(connected=False), [NOT_CONNECTED_LINE]),
+        ("starting", live, dict(leader=None, recent=False), ["doorbell: not heard for 11 s", W2]),
+        ("not heard", live, dict(recent=False), ["doorbell: not heard for 11 s", W2]),
+        ("live local", live, dict(exit_reason="terminated"), ["doorbell: not heard for 1 s", W2]),
+        ("armed", live, {}, heard),
+        ("local", live, dict(exit_reason="transport-failed", probe="dead"), ["doorbell: off (transport-failed)", *start]),
+        ("engine", live, dict(exit_reason="replaced"), ["doorbell: off (replaced)" + RECONNECT]),
+    ]
+    for stamp in (dict(live, pid=2**100), dict(live, start_id="broken")):
+        for recent in (False, True):
+            cases.append((f"{stamp} recent={recent}", stamp, dict(recent=recent), uncertain))
+    with doorbell_home() as monitor:
+        owner = DoorbellOwner(monitor, host)
+        for label, stamp, settings, expected in cases:
+            probe = settings.pop("probe", "alive")
+            note = settings.pop("note", "valid")
+            owner.write(replace(owner.a, connected=settings.pop("connected", True)))
+            data.write(owner, stamp, **settings)
+            if note == "missing":
+                owner.store.path.unlink()
+            elif note == "bad":
+                owner.store.path.write_bytes(b"invalid")
+            with data.process(probe):
+                actual = owner.lines()
+            yield label, actual, expected
+
+
 class DoorbellCommandTests(unittest.TestCase):
+    def test_doorbell_lines(self):
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    self.assertEqual(lines, expected)
+
+    def test_only_absent_states_print_a_start(self):
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    start = START if host == "codex" else CLAUDE_HINT
+                    self.assertEqual(lines.count(start), int(start in expected), lines)
+                    if host == "codex":
+                        self.assertEqual(sum(line.count("action start") for line in lines), int(start in expected))
+
+    def test_recovery_sequence_ends(self):
+        printed = {label: lines for label, lines, _ in recovery_cases("codex")}
+
+        def read(sequence, watches, tool):
+            calls = []
+            answers = iter(watches)
+            started = False
+            for number, label in enumerate(sequence, 1):
+                lines = printed[label]
+                calls.append("check")
+                if started:
+                    self.assertIn("After this confirmation start nothing", instructions)
+                    self.assertIn("In every other case tell the operator.", instructions)
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", instructions)
+                    return calls
+                self.assertGreaterEqual(len(lines), 2, lines)
+                if not tool:
+                    self.assertEqual(lines[1], W6)
+                    self.assertIn("Tell the operator.", lines[1])
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", lines[1])
+                    return calls
+                if lines[0] == ARMED or START in lines:
+                    self.assertEqual(lines[1], W6)
+                    self.assertIn("action list", lines[2])
+                    calls.append("list")
+                    watch = next(answers)
+                    if START in lines:
+                        instructions = lines[3]
+                        self.assertEqual(instructions, W5)
+                        if watch in ("failed", "listed"):
+                            self.assertIn("start nothing, tell the operator and check with adt inbox", instructions)
+                            return calls
+                        self.assertIn("Otherwise start one monitor only.", instructions)
+                        self.assertIn("wait 20 seconds and run adt connect --doorbell to confirm", instructions)
+                        started = True
+                        calls.append("start")
+                        continue
+                    self.assertEqual(lines[2], W4)
+                    if watch == "listed":
+                        return calls
+                else:
+                    self.assertEqual(lines[1], W2)
+                guidance = lines[-1]
+                if number == 1:
+                    self.assertIn("wait 30 seconds, run adt connect --doorbell a second time", guidance)
+                else:
+                    self.assertIn("second check, tell the operator", guidance)
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", guidance)
+                    return calls
+            self.fail(f"no end for {calls}")
+
+        for sequence, watches, expected in (
+            ("armed armed", "empty empty", "check list check list"),
+            ("armed local missing-stamp", "empty empty", "check list check list start check"),
+            ("whitespace local missing-stamp", "empty", "check check list start check"),
+            ("whitespace whitespace", "", "check check"),
+            ("local missing-stamp", "empty", "check list start check"),
+            ("local whitespace", "empty", "check list start check"),
+            ("local", "listed", "check list"),
+            ("local", "failed", "check list"),
+            ("armed armed", "failed failed", "check list check list"),
+            ("armed", "absent", "check"),
+            ("local", "absent", "check"),
+        ):
+            with self.subTest(sequence=sequence, watches=watches):
+                calls = read(sequence.split(), watches.split(), watches != "absent")
+                self.assertEqual(calls, expected.split())
+                self.assertLessEqual(calls.count("check"), 3)
+                self.assertLessEqual(calls.count("start"), 1)
+
+    def test_inbox_commands_carry_a_project(self):
+        import re
+        from relay_engine import adt_cli
+
+        parser = adt_cli._parser(())
+
+        def commands(line):
+            return re.findall(r"\badt inbox (?!and\b)([\w.@-]*\w)", line)
+
+        def check(lines, count, helps):
+            addresses = [arg for line in lines for arg in commands(line)]
+            self.assertEqual(len(addresses), count, lines)
+            for address in addresses:
+                self.assertEqual(address, "lane-b.implementer@PROJECT")
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                    parser.parse_args(["inbox", address])
+                self.assertEqual(refused.exception.code, 2)
+                valid = address.replace("@PROJECT", "@shop")
+                self.assertEqual(parser.parse_args(["inbox", valid]).seat_address, valid)
+            self.assertEqual(sum(line.count(PROJECT_HELP) for line in lines), helps, lines)
+
+        for without in (False, True):
+            with self.subTest(without_monitor_tool=without):
+                fixture = ConnectTests()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                rc, out, err = fixture.run_connect(without_monitor_tool=without)
+                self.assertEqual((rc, err), (0, ""))
+                lines = out.splitlines()
+                check(lines, 1 if without else 2, 1)
+                self.assertEqual([len(commands(line)) for line in lines], [0, 1] if without else [0, 0, 1, 1])
+                self.assertIn("adt read <relay_id>. " + PROJECT_HELP, lines[1 if without else 2])
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    counts = [len(commands(line)) for line in expected]
+                    check(lines, sum(counts), sum(bool(n) for n in counts))
+                    self.assertEqual(len(lines), len(expected))
+                    for line, n in zip(lines, counts):
+                        self.assertEqual(len(commands(line)), n)
+                        self.assertEqual(line.count(PROJECT_HELP), int(bool(n)))
+
     def test_absent_window(self):
         with doorbell_home() as monitor:
             code, lines, error = doorbell_command(monitor, absent_record())
@@ -2651,13 +2883,13 @@ class DoorbellCommandTests(unittest.TestCase):
             ("not_connected", [NOT_CONNECTED_LINE]), ("unknown_record", [UNKNOWN_LINE]),
             ("engine_off", ["doorbell: off (replaced)" + RECONNECT]),
             ("unknown_off", ["doorbell: off (future-reason)" + RECONNECT]),
-            ("local_off", ["doorbell: off (terminated)", *codex_success().splitlines()[1:]]),
+            ("local_off", ["doorbell: off (terminated)", W6, START, W5]),
         ):
             self.assertEqual(doorbell_route_lines(route), expected, route)
 
     def test_both_hosts(self):
         from .test_relay_monitor import DoorbellOwner
-        for host, hints in (("codex", codex_success().splitlines()[1:]), ("claude-code", [CLAUDE_HINT])):
+        for host, hints in (("codex", [W6, START, W5]), ("claude-code", [CLAUDE_HINT])):
             with doorbell_home() as monitor:
                 owner = DoorbellOwner(monitor, host)
                 self.assertEqual(owner.lines(), ["doorbell: not started in this window", *hints])
@@ -2670,9 +2902,8 @@ class DoorbellCommandTests(unittest.TestCase):
                 owner.write(owner.a)
 
                 def live():
-                    self.assertEqual(owner.lines(21000), [
-                        "doorbell: armed for lane-b.implementer (a follower reported in the last 10 s)"])
-                    self.assertEqual(owner.lines(21001), ["doorbell: not heard for 10 s", *hints])
+                    self.assertEqual(owner.lines(21000), [ARMED, W6, W4] if host == "codex" else [ARMED])
+                    self.assertEqual(owner.lines(21001), ["doorbell: not heard for 10 s", W2])
 
                 owner.run(observe=live)
                 self.assertEqual(owner.lines(), ["doorbell: off (terminated)", *hints])
