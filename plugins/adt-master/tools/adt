@@ -1056,6 +1056,16 @@ def operator_group() -> CommandGroup:
     return CommandGroup('operator', build)
 
 
+def _list_processes(uid: int) -> bytes | None:
+    if uid != os.getuid():
+        return None
+    try:
+        result = _operator_run(['/bin/ps', '-ww', '-U', str(uid), '-o', 'pid=,args='], timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
 def _start_manager(store_id):
     key = lifecycle_paths.store_key(store_id)
     if sys.platform == 'darwin':
@@ -1185,4 +1195,5 @@ if __name__ == '__main__':
                               'prove': _default_terminal_prove,
                               'confirm_live': confirm_with_service,
                               'manager_start': _start_manager,
+                              'list_processes': _list_processes,
                           }))

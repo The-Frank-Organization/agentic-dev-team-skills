@@ -88,6 +88,12 @@ def _status_command(args):
     return run_status(args.store_root, as_json=args.json)
 
 
+def _verify_command(args):
+    from relay_engine.lifecycle_cli import CommandIO, run_verify
+
+    return run_verify(args.store_root, mode=args.mode, as_json=args.json, io=CommandIO(**args.lifecycle_hooks))
+
+
 def _lifecycle_command(args):
     from relay_engine.lifecycle_cli import CommandIO, run_act
 
@@ -107,6 +113,13 @@ def _parser(groups):
     status.add_argument('--store-root', metavar='PATH')
     status.add_argument('--json', action='store_true')
     status.set_defaults(handler=_status_command)
+    verify = engine.add_parser('verify')
+    verify.add_argument('--store-root', metavar='PATH')
+    verify.add_argument('--json', action='store_true')
+    modes = verify.add_mutually_exclusive_group()
+    modes.add_argument('--idle', dest='mode', action='store_const', const='idle')
+    modes.add_argument('--stopped', dest='mode', action='store_const', const='stopped')
+    verify.set_defaults(handler=_verify_command, mode='normal')
     for act in ('start', 'stop'):
         command = engine.add_parser(act)
         command.add_argument('--store-root', metavar='PATH')
@@ -541,7 +554,7 @@ def main(argv: Sequence[str], *, groups: Sequence[CommandGroup] = (),
         return int(error.code)
     except Exception as error:
         return _unexpected_error(error)
-    if getattr(args, 'handler', None) is _lifecycle_command:
+    if getattr(args, 'handler', None) in (_lifecycle_command, _verify_command):
         args.lifecycle_hooks = {} if lifecycle_hooks is None else lifecycle_hooks
     if getattr(args, 'handler', None) is _status_command:
         # Status translates only its approved local refusals, not observer defects.

@@ -4,8 +4,10 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect
 from dataclasses import replace
 from datetime import datetime
 import errno
+import hashlib
 import io
 import json
+import shutil
 import os
 from shlex import quote
 import sqlite3
@@ -24,6 +26,7 @@ from relay_engine import lifecycle_cli, lifecycle_lock, lifecycle_state as state
 from relay_engine import addresses, errors, operator_terminal, owner_start
 from relay_engine import store_backup, store_cli, store_layout, store_steps, supervision
 from relay_engine.tests import test_api_lifecycle_page as page, test_api_service as service
+from relay_engine.tests import test_lifecycle_state as checks
 from relay_engine.tests.test_api_provisioning import bytecode_message, bytecode_state, bytecode_written
 
 
@@ -2511,3 +2514,535 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.assertEqual(process.returncode, 0, error)
             self.assertNotIn('error', stopped, stopped)
             self.assertEqual(stopped['code'], 0, stopped['output'])
+
+
+class _VerifyCommand(checks._VerifyFixture):
+    tools = Path(__file__).resolve().parents[2]
+    _verify = checks.VerifyLiveTests._verify
+    _start = checks.VerifyLiveTests._start
+    _child_store = checks.VerifyLiveTests._child_store
+    _child = checks.VerifyLiveTests._child
+    stamp = r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$'
+    launcher_line = ('follow the matched-upgrade procedure of section 8.4 for the launcher replacement, '
+                     'then verify again.')
+    repair_line = 'repair this installation, then verify again.'
+
+    def setUp(self):
+        super().setUp()
+        self.install = state.install_identity(self.tools, sys.executable)
+        self.assertIsNone(self.install.reason)
+        self.build = self.install.build_id
+        self.schema = api_client._registry_and_digest()[1]
+        self.other_build = hashlib.sha256(self.build.encode()).hexdigest()
+        self.other_schema = hashlib.sha256(self.schema.encode()).hexdigest()
+        self.launcher = Path(self.install.launcher_path)
+        from relay_engine import account_layout
+
+        account_layout.ensure_account_folder(Path.home())
+        self.launcher.parent.mkdir(parents=True, exist_ok=True)
+        self._install(self.tools)
+        self.requests = []
+        self.replies = []
+        self.rewrite = None
+
+    def _install(self, tools):
+        from adapters import launcher_install
+
+        script = launcher_install._script((tools / 'adt').resolve(), sys.executable)
+        self.launcher.write_bytes(script.encode('utf-8', 'surrogateescape'))
+        self.launcher.chmod(0o700)
+
+    def _copy(self, name):
+        dest = self.scratch / name
+        for folder in ('tools', 'plugins'):
+            shutil.copytree(self.tools.parent / folder, dest / folder,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        return dest / 'tools'
+
+    def _command(self, *flags, root=None, listing=None):
+        from relay_engine import api_protocol
+
+        dispatch = api_protocol.dispatch_discovery
+
+        def record(current, request, *args, **kwargs):
+            reply = dispatch(current, request, *args, **kwargs)
+            if getattr(request, 'op', None) == 'protocol.connect':
+                self.replies.append(reply.response)
+            return reply
+
+        verify = state.verify_live
+
+        def guarded_verify(*args, **kwargs):
+            with ExitStack() as guards:
+                for module, name in ((api_client, 'read_ready_file'), (lifecycle_paths, '_read_live_locator'),
+                                     (api_client.ApiClient, 'open'), (api_client.ApiClient, '_discover')):
+                    guards.enter_context(patch.object(module, name, side_effect=AssertionError(name)))
+                return verify(*args, **kwargs)
+
+        args = ['engine', 'verify', *flags]
+        if root is not None or '--idle' not in flags:
+            args.extend(['--store-root', str(root or self.root)])
+        out, err = io.StringIO(), io.StringIO()
+        hooks = None if listing is None else {'list_processes': listing}
+        with (patch.object(api_protocol, 'dispatch_discovery', record),
+              patch.object(state, 'verify_live', guarded_verify), redirect_stdout(out), redirect_stderr(err)):
+            code = adt_cli.main(args, lifecycle_hooks=hooks)
+        return code, out.getvalue(), err.getvalue()
+
+    def _json(self, expected, code, *flags, **options):
+        actual, out, err = self._command(*flags, '--json', **options)
+        self.assertEqual(actual, code, err)
+        self.assertEqual(err, '')
+        self.assertEqual(len(out.splitlines()), 1)
+        row = json.loads(out)
+        self.assertEqual((row['result'], row['exit']), (expected, code))
+        return row
+
+    @staticmethod
+    def _listing(raw=b''):
+        return lambda uid: f'{os.getpid()} python tools/adt\n'.encode() + raw
+
+    def _remedy(self, root, text):
+        return f'Store {root}: {text}'
+
+
+class VerifyCommandTests(_VerifyCommand):
+    def _cases(self):
+        upgrade = ('follow the matched-upgrade procedure of section 8.4. Stop the engine with the adt of '
+                   'the installation that it runs, and confirm the stop. Start it from this installation, '
+                   'then verify again. If that stop is refused or that installation is gone, ask the operator.')
+        start = 'start the engine from this installation, then verify again. Offline commands are not affected.'
+        status = (f'run adt engine status --store-root {quote(str(self.root))}. If it gives no remedy, '
+                  'or it says the engine is running, ask the operator. Then verify again.')
+        engine = state._EngineIdentity(os.getpid(), build_id=self.build, schema_digest=self.schema)
+        match = state.VerifyResult(str(self.root), 'match', 0, None, 'ok', 'ok', engine,
+                                   checked_at=state._checked_at())
+        yield match, 'ok', None
+        for build, schema, publication in (
+                (self.other_build, self.other_schema, 'ok'), (self.other_build, self.schema, 'ok'),
+                (self.build, self.other_schema, 'ok'), (self.other_build, None, 'ok'),
+                (self.other_build, self.schema, 'stale'), (self.other_build, None, 'changed')):
+            differs = tuple(k for k, v in (('build_id', build), ('schema_digest', schema))
+                            if v and v != getattr(self.install, k))
+            yield state.VerifyResult(str(self.root), 'mismatch', 1, None, 'ok', publication,
+                                     replace(engine, build_id=build, schema_digest=schema),
+                                     differs), 'ok', upgrade
+        yield state.VerifyResult(str(self.root), 'not-proven', 4, 'restore-unchecked', 'missing'), 'ok', (
+            f'The engine could not check store {self.root} for an unfinished restore. '
+            'Run this check again. If the check fails again, contact the operator.')
+        for launcher in ('missing', 'not-regular', 'not-executable', 'differs', 'unreadable'):
+            yield match, launcher, self.launcher_line
+        for reason in ('stopped', 'down'):
+            yield state.VerifyResult(str(self.root), 'not-running', 3, reason, 'missing'), 'ok', start
+        for reason, remedy in (
+                ('install-unreadable', self.repair_line), ('monitor-copies-differ', self.repair_line),
+                ('layout-unknown', self.repair_line), ('store-busy', status), ('identity-unavailable', status),
+                ('no-store', status), ('not-ready', 'wait for the engine to finish its start, then verify again.'),
+                ('held-unproven', 'ask the operator.'), ('reply-inconsistent', 'ask the operator.'),
+                ('unknown', 'ask the operator.'), ('owner-changed', 'verify again.'),
+                ('publication-stale', 'verify again.')):
+            publication = {'owner-changed': 'changed', 'publication-stale': 'stale'}.get(reason)
+            yield state.VerifyResult(str(self.root), 'not-proven', 4, reason,
+                                     publication=publication), 'ok', remedy
+
+    def test_verify_cases_json(self):
+        for result, launcher, _ in self._cases():
+            with self.subTest(result=result, launcher=launcher), patch.object(
+                    state, 'verify_live', return_value=result), patch.object(
+                    state, 'launcher_state', return_value=launcher):
+                row = (self._json(result.result, result.exit) if launcher == 'ok'
+                       else self._json('launcher-differs', 1))
+                self.assertEqual(row['launcher'], launcher)
+                self.assertEqual(row['differs'], list(result.differs))
+                self.assertEqual(row['publication'], result.publication)
+                self.assertEqual(row['reason'], result.reason)
+                if row['result'] != 'match':
+                    self.assertIsNone(row['checked_at'])
+
+    def test_verify_cases_text(self):
+        for result, launcher, remedy in self._cases():
+            with self.subTest(result=result, launcher=launcher), patch.object(
+                    state, 'verify_live', return_value=result), patch.object(
+                    state, 'launcher_state', return_value=launcher):
+                code, out, err = self._command()
+                self.assertEqual(code, result.exit if launcher == 'ok' else 1, err)
+                lines = [f'{result.result if launcher == "ok" else "launcher-differs"}: {self.root}']
+                for key in result.differs:
+                    lines.append(f'{key}: install {getattr(self.install, key)[:8]}, '
+                                 f'engine {getattr(result.engine, key)[:8]}')
+                if result.reason == 'restore-unchecked':
+                    lines.append(remedy)
+                elif remedy:
+                    lines.append(self._remedy(self.root, remedy))
+                self.assertEqual(out.splitlines(), lines)
+
+    def test_verify_offline_unsettled(self):
+        script = """
+import sys
+from relay_engine import adt_cli, api_writer
+api_writer.StoreWriter.settle_private_io = lambda *args, **kw: False
+sys.exit(adt_cli.main(sys.argv[1:]))
+"""
+        done = subprocess.run([sys.executable, '-B', '-c', script, 'engine', 'verify', '--stopped',
+                               '--store-root', str(self.root), '--json'], capture_output=True,
+                              env=dict(os.environ, PYTHONPATH=str(self.tools)), timeout=60)
+        self.assertEqual(done.returncode, 75, done.stderr)
+        self.assertEqual(done.stdout, b'')
+
+    def test_verify_null_ids_after_difference(self):
+        self._start(schema=True)
+        row = self._json('mismatch', 1)
+        self.assertEqual(self.replies[0]['error']['cause']['kind'], 'pin_mismatch')
+        self.assertIsNone(row['engine']['store_id'])
+        self.assertIsNone(row['engine']['runtime_instance_id'])
+
+    def test_verify_checked_at(self):
+        self.assertIsNone(self._json('not-running', 3)['checked_at'])
+        self.assertRegex(self._json('stopped', 0, '--stopped')['checked_at'], self.stamp)
+        self.assertRegex(self._json('idle', 0, '--idle', listing=self._listing())['checked_at'], self.stamp)
+        busy = self._listing(b'123 /x/tools/adt act\n')
+        self.assertRegex(self._json('busy', 1, '--idle', listing=busy)['checked_at'], self.stamp)
+        self.assertIsNone(self._json('not-proven', 4, '--idle')['checked_at'])
+        self._start()
+        self.assertRegex(self._json('match', 0)['checked_at'], self.stamp)
+        self.assertIn('result', self.replies[0])
+        self.assertIsNone(self._json('not-proven', 4, '--stopped')['checked_at'])
+
+    def test_verify_mode_0600_command(self):
+        self.launcher.chmod(0o600)
+        self.assertEqual(self._json('launcher-differs', 1)['launcher'], 'not-executable')
+
+    def test_verify_wrong_launcher_live_engine(self):
+        self._start()
+        self.launcher.write_bytes(b'other launcher')
+        row = self._json('launcher-differs', 1)
+        self.assertIn('result', self.replies[0])
+        self.assertIsNone(row['checked_at'])
+        self.assertEqual(row['engine']['build_id'], self.build)
+        self.assertEqual(row['engine']['schema_digest'], self.schema)
+        self.assertEqual(row['launcher'], 'differs')
+
+    def test_verify_difference_wrong_launcher(self):
+        self._start(build=True, held=True)
+        self.launcher.write_bytes(b'other launcher')
+        row = self._json('mismatch', 1)
+        self.assertEqual(self.replies[0]['error']['cause']['kind'], 'pin_mismatch')
+        self.assertEqual(self.replies[1]['error']['cause']['kind'], 'runtime_not_ready')
+        self.assertEqual(row['differs'], ['build_id'])
+        self.assertEqual(row['launcher'], 'differs')
+        self.assertEqual(row['engine']['schema_digest'], self.schema)
+
+    def test_verify_wrong_launcher_unproven_engine(self):
+        self.launcher.unlink()
+        row = self._json('launcher-differs', 1, root=self.scratch / 'missing')
+        self.assertEqual(row['reason'], 'no-store')
+        self.assertIsNone(row['engine']['pid'])
+        self.assertEqual(row['install']['build_id'], self.build)
+
+    def test_verify_json_members(self):
+        row = self._json('not-running', 3)
+        self.assertEqual(row['format'], 'adt-engine-verify-v1')
+        self.assertEqual(set(row), set('format result exit store_root checked_at differs launcher locator '
+                                       'publication reason install engine display'.split()))
+        self.assertEqual(set(row['install']), set('layout launcher_path launcher_target interpreter kit '
+                                                  'build_id schema_digest monitor_sha256 monitor_paths plugins'.split()))
+        self.assertEqual(set(row['install']['plugins'][0]), {'name', 'tree_sha256'})
+        self.assertEqual(set(row['install']['monitor_paths'][0]), {'path', 'sha256'})
+        self.assertEqual(row['display'], dict(build=None, schema=None, monitor=self.install.monitor_sha256[:8]))
+        self.assertEqual(row['engine'], dict.fromkeys('pid store_id runtime_instance_id build_id schema_digest'.split()))
+        stopped = self._json('stopped', 0, '--stopped')
+        self.assertEqual(stopped['format'], 'adt-engine-verify-stopped-v1')
+        self.assertEqual(set(stopped), set('format result exit store_root locator reason checked_at'.split()))
+        idle = self._json('idle', 0, '--idle', listing=self._listing())
+        self.assertEqual(idle['format'], 'adt-engine-verify-idle-v1')
+        self.assertEqual(set(idle), set('format result exit checked_at processes'.split()))
+
+    def test_verify_no_secret_output(self):
+        self.launcher.write_bytes(b'launcher-marker /secret/path.key token-marker')
+        listing = self._listing(b'9 /x/tools/adt hook /secret/path.key token-marker\n')
+        for flags in ((), ('--idle',)):
+            for form in ((), ('--json',)):
+                code, out, err = self._command(*flags, *form, listing=listing)
+                self.assertEqual(code, 1, err)
+                self.assertNotRegex(out + err, r'launcher-marker|/secret/path.key|token-marker')
+
+    def test_verify_subcommand_exists(self):
+        self._json('stopped', 0, '--stopped')
+
+    def test_verify_modes_exclusive(self):
+        canonical = lifecycle_paths.canonical_locator_root
+
+        def private_root(selected):
+            self.assertEqual(str(selected), str(self.root))
+            return canonical(selected)
+
+        with (patch.object(store_layout, 'production_root', return_value=self.root) as default,
+              patch.object(lifecycle_paths, 'canonical_locator_root', private_root)):
+            code, out, err = self._command('--idle', '--stopped', listing=self._listing())
+        self.assertEqual((code, out), (2, ''))
+        default.assert_not_called()
+        self.assertIn('usage:', err)
+
+    def test_verify_idle_store_root(self):
+        code, out, err = self._command('--idle', root=self.root, listing=self._listing())
+        self.assertEqual((code, out), (2, ''))
+        self.assertIn('usage:', err)
+
+    def test_verify_store_root_selects(self):
+        first = self.root
+        self._child_store('second')
+        with patch.object(store_layout, 'production_root', side_effect=AssertionError), patch.object(
+                lifecycle_paths, 'canonical_locator_root', wraps=lifecycle_paths.canonical_locator_root) as select:
+            for flags in ((), ('--stopped',)):
+                select.reset_mock()
+                row = self._json('stopped', 0, *flags) if flags else self._json('not-running', 3)
+                self.assertEqual(row['store_root'], str(self.root))
+                self.assertNotEqual(first, self.root)
+                self.assertEqual({str(call.args[0]) for call in select.call_args_list}, {str(self.root)})
+
+    def test_verify_exception_fails_closed(self):
+        with patch.object(lifecycle_cli, 'run_verify', side_effect=RuntimeError):
+            code, out, _ = self._command('--json')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, '')
+
+    def test_verify_two_installations(self):
+        a, b = self._copy('A'), self._copy('B')
+        self._child_store('offline')
+        self._install(a)
+
+        def check(result, code, *flags, launcher=False):
+            program = [str(self.launcher)] if launcher else [sys.executable, '-B', str(b / 'adt')]
+            run = subprocess.run([*program, 'engine', 'verify', '--store-root', str(self.root), '--json', *flags],
+                                 env=dict(os.environ, PYTHONPATH=str(a if launcher else b)), timeout=60,
+                                 capture_output=True)
+            self.assertEqual(run.returncode, code, run.stderr)
+            row = json.loads(run.stdout)
+            self.assertEqual(row['result'], result)
+            return row
+
+        check('stopped', 0, '--stopped')
+        wrong = check('launcher-differs', 1)
+        unsound = check('not-running', 3, launcher=True)
+        self.assertEqual(unsound['launcher'], 'ok')
+        self.assertEqual(unsound['install']['launcher_target'], str(a / 'adt'))
+        self.assertEqual(unsound['install']['build_id'], wrong['install']['build_id'])
+        self.launcher.unlink()
+        check('stopped', 0, '--stopped')
+        self._install(b)
+        self.assertEqual(check('not-running', 3)['launcher'], 'ok')
+        with self._child(b) as (pid, _):
+            self.assertEqual(check('match', 0)['engine']['pid'], pid)
+
+
+class VerifyRestoreTests(_VerifyCommand):
+    modes = ((), ('--stopped',))
+    first = store_backup.UnfinishedRestore('job-alpha', '/backup/a')
+    second = store_backup.UnfinishedRestore('job-beta', '/backup/b space')
+    jobs = ('job-alpha', 'job-beta', 'job-gamma')
+
+    def _line(self, flags, expected):
+        code, out, err = self._command(*flags)
+        self.assertEqual((code, err), (4, ''))
+        self.assertEqual(out.splitlines(), [f'not-proven: {self.root}', expected])
+
+    def test_restore_unfinished_line(self):
+        for record in (self.first, self.second):
+            if record == self.second:
+                self._child_store('root with spaces')
+            with patch.object(store_backup, 'unfinished_restore', return_value=record):
+                for flags in self.modes:
+                    self._line(flags, f'A restore of store {self.root} from {record.backup} '
+                               f'(job {record.recovery_job_id}) began to replace the store and did not finish. '
+                               'The engine cannot start. No adt command can finish it. '
+                               f'Leave {self.root}, {self.root}/recovery/{record.recovery_job_id} '
+                               f'and {record.backup} unchanged.')
+                    self.assertEqual(self._json('not-proven', 4, *flags)['reason'], 'restore-unfinished')
+
+    def test_restore_ambiguous_line(self):
+        for jobs in (self.jobs[:2], self.jobs):
+            with patch.object(store_backup, 'unfinished_restore', side_effect=store_backup.RestoreAmbiguous(jobs)):
+                for flags in self.modes:
+                    self._line(flags, f'Restores of store {self.root} (jobs {", ".join(jobs)}) '
+                               'began to replace the store and did not finish. The engine cannot start. '
+                               'Do not choose a backup. '
+                               f'Leave {self.root} and every folder in {self.root}/recovery unchanged.')
+                    self.assertEqual(self._json('not-proven', 4, *flags)['reason'], 'restore-ambiguous')
+
+    def test_restore_lines_match_status(self):
+        self._child_store('root with spaces')
+        for config in (dict(return_value=self.second), dict(side_effect=store_backup.RestoreAmbiguous(self.jobs))):
+            with patch.object(store_backup, 'unfinished_restore', **config):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    adt_cli.main(['engine', 'status', '--store-root', str(self.root)])
+                line, = [s for s in out.getvalue().splitlines() if 'began to replace the store and did not finish' in s]
+                for flags in self.modes:
+                    self._line(flags, line)
+
+    def test_restore_unchecked_fixed_text(self):
+        class MarkerError(Exception):
+            pass
+
+        with patch.object(store_backup, 'unfinished_restore', side_effect=MarkerError('Marker secret')):
+            for flags in self.modes:
+                self._line(flags, f'The engine could not check store {self.root} for an unfinished restore. '
+                           'Run this check again. If the check fails again, contact the operator.')
+                row = self._json('not-proven', 4, *flags)
+                self.assertEqual(row['reason'], 'restore-unchecked')
+                self.assertNotIn('Marker', str(row))
+
+    def test_restore_single_read(self):
+        for flags in self.modes:
+            with patch.object(store_backup, 'unfinished_restore', return_value=self.first) as read, patch.object(
+                    store_cli, 'held_store', wraps=store_cli.held_store) as lock:
+                self.assertEqual(self._command(*flags)[0], 4)
+                read.assert_called_once()
+                lock.assert_called_once()
+
+    def test_restore_private_field(self):
+        for flags in self.modes:
+            outputs = []
+            for record in (self.first, self.second):
+                with patch.object(store_backup, 'unfinished_restore', return_value=record):
+                    result = (state.observe_stopped(str(self.root)) if flags else
+                              self._verify())
+                    self.assertEqual(result.restore.recovery_job_id, record.recovery_job_id)
+                    self.assertNotIn(record.recovery_job_id, repr(result))
+                    self.assertNotIn(record.backup, repr(result))
+                    code, out, err = self._command(*flags, '--json')
+                    self.assertEqual((code, err), (4, ''))
+                    self.assertNotIn('restore', json.loads(out))
+                    outputs.append(out.encode())
+            self.assertEqual(*outputs)
+
+    def test_restore_precedence(self):
+        fault = replace(self.install, reason='install-unreadable')
+        self.assertIsNotNone(fault.registry)
+        with patch.object(store_backup, 'unfinished_restore', return_value=self.first):
+            with patch.object(state, 'install_identity', return_value=fault):
+                result = self._verify(install=fault)
+                self.assertEqual(result.reason, 'install-unreadable')
+                self.assertIsNone(result.restore)
+                self._line((), self._remedy(self.root, self.repair_line))
+            self.launcher.unlink()
+            code, out, err = self._command()
+            self.assertEqual((code, err), (1, ''))
+            self.assertEqual(out.splitlines(), [f'launcher-differs: {self.root}',
+                                                self._remedy(self.root, self.launcher_line)])
+
+
+class VerifyIdleTests(_VerifyCommand):
+    def _operation(self):
+        import runpy
+
+        return runpy.run_path(str(self.tools / 'adt'))['_list_processes']
+
+    def test_list_processes_call(self):
+        listing = self._operation()
+        uid = os.getuid()
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'listing')) as run:
+            self.assertEqual(listing(uid), b'listing')
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args, (['/bin/ps', '-ww', '-U', str(uid), '-o', 'pid=,args='],))
+        options = run.call_args.kwargs
+        self.assertEqual(options['timeout'], 10)
+        self.assertEqual(options['env']['LC_ALL'], 'C')
+        self.assertTrue(options['capture_output'])
+        self.assertFalse(options.get('shell'))
+
+    def test_list_processes_other_account(self):
+        listing = self._operation()
+        with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)) as run:
+            self.assertIsNone(listing(os.getuid() + 1))
+            run.assert_not_called()
+
+    def test_list_processes_failures(self):
+        listing = self._operation()
+        err = io.StringIO()
+        with patch.object(subprocess, 'run', side_effect=[OSError('marker'), subprocess.TimeoutExpired('ps', 10),
+                          subprocess.CompletedProcess([], 1, b'rows', b'marker')]), redirect_stderr(err):
+            for _ in range(3):
+                self.assertIsNone(listing(os.getuid()))
+        self.assertEqual(err.getvalue(), '')
+
+    def test_verify_idle_not_proven_exit(self):
+        for listing in (None, lambda uid: None, lambda uid: b'', self._listing(b'bad marker\n')):
+            row = self._json('not-proven', 4, '--idle', listing=listing)
+            self.assertIsNone(row['checked_at'])
+            self.assertNotIn('marker', str(row))
+
+    def test_verify_idle_busy_exit(self):
+        listing = Mock(side_effect=self._listing(b'123 /a/tools/adt hook private\n'))
+        row = self._json('busy', 1, '--idle', listing=listing)
+        self.assertEqual(row['processes'], [dict(pid=123, target='/a/tools/adt', kind='hook')])
+        listing.assert_called_once_with(os.getuid())
+
+    def test_only_idle_lists(self):
+        listing = Mock(side_effect=AssertionError)
+        self._json('not-running', 3, listing=listing)
+        self._json('stopped', 0, '--stopped', listing=listing)
+        listing.assert_not_called()
+
+    def test_verify_idle_no_store(self):
+        with ExitStack() as stack:
+            for module, name in ((lifecycle_paths, 'canonical_locator_root'), (store_cli, 'held_store'),
+                                 (store_layout, 'production_root'), (store_layout, 'open_catalogue'),
+                                 (sqlite3, 'connect')):
+                stack.enter_context(patch.object(module, name, side_effect=AssertionError(name)))
+            self._json('idle', 0, '--idle', listing=self._listing())
+
+    def _idle(self, tools):
+        run = subprocess.run([sys.executable, '-B', str(tools / 'adt'), 'engine', 'verify', '--idle', '--json'],
+                             env=dict(os.environ, PYTHONPATH=str(tools)), capture_output=True, timeout=60)
+        self.assertIn(run.returncode, (0, 1))
+        lines = run.stdout.splitlines()
+        self.assertEqual(len(lines), 1, 'expected one idle JSON line')
+        self.assertTrue(lines[0].strip(), 'empty idle JSON line')
+        try:
+            row = json.loads(lines[0])
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self.fail('invalid idle JSON')
+        self.assertEqual((row['result'], row['exit']), (('idle', 'busy')[run.returncode], run.returncode))
+        return row
+
+    def test_verify_idle_candidate_tree(self):
+        self.launcher.unlink()
+        self._idle(self._copy('candidate'))
+
+    def test_verify_idle_real_listing(self):
+        import select
+
+        def child(*args):
+            program = 'import sys; sys.stdout.write("ready\\n"); sys.stdout.flush(); sys.stdin.read()'
+            proc = subprocess.Popen([sys.executable, '-B', '-c', program, *args],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.addCleanup(proc.communicate, timeout=60)
+            self.assertTrue(select.select([proc.stdout], [], [], 60)[0])
+            self.assertEqual(proc.stdout.readline(), b'ready\n')
+            return proc.pid
+
+        hook = child('/a/tools/adt', 'hook')
+        act = child('/a/.adt/bin/adt', 'act')
+        status = child('/a/tools/adt', 'status')
+        other = child(b'line\ninvalid\xff')
+        row = self._idle(self.tools)
+        self.assertEqual(row['result'], 'busy')
+        found = {item['pid']: item['kind'] for item in row['processes']}
+        self.assertEqual(found.get(hook), 'hook')
+        self.assertEqual(found.get(act), 'act')
+        self.assertNotIn(status, found)
+        self.assertNotIn(other, found)
+
+
+if sys.platform == 'darwin':
+    class MacLauncherAclTests(_VerifyCommand):
+        def test_launcher_acl_denies_execute(self):
+            import pwd
+
+            name = pwd.getpwuid(os.getuid()).pw_name
+            subprocess.run(['/bin/chmod', '+a', f'user:{name} deny execute', str(self.launcher)],
+                           check=True, timeout=60)
+            self.assertEqual(self.launcher.stat().st_mode & 0o777, 0o700)
+            self.assertFalse(os.access(self.launcher, os.X_OK))
+            self.assertEqual(self._json('launcher-differs', 1)['launcher'], 'not-executable')
