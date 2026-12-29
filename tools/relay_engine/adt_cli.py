@@ -121,6 +121,10 @@ def _parser(groups):
     read.add_argument('relay_id', type=_relay_id_arg, metavar='RELAY_UUID',
                       help='the relay UUID that adt inbox TEAM.ROLE@PROJECT lists, not a handle such as #42')
     read.add_argument('--source-project', metavar='P')
+    findings = commands.add_parser('findings', help='list all findings for the bundle of a relay')
+    findings.add_argument('relay_id', type=_relay_id_arg, metavar='RELAY_UUID',
+                          help='the relay UUID that adt inbox TEAM.ROLE@PROJECT lists, not a handle such as #42')
+    findings.add_argument('--json', action='store_true')
     inbox = commands.add_parser('inbox')
     inbox.add_argument('seat_address', type=_seat_address_arg, metavar='TEAM.ROLE@PROJECT',
                        help='the seat address with its project')
@@ -134,7 +138,7 @@ def _parser(groups):
     inbox_foreign.add_argument('--before-seq', type=_decimal_arg, metavar='N')
     inbox_foreign.add_argument('--limit', type=_decimal_arg, default='100', metavar='N')
     inbox_foreign.add_argument('--json', action='store_true')
-    for command in (submit, sign_out, read, inbox_foreign):
+    for command in (submit, sign_out, read, findings, inbox_foreign):
         command.add_argument('--session-id')
         command.add_argument('--key')
         command.add_argument('--ready')
@@ -259,6 +263,68 @@ def read_command(args: argparse.Namespace, resolver: WindowResolver | None) -> i
     strings.emit('stdout', 'adt-read-body-start')
     strings.emit_verbatim(sys.stdout.buffer, base64.b64decode(result['body_base64'], validate=True))
     return 0
+
+
+def _check_findings(result):
+    # The wire checks individual fields. Check the complete list before either output format.
+    rows = result['rows']
+    if len(rows) != int(result['total']):
+        raise ValueError('inconsistent finding count')
+    previous = -1
+    holding = 0
+    for row in rows:
+        handle = int(row['handle'])
+        if handle <= previous:
+            raise ValueError('finding numbers out of order')
+        previous = handle
+        holds = row['severity'] == 'blocking' and row['status'] in ('open', 'fixed')
+        if row['holds'] != ('true' if holds else 'false'):
+            raise ValueError('inconsistent finding flag')
+        holding += holds
+    if holding != int(result['holding']):
+        raise ValueError('inconsistent holding count')
+
+
+def _print_findings(result):
+    strings.emit('stdout', 'adt-findings-bundle', name=printable(result['bundle_name']),
+                 bundle_id=printable(result['bundle_id']))
+    strings.emit('stdout', 'adt-findings-boundary', handle=printable(result['through_handle']),
+                 stamp=printable(result['through_at']))
+    for row in result['rows']:
+        visible = {key: printable('-' if value is None else value) for key, value in row.items()}
+        strings.emit('stdout', 'adt-findings-row', handle=visible['handle'], severity=visible['severity'],
+                     status=visible['status'], state='holds' if row['holds'] == 'true' else 'clear',
+                     raised_handle=visible['raised_handle'], raised_in=visible['raised_in'],
+                     raiser=visible['raiser'], check=visible['check'], summary=visible['summary'])
+        strings.emit('stdout', 'adt-findings-change', transition=visible['last_transition'],
+                     handle=visible['last_handle'], relay=visible['last_in'], seat=visible['last_seat'],
+                     commit=visible['commit'], reason=visible['reason'])
+    strings.emit('stdout', 'adt-findings-complete', total=printable(result['total']),
+                 holding=printable(result['holding']))
+
+
+def findings_command(args: argparse.Namespace, resolver: WindowResolver | None) -> int:
+    key_path, session_id, ready_path = _resolve(args, resolver)
+    key = api_client.read_key_file(key_path)
+    client = _open_read_endpoint(ready_path)
+    try:
+        resumed = client.call('session.resume', {
+            'key_id': key.key_id, 'key_secret': key.key_secret, 'session_id': session_id,
+        })
+        if isinstance(resumed, api_client.ApiErrorValue):
+            return _refusal(resumed)
+        result = client.call('relay.findings', {'relay_id': args.relay_id})
+    finally:
+        client.close()
+    if isinstance(result, api_client.ApiErrorValue):
+        return _refusal(result)
+
+    _check_findings(result)
+    if args.json:
+        strings.emit('stdout', 'command-result', result=strings.machine_result(result))
+    else:
+        _print_findings(result)
+    return 3 if result['holding'] != '0' else 0
 
 
 def _pr_number(value):
@@ -615,6 +681,8 @@ def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_proce
                 service.stop()
         if args.command == 'read':
             return read_command(args, resolver)
+        if args.command == 'findings':
+            return findings_command(args, resolver)
         if args.command == 'inbox':
             return inbox_command(args, resolver)
         if args.command == 'inbox-foreign':
