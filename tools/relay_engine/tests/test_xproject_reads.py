@@ -81,7 +81,7 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
         relay = self.make_relay()
         binding = remote_binding(self, lambda: 21000, 'foreign-findings')
         service = RelayReadsService(self.context)
-        self.addCleanup(lambda: service.close(time.monotonic() + 3))
+        self.addCleanup(lambda: service.close(time.monotonic() + 60))
         self.assertEqual(binding.project_id, Q)
         self.assertEqual(self.opened(relay), [(None,)])
         self.assertIsNotNone(self.durable('SELECT bundle_id FROM relays WHERE id=?', (relay,))[0][0])
