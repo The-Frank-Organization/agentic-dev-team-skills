@@ -162,9 +162,16 @@ In a host with a persistent shell, such as an existing interactive Codex shell, 
 
 Codex input sent to an existing interactive shell by `write_stdin` does not run `PreToolUse` again.
 Installed Git hooks still check a marked caller's new commits and pushes to a protected branch there when Git invokes them, but that input path does not guard a `gh` or API pull-request landing.
-After a kit update, Codex does not run the changed plugin hooks until they are re-approved in `/hooks`.
+After a kit update, an approved and enabled plugin hook stays active in Codex, but its content no longer matches the approval.
+The active `PreToolUse` hook then fails until it is approved again in `/hooks`.
 The Git hooks still run during that gap.
-Codex lets the tool call through when a host hook fails to start, times out, or fails without returning the blocking exit and reason.
+In Codex 0.173.0 or later, if the active `PreToolUse` hook does not start, times out or gives no usable answer, Codex refuses the tool call, because the kit sets `onFailure` to `block`.
+The agent then sees only `PreToolUse hook failed. This hook is configured to block continuation on failure.`
+This text does not name the plugin, the cause or the state of earlier jobs.
+A refusal by a kit rule is different: it names a reason code.
+Before a new attempt, keep the records of earlier jobs and ask the operator for the error line of this hook run, without commands, credentials, private paths or session IDs.
+Codex before 0.173.0 does not have this rule, so do not rely on the refusal there.
+A hook that was never approved or is disabled is not active and does no check, but another hook can still refuse the call.
 The hook's in-script fault handling covers exceptions only once the script starts.
 
 A session started from inside the other assistant (a Claude Code session started in a Codex session's terminal, or the reverse), whether it is an agent's helper or a signed-in agent, cannot make a commit or `git push` to a protected branch while either session is an agent's; start agents from a plain terminal.

@@ -321,6 +321,16 @@
   },
   {
     "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn_api_follower.<script>.unavailable",
+    "call": "time.sleep(max(0, deadline - time.monotonic()))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "T3 simulates an unavailable service until the caller's wait or resume deadline.",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
     "function": "FollowProcessMixin.spawn_api_follower.<script>.Client.call",
     "call": "time.sleep(0.01)",
     "value": 0.01,
