@@ -1,6 +1,9 @@
 """Loopback contract tests for the browser walk's independent fixture."""
 
+from collections import Counter
 from contextlib import ExitStack
+from copy import deepcopy
+from hashlib import sha256
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib
@@ -262,13 +265,16 @@ class ConsolePageFixtureTests(unittest.TestCase):
         self.assertEqual(self.request(origin, 'GET', '/')[0], 200)
 
 
+WALK = Path(__file__).with_name('console_page_walk')
+
+
 def validate_status(registry, result):
     from relay_engine import api_definitions, api_registry
     return api_registry.validate_type(registry, api_definitions.TypeRef('EngineStatusResult'), result)
 
 
 class StatusBodyTests(unittest.TestCase):
-    walk = Path(__file__).with_name('console_page_walk')
+    walk = WALK
 
     @classmethod
     def setUpClass(cls):
@@ -318,6 +324,202 @@ class StatusBodyTests(unittest.TestCase):
                 else:
                     result['projects'][int(path[1])]['project_id'] = 'repaired'
                 self.check_success(result)
+
+
+OBJECTION_NAMES = {'objection_reviewer_address', 'objection_claim_approver_address'}
+
+
+def context_replies(mapping, depth=0):
+    # A reply to any operation can replace the next queue.context response.
+    for operation, entries in mapping.items():
+        for entry in entries:
+            if operation == 'queue.context':
+                yield depth, entry
+            yield from context_replies(entry.get('after', {}), depth + 1)
+
+
+def validate_context(registry, result):
+    from relay_engine import api_registry
+    return api_registry.validate_type(registry, registry.operation('queue.context').result_ref, result)
+
+
+def check_context(registry, result):
+    from relay_engine import api_registry
+    checked = validate_context(registry, result)
+    if isinstance(checked, api_registry.ValidationFailure):
+        raise AssertionError(f'queue.context {checked.rule} at {".".join(checked.path)}')
+    # A present null is legal in the schema. Its meaning depends on the field.
+    for index, row in enumerate(result['missing']):
+        if (row['review_handle'] is not None) != (row['field'] in OBJECTION_NAMES):
+            raise AssertionError(f"missing[{index}].review_handle for {row['field']}")
+
+
+def partial_scenario():
+    return json.loads((WALK / 'scenarios' / 'waiver_partial.json').read_text())
+
+
+class ContextBodyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from relay_engine import api_platform
+        cls.registry = api_platform.build_platform().registry
+
+    def test_all_scenario_replies(self):
+        # The walk also replays a successful response from these files verbatim.
+        counts = Counter()
+        sources = set()
+        for path in sorted((WALK / 'scenarios').glob('*.json')):
+            for index, (depth, entry) in enumerate(context_replies(json.loads(path.read_text()))):
+                status, body = entry['status'], entry['body']
+                counts[depth, status] += 1
+                sources.add(path.name)
+                with self.subTest(file=path.name, reply=index):
+                    if status == 200:
+                        self.assertEqual(set(body), {'request_id', 'result'})
+                        self.assertEqual(body['result']['item_id'], entry['args']['item_id'])
+                        check_context(self.registry, body['result'])
+                    elif status == 403:
+                        self.assertEqual(body, {'error': 'refused'})
+                    else:
+                        self.assertEqual(status, 409)
+                        self.assertNotIn('result', body)
+                        self.assertEqual(body['error']['code'], 'E_QUEUE_STATE')
+                        self.assertEqual(body['error']['cause'], {'kind': 'context_changed'})
+        self.assertEqual(len(sources), 20)
+        self.assertEqual(counts, {(0, 200): 33, (1, 200): 11, (2, 200): 2, (3, 200): 1,
+                                  (0, 403): 1, (1, 403): 1, (0, 409): 1})
+
+    def test_schema_and_missing_fields(self):
+        from relay_engine import api_registry
+        # Isolate the two absent names of review 501 from unrelated address changes.
+        good = partial_scenario()['queue.context'][0]['body']['result']
+        good['objections'] = [row for row in good['objections'] if row['review_handle'] == '501']
+        good['objections_total'] = '1'
+        good['missing'] = [row for row in good['missing'] if row['review_handle'] in (None, '501')]
+        self.assertEqual(len(good['objections']), 1)
+        self.assertIsNone(good['objections'][0]['reviewer_address'])
+        self.assertIsNone(good['objections'][0]['claim_approver_address'])
+        self.assertCountEqual([row['field'] for row in good['missing'] if row['review_handle'] == '501'],
+                              OBJECTION_NAMES)
+        check_context(self.registry, good)
+        rows = {row['field']: str(i) for i, row in enumerate(good['missing'])}
+        omitted = object()
+        for path, value, rule in [
+                (('reviewer', 'can_answer'), False, 'literal'),
+                (('files', '0', 'digest'), omitted, 'missing_member'),
+                (('item_revision',), 7, 'string'),
+                (('missing', rows['objection_reviewer_address'], 'review_handle'), omitted, 'missing_member')]:
+            with self.subTest(path=path):
+                bad = deepcopy(good)
+                node = bad
+                for key in path[:-1]:
+                    node = node[int(key)] if isinstance(node, list) else node[key]
+                saved = node.pop(path[-1])
+                if value is not omitted:
+                    node[path[-1]] = value
+                self.assertEqual(validate_context(self.registry, bad), api_registry.ValidationFailure(rule, path))
+                node[path[-1]] = saved
+                check_context(self.registry, bad)
+        for field in ('objection_reviewer_address', 'objection_claim_approver_address', 'file_repository'):
+            with self.subTest(field=field):
+                bad = deepcopy(good)
+                i = int(rows[field])
+                bad['missing'][i]['review_handle'] = None if field in OBJECTION_NAMES else '501'
+                self.assertIsInstance(validate_context(self.registry, bad), api_registry.ValidatedValue)
+                with self.assertRaises(AssertionError) as failure:
+                    check_context(self.registry, bad)
+                self.assertEqual(str(failure.exception), f'missing[{i}].review_handle for {field}')
+                bad['missing'][i] = good['missing'][i]
+                check_context(self.registry, bad)
+
+
+def collect_contexts():
+    # Run the original cases with their own setup, assertions and class cleanups.
+    from relay_engine.tests.test_queue_component import RegistryTests
+    names = {f'test_context_{source}_{mode}': f'waiver_{source}_{mode}'
+             for source in ('real', 'synthetic') for mode in ('full', 'missing', 'mixed')}
+    suite = unittest.TestSuite(RegistryTests(name) for name in names)
+    measure = RegistryTests._context_size
+    captured = {}
+    calls = Counter()
+
+    def collect(case, result):
+        size = measure(case, result)
+        name = names[case._testMethodName]
+        calls[name] += 1
+        # The next two synthetic calls measure repeated keys and a wider revision.
+        if calls[name] == 1:
+            captured[name] = deepcopy(result)
+        return size
+
+    report = unittest.TestResult()
+    with patch.object(RegistryTests, '_context_size', collect):
+        suite.run(report)
+    if not report.wasSuccessful() or report.skipped or report.expectedFailures or report.testsRun != 6:
+        raise AssertionError(f'C-17 collection: {report!r} {report.errors} {report.failures} '
+                             f'{report.skipped} {report.expectedFailures}')
+    expected = {name: 3 if 'synthetic' in name else 1 for name in names.values()}
+    if calls != expected:
+        raise AssertionError(f'C-17 result counts: {calls}')
+    return captured
+
+
+def context_scenario(result):
+    scenario = partial_scenario()
+    listing = scenario['queue.list'][0]['body']['result']
+    detail = scenario['queue.get'][0]
+    context = scenario['queue.context'][0]
+    item = detail['body']['result']['item']
+    pins = dict(claim_relay_id='claim-' + result['claim']['handle'], claim_kind=result['claim']['kind'],
+                expected_request_relay_id='request-' + result['review_request']['handle'])
+    item.update(item_id=result['item_id'], revision=result['item_revision'], pins=json.dumps(pins),
+                project_id=result['project']['project_id'], actor_address=result['reviewer']['address'])
+    listing['items'] = [item]
+    detail['args']['item_id'] = context['args']['item_id'] = item['item_id']
+    context['body']['result'] = result
+    return {'queue.list': scenario['queue.list'], 'queue.get': [detail], 'queue.context': [context]}
+
+
+def export_contexts(directory):
+    """Write the six C-17 browser inputs once into a new private directory."""
+    from relay_engine import api_platform
+    from relay_engine.tests import console_page_fixture
+    registry = api_platform.build_platform().registry
+    directory = Path(directory)
+    directory.mkdir(mode=0o700)
+    hashes = {}
+    for name, original in collect_contexts().items():
+        check_context(registry, original)
+        display = deepcopy(original)
+        synthetic = name.startswith('waiver_synthetic_')
+        if synthetic:
+            # Only the wire measurement uses the widest state beside every label.
+            for row in display['files']:
+                row['label_state'] = 'shown'
+        path = directory / (name + '.json')
+        path.write_bytes(encoded(context_scenario(display)) + b'\n')
+        data = path.read_bytes()
+        checked = console_page_fixture._scenario(json.loads(data))
+        result = checked['queue.context'][0]['body']['result']
+        check_context(registry, result)
+        if len(result['files']) != 1170 or any(row['label_state'] != 'shown' for row in result['files']):
+            raise AssertionError(f'{name}: expected 1170 shown states')
+        if synthetic:
+            for row in result['files']:
+                row['label_state'] = 'withheld'
+        if result != original:
+            raise AssertionError(f'{name}: render copy differs from Task 4 outside the allowed label state change')
+        hashes[path.name] = sha256(data).hexdigest()
+    return hashes
+
+
+class ContextRenderTests(unittest.TestCase):
+    def test_render_copies(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / 'scenarios'
+            hashes = export_contexts(directory)
+            self.assertEqual(len(hashes), 6)
+            self.assertEqual(hashes, {p.name: sha256(p.read_bytes()).hexdigest() for p in directory.iterdir()})
 
 
 if __name__ == '__main__':

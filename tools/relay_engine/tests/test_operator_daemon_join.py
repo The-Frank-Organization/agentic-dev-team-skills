@@ -577,6 +577,432 @@ const { url, expected } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
         self.assertIsNone(self.service._notifier_custodian)
         self.assertEqual(self.service._owned_arm.owner.notifier, 'supplied')
 
+    def _waiver_seats(self):
+        from relay_engine import api_keys
+
+        other, second_key = service_fixture.ApiServiceTests._second_routed_project(self)
+        with closing(store_layout.open_ledger(self.root, P)) as conn, conn:
+            conn.executemany(
+                'INSERT INTO team_instances(id,project_id,name,level,opened_at,opened_by)'
+                " VALUES (?,?,?,?,1,'operator')",
+                [('peer', P, 'peer', 'pair'), ('checks', P, 'checks', 'orchestrator')]).close()
+            conn.execute("INSERT INTO seats VALUES ('reviewer','checks','orchestrator-reviewer','vacant')").close()
+
+        keys = {'platform.planner': self.keys['planner'], 'platform.implementer': self.keys['implementer'],
+                'second.planner': second_key}
+        for project, team, seat, address in ((P, 'peer', 'peer-seat', 'peer.implementer'),
+                                             (other, 'team', 'other-seat', 'second.implementer')):
+            with closing(store_layout.open_ledger(self.root, project)) as conn, conn:
+                conn.execute("INSERT INTO seats VALUES (?,?,'implementer','vacant')", (seat, team)).close()
+                key_id, secret = api_keys.issue_occupant_key(conn, seat, next(self.tick))
+            with closing(store_layout.open_catalogue(self.root)) as conn, conn:
+                store_layout.add_key_route(conn, key_id, project, next(self.tick))
+            keys[address] = dict(key_id=key_id, key_secret=secret)
+        return other, keys
+
+    def _waiver_stamp(self, seal, request):
+        """Stamp library only. There is no service stamp operation."""
+        from relay_engine import approval_seal, claims, stamps
+
+        with (approval_seal.install_for_root(seal, clock_ms=lambda: next(self.tick), report=lambda _: None),
+              closing(store_layout.open_ledger(self.root, P)) as conn):
+            ctx = submit.SubmitContext(
+                sender=submit.SeatRef('implementer', 'platform.implementer', 'implementer', 'team', P),
+                git_state=None, now_ms=lambda: next(self.tick), directory=submit.TableDirectory(conn, P),
+                submission_key=str(uuid4()), after_stamp=claims.on_stamped,
+                after_admit_writes=claims.STAMP_WRITES)
+            plan = stamps.stamp_prepare(conn, ctx, request)
+            return stamps.stamp(conn, ctx, plan, 'private-stamp-body').notice_relay_id
+
+    def _waiver_claims(self, other, keys, seal, notifications):
+        def start(admission):
+            service = api_service.ApiService(
+                str(self.root), clock=lambda: next(self.tick), admission=admission, seal_root=seal,
+                bridge_port=0, notifier_mode='configured', queue_notifier=('notify-send', notifications.append))
+            _, data = self.start(service)
+            seen = set()
+
+            def joined():
+                seen.clear()
+                seen.update(service.writer.served_projects())
+                return {P, other} <= seen
+
+            try:
+                self.wait_until(joined)
+            except AssertionError:
+                self.fail(f'waiver join served {len(seen)} of two projects')
+            return service, data
+
+        def send(address, **fields):
+            with closing(self.connect(data)) as client:
+                identity = str(uuid4())
+                session = client.call('session.sign-in', dict(keys[address], host='codex',
+                                      host_session_id=identity, operation_key=identity))
+                self.assertTrue('result' in session, 'disposable seat sign-in failed')
+                raw = draft(**fields, body='private-relay-body' + '\n')
+                answer = client.call('relay.submit', {'draft_base64': base64.b64encode(raw).decode(),
+                                                      'submission_key': str(uuid4())})
+                self.assertTrue('result' in answer, 'waiver relay refused: ' + fields['kind'])
+                return answer['result']['relay_id']
+
+        def document(folder, label):
+            path = self.base / folder / label
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(folder + ' source bytes for ' + label, encoding='utf-8')
+            return path
+
+        cases = []
+        marker = 'C9-PRIVATE-CLAIM-7142'
+
+        def request(tag, kind, approver, paths, subject, project=P):
+            sender = 'platform.planner' if project == P else 'second.planner'
+            refs = tuple('file:' + str(path) for path in paths)
+            title = 'Snapshot request ' + tag
+            requested = send(sender, kind=kind, to=approver, needs='review', subject=title,
+                             bundle=tag, refs=refs)
+            if tag == 'stamp':
+                service.stop()
+                self.assertIsNotNone(service._retired_admission)
+                approved = self._waiver_stamp(seal, requested)
+            else:
+                approved = send(approver, kind=kind + '-REVIEW', to=sender, parent=requested,
+                                verdict='approve', refs=refs, subject=subject)
+            cases.append(dict(tag=tag, project=project, request=requested, title=title,
+                              approval=approved, kind=kind.lower(), subject=subject,
+                              approver=approver, paths=paths))
+
+        service, data = start(self.admitted.receipt)
+        request('stamp', 'DESIGN', 'platform.implementer', [document('one', 'stamped.md')],
+                'Approved by platform.implementer')
+        service, data = start(service._retired_admission)
+        request('design', 'DESIGN', 'platform.implementer',
+                [document('one', '<b>hostile&.md'), document('one', 'appendix.md')], 'Two design files')
+        shared = document('one', 'same.md')
+        request('first', 'PLAN', 'platform.implementer', [shared],
+                (marker + ' <b>literal & text</b> ').ljust(400, 'x'))
+        request('sibling', 'PLAN', 'peer.implementer', [shared], 'Independent plan approval')
+        request('unassigned', 'PLAN', 'second.implementer', [document('two', 'same.md')],
+                'Other project approval', project=other)
+        return service, data['bridge_origin'], cases, marker
+
+    def _waiver_expected(self, conn, case):
+        """Derive the expected page from the submitted inputs and committed links."""
+        import hashlib
+        from relay_engine import claims, raisers
+
+        project, request, approval = case['project'], case['request'], case['approval']
+        kind = case['kind']
+
+        def handle(relay, expected_kind, text):
+            number, actual_kind, subject = conn.execute(
+                'SELECT handle,kind,subject FROM relays WHERE id=? AND project_id=?',
+                (relay, project)).fetchone()
+            self.assertEqual((actual_kind, subject), (expected_kind, text))
+            return str(number)
+
+        stamped = case['tag'] == 'stamp'
+        claim = dict(handle=handle(approval, 'SITREP' if stamped else kind.upper() + '-REVIEW', case['subject']),
+                     kind=kind, origin='stamp' if stamped else 'review', subject=case['subject'],
+                     approver_address=case['approver'])
+        source = dict(index='1', handle=handle(request, kind.upper(), case['title']), subject=case['title'])
+        rows = conn.execute(
+            'SELECT artifact,kind,snapshot_handle,snapshot_request_relay_id,content_sha256,'
+            ' request_relay_id,reviewer_seat_id FROM verification_requests'
+            ' WHERE claim_relay_id=? ORDER BY snapshot_handle', (approval,)).fetchall()
+        self.assertEqual(len(rows), len(case['paths']))
+        review = rows[0][5]
+        reviewer = review_request = actor = seat = None
+        if project == P:
+            self.assertIsNotNone(review)
+            seat = 'reviewer'
+            actor = 'checks.orchestrator-reviewer'
+            reviewer = dict(address=actor, can_answer='true')
+            review_request = dict(handle=handle(review, 'REVIEW', kind + ' claim verification'))
+        else:
+            self.assertIsNone(review)
+        files = []
+        for i, (row, path) in enumerate(zip(rows, case['paths'], strict=True), 1):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            lock, = conn.execute(
+                'SELECT handle FROM snapshots WHERE relay_id=? AND locked_by=? AND artifact=?'
+                ' AND content_sha256=?', (request, approval, str(path), digest)).fetchone()
+            self.assertEqual(row, (str(path), kind, lock, request, digest, review, seat))
+            files.append(dict(number=str(i), label=path.name, lock_ref=str(lock), label_state='shown',
+                              repository=None, digest=digest, request_index='1'))
+        pins = dict(claim_relay_id=approval, claim_kind=kind, expected_request_relay_id=review)
+        wants = dict(raisers.read_wants(conn, project, next(self.tick)).verifications)
+        raised, address, sentence = wants[approval, review or 'no-reviewer']
+        self.assertEqual((dict(raised), address), (pins, actor))
+        self.assertTrue(sentence.startswith(f'A {kind} verification waits for your attention.'))
+        case.update(pins=pins, sentence=sentence, repositories=[
+            row[0] for row in conn.execute('SELECT id FROM repositories WHERE project_id=?', (project,))])
+        observed, = conn.execute('SELECT max(handle) FROM relays WHERE project_id=?', (project,)).fetchone()
+        name = 'service' if project == P else 'z-second'
+        return dict(project=dict(project_id=project, name=name), observed_handle=str(observed),
+                    claim=claim, requests=[source], files=files, checks=list(claims.CLAIM_CHECKS[kind]),
+                    review_request=review_request, reviewer=reviewer, state='pending',
+                    missing=[], objections=[], objections_total='0')
+
+    def _waiver_items(self, writer, cases, notes, notifications):
+        for case in cases:
+            case['expected'] = writer.read(case['project'], lambda conn: self._waiver_expected(conn, case))
+
+        def observe():
+            rows = writer.read_catalogue(lambda conn: conn.execute(
+                'SELECT item_id,revision,project_id,pins FROM queue_items'
+                " WHERE kind='verification_held' AND state='pending'").fetchall())
+            delivered = writer.read_catalogue(lambda conn: set(conn.execute(
+                "SELECT item_id,revision FROM queue_notifications WHERE state='delivered'").fetchall()))
+            last.update(items=len(rows), recorded=len(notes), sent=len(notifications), delivered=len(delivered))
+            if len(rows) >= len(cases) and all((item, rev) in delivered for item, rev, _, _ in rows):
+                return rows
+
+        last = {}
+        try:
+            rows = self.wait_until(observe)
+        except AssertionError:
+            self.fail(f'waiver queue and notifications: {last}')
+        self.assertEqual(len(rows), len(cases))
+        for case in cases:
+            (item, revision, project, pins), = [row for row in rows
+                                               if json.loads(row[3])['claim_relay_id'] == case['approval']]
+            self.assertEqual((project, json.loads(pins)), (case['project'], case['pins']))
+            case['expected'].update(item_id=item, item_revision=str(revision))
+            case['stored_pins'] = pins
+        self.assertEqual(len({case['expected']['item_id'] for case in cases}), len(cases))
+
+    def _waiver_launch(self, origin):
+        cli = Path(__file__).resolve().parents[2] / 'adt'
+        child = subprocess.run([str(cli), 'console', 'open', '--store-root', str(self.root), '--print'],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=TEST_PROGRESS_S)
+        self.assertEqual(child.returncode, 0, 'disposable console launch')
+        self.assertTrue(child.stdout.startswith(origin.encode() + b'/#launch='), 'disposable origin')
+        return child.stdout.decode().strip()
+
+    def _waiver_absent(self, label, capture, positive, forbidden):
+        self.assertTrue(positive in capture, label + ' missing positive control')
+        for kind, value in forbidden:
+            self.assertFalse(value in capture, label + ' exposed ' + kind)
+
+    def _waiver_http(self, origin, cases, forbidden, check_context):
+        from relay_engine import api_platform
+
+        headers = {'Origin': origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
+        launch = self._waiver_launch(origin).split('#launch=', 1)[1]
+        status, session, body = self.request(origin, '/api/session', payload={'launch': launch}, headers=headers)
+        self.assertEqual(status, 200)
+        headers.update({'Cookie': session['Set-Cookie'].split(';', 1)[0], 'X-ADT-CSRF': json.loads(body)['csrf_token']})
+
+        def read(route, positive):
+            status, _, raw = self.request(origin, '/api/read/' + route, headers=headers)
+            self.assertEqual(status, 200)
+            self._waiver_absent(route.partition('?')[0], raw.decode(), positive, forbidden)
+            return json.loads(raw)['result']
+
+        # K1 must reach queue.get before any other absence check.
+        for case in cases:
+            item = case['expected']['item_id']
+            view = read('queue.get?item_id=' + item + '&history_page_size=100', item)['item']
+            self.assertEqual(view['item_id'], item)
+            self.assertTrue(json.loads(view['texts'])['sentence'] == case['sentence'], 'queue.get sentence')
+        listed = read('queue.list?scope=machine&state=pending&kind=verification_held&page_size=100',
+                      cases[0]['expected']['item_id'])
+        self.assertCountEqual([row['item_id'] for row in listed['items']],
+                              [case['expected']['item_id'] for case in cases])
+        registry = api_platform.build_platform().registry
+        pages = {}
+        for case in cases:
+            self._waiver_absent('pins', case['stored_pins'], case['approval'], forbidden)
+            expected = case['expected']
+            item = expected['item_id']
+            status, _, raw = self.request(origin, '/api/op/queue.context', payload={'item_id': item}, headers=headers)
+            self.assertEqual(status, 200, 'queue.context')
+            result = json.loads(raw)['result']
+            check_context(registry, result)
+            actual = result['claim']['approver_address']
+            if case['tag'] == 'stamp':
+                self.assertTrue(actual == case['approver'], 'stamp library approver')
+                self.assertNotEqual(actual, 'system')
+            else:
+                self.assertTrue(actual == case['approver'], 'review approver')
+            self.assertTrue(all(result[key] == value for key, value in expected.items()),
+                            'signed facts differ for ' + case['tag'])
+            blocked = [('absolute path', str(self.base)), ('repository id', 'repository_id'),
+                       ('relay body', 'private-relay-body'), ('stamp note', 'private-stamp-body')]
+            for other in cases:
+                blocked.extend(('repository id', repo) for repo in other['repositories'])
+                if other['project'] != case['project']:
+                    facts = other['expected']
+                    foreign = [other['project'], facts['project']['name'], other['title'], other['subject'],
+                               other['approver'], other['approval'], other['request'], facts['item_id']]
+                    foreign.extend(row['digest'] for row in facts['files'])
+                    foreign.extend(row['label'] for row in facts['files'] if row['label'] != 'same.md')
+                    if facts['reviewer']:
+                        foreign.append(facts['reviewer']['address'])
+                    blocked.extend(('other project', value) for value in foreign)
+            self._waiver_absent('queue.context', raw.decode(), case['subject'], blocked)
+            pages[item] = dict(facts=expected, blocked=[value for _, value in blocked])
+        first, sibling = [case['expected'] for case in cases if case['tag'] in {'first', 'sibling'}]
+        for field in ('digest', 'label'):
+            self.assertEqual(first['files'][0][field], sibling['files'][0][field])
+        for field in ('approver_address', 'handle'):
+            self.assertNotEqual(first['claim'][field], sibling['claim'][field])
+        self.assertNotEqual(first['requests'][0]['handle'], sibling['requests'][0]['handle'])
+        return pages
+
+    def _waiver_browser(self, module, origin, pages):
+        script = """
+const { chromium } = require(process.argv[1]);
+const { url, pages } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let phase = 'browser startup';
+(async () => {
+  const browser = await chromium.launch({ timeout: 60000 });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(60000);
+    let write = false;
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith('/api/op/') && !['/api/op/queue.context', '/api/op/queue.allows'].includes(path)) write = true;
+    });
+    phase = 'disposable console navigation';
+    await page.goto(url);
+    const buttons = page.getByRole('button', { name: /^Open: A (plan|design) claim / });
+    const back = page.getByRole('button', { name: 'Back to the list', exact: true });
+    const seen = new Set();
+    const count = Object.keys(pages).length;
+    for (let i = 0; i < count; i++) {
+      phase = 'waiting for approval list';
+      await buttons.nth(count - 1).waitFor();
+      if (await buttons.count() !== count) throw Error();
+      await buttons.nth(i).click();
+      phase = 'waiting for approval detail';
+      await back.waitFor();
+      phase = 'missing waiver section';
+      if (await page.getByRole('heading', { name: 'What this approval covers', exact: true }).count() !== 1) {
+        throw Error();
+      }
+      phase = 'waiting for signed approval';
+      const detail = page.locator('section.detail');
+      await detail.getByRole('button', { name: 'Read again', exact: true }).waitFor();
+      phase = 'approval identity';
+      const id = await detail.getAttribute('data-verification-item');
+      if (!Object.hasOwn(pages, id) || seen.has(id)) throw Error();
+      seen.add(id);
+      const { facts, blocked } = pages[id];
+      const { claim, files, requests, checks, reviewer } = facts;
+      const text = await detail.textContent();
+      const expect = value => { if (!text.includes(value)) throw Error(); };
+      phase = 'approval text';
+      expect('Approval #' + claim.handle + ' by ' + claim.approver_address + ': ' + claim.subject);
+      expect(claim.kind);
+      for (const row of files) {
+        const request = requests[Number(row.request_index) - 1];
+        expect(['File ' + row.number, row.label, 'from #' + request.handle + ': ' + request.subject,
+                'version ' + row.digest.slice(0, 12), row.digest].join(' · '));
+      }
+      expect('One waiver covers all ' + files.length + ' files of this approval, including any not shown.');
+      for (const check of checks) expect(check);
+      expect(reviewer ? reviewer.address + ' was asked to check this approval and has not answered yet.'
+                      : 'No reviewer was asked to check this approval when it was filed.');
+      phase = 'project isolation';
+      if (blocked.some(value => text.includes(value))) throw Error();
+      phase = 'return to queue';
+      await back.click();
+    }
+    phase = 'read-only walk';
+    if (seen.size !== count || write) throw Error();
+  } finally {
+    await browser.close();
+  }
+})().catch(() => { process.stdout.write(phase); process.exitCode = 1; });
+"""
+        child = subprocess.run(['node', '-e', script, module], timeout=240, text=True,
+                               input=json.dumps(dict(url=self._waiver_launch(origin), pages=pages)),
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        phases = {'browser startup', 'disposable console navigation', 'waiting for approval list',
+                  'waiting for approval detail', 'missing waiver section', 'waiting for signed approval',
+                  'approval identity', 'approval text', 'project isolation', 'return to queue', 'read-only walk'}
+        phase = child.stdout if child.stdout in phases else 'browser process'
+        self.assertEqual(child.returncode, 0, 'waiver browser: ' + phase)
+
+    def test_waiver_context_from_real_producer(self):
+        """Real relay.submit approvals and one stamp library approval on two disposable projects."""
+        from dataclasses import replace
+        from relay_engine import serve_diagnostics, strings, supervision
+        from relay_engine.operator_queue import notifier
+        from relay_engine.tests.test_console_page_fixture import check_context
+
+        # test_authority_row.py checks the 60-second production tick.
+        real_builder = supervision.ROW_BUILDERS['authority']
+
+        def build(context):
+            row = real_builder(context)
+            self.assertEqual([spec.name for spec in row.specs], ['authority_raisers'])
+            return replace(row, specs=(replace(row.specs[0], tick_s=1),))
+
+        self.enterContext(patch.dict(supervision.ROW_BUILDERS, {'authority': build}))
+        other, keys = self._waiver_seats()
+        seal = self.base / 'waiver-seal'
+        service_fixture._bind_serve_ledgers(self.root, seal)
+        assets = Path(api_operator_bridge.__file__).with_name('console_page')
+        self.enterContext(patch.object(api_operator_bridge, '_PAGE_DIRECTORY', assets))
+        strings.set_diagnostic_sink(serve_diagnostics.ServeSink(self.root))
+        self.addCleanup(strings.set_diagnostic_sink, None)
+        notes, notifications = [], []
+        convert = notifier.notification_argv
+
+        def record(note, notifier):
+            argv = convert(note, notifier)
+            notes.append(((note.item_id, note.revision), argv.copy()))
+            return argv
+
+        self.enterContext(patch.object(notifier, 'notification_argv', record))
+        service, origin, cases, marker = self._waiver_claims(other, keys, seal, notifications)
+        self.check_assets(origin, assets)
+        self._waiver_items(service.writer, cases, notes, notifications)
+        forbidden = [('subject marker', marker), *(('approver', case['approver']) for case in cases)]
+
+        def check_trace():
+            # Use the serve's real sink. Its record must keep the type and drop the exception text.
+            strings.report_diagnostic(ValueError(marker))
+            logs = b'\n'.join(path.read_bytes() for path in self.base.rglob('*.log*') if path.is_file())
+            self._waiver_absent('service logs', logs.decode('utf-8', 'replace'), 'builtins.ValueError', forbidden)
+            self.assertTrue(bool(notifications), 'no notification arguments')
+            self.assertTrue(notifications == [argv for _, argv in notes], 'notification callback mismatch')
+            for argv in notifications:
+                self._waiver_absent('notification arguments', '\n'.join(argv), 'notify-send', forbidden)
+            for case in cases:
+                row = case['expected']
+                key = row['item_id'], int(row['item_revision'])
+                self.assertTrue(any(k == key and argv in notifications and row['project']['name'] + ':' in argv[-2]
+                                    and 'A ' + case['kind'] + ' claim ' in argv[-1] for k, argv in notes),
+                                'missing verification notification')
+
+        pages = self._waiver_http(origin, cases, forbidden, check_context)
+        check_trace()
+        print('P-1 waiver HTTP passed: four reviews and one stamp library approval', flush=True)
+        module = os.environ.get('ADT_JOIN_PLAYWRIGHT')
+        if not module:
+            print('P-1 waiver browser half not run')
+            return
+        unsigned = []
+        reply = api_operator_bridge._RequestHandler._reply
+
+        def capture(handler, status, body, *args, **kwargs):
+            if handler.command == 'GET' and handler.path.startswith('/api/read/'):
+                unsigned.append((status, body))
+            return reply(handler, status, body, *args, **kwargs)
+
+        with patch.object(api_operator_bridge._RequestHandler, '_reply', capture):
+            self._waiver_browser(module, origin, pages)
+        self.assertTrue(bool(unsigned), 'no browser reads')
+        for status, raw in unsigned:
+            self.assertEqual(status, 200, 'unsigned browser read')
+            self._waiver_absent('browser read', raw.decode(), '"result"', forbidden)
+        check_trace()
+        print('P-1 waiver browser half ran')
+
     def test_real_guarded_reply(self):
         from threading import Event
         from relay_engine.operator_queue import notifier
@@ -740,10 +1166,12 @@ const { url, expected } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
                 [str(cli), 'console', 'open', '--store-root', str(self.root), '--print'],
                 text=True, timeout=TEST_PROGRESS_S).strip()
             payload = self.browser_reply(browser_module, fresh_launch, payload)
+            print('P-1 reply browser half ran')
         else:
             status, _, body = self.request(origin, '/api/op/queue.answer', payload=payload, headers=signed)
             self.assertEqual(status, 200, body)
             self.assertEqual(json.loads(body)['result']['state'], 'applying')
+            print('P-1 reply browser half not run')
         self.wait_until(lambda: catalogue.read_catalogue(lambda conn: conn.execute(
             "SELECT item_id FROM queue_items WHERE item_id=? AND state='resolved'", (item[0],)).fetchone()))
         history = '/api/read/queue.get?item_id=' + item[0] + '&history_page_size=1'

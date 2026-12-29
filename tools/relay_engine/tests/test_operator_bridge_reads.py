@@ -15,7 +15,7 @@ class BridgeReadAllowlistTests(unittest.TestCase):
         self.assertEqual(api_operator_bridge._PAGE_OPERATIONS,
                          {'queue.answer', 'queue.dismiss', 'queue.open', 'queue.dismiss-all',
                           'project.settings.set', 'engine.stop', 'engine.project-stop',
-                          'engine.project-start', 'queue.allows', 'queue.revoke', 'checkout.forget', 'checkout.register', 'checkout.unregister'})
+                          'engine.project-start', 'queue.allows', 'queue.context', 'queue.revoke', 'checkout.forget', 'checkout.register', 'checkout.unregister'})
 
         from relay_engine.tests import test_operator_bridge_launch as launch
         fixture = launch.TestOperatorBridgeLaunch()
@@ -41,3 +41,15 @@ class BridgeReadAllowlistTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['result'], {'checkouts': [], 'truncated': 'false',
                                                       'truncated_line': None})
+
+    def test_context_get_refused(self):
+        from relay_engine.tests import test_operator_bridge_documents as documents
+
+        page = documents.context_page(self)
+        for signed in (False, True):
+            with self.subTest(signed=signed):
+                headers = dict(page.headers)
+                if not signed:
+                    del headers['Cookie']
+                    del headers['X-ADT-CSRF']
+                page.check_refused('route', method='GET', headers=headers)

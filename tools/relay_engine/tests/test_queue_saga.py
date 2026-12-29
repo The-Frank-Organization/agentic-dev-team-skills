@@ -1409,6 +1409,125 @@ class TestAuthoritySaga(unittest.TestCase):
             self.assertEqual(saga.apply_authority(engine.conn, other, self.f.clock).code, 'ValueError')
             apply.assert_not_called()
 
+    def test_waiver_replays_full_queue_result(self):
+        engine, claim, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        raw, = self.c.execute(
+            "SELECT result FROM queue_receipts WHERE operation='queue.answer'").fetchone()
+        stored = json.loads(raw)
+        stored['receipt'] = stored.pop('receipt_id')
+        self.assertEqual(first, dict(stored, replayed=False))
+        self.assertEqual(self.reconcile().confirmed, 1)
+        self.assertEqual(self.phase(item.item_id), ('resolved', 'confirmed', None))
+        self.assertEqual(engine.state(claim), 'waived')
+        before = self._waiver_records(engine)
+        replay = self._answer_waiver(item)
+        self.assertEqual(replay, dict(stored, replayed=True))
+        self.assertEqual(self._waiver_records(engine), before)
+        self.assertEqual(self.reconcile().visited, 0)
+        self.assertEqual(len(engine.outcomes()), 1)
+        self.assertEqual(engine.conn.execute('SELECT count(*) FROM waivers').fetchone(), (1,))
+        for table, where in (('queue_answers', '1'), ('queue_receipts', "operation='queue.answer'"),
+                             ('queue_events', "event_kind='applied'")):
+            self.assertEqual(self.c.execute(f'SELECT count(*) FROM {table} WHERE {where}').fetchone(), (1,))
+
+    def test_waiver_rejects_changed_reason(self):
+        engine, _, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        self.assertEqual(first['state'], 'applying')
+        before = self._waiver_records(engine)
+        changed = self._answer_waiver(item, text='A different reason')
+        self.assertIsInstance(changed, records.QueueRefusal)
+        self.assertEqual((changed.code, changed.cause_kind), ('E_API_CONFLICT', 'operation_key_reused'))
+        self.assertEqual(self._waiver_records(engine), before)
+
+    def test_waiver_revision_only_preflight(self):
+        engine, _, item = self._pending_waiver()
+        before = self._waiver_records(engine)
+        wrong = item.revision + 1
+        refusal = self._waiver_preflight(item, wrong, 'wrong-revision')
+        self.assertIsInstance(refusal, records.QueueRefusal)
+        self.assertEqual((refusal.code, refusal.cause_kind), ('E_QUEUE_STATE', 'revision_mismatch'))
+        self.assertEqual(refusal.payload, dict(current_revision=item.revision, current_state='pending'))
+        self.assertEqual(self._answer_waiver(item, revision=wrong, key='wrong-revision'), refusal)
+        self.assertEqual(self._waiver_records(engine), before)
+        self.assertIsInstance(self._waiver_preflight(item, item.revision, 'wrong-revision'),
+                              saga.ValidatedAnswer)
+
+    def test_waiver_nonpending_preflight(self):
+        engine, _, item = self._pending_waiver()
+        recorded = self._answer_waiver(item)
+        revision = item.revision + 1
+        self.assertEqual((recorded['state'], recorded['revision']), ('applying', revision))
+        before = self._waiver_records(engine)
+        old = self._waiver_preflight(item, item.revision, 'old')
+        self.assertEqual(old.cause_kind, 'revision_mismatch')
+        self.assertEqual(old.payload, dict(current_revision=revision, current_state='applying'))
+        self.assertEqual(self._answer_waiver(item, key='old'), old)
+        current = self._waiver_preflight(item, revision, 'current')
+        self.assertIsInstance(current, records.QueueRefusal)
+        self.assertEqual((current.code, current.cause_kind), ('E_QUEUE_STATE', 'item_not_pending'))
+        self.assertEqual(self._answer_waiver(item, revision=revision, key='current'), current)
+        self.assertEqual(self._waiver_records(engine), before)
+
+    def test_waiver_applying_through_transient(self):
+        engine, claim, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        path = self.c.execute('PRAGMA database_list').fetchone()[2]
+        observed = []
+        apply = saga.apply_authority
+
+        def at_entry(target, job, now_ms):
+            with closing(sqlite3.connect(path)) as reader:
+                observed.append(reader.execute(
+                    'SELECT state,revision,phase,answer_id FROM queue_items JOIN queue_answers USING(item_id)'
+                    ' WHERE item_id=?', (job.item_id,)).fetchone())
+            return apply(target, job, now_ms)
+
+        with mock.patch.object(saga, 'apply_authority', side_effect=at_entry), \
+                mock.patch.object(claims, 'apply_waiver', side_effect=sqlite3.OperationalError('busy')) as busy:
+            report = self.reconcile()
+        self.assertEqual(observed, [('applying', item.revision + 1, 'recorded', first['answer_id'])])
+        self.assertEqual(self.phase(item.item_id), ('applying', 'recorded', 'OperationalError'))
+        self.assertEqual(self.c.execute('SELECT revision FROM queue_items WHERE item_id=?',
+                                        (item.item_id,)).fetchone(), (item.revision + 1,))
+        self.assertEqual((report.visited, report.transient, report.confirmed), (1, 1, 0))
+        busy.assert_called_once()
+        self.assertEqual(engine.state(claim), 'pending')
+        self.assertEqual(engine.outcomes(), [])
+
+    def _pending_waiver(self):
+        engine = self.ledger(authority_cases.TestWaiverApply)
+        _, claim = engine.claim()
+        request, _ = engine.request(claim)
+        self.assertIsNotNone(request)
+        pins = dict(claim_relay_id=claim.relay_id, claim_kind='plan', expected_request_relay_id=request)
+        condition = dict(claim_relay_id=claim.relay_id, request_relay_id=request)
+        with self.c:
+            item = records.raise_item(self.c, ServicePrincipal('authority_service'),
+                records.RaiseRequest('verification_held', None, P, {'sentence': 'Review verification'},
+                                     pins, condition, 'raise-waiver'),
+                self.f.clock, enabled=kinds.ENABLED_TAGS)
+        self.assertIsInstance(item, records.RaiseResult)
+        self.assertEqual(item.state, 'pending')
+        return engine, claim, item
+
+    def _answer_waiver(self, item, *, revision=None, key='waiver', text='One reason'):
+        with self.c:
+            return saga.record_answer(self.c, self.page, item.item_id,
+                item.revision if revision is None else revision, dict(choice='waive', text=text),
+                key, self.f.clock, frank_conformed=False, top_seat_address=None)
+
+    def _waiver_preflight(self, item, revision, key):
+        args = saga.answer_request(item.item_id, revision, dict(choice='waive', text='One reason'))
+        return saga.answer_preflight(self.c, self.page, key, args, frank_conformed=False)
+
+    def _waiver_records(self, engine):
+        tables = ('queue_items', 'queue_answers', 'queue_receipts', 'queue_events')
+        return (self.c.total_changes, engine.conn.total_changes, engine.outcomes(),
+                tuple(self.c.execute(f'SELECT * FROM {table} ORDER BY rowid').fetchall()
+                      for table in tables))
+
 
 class TestUnfiledGoAheadNotice(unittest.TestCase):
     ledger = TestAuthoritySaga.ledger

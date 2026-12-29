@@ -1,0 +1,144 @@
+{
+  "queue.list": [
+    {
+      "args": {
+        "scope": "machine",
+        "state": "pending",
+        "page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "items": [
+            {
+              "item_id": "22222222-2222-7222-8222-000000000001",
+              "kind": "verification_held",
+              "state": "pending",
+              "revision": "7",
+              "project_id": "payments",
+              "raised_at_ms": "1793787120000",
+              "raised_position": "1",
+              "answer_to": null,
+              "texts": "{\"subject\":\"Approval 1\",\"body\":\"Question body.\",\"sentence\":\"Approval 1\"}",
+              "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+              "condition_key": "{}",
+              "choices": null,
+              "popup_text": null,
+              "fields": null,
+              "actor_address": null
+            }
+          ],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "queue.get": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001",
+        "history_page_size": "100"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item": {
+            "item_id": "22222222-2222-7222-8222-000000000001",
+            "kind": "verification_held",
+            "state": "pending",
+            "revision": "7",
+            "project_id": "payments",
+            "raised_at_ms": "1793787120000",
+            "raised_position": "1",
+            "answer_to": null,
+            "texts": "{\"subject\":\"Approval 1\",\"body\":\"Question body.\",\"sentence\":\"Approval 1\"}",
+            "pins": "{\"claim_relay_id\":\"claim-44\",\"claim_kind\":\"plan\",\"expected_request_relay_id\":\"request-51\"}",
+            "condition_key": "{}",
+            "choices": null,
+            "popup_text": null,
+            "fields": null,
+            "actor_address": null
+          },
+          "events": [],
+          "store_id": "test-store",
+          "observed_revision": "999",
+          "queue_event_position": "999",
+          "continuation": null
+        }
+      }
+    }
+  ],
+  "queue.context": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item_id": "22222222-2222-7222-8222-000000000001",
+          "item_revision": "7",
+          "observed_at_ms": "1793787120000",
+          "observed_handle": "1500",
+          "project": {
+            "project_id": "payments",
+            "name": "Payments"
+          },
+          "claim": {
+            "handle": "44",
+            "kind": "plan",
+            "origin": "review",
+            "subject": "Check <approval> 1",
+            "approver_address": "payments.planner"
+          },
+          "review_request": {
+            "handle": "51"
+          },
+          "reviewer": {
+            "address": null,
+            "can_answer": "false"
+          },
+          "checks": [
+            "approval names this exact plan digest and lineage",
+            "independent completeness search with a known-positive control"
+          ],
+          "state": "pending",
+          "requests": [
+            {
+              "index": "1",
+              "handle": "31",
+              "subject": "Check <source> 1"
+            }
+          ],
+          "files": [
+            {
+              "number": "1",
+              "lock_ref": "18",
+              "label": "Guide.md",
+              "label_state": "shown",
+              "repository": "payments-repo",
+              "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+              "request_index": "1"
+            }
+          ],
+          "objections_total": "0",
+          "objections": [],
+          "missing": [
+            {
+              "field": "reviewer_address",
+              "number": null,
+              "request_index": null,
+              "review_handle": null
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

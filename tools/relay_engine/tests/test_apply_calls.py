@@ -1391,6 +1391,207 @@ class TestVerificationRaisers(RaiserFixture, TestWaiverApply):
         self.poll(self.clock)
         self.assert_held(requested, request, kind='plan', actor=SECOND.address)
 
+    def test_waiver_request_changed_after_answer(self):
+        claim, item, job = self._record_plan_waiver()
+
+        def request_row():
+            cursor = self.conn.execute('SELECT * FROM verification_requests WHERE claim_relay_id=?',
+                                       (claim.relay_id,))
+            row, = cursor.fetchall()
+            return dict(zip((field[0] for field in cursor.description), row))
+
+        # Model only the reassignment of the current request. Keep reviewer and clock fixed.
+        before = request_row()
+        request = self.replace_request_fixture(claim, REVIEWER)
+        self.assertNotEqual(request, job.call_args['expected_request_relay_id'])
+        self.assertEqual(request_row(), dict(before, request_relay_id=request))
+        self.assertEqual(self.state(claim), 'pending')
+        result = self._apply_recorded_waiver(job)
+        self.assertEqual((result.status, result.stale_pin), ('stale', 'request_changed'))
+        self._assert_superseded(item, job, 'request_changed')
+        self.assertEqual(self.state(claim), 'pending')
+
+    def test_waiver_resolved_after_answer(self):
+        claim, item, job = self._record_plan_waiver()
+        request = self.request(claim)
+        self.clock += 1
+        self.verify(claim)
+        self.assertEqual(self.request(claim), request)
+        self.assertEqual(self.state(claim), 'approved')
+        result = self._apply_recorded_waiver(job)
+        self.assertEqual((result.status, result.stale_pin), ('stale', 'verification_resolved'))
+        self._assert_superseded(item, job, 'verification_resolved')
+        self.assertEqual(self.state(claim), 'approved')
+
+    def test_waiver_apply_replay_after_confirmation(self):
+        from relay_engine.operator_queue import saga
+
+        merge_cases.attach_renderer(self, self.project, Path(self.conn.execute('PRAGMA database_list').fetchone()[2]))
+        claim, item, job = self._record_plan_waiver()
+        _, applying_revision = self._item_state(item)
+        first = self._apply_recorded_waiver(job)
+        self.assertEqual(first.status, 'applied')
+        self.assertEqual(self.state(claim), 'waived')
+        self.assertEqual(self._item_state(item), ('resolved', applying_revision + 1))
+        self.assertIsNotNone(first.receipt)
+        stored, = self.outcomes()
+        self.assertEqual(stored[:4], (job.apply_key, 'applied', first.receipt, None))
+
+        def effects():
+            return (self.outcomes(), self.conn.execute('SELECT * FROM waivers').fetchall(),
+                    self.conn.execute('SELECT * FROM authority_events ORDER BY chain_id, number').fetchall(),
+                    self.conn.total_changes, self._retained_item(item))
+
+        before = effects()
+        replay = saga.apply_authority(self.conn, job, self.clock + 1)
+        self.assertEqual(replay, first)
+        self.assertEqual(effects(), before)
+        self.assertEqual(self.conn.execute('SELECT claim_relay_id FROM waivers').fetchall(),
+                         [(claim.relay_id,)])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM authority_events WHERE kind='waiver'").fetchone(), (1,))
+
+    def test_waiver_sibling_resolution_after_answer(self):
+        from relay_engine.operator_queue import saga
+
+        plan, a = self.claim()
+        claims.assign_reviewer(self.conn, SECOND.team_instance_id, REVIEWER.seat_id,
+                               submit.OPERATOR_SEAT_ID, self.clock, surface='page')
+        refs = ('file:' + str(self.plan),)
+        other = self.submit(draft(kind='PLAN', needs='review', to=SECOND.address, refs=refs))
+        b = self.submit(draft(kind='PLAN-REVIEW', verdict='approve', parent=other.relay_id,
+                              refs=refs), SECOND)
+        self.assertNotEqual(plan.handle, other.handle)
+        self.assertNotEqual(a.handle, b.handle)
+        left, = claims.claim_locks(self.conn, a.relay_id)
+        right, = claims.claim_locks(self.conn, b.relay_id)
+        self.assertEqual((left.artifact, left.content_sha256), (right.artifact, right.content_sha256))
+        self.assertEqual((left.request_relay_id, right.request_relay_id), (plan.relay_id, other.relay_id))
+        requests = (self.request(a)[0], self.request(b)[0])
+        handles = [self.conn.execute('SELECT handle FROM relays WHERE id=?', (r,)).fetchone()[0]
+                   for r in requests]
+        self.assertNotEqual(handles[0], handles[1])
+        self.assertEqual((self.state(a), self.state(b)), ('pending', 'pending'))
+        self.poll(self.clock)
+        items = {i.pins['claim_relay_id']: i for i in self.open_items()}
+        self.assertEqual(set(items), {a.relay_id, b.relay_id})
+        first, second = items[a.relay_id], items[b.relay_id]
+        for item, claim, request in zip((first, second), (a, b), requests):
+            self.assertEqual(item.kind, 'verification_held')
+            self.assertEqual(item.pins, dict(claim_relay_id=claim.relay_id, claim_kind='plan',
+                                             expected_request_relay_id=request))
+        state, revision = self._item_state(first)
+        self.assertEqual(state, 'pending')
+        self.assertEqual(self._item_state(second), (state, revision))
+        untouched = self._retained_item(second)
+        self.assertFalse(untouched[2])
+        job = self._record_waiver_job(first)
+        self._refuse_moved_waiver(first, revision)
+        self.clock += 1
+        self.verify(a)
+        self.assertEqual((self.state(a), self.state(b)), ('approved', 'pending'))
+        self.assertEqual((self.request(a)[0], self.request(b)[0]), requests)
+        result = self._apply_recorded_waiver(job)
+        self.assertEqual((result.status, result.stale_pin), ('stale', 'verification_resolved'))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM waivers').fetchone(), (0,))
+        self.assertEqual(self._retained_item(second), untouched)
+        self._assert_superseded(first, job, 'verification_resolved')
+        self.assertEqual(self._item_state(first), ('superseded', revision + 2))
+        self.assertEqual((self.state(a), self.state(b)), ('approved', 'pending'))
+        finished = self._retained_item(first)
+        report = saga.reconcile_pass(self.queue.port, saga.QueueRuntime(), lambda: self.clock + 1)
+        self.assertEqual(report.visited, 0)
+        self.assertEqual(self._retained_item(first), finished)
+        self.assertEqual(self._retained_item(second), untouched)
+        self.assertEqual(len(self.outcomes()), 1)
+
+    def _item_state(self, item):
+        return self.catalogue.execute('SELECT state,revision FROM queue_items WHERE item_id=?',
+                                      (item.item_id,)).fetchone()
+
+    def _retained_item(self, item):
+        return tuple(self.catalogue.execute(f'SELECT * FROM {table} WHERE item_id=? ORDER BY rowid',
+                                             (item.item_id,)).fetchall()
+                     for table in ('queue_items', 'queue_conditions', 'queue_answers', 'queue_events'))
+
+    def _record_plan_waiver(self):
+        _, claim = self.claim()
+        request, _ = self.request(claim)
+        self.assertIsNotNone(request)
+        self.poll(self.clock)
+        item = self.assert_held(claim, request, kind='plan')
+        return claim, item, self._record_waiver_job(item)
+
+    def _record_waiver_job(self, item):
+        from relay_engine.api_principals import OperatorPrincipal
+        from relay_engine.operator_queue import saga
+
+        state, revision = self._item_state(item)
+        self.assertEqual(state, 'pending')
+        answer = dict(choice='waive', text='Reviewed this plan')
+        args = dict(item_id=item.item_id, expected_revision=revision, answer=answer,
+                    operation_key='answer-' + item.item_id)
+        result = self.queue.run('queue.answer', args, OperatorPrincipal('page'))
+        self.assertEqual(self._item_state(item), ('applying', revision + 1))
+        job = saga.load_apply_job(self.catalogue, item.item_id)
+        self.assertEqual(job.answer_id, result['answer_id'])
+        self.assertEqual(job.call_args['claim_relay_id'], item.pins['claim_relay_id'])
+        self.assertEqual(job.call_args['expected_request_relay_id'], item.pins['expected_request_relay_id'])
+        self.assertEqual(job.call_args['apply_key'], job.apply_key)
+        self.assertTrue(job.call_args['words'].endswith('\n' + answer['text']))
+        row, = self.catalogue.execute('SELECT phase,answer FROM queue_answers WHERE item_id=?', (item.item_id,))
+        self.assertEqual((row[0], json.loads(row[1])), ('recorded', answer))
+        event, = self.catalogue.execute(
+            "SELECT revision,state,receipt_id FROM queue_events WHERE item_id=? AND event_kind='answered'",
+            (item.item_id,))
+        self.assertEqual(event, (revision + 1, 'applying', result['receipt']))
+        return job
+
+    def _refuse_moved_waiver(self, item, revision):
+        from relay_engine.api_principals import OperatorPrincipal
+        from relay_engine.operator_queue import saga
+
+        before = self._retained_item(item), self.queue_snapshot(), self.catalogue.total_changes
+        for expected, cause in ((revision, 'revision_mismatch'), (revision + 1, 'item_not_pending')):
+            args = saga.answer_request(item.item_id, expected, dict(choice='waive', text='Reviewed this plan'))
+            result = saga.answer_preflight(self.catalogue, OperatorPrincipal('page'), cause,
+                                           args, frank_conformed=False)
+            self.assertEqual((result.code, result.cause_kind), ('E_QUEUE_STATE', cause))
+        self.assertEqual((self._retained_item(item), self.queue_snapshot(), self.catalogue.total_changes), before)
+
+    def _apply_recorded_waiver(self, job):
+        from relay_engine.operator_queue import saga
+
+        result = saga.apply_authority(self.conn, job, self.clock)
+        with self.catalogue:
+            saga.confirm(self.catalogue, job.item_id, result, self.clock)
+        return result
+
+    def _assert_superseded(self, item, job, cause):
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM waivers').fetchone(), (0,))
+        saved, = self.outcomes()
+        self.assertEqual((saved[0], saved[1], saved[3]), (job.apply_key, 'stale', cause))
+        row, = self.catalogue.execute('SELECT phase,answer,outcome,apply_key FROM queue_answers WHERE item_id=?',
+                                      (item.item_id,))
+        self.assertEqual((row[0], json.loads(row[1]), row[3]),
+                         ('confirmed', dict(choice='waive', text='Reviewed this plan'), job.apply_key))
+        outcome = json.loads(row[2])
+        self.assertEqual((outcome['status'], outcome['stale_pin']), ('stale', cause))
+        events = self.catalogue.execute(
+            'SELECT event_kind,state,revision,detail,position FROM queue_events WHERE item_id=? ORDER BY position',
+            (item.item_id,)).fetchall()
+        self.assertEqual(len(events), 4)
+        raised, _, stale, closed = events
+        revision = raised[2]
+        self.assertEqual([e[:3] for e in events], [
+            ('raised', 'pending', revision), ('answered', 'applying', revision + 1),
+            ('superseded', 'superseded', revision + 2), ('condition_closed', 'superseded', revision + 2)])
+        self.assertEqual(json.loads(stale[3]), {'stale_pin': cause})
+        self.assertEqual(self._item_state(item), ('superseded', revision + 2))
+        condition, = self.catalogue.execute(
+            'SELECT closed_at_ms,closed_position FROM queue_conditions WHERE item_id=?', (item.item_id,))
+        self.assertEqual(condition, (self.clock, closed[4]))
+
 
 class TestGoAheadNotice(unittest.TestCase):
     @contextmanager

@@ -28,7 +28,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const sessions = requests => requests.filter(request => new URL(request.url()).pathname === '/api/session');
 const acts = requests => requests.filter(request => {
   const path = new URL(request.url()).pathname;
-  return path.startsWith('/api/op/') && path !== '/api/op/queue.allows';
+  return path.startsWith('/api/op/') && path !== '/api/op/queue.allows' && path !== '/api/op/queue.context';
 });
 
 const timezoneId = process.env.ADT_PAGE_WALK_TZ === 'America/Los_Angeles'
@@ -141,7 +141,8 @@ const oldNotice = '22222222-2222-7222-8222-000000000001';
 const newNotice = '22222222-2222-7222-8222-000000000002';
 const keys = ['00000000000040008000000000000001', '00000000000040008000000000000002'];
 const actNames = requests => acts(requests).map(r => new URL(r.url()).pathname.slice('/api/op/'.length));
-const fixtureActs = snapshot => snapshot.requests.filter(request => request.operation !== 'queue.allows');
+const fixtureActs = snapshot => snapshot.requests.filter(request =>
+  request.operation !== 'queue.allows' && request.operation !== 'queue.context');
 const actLookups = snapshot => snapshot.lookups.filter(op =>
   ['queue.open', 'queue.dismiss', 'queue.dismiss-all', 'queue.dismiss_all'].includes(op));
 async function fixOperationKeys(page) {
@@ -367,17 +368,18 @@ const task4 = {
     await page.clock.setFixedTime(new Date(raisedAt + 3 * 60 * 60 * 1000));
     await task4OperationKeys(page);
     await task4Open(page, 2, 'Held verification', true);
-    await task4Finding(page, 'no reviewer').waitFor({ timeout: 60000 });
+    await checkLegacyVerification(page, waiverWords.absent);
     await task4Open(page, 1, 'Held verification');
-    for (const value of ['claim-44', 'plan', 'payments.reviewer', 'At least 3 hours',
-      'No verification result yet.']) {
+    await checkLegacyVerification(page, waiverWords.asked);
+    for (const value of ['Approval #44 by payments.planner: Check <approval> 1', 'plan', 'payments.reviewer',
+      'At least 3 hours', waiverWords.asked]) {
       await task4Finding(page, value).waitFor({ timeout: 60000 });
       assert.ok(await task4Finding(page, value).evaluate((node, name) => {
         const act = [...document.querySelectorAll('button')].find(button => button.textContent === name);
         return act && Boolean(node.compareDocumentPosition(act) & Node.DOCUMENT_POSITION_FOLLOWING);
       }, task4Choices.waive), 'the waiver record must come before the control');
     }
-    await task4Acts(requests, []);
+    await waiverHistory(requests);
     await task4Click(page, task4Choices.waive);
     await task4Acts(requests, [{ operation: 'queue.answer',
       body: task4Body(1, 1, { choice: 'waive' }) }]);
@@ -389,11 +391,11 @@ const task4 = {
       [1, 'Merge review', task4Choices.without, 'go_ahead_without_review',
         'Pinned findings accepted.', 'findings_changed'],
       [2, 'Held verification', task4Choices.waive, 'waive',
-        'Pinned claim accepted.', 'verification_changed'],
+        'Pinned claim accepted.', 'verification_resolved'],
     ]) {
       await task4Open(page, i, title, i === 1);
       if (i === 1) await task4Record(page);
-      else await task4Finding(page, 'claim-44').waitFor({ timeout: 60000 });
+      else await checkLegacyVerification(page, waiverWords.asked);
       await page.getByRole('textbox', { name: 'Why, optional' }).fill(text, { timeout: 60000 });
       const received = page.waitForResponse(async r => {
         if (!r.url().startsWith(origin + '/api/read/queue.get?')) return false;
@@ -405,6 +407,7 @@ const task4 = {
       assert.equal(JSON.parse(reply.result.item.outcome).stale_pin, stale);
       await status(page, stale).waitFor({ timeout: 60000 });
       assert.equal(await button(page, label).count(), 0);
+      if (i === 2) await staleHistory(page, reply.result);
       expected.push({ operation: 'queue.answer', body: task4Body(i, i, { choice, text }) });
       await task4Acts(requests, expected);
     }
@@ -415,11 +418,12 @@ const task4 = {
       await task4Open(page, i, title, i === 1);
       const control = button(page, label);
       await control.waitFor({ timeout: 60000 });
+      if (i === 2) await checkLegacyVerification(page, waiverWords.asked);
       const sameGroup = control.locator('..');
       assert.equal(await sameGroup.getByText(task4Limit + '. ' + task4Advice + '.',
         { exact: true }).count(), 1);
     }
-    await task4Acts(requests, []);
+    await waiverHistory(requests);
   },
   async go_ahead_reviewer_absent_one_choice(page, requests) {
     await task4OperationKeys(page);
@@ -460,9 +464,853 @@ async function stepPoll(page, operation = 'queue.list', ms = 5000) {
   assert.equal(await (await response).finished(), null);
 }
 
+const waiverWords = {
+  covered: "If you waive this verification: v3 records your waiver of this approval's check for every file in this approval. Objections on these exact file versions that are recorded before your waiver stop blocking. This includes any objection to this approval, and any objection recorded after this page read the list. A later objection from another approval of these files can still block. The reviewer's history stays, and other checks still apply. A waiver is not a new approval of the files.",
+  incomplete: "If you waive this verification: v3 records your waiver of this approval's check for every file in this approval, including files this page could not show. Objections on those file versions that are recorded before your waiver stop blocking. A later objection from another approval of these files can still block. The reviewer's history stays, and other checks still apply. A waiver is not a new approval of the files.",
+  limit: "Only this approval gets a waiver. Earlier objections to these same file versions also stop blocking other approvals of these versions.",
+  asked: "payments.reviewer was asked to check this approval and has not answered yet.",
+  absent: "No reviewer was asked to check this approval when it was filed. A reviewer assigned now is not asked.",
+  waiting: "If you wait: this approval stays held until you waive it.",
+  failed: "v3 could not read what this approval covers.",
+  changed: "This approval changed while the page was reading it.",
+  closed: "v3 could not read the verification result.",
+  applying: 'Your answer is recorded and is being applied.',
+};
+
+const contextPath = '/api/op/queue.context';
+const contextRequests = requests => requests.filter(r => new URL(r.url()).pathname === contextPath);
+const verification = page => page.locator('.detail .authority-answer');
+const exactLine = async (page, text) => task4Finding(page, text).waitFor({ timeout: 60000 });
+async function waiverOpen(page, n = 1, first = true, title = 'Approval ' + n) {
+  await task4Open(page, n, title, first);
+  assert.equal(await task4Finding(page, 'What this approval covers').count(), 1,
+    'C-1: the verification detail must identify the scope of this approval');
+}
+async function waiverControls(page, shown, consequence = null, wait = null) {
+  const area = verification(page);
+  const control = area.locator('.waiver-action');
+  assert.equal(await control.count(), Number(shown));
+  assert.equal(await area.getByText(waiverWords.limit, { exact: true }).count(), Number(shown));
+  if (shown) {
+    assert.equal(await control.evaluate(node => node.previousElementSibling?.textContent), waiverWords.limit);
+    assert.equal(await control.locator('p').first().textContent(), 'The waiver is recorded as yours.');
+    assert.equal(await button(control, task4Choices.waive).count(), 1);
+  }
+  assert.deepEqual(await area.locator('p').filter({ hasText: /^If you waive/ }).allTextContents(),
+    consequence ? [consequence] : []);
+  assert.deepEqual(await area.locator('p').filter({ hasText: /^If you wait/ }).allTextContents(), wait ? [wait] : []);
+  const text = await page.locator('.detail').textContent();
+  assert.doesNotMatch(text, /No verification result yet\.|Work can continue without/);
+  noOldLimit(text);
+}
+async function waiverHistory(requests, expected = []) {
+  await task4Acts(requests, expected);
+  const fixture = (await evidence()).requests;
+  const reads = contextRequests(requests);
+  assert.ok(reads.length > 0);
+  assert.deepEqual(reads.map(r => r.postDataJSON()), fixture.filter(r => r.operation === 'queue.context').map(r => r.body));
+  assert.equal(allowsRequests(requests).length, fixture.filter(r => r.operation === 'queue.allows').length);
+  for (const r of reads) {
+    assert.equal(r.method(), 'POST');
+    assert.deepEqual(Object.keys(r.postDataJSON()), ['item_id']);
+    assert.ok(r.headers()['x-adt-csrf']);
+  }
+}
+async function staleHistory(page, body) {
+  await exactLine(page, 'Recorded answer');
+  await exactLine(page, 'History');
+  const events = await page.locator('.history li').allTextContents();
+  assert.deepEqual(events.map(line => line.split(' · ')[1]), ['answered', 'superseded', 'condition_closed']);
+  assert.equal(JSON.parse(body.events[1].detail).stale_pin, 'verification_resolved');
+  assert.equal(JSON.parse(body.item.answer.answer).choice, 'waive');
+}
+
+async function holdContext(page) {
+  const arrived = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  await page.route('**/api/op/queue.context', async route => {
+    try {
+      const response = await route.fetch();
+      arrived.resolve();
+      const options = await resume.promise;
+      if (options === 'abort') await route.abort('connectionfailed');
+      else await route.fulfill(options ?? { response });
+      finished.resolve();
+    } catch (error) {
+      arrived.reject(error);
+      finished.reject(error);
+    }
+  }, { times: 1 });
+  return {
+    arrived: arrived.promise,
+    async release(options) {
+      const settled = page.waitForEvent(options === 'abort' ? 'requestfailed' : 'requestfinished', {
+        predicate: r => new URL(r.url()).pathname === contextPath, timeout: 60000,
+      });
+      resume.resolve(options);
+      await Promise.all([settled, finished.promise]);
+      await page.evaluate(() => new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => { port1.close(); port2.close(); resolve(); };
+        port2.postMessage('');
+      }));
+    },
+  };
+}
+
+// Apply the same assertion to the rendered detail and to a detached copy with one wrong fact.
+async function checkRenderedLine(page, label, expected, wrong) {
+  const [actual, altered] = await page.locator('.detail').evaluate((node, [before, after]) => {
+    const copy = node.cloneNode(true);
+    const lines = parent => [...parent.querySelectorAll('li, p')];
+    const target = lines(copy).find(row => row.textContent === before);
+    if (!target) throw new Error('Expected detail line is absent: ' + before);
+    target.textContent = after;
+    return [node, copy].map(root => lines(root).map(row => row.textContent));
+  }, [expected, wrong]);
+  const check = rows => assert.equal(rows.filter(line => line === expected).length, 1, label);
+  check(actual);
+  assert.throws(() => check(altered), { code: 'ERR_ASSERTION' });
+  console.log('Rejected altered detail: ' + label);
+}
+
+const oldLimit = 'Only this approval gets a waiver. Earlier objections to these same file versions can stop blocking other approvals.';
+const closedPending = 'This item is closed. v3 has no verdict for this approval yet.';
+
+function rejectWrongFact(label, check, actual, altered) {
+  check(actual);
+  assert.throws(() => check(altered), { code: 'ERR_ASSERTION' }, label);
+  console.log('Rejected wrong fact: ' + label);
+}
+
+function noOldLimit(text) {
+  assert.ok(!text.includes(oldLimit), 'C-27: the r6 limit must not appear');
+}
+
+async function checkApplying(page, controls = false) {
+  const detail = await page.locator('.detail').textContent();
+  assert.equal(await task4Finding(page, waiverWords.applying).count(), 1);
+  const check = text => {
+    for (const line of [closedPending, waiverWords.closed]) assert.ok(!text.includes(line), line);
+  };
+  check(detail);
+  if (controls) for (const line of [closedPending, waiverWords.closed]) {
+    rejectWrongFact('T3 applying with ' + line, check, detail, detail + line);
+  }
+  await waiverControls(page, false);
+}
+
+async function checkLegacyVerification(page, expected) {
+  await exactLine(page, expected);
+  const detail = await page.locator('.detail').textContent();
+  assert.ok(!detail.includes('No verification result yet.'));
+  noOldLimit(detail);
+}
+
+async function baseFacts(page) {
+  return verification(page).locator('dl dt').evaluateAll(terms =>
+    terms.map(term => [term.textContent, term.nextElementSibling.textContent]));
+}
+
+async function checkFallback(page, claim, reviewer) {
+  const gate = await holdContext(page);
+  await button(page, 'Read again').click();
+  await gate.arrived;
+  await exactLine(page, contextReading);
+  const reading = await baseFacts(page);
+  await gate.release(refusedRead);
+  await exactLine(page, waiverWords.failed);
+  for (const rows of [reading, await baseFacts(page)]) {
+    assert.deepEqual(rows.slice(0, 3), [['Claim', claim], ['Kind', 'plan'], ['Reviewer', reviewer]]);
+    assert.equal(rows[3][0], 'Wait');
+    assert.ok(rows[3][1]);
+  }
+  await waiverControls(page, true, waiverWords.incomplete);
+}
+
+async function unnamedReviewer(page, requests, available) {
+  await waiverOpen(page);
+  const area = verification(page);
+  await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+  const missing = 'v3 could not read part of this approval: the reviewer name' +
+    (available ? ', the approval subject, the subject of request #31.' : '.');
+  assert.equal(await area.getByText(missing, { exact: true }).count(), 1);
+  if (available) {
+    assert.equal(await area.getByText('Approval #44 by payments.planner: subject unavailable', { exact: true }).count(), 1);
+    assert.deepEqual(await area.getByRole('list', { name: 'Files', exact: true }).locator('li').allTextContents(),
+      ['File 1 · Guide.md · payments-repo · from #31: subject unavailable · version abcdef012345 · ' +
+        'abcdef0123456789'.repeat(4)]);
+  }
+  const line = available ? 'The recorded reviewer has not answered yet.' :
+    'The recorded reviewer can no longer answer. A reviewer assigned now is not asked.';
+  assert.deepEqual(await area.locator('[data-verification-state]').allTextContents(), [line],
+    'P3: missing address, can_answer ' + available);
+  assert.doesNotMatch(await area.innerText(), /payments\.reviewer\b|could not read whether|\bnull\b/);
+  await waiverControls(page, true, waiverWords.covered, available
+    ? 'If you wait: this approval stays held until the reviewer answers or you waive it.' : waiverWords.waiting);
+  if (!available) await checkFallback(page, 'claim-44', 'reviewer unavailable');
+  await waiverHistory(requests);
+}
+
+function checkFileNames(rows, labels) {
+  assert.equal(rows.length, labels.length);
+  rows.forEach((text, i) => {
+    const [number, label] = text.split(' · ');
+    assert.equal(number, 'File ' + (i + 1));
+    assert.equal(label, labels[i], 'File ' + (i + 1) + ' name: ' + label);
+  });
+}
+
+function expectedPartial(result) {
+  const messages = new Set();
+  for (const entry of result.missing) {
+    const { number, request_index, review_handle } = entry;
+    switch (entry.field) {
+      case 'claim_subject': messages.add('the approval subject'); break;
+      case 'claim_approver_address': messages.add('who filed this approval'); break;
+      case 'reviewer_address': messages.add('the reviewer name'); break;
+      case 'can_answer': messages.add('whether the reviewer can answer'); break;
+      case 'file_label': messages.add('the name of file ' + number); break;
+      case 'file_repository': messages.add('the repository of file ' + number); break;
+      case 'request_subject':
+        messages.add('the subject of request #' + result.requests[Number(request_index) - 1].handle);
+        break;
+      case 'objection_reviewer_address': messages.add('who filed objection #' + review_handle); break;
+      case 'objection_claim_approver_address': {
+        const objection = result.objections.find(row => row.review_handle === review_handle);
+        messages.add('who filed approval #' + objection.claim_handle);
+        break;
+      }
+      default: assert.fail('Unknown missing field ' + entry.field);
+    }
+  }
+  return messages.size ? ['v3 could not read part of this approval: ' + [...messages].join(', ') + '.'] : [];
+}
+
+// Only a disposable runner has the six exported scenarios. --validate rejects their names without those files.
+function renderContext(source, mode, missingCount, unreadable) {
+  return async (page, requests) => {
+    const file = new URL('./scenarios/waiver_' + source + '_' + mode + '.json', import.meta.url);
+    const data = JSON.parse(readFileSync(file, 'utf8'))['queue.context'][0].body.result;
+    assert.equal(data.files.length, 1170);
+    assert.equal(data.requests.length, 1170);
+    assert.equal(data.objections.length, 64);
+    assert.equal(data.missing.length, missingCount);
+    const unknown = new Set(data.missing.filter(row => row.field === 'file_label').map(row => row.number));
+    assert.equal(unknown.size, unreadable);
+    const labels = data.files.map((row, i) => {
+      assert.equal(row.number, String(i + 1));
+      assert.equal(row.label_state, 'shown');
+      assert.equal(row.label === null, unknown.has(row.number));
+      return unknown.has(row.number) ? 'name unavailable' : row.label;
+    });
+
+    await page.goto(launchUrl());
+    await queueReady(page, 1);
+    assert.equal(await queueRows(page).count(), 1);
+    await button(queueRows(page), 'Open: Approval 1').click();
+    await heading(page, 'Approval 1').waitFor();
+    assert.equal(await task4Finding(page, 'What this approval covers').count(), 1,
+      'C-1: the verification detail must identify the scope of this approval');
+    const area = verification(page);
+    await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+    const reads = contextRequests(requests);
+    assert.equal(reads.length, 1);
+    assert.deepEqual(reads[0].postDataJSON(), { item_id: data.item_id });
+    const files = area.locator('ul[aria-label="Files"] > li');
+    const first = await files.allTextContents();
+    assert.equal(first.length, 32);
+    await button(area, 'Show all 1170 files').click();
+    const rows = await files.allTextContents();
+    checkFileNames(rows, labels);
+    assert.deepEqual(rows.slice(0, 32), first);
+    assert.equal(contextRequests(requests).length, 1);
+    for (const [i, row] of data.files.entries()) {
+      const request = data.requests[Number(row.request_index) - 1];
+      const repo = row.repository === null ? '' : ' · ' + row.repository;
+      assert.equal(rows[i], 'File ' + row.number + ' · ' + labels[i] + repo +
+        ' · from #' + request.handle + ': ' + (request.subject ?? 'subject unavailable') +
+        ' · version ' + row.digest.slice(0, 12) + ' · ' + row.digest);
+    }
+
+    const by = address => address === null ? ' (approver unavailable)' : ' by ' + address;
+    const claim = data.claim;
+    const paragraphs = await area.locator('p').allTextContents();
+    assert.deepEqual(paragraphs.filter(line => line.startsWith('Approval #')),
+      ['Approval #' + claim.handle + by(claim.approver_address) + ': ' + (claim.subject ?? 'subject unavailable')]);
+    assert.deepEqual(paragraphs.filter(line => line.startsWith('v3 could not read part')), expectedPartial(data));
+    const objections = area.locator('ul[aria-label="Earlier objections on these exact files"] > li');
+    const texts = await objections.allTextContents();
+    assert.equal(texts.length, 64);
+    for (const [i, row] of data.objections.entries()) {
+      const who = row.reviewer_address === null ? ' (reviewer unavailable)' : ' by ' + row.reviewer_address;
+      assert.equal(texts[i], '#' + row.review_handle + ' ' + row.verdict + who +
+        ' on approval #' + row.claim_handle + by(row.claim_approver_address) + ', for files ' + row.files.join(', '));
+    }
+    assert.equal(contextRequests(requests).length, 1);
+    await waiverHistory(requests);
+  };
+}
+
+const waiverWalks = {
+  waiver_real_full: renderContext('real', 'full', 0, 0),
+  waiver_real_missing: renderContext('real', 'missing', 3642, 1170),
+  waiver_real_mixed: renderContext('real', 'mixed', 1202, 585),
+  waiver_synthetic_full: renderContext('synthetic', 'full', 0, 0),
+  waiver_synthetic_missing: renderContext('synthetic', 'missing', 3642, 1170),
+  waiver_synthetic_mixed: renderContext('synthetic', 'mixed', 1819, 585),
+  async waiver_unnamed_available(page, requests) {
+    await unnamedReviewer(page, requests, true);
+  },
+  async waiver_unnamed_unavailable(page, requests) {
+    await unnamedReviewer(page, requests, false);
+  },
+  async waiver_design(page, requests) {
+    await waiverOpen(page);
+    await exactLine(page, waiverWords.asked);
+    for (const text of [
+      'Approval #44 by payments.planner: Check <approval> 1', 'design',
+      'approval names this exact document digest', 'quoted operator answers match the operator relays',
+      'One waiver covers all 1 files of this approval, including any not shown.',
+    ]) await exactLine(page, text);
+    assert.equal(await verification(page).getByRole('heading', { name: 'What this verification covers', exact: true }).count(), 1);
+    const files = verification(page).getByRole('list', { name: 'Files', exact: true });
+    const digest = 'abcdef0123456789'.repeat(4);
+    assert.deepEqual(await files.getByRole('listitem').allTextContents(), [
+      'File 1 · Guide.md · payments-repo · from #31: Check <source> 1 · version abcdef012345 · ' + digest,
+    ]);
+    assert.equal(await verification(page).locator('approval, source').count(), 0);
+    assert.match(await verification(page).textContent(), /Read at \d\d:\d\d/);
+    await waiverControls(page, true, waiverWords.covered,
+      'If you wait: this approval stays held until payments.reviewer answers or you waive it.');
+    assert.equal(await task4Finding(page, 'Earlier objections on these exact files').count(), 0);
+    await button(page, 'Read again').click();
+    await exactLine(page, '#503 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1');
+    assert.equal(contextRequests(requests).length, 2);
+    await checkRenderedLine(page, 'C-19 new objection', '#503 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1', '#502 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1');
+    await waiverHistory(requests);
+  },
+  async waiver_files(page, requests) {
+    await waiverOpen(page);
+    await exactLine(page, 'Approval #44 by operator: Check <approval> 1');
+    const area = verification(page);
+    const rows = area.getByRole('list', { name: 'Files', exact: true }).getByRole('listitem');
+    assert.equal(await rows.count(), 32);
+    assert.equal(contextRequests(requests).length, 1);
+    await button(page, 'Show all 40 files').click();
+    assert.equal(await rows.count(), 40);
+    const texts = await rows.allTextContents();
+    for (const [i, text] of texts.entries()) assert.ok(text.startsWith('File ' + (i + 1) + ' · '));
+    assert.ok(texts.slice(0, 2).every(t => t.includes('Guide.md') && t.endsWith('abcdef0123456789'.repeat(4))));
+    assert.ok(texts.slice(2, 4).every(t => t.includes('name withheld')));
+    // The scripted item carries private markers outside its display fields. Producer filtering is a separate check.
+    const get = requests.find(r => new URL(r.url()).pathname === '/api/read/queue.get');
+    const item = (await (await get.response()).json()).result.item;
+    const markers = JSON.parse(item.condition_key);
+    assert.deepEqual(markers, {
+      path: '/Users/synthetic-c9/hidden.txt', repository_id: 'repo-id-synthetic-c9', foreign_claim: 'other-project-c9',
+    });
+    const detail = await page.locator('.detail').textContent();
+    const noDisclosure = text => assert.doesNotMatch(text, /\/Users\/|repo-id-|other-project|claim-44|request-44|request-51/);
+    for (const [field, value] of Object.entries(markers)) {
+      rejectWrongFact('T5 disclosed ' + field, noDisclosure, detail, detail + value);
+    }
+    await exactLine(page, 'One waiver covers all 40 files of this approval, including any not shown.');
+    await exactLine(page, '70 objections. The newest 64 are listed.');
+    await checkRenderedLine(page, 'C-6 total versus shown', '70 objections. The newest 64 are listed.', '64 objections. The newest 64 are listed.');
+    const objections = area.getByRole('list', { name: 'Earlier objections on these exact files', exact: true });
+    assert.equal(await objections.getByRole('listitem').count(), 64);
+    await exactLine(page, '#500 must-revise by payments500.reviewer on approval #400 by operator, for files 1, 2');
+    await exactLine(page, '#499 must-revise by payments499.reviewer on approval #44 by payments.planner, for files 3, 4');
+    assert.equal(contextRequests(requests).length, 1);
+    await waiverHistory(requests);
+  },
+  async waiver_partial(page, requests) {
+    await waiverOpen(page);
+    const area = verification(page);
+    await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+    checkFileNames(await area.locator('ul[aria-label="Files"] > li').allTextContents(),
+      ['Guide.md', 'name withheld', 'name unavailable']);
+    await exactLine(page, 'One waiver covers all 3 files of this approval, including any not shown.');
+    await exactLine(page, 'v3 could not read whether the reviewer can answer.');
+    await exactLine(page, 'Approval #44 (approver unavailable): Check <approval> 1');
+    const text = await verification(page).innerText();
+    assert.doesNotMatch(text, /\b(null|None|system)\b|payments\.reviewer\b/);
+    const partial = 'v3 could not read part of this approval: the reviewer name, whether the reviewer can answer, ' +
+      'who filed this approval, the subject of request #31, the repository of file 1, the name of file 3, who filed objection #503, ' +
+      'who filed approval #402, who filed objection #501, who filed approval #401.';
+    const warnings = await verification(page).locator('p').filter({ hasText: /^v3 could not read part/ }).allTextContents();
+    rejectWrongFact('T1 split partial line', rows => assert.deepEqual(rows, [partial]), warnings,
+      partial.split(', the subject').map((part, i) => i ? 'the subject' + part : part));
+    for (const row of [
+      '#504 must-revise by payments504.reviewer on approval #404 by payments.planner, for files 1',
+      '#503 must-revise (reviewer unavailable) on approval #403 by payments.planner, for files 1',
+      '#502 must-revise by payments502.reviewer on approval #402 (approver unavailable), for files 1',
+      '#501 must-revise (reviewer unavailable) on approval #401 (approver unavailable), for files 1',
+    ]) await exactLine(page, row);
+    await waiverControls(page, true, waiverWords.covered);
+    await checkRenderedLine(page, 'C-25 missing names', '#501 must-revise (reviewer unavailable) on approval #401 (approver unavailable), for files 1', '#501 must-revise by null on approval #401 by system, for files 1');
+    await waiverOpen(page, 2, false);
+    await exactLine(page, 'The recorded reviewer, payments.reviewer, can no longer answer. A reviewer assigned now is not asked.');
+    await waiverControls(page, true, waiverWords.covered, waiverWords.waiting);
+    await waiverOpen(page, 3, false);
+    await exactLine(page, waiverWords.absent);
+    await waiverControls(page, true, waiverWords.covered, waiverWords.waiting);
+    await checkFallback(page, 'claim-46', 'no reviewer');
+    await waiverHistory(requests);
+  },
+  async waiver_verdicts(page, requests) {
+    await task4OperationKeys(page);
+    for (const [i, line] of [
+      'The reviewer objected to this approval.', 'This verification is already waived.',
+      'The reviewer checked this approval and agreed.',
+    ].entries()) {
+      await waiverOpen(page, i + 1, i === 0);
+      await exactLine(page, line);
+      await exactLine(page, 'A new waiver will not take effect.');
+      if (i === 1) await checkRenderedLine(page, 'C-14 waived with missing subject', line, waiverWords.asked);
+      await waiverControls(page, true);
+      if (!i) {
+        const reply = await task4Click(page, task4Choices.waive, 'queue.answer', 409);
+        assert.equal(reply.error.cause.kind, 'verification_resolved');
+        await status(page, 'This verification changed.').waitFor();
+      } else if (i === 1) await exactLine(page, 'v3 could not read part of this approval: the approval subject.');
+    }
+    await waiverHistory(requests, [{ operation: 'queue.answer', body: task4Body(1, 1, { choice: 'waive' }) }]);
+  },
+  async waiver_siblings(page, requests) {
+    await task4OperationKeys(page);
+    await waiverOpen(page, 2);
+    const b = 'Approval #45 by payments.planner: Check <approval> 2';
+    const a = 'Approval #44 by payments.planner: Check <approval> 1';
+    await exactLine(page, b);
+    const before = await verification(page).locator('li').allTextContents();
+    assert.match(before[0], /from #32: Check <source> 2/);
+    await waiverOpen(page, 1, false);
+    await exactLine(page, a);
+    assert.match(await verification(page).innerText(), /from #31: Check <source> 1/);
+    assert.equal(await task4Finding(page, b).count(), 0);
+    await exactLine(page, '#510 must-revise by payments510.reviewer on approval #410 by payments.planner, for files 1');
+    await page.getByLabel('Why, optional').fill('Only A.');
+    const result = page.waitForResponse(async r => r.url().includes('/api/read/queue.get?') &&
+      (await r.json()).result.item.state === 'superseded');
+    await task4Click(page, task4Choices.waive);
+    const body = (await (await result).json()).result;
+    assert.equal(JSON.parse(body.item.outcome).stale_pin, 'verification_resolved');
+    await status(page, 'verification_resolved').waitFor();
+    await staleHistory(page, body);
+    await exactLine(page, 'waive Only A.');
+    await checkRenderedLine(page, 'sibling stale result', 'Your answer no longer applies. verification_resolved', 'Your answer no longer applies. verification_changed');
+    await exactLine(page, a);
+    await waiverControls(page, false);
+    await waiverOpen(page, 2, false);
+    await exactLine(page, b);
+    assert.deepEqual(await verification(page).locator('li').allTextContents(), before);
+    assert.equal(await task4Finding(page, a).count(), 0);
+    await waiverHistory(requests, [{ operation: 'queue.answer',
+      body: task4Body(1, 1, { choice: 'waive', text: 'Only A.' }) }]);
+  },
+  async waiver_closed(page, requests) {
+    const gate = await holdContext(page);
+    await waiverOpen(page);
+    await gate.arrived;
+    await exactLine(page, waiverWords.applying);
+    await checkApplying(page, true);
+    await gate.release();
+    await verification(page).getByText(/^Read at /).waitFor();
+    await checkApplying(page);
+    for (const [options, expected] of [
+      [{ status: 409, json: { error: { code: 'E_QUEUE_STATE', cause: { kind: 'context_changed' } } } }, waiverWords.changed],
+      ['abort', waiverWords.failed],
+    ]) {
+      const retry = await holdContext(page);
+      await button(page, 'Read again').click();
+      await retry.arrived;
+      await exactLine(page, 'Reading the files of this approval.');
+      await retry.release(options);
+      await exactLine(page, expected);
+      await checkApplying(page);
+    }
+    for (const [n, line] of [[2, 'This item is closed. v3 has no verdict for this approval yet.'],
+      [3, waiverWords.closed], [4, 'This verification is already waived.']]) {
+      const pending = n === 2 ? await holdContext(page) : null;
+      await waiverOpen(page, n, false);
+      await exactLine(page, 'Your answer was applied.');
+      if (pending) {
+        await pending.arrived;
+        await exactLine(page, waiverWords.closed);
+        await exactLine(page, 'Reading the files of this approval.');
+        await pending.release();
+      }
+      await exactLine(page, line);
+      if (n === 3) {
+        await exactLine(page, waiverWords.failed);
+        await checkRenderedLine(page, 'C-14 unreadable terminal result', waiverWords.closed, 'This item is closed. v3 has no verdict for this approval yet.');
+        assert.doesNotMatch(await verification(page).innerText(), /no verdict/);
+      }
+      await waiverControls(page, false);
+    }
+  },
+  async waiver_context_errors(page, requests) {
+    await page.clock.setFixedTime(new Date(1793787120000));
+    const gate = await holdContext(page);
+    await waiverOpen(page);
+    await gate.arrived;
+    await exactLine(page, 'Reading the files of this approval.');
+    await waiverControls(page, true, waiverWords.incomplete);
+    const reading = await baseFacts(page);
+    await gate.release();
+    await exactLine(page, waiverWords.changed);
+    const changed = await baseFacts(page);
+    const detail = await page.locator('.detail').textContent();
+    rejectWrongFact('T2 old limit alongside current limit', noOldLimit, detail, detail + oldLimit);
+    await checkRenderedLine(page, 'C-27 changed context', waiverWords.limit, 'Only this approval gets a waiver.');
+    await waiverControls(page, true, waiverWords.incomplete);
+    await button(page, 'Read again').click();
+    await exactLine(page, waiverWords.failed);
+    await waiverControls(page, true, waiverWords.incomplete);
+    const expected = [['Claim', 'claim-44'], ['Kind', 'plan'], ['Reviewer', 'payments.reviewer'], ['Wait', firstMinute]];
+    assert.deepEqual([reading, changed, await baseFacts(page)], [expected, expected, expected],
+      'P2: keep the pinned claim and the recorded reviewer through loading, change and refusal');
+    await waiverHistory(requests);
+  },
+};
+
+const contextReady = 'Approval #44 by payments.planner: Check <approval> 1';
+const contextReading = 'Reading the files of this approval.';
+const reasonBox = page => page.getByLabel('Why, optional');
+const reRead = page => button(page, 'Read again');
+const queueListRoute = '**/api/read/queue.list?*';
+
+async function startVerification(page, n = 1) {
+  await manualQueueClock(page);
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.contextStarts = 0;
+    window.fetch = (input, options) => {
+      if (input === '/api/op/queue.context') window.contextStarts++;
+      return fetch(input, options);
+    };
+  });
+  await task4OperationKeys(page);
+  await Promise.all([handledPath(page, contextPath), waiverOpen(page, n)]);
+  await exactLine(page, waiverWords.asked);
+}
+async function contextBack(page) {
+  await button(page, 'Back to the list').click();
+  await queueReady(page, 2);
+}
+async function contextOpen(page, n) {
+  await button(page, 'Open: Approval ' + n).click();
+  await heading(page, 'Approval ' + n).waitFor();
+}
+async function releaseRead(page, held, response) {
+  await Promise.all([handledPath(page, contextPath), held.release(response)]);
+}
+async function readCounts(requests, expected) {
+  const browser = requests.map(r => new URL(r.url()).pathname)
+    .filter(path => path.startsWith('/api/op/')).map(path => path.slice(8));
+  const fixture = (await evidence()).requests.map(row => row.operation);
+  for (const ops of [browser, fixture]) {
+    const counts = {};
+    for (const op of ops) counts[op] = (counts[op] ?? 0) + 1;
+    assert.equal(counts['queue.context'], expected);
+    assert.ok(counts['queue.allows'] > 0);
+    assert.deepEqual(Object.keys(counts).sort(), ['queue.allows', 'queue.context']);
+  }
+  assert.equal(browser.filter(op => op === 'queue.allows').length, fixture.filter(op => op === 'queue.allows').length);
+}
+
+const verificationWalks = {
+  async waiver_retry(page, requests) {
+    await startVerification(page);
+    const gets = readOperations(requests, 'queue.get').length;
+    const first = await holdContext(page);
+    await reRead(page).click();
+    await first.arrived;
+    await exactLine(page, contextReading);
+    const reason = reasonBox(page);
+    await reason.fill('Typed during the read.');
+    const next = await holdContext(page);
+    await releaseRead(page, first);
+    assert.equal(await task4Finding(page, waiverWords.changed).count(), 0, 'C-12: retry the first mismatch');
+    await next.arrived;
+    await releaseRead(page, next);
+    await exactLine(page, waiverWords.changed);
+    assert.equal(await task4Finding(page, contextReady).count(), 0);
+    assert.equal(await reason.inputValue(), 'Typed during the read.');
+    assert.equal(await reason.evaluate(el => el === document.activeElement), true);
+    await readCounts(requests, 3);
+    const fresh = await holdContext(page);
+    await reRead(page).click();
+    await fresh.arrived;
+    await button(page, task4Choices.waive).focus();
+    await releaseRead(page, fresh);
+    await exactLine(page, contextReady);
+    assert.ok(await button(page, task4Choices.waive).evaluate(el => el === document.activeElement));
+    assert.equal(await reason.inputValue(), 'Typed during the read.');
+    const failure = await holdContext(page);
+    await reRead(page).click();
+    await failure.arrived;
+    await releaseRead(page, failure, refusedRead);
+    await exactLine(page, waiverWords.failed);
+    assert.equal(await task4Finding(page, contextReady).count(), 0);
+    await waiverControls(page, true, waiverWords.incomplete);
+    assert.equal(await button(page, task4Choices.waive).isEnabled(), true);
+    assert.equal(sessions(requests).length, 1);
+    assert.equal(readOperations(requests, 'queue.get').length, gets);
+    await readCounts(requests, 5);
+    await once(page, queueListRoute, refusedRead);
+    await once(page, sessionRoute, refusedRead);
+    await Promise.all([sessionHandled(page), nextPoll(page)]);
+    await status(page, signedOut).waitFor();
+    assert.equal(sessions(requests).length, 2);
+    await readCounts(requests, 5);
+  },
+  async waiver_revision(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    await exactLine(page, contextReady);
+    const prior = await holdReply(page);
+    await reRead(page).click();
+    await prior.arrived;
+    await reasonBox(page).fill('Keep this revision.');
+    const replacement = await holdReply(page);
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await heading(page, 'Updated approval').waitFor();
+    const before = await page.evaluate(() => window.contextStarts);
+    const facts = await verification(page).innerText();
+    await prior.release();
+    await replacement.arrived;
+    await replacement.release();
+    assert.equal(before, 2, 'C-12: wait for the old revision to settle before another read');
+    assert.ok(facts.includes(contextReading));
+    assert.doesNotMatch(facts, /Check <approval>|#510/);
+    await exactLine(page, 'Approval #44 by payments.planner: Revision eight');
+    assert.equal(await reasonBox(page).inputValue(), 'Keep this revision.');
+    await readCounts(requests, 3);
+    await task4Click(page, task4Choices.waive);
+    await exactLine(page, 'This verification is already waived.');
+    await task4Acts(requests, [{ operation: 'queue.answer', body: {
+      ...task4Body(1, 1, { choice: 'waive', text: 'Keep this revision.' }), expected_revision: '8',
+    } }]);
+  },
+  async waiver_navigation(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    for (const response of [undefined, refusedRead]) {
+      await exactLine(page, contextReady);
+      await reasonBox(page).fill('Belongs to A.');
+      const a = await holdReply(page);
+      await reRead(page).click();
+      await a.arrived;
+      await contextBack(page);
+      const b = await holdReply(page);
+      await contextOpen(page, 2);
+      await b.arrived;
+      await a.release(response);
+      await exactLine(page, contextReading);
+      assert.equal(await reasonBox(page).inputValue(), '');
+      assert.doesNotMatch(await verification(page).innerText(), /Check <approval> 1|#510|could not read/);
+      await b.release();
+      await exactLine(page, 'Approval #45 by payments.planner: Check <approval> 2');
+      await contextBack(page);
+      await contextOpen(page, 1);
+    }
+    await exactLine(page, contextReady);
+    for (const reply of [refusedRead, undefined]) {
+      const old = await holdReply(page);
+      await reRead(page).click();
+      await old.arrived;
+      await contextBack(page);
+      const fresh = await holdReply(page);
+      await contextOpen(page, 1);
+      const before = await page.evaluate(() => window.contextStarts);
+      await old.release(reply);
+      await fresh.arrived;
+      const after = await page.evaluate(() => window.contextStarts);
+      await exactLine(page, contextReading);
+      assert.doesNotMatch(await verification(page).innerText(), /Check <approval> 1|#510|could not read/);
+      await fresh.release();
+      assert.equal(after, before + 1, 'C-12: reopening the same item cannot overlap the earlier attempt');
+      await exactLine(page, contextReady);
+    }
+    assert.equal(sessions(requests).length, 1);
+    await readCounts(requests, 11);
+  },
+  async waiver_recovery(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page);
+    await exactLine(page, contextReady);
+    const down = { status: 503, json: { error: { code: 'offline', message: 'Try later.' } } };
+    await once(page, queueListRoute, down);
+    await Promise.all([handledRead(page, 'queue.list'), nextPoll(page)]);
+    await status(page, 'Cannot reach the engine').waitFor();
+    const stale = await task4Finding(page, contextReady).count();
+    assert.equal(stale, 0, 'C-12: do not keep prior facts through a lost queue session');
+    await Promise.all([handledPath(page, contextPath), nextPoll(page)]);
+    await exactLine(page, contextReady);
+    await readCounts(requests, 2);
+    const sample = await (await contextRequests(requests).at(-1).response()).json();
+    for (const [index, response] of [undefined, refusedRead].entries()) {
+      const earlier = await holdReply(page);
+      await reRead(page).click();
+      await earlier.arrived;
+      await once(page, queueListRoute, refusedRead);
+      const token = 'test-recovery-' + index;
+      await once(page, sessionRoute, { json: { csrf_token: token } });
+      await Promise.all([sessionHandled(page), nextPoll(page)]);
+      const replacement = await holdReply(page);
+      await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+      await earlier.release(response ?? { json: sample });
+      await replacement.arrived;
+      await exactLine(page, contextReading);
+      assert.equal(contextRequests(requests).at(-1).headers()['x-adt-csrf'], token);
+      await replacement.release({ json: sample });
+      await exactLine(page, contextReady);
+    }
+    const readyRecord = await page.evaluate(() => contextRecord);
+    assert.equal(readyRecord.state, 'ready');
+    assert.equal(readyRecord.result.item_id, task4Id(1));
+    const pending = await holdReply(page);
+    await reRead(page).click();
+    await pending.arrived;
+    await once(page, queueListRoute, refusedRead);
+    await once(page, sessionRoute, refusedRead);
+    await Promise.all([sessionHandled(page), nextPoll(page)]);
+    await status(page, signedOut).waitFor();
+    assert.equal(await page.evaluate(() => contextRecord), null, 'sign-out clears the pending record');
+    await pending.release({ json: sample });
+    rejectWrongFact('T4 obsolete success after sign-out', record => assert.equal(record, null),
+      await page.evaluate(() => contextRecord), readyRecord);
+    assert.equal(await verification(page).count(), 0);
+    assert.equal(sessions(requests).length, 4);
+    await readCounts(requests, 7);
+  },
+  async waiver_lost_answer(page, requests) {
+    await installReplyHolds(page);
+    await startVerification(page, 2);
+    await reasonBox(page).fill('Still unsent.');
+    await button(page, task4Choices.waive).focus();
+    const terminal = await holdReply(page);
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await terminal.arrived;
+    await terminal.release();
+    await exactLine(page, 'The reviewer checked this approval and agreed.');
+    await exactLine(page, 'Still unsent.');
+    const focused = await page.evaluate(() => document.activeElement?.textContent.slice(0, 120));
+    assert.equal(focused, 'The reviewer checked this approval and agreed.',
+      'C-21: the state line takes focus when the action disappears');
+    await readCounts(requests, 2);
+    await contextBack(page);
+    await contextOpen(page, 1);
+    await exactLine(page, contextReady);
+    assert.equal(await reasonBox(page).inputValue(), '');
+    await reasonBox(page).fill('Only A.');
+    await page.route('**/api/op/queue.answer', async route => {
+      await route.fetch();
+      await route.abort('connectionfailed');
+    }, { times: 1 });
+    await Promise.all([handledRead(page, 'queue.get'), button(page, task4Choices.waive).click()]);
+    await status(page, 'Could not tell whether your answer was recorded').waitFor();
+    await status(page, 'verification_resolved').waitFor();
+    await exactLine(page, 'Recorded answer');
+    await exactLine(page, 'The reviewer checked this approval and agreed.');
+    await Promise.all([handledRead(page, 'queue.get'), nextPoll(page)]);
+    await task4Acts(requests, [{ operation: 'queue.answer',
+      body: task4Body(1, 1, { choice: 'waive', text: 'Only A.' }) }]);
+  },
+};
+
+// Hold individual fixture replies after the network read. The completion marker
+// runs in a new task after the page has resumed from this particular json().
+async function installReplyHolds(page) {
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    const queue = [];
+    const holds = new Map();
+    let ordinal = 0;
+    window.replyHolds = {
+      add() {
+        const id = ++ordinal;
+        const hold = { id, phase: 'waiting', gate: Promise.withResolvers() };
+        queue.push(hold);
+        holds.set(id, hold);
+        return id;
+      },
+      progress(id) {
+        const { phase, item, error } = holds.get(id);
+        return { id, phase, item, error };
+      },
+      release(id, options) {
+        const hold = holds.get(id);
+        if (hold.phase !== 'arrived') throw new Error('Unexpected release of reply ' + id + ': ' + hold.phase);
+        hold.phase = 'released';
+        hold.gate.resolve(options);
+      },
+    };
+    window.fetch = async (input, options) => {
+      const hold = input === '/api/op/queue.context' ? queue.shift() : null;
+      if (!hold) return send(input, options);
+      hold.item = JSON.parse(options.body).item_id;
+      hold.phase = 'fetching';
+      try {
+        const reply = await send(input, options);
+        const bytes = await reply.text();
+        hold.phase = 'arrived';
+        const delivered = await hold.gate.promise;
+        const result = new Response(delivered ? JSON.stringify(delivered.json) : bytes, {
+          status: delivered ? delivered.status ?? 200 : reply.status,
+          headers: { 'Content-Type': 'application/json' },
+        });
+        result.json = async () => {
+          const data = JSON.parse(await result.text());
+          hold.phase = 'consumed';
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => {
+            port1.close();
+            port2.close();
+            hold.phase = 'complete';
+          };
+          port2.postMessage(null);
+          return data;
+        };
+        return result;
+      } catch (error) {
+        hold.error = String(error);
+        throw error;
+      }
+    };
+  });
+}
+
+async function holdReply(page) {
+  const id = await page.evaluate(() => window.replyHolds.add());
+  async function waitForPhase(phase) {
+    const deadline = performance.now() + 60000;
+    let last;
+    do {
+      last = await page.evaluate(n => window.replyHolds.progress(n), id);
+      if (last.error) throw new Error(JSON.stringify(last));
+      if (last.phase === phase) return last;
+      await delay(25);
+    } while (performance.now() < deadline);
+    assert.fail('Waiting for ' + phase + ', last state: ' + JSON.stringify(last));
+  }
+  return {
+    get arrived() { return waitForPhase('arrived'); },
+    async release(response) {
+      await page.evaluate(([n, options]) => window.replyHolds.release(n, options), [id, response]);
+      const last = await waitForPhase('complete');
+      console.log('Consumed context reply ' + id + ' for ' + last.item);
+    },
+  };
+}
+
 const firstMinute = 'In the queue for less than 1 minute';
 const testAndFix = {
-  async waiver_wait_forms(page) {
+  async waiver_wait_forms(page, requests) {
     const raisedAt = 1793787120000;
     let malformed = false;
     await page.route('**/api/read/queue.get?*', async route => {
@@ -482,11 +1330,13 @@ const testAndFix = {
       malformed = i === forms.length - 1;
       await page.clock.setFixedTime(new Date(raisedAt + seconds * 1000));
       await task4Open(page, 1, 'Held verification', i === 0);
+      await checkLegacyVerification(page, waiverWords.asked);
       observed.push(await waitRow(page).textContent());
     }
     assert.deepEqual(observed, forms.map(([, text]) => text));
+    await waiverHistory(requests);
   },
-  async waiver_wait_first_minute(page) {
+  async waiver_wait_first_minute(page, requests) {
     const raisedAt = 1793787120000;
     await page.clock.install({ time: new Date(raisedAt - 10000) });
     await page.clock.pauseAt(new Date(raisedAt));
@@ -494,6 +1344,7 @@ const testAndFix = {
     for (const item of [1, 2]) {
       if (item === 2) await page.clock.setSystemTime(new Date(raisedAt));
       await task4Open(page, item, 'Held verification', item === 1);
+      await checkLegacyVerification(page, item === 1 ? waiverWords.asked : waiverWords.absent);
       const waive = button(page, task4Choices.waive);
       await waive.focus();
       const original = await waive.elementHandle();
@@ -504,11 +1355,13 @@ const testAndFix = {
         'the existing Waive button keeps focus');
     }
     assert.deepEqual(observed, [[firstMinute, 'At least 1 minute'], [firstMinute, 'At least 1 minute']]);
+    await waiverHistory(requests);
   },
-  async waiver_wait_counts_up(page) {
+  async waiver_wait_counts_up(page, requests) {
     const raisedAt = 1793787120000;
     await page.clock.install({ time: new Date(raisedAt) });
     await task4Open(page, 1, 'Held verification', true);
+    await checkLegacyVerification(page, waiverWords.asked);
     const waive = button(page, task4Choices.waive);
     const original = await waive.elementHandle();
     await waive.focus();
@@ -519,6 +1372,7 @@ const testAndFix = {
     assert.equal(before, firstMinute);
     assert.equal(await original.evaluate(node => node === document.activeElement), true,
       'the existing Waive button keeps focus');
+    await waiverHistory(requests);
   },
   async answer_text_kept_on_not_pending(page, requests) {
     await task4OperationKeys(page);
@@ -948,7 +1802,7 @@ const namesAnswer = (...names) => {
   return { json: { result } };
 };
 
-async function fixedQueue(page) {
+async function manualQueueClock(page) {
   page.setDefaultTimeout(60000);
   await page.clock.install({ time: new Date('2026-11-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-11-01T00:00:01Z'));
@@ -968,6 +1822,9 @@ async function fixedQueue(page) {
       return body;
     };
   });
+}
+async function fixedQueue(page) {
+  await manualQueueClock(page);
   await page.goto(launchUrl());
   await page.getByText('No pending items.', { exact: true }).waitFor();
 }
@@ -1820,6 +2677,8 @@ const walks = new Map(Object.entries({
   ...folderRecovery,
   ...permissionWalks,
   ...task4,
+  ...waiverWalks,
+  ...verificationWalks,
   ...testAndFix,
   ...task5,
   ...task3,

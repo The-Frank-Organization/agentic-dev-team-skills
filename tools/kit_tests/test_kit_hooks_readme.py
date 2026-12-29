@@ -178,6 +178,33 @@ class TestHooksReadme(KitTreeCase):
             with self.subTest(sentence=sentence):
                 self.assertTrue(sentence in upgrade, f"missing Upgrade line: {sentence}")
 
+        pause = "Finish or pause the work of all Codex seats before you upgrade."
+        stop = "Before you upgrade, stop the engine"
+        install = "Install the upgrade."
+        consequence = ("  In Codex 0.173.0 or later, an active `PreToolUse` hook with changed content "
+                       "blocks tool calls until you approve it again.")
+
+        def check_pause(lines):
+            self.assertEqual(lines.count(pause), 1, "pause before upgrade")
+            self.assertEqual(lines.count(install), 1, "install step")
+            index = lines.index(pause)
+            self.assertLess(index, lines.index(install), "pause before upgrade")
+            self.assertTrue(lines[index + 1].startswith(stop), "pause before engine stop")
+
+        lines = upgrade.splitlines()
+        with self.subTest(position="pause"):
+            check_pause(lines)
+            moved = lines.copy()
+            moved.remove(pause)
+            moved.insert(moved.index(install) + 1, pause)
+            with self.assertRaisesRegex(AssertionError, "pause before upgrade"):
+                check_pause(moved)
+        with self.subTest(position="consequence"):
+            self.assertEqual(lines.count(CODEX_APPROVAL), 1, "approval bullet")
+            self.assertEqual(lines.count(consequence), 1, "consequence after approval")
+            self.assertEqual(lines.index(consequence), lines.index(CODEX_APPROVAL) + 1,
+                             "consequence after approval")
+
     def test_upgrade_distinguishes_refusal_before_removal(self):
         upgrade = _section(self.canonical_text("README.md"), "## Upgrade")
         self.assertNotIn("The command leaves the hooks in place for these two refusals.", upgrade)

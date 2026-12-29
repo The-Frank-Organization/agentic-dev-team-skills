@@ -473,10 +473,10 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
         self.assertEqual(self.host.expected_ids(MODULE, row, self.repo), IDS)
         with self.assertRaisesRegex(ValueError, "unknown difference"):
             self.host.expected_ids(MODULE, row._replace(differences=(("absent", "x"),)), self.repo)
-        for module in (SERVICE, JOIN):
+        for module, count in ((SERVICE, 3), (JOIN, 4)):
             actual = self.host.APPROVED[module]
             ids = self.host.expected_ids(module, actual, ROOT)
-            self.assertEqual(len(dict(actual.differences)), 3)
+            self.assertEqual(len(dict(actual.differences)), count)
             slot = dict(run="example", module=module, slot="1", count=len(ids),
                         differences=[list(pair) for pair in actual.differences])
             plan = dict(run="example", start=1, slots=[slot], folder=str(self.home))
@@ -500,7 +500,7 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
         self.assertEqual(delivery, FILES[-1])
         counts = {MODULE: 3, "tools.adapters.tests.test_shell_lex": 8,
                   "test_kit_requirements": 4, "relay_engine.tests.test_no_bridge_runtime": 18,
-                  "relay_engine.tests.test_store_create_request": 26, SERVICE: 171, JOIN: 61}
+                  "relay_engine.tests.test_store_create_request": 26, SERVICE: 171, JOIN: 62}
         import fnmatch
         modules = (
             MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",

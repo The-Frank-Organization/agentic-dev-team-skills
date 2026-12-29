@@ -179,6 +179,7 @@ Manual installs migrate by renaming the skill dirs (skill-dir names now equal ro
 
 Install a kit update once, at a point where every seat can restart, then work through these in order.
 
+Finish or pause the work of all Codex seats before you upgrade.
 Before you upgrade, stop the engine with `adt engine stop` and approve the stop in the terminal.
 If you run adt engine status, stop or start, or adt console open, at the very moment the engine is starting, it can once give a wrong answer or fail; run it again after the engine has started.
 
@@ -188,6 +189,7 @@ Then run `python3 KIT/tools/adt engine install` from the new copy, as in Install
 - A running session keeps the plugin version it started with, so restart a root's seat sessions before restarting that root's daemon; a daemon on the newer kit refuses older seats with `E-VERSION-MISMATCH`.
 - `codex plugin add` deletes the previous version's cache while running Codex seats still use it, whereas Claude Code keeps each version folder that a running session still uses, marking it with per-session files in that folder's `.in_use` directory; restart Codex seats as soon as Codex is updated.
 - Codex holds every kit hook after every kit update ("plugin contents changed; hook approval required"); approve them again with `/hooks` in each Codex seat.
+  In Codex 0.173.0 or later, an active `PreToolUse` hook with changed content blocks tool calls until you approve it again.
 - A resumed Codex session starts no doorbell by itself, so in its first turn run `adt connect --doorbell` and do what it prints.
 - On macOS, Codex starts hooks and commands through a login shell that can select `/usr/bin/python3` before the Python directory on the inherited `PATH`.
   If you see `adt.python-too-old`, run `python3 KIT/tools/adt engine install` again with Python 3.11 or newer.

@@ -248,7 +248,7 @@ It still checks for living orphans after the test process exits.
 | `relay_engine.tests.test_no_bridge_runtime` | 18 |
 | `relay_engine.tests.test_store_create_request` | 26 |
 | `relay_engine.tests.test_api_service` | 171 |
-| `relay_engine.tests.test_operator_daemon_join` | 61 |
+| `relay_engine.tests.test_operator_daemon_join` | 62 |
 
 Run each of the last two modules alone with one worker.
 Use a limit of 900 seconds for the service tests and 600 seconds for the join tests.
@@ -260,6 +260,7 @@ These notes do not change the result.
 - The join tests use HTTP for the guarded reply.
   The projects test omits its browser checks.
   The notifier test uses `/proc` for the custodian inventory.
+  The browser half of `test_waiver_context_from_real_producer` does not run.
   The image has no `ps`, so cleanup that needs it can fail.
 - Keep the native checks, including the checks with a browser and the macOS process checks.
 
@@ -333,6 +334,92 @@ If you are not sure, run the complete module on this Mac.
 A test that fails on Linux and passes on this Mac needs a review of its cause and may join the list.
 Do not repeat it to get a pass.
 When you add or change a test in these modules, say if it needs macOS and update the list.
+
+### Kit tests and plugin checks
+
+Use this exception to the native rule only for reviewed development checks on this Mac.
+For a pull request, the integrated candidate and the release, keep the complete native Kit and checker commands.
+
+Create a linked worktree with full Git history under umask 022.
+Use a clean checkout.
+Verify mode 0644 for each tracked regular file and 0755 for each tracked executable.
+The monitor declarations require mode 0644.
+Start each command at its root in a fresh shell with `set -e`.
+Stop if any setup command fails.
+Record HEAD, `git --no-optional-locks status --short` and the SHA-256 digest of the worktree index before each run.
+Use `git rev-parse --git-path index` to locate that index.
+Keep the common Git directory outside the checkout.
+Verify that the worktree points to the correct common directory.
+
+Use local Docker with user ID 501 for the container checks.
+The image maps this ID to the home directory `/scratch` in its password database.
+The container guard checks its own approval directory below `/scratch`.
+Mount both the checkout and the common Git directory read-only.
+Some Kit tests need old commits.
+One plugin check reads the Git index.
+Do not use the copy on debianHome for these commands.
+That copy lacks Git history and the index.
+An empty Git repository can give a false pass because the index check sees no files.
+
+Set `IMAGE` to the approved immutable image ID.
+Before each container command, set `OUT` to a new, empty, writable evidence directory outside both source mounts.
+Use absolute paths.
+Keep separate records of standard output, standard error and exit status for each command.
+
+Run the Kit tests.
+
+```sh
+COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+docker run --rm --init --pull=never --network none --user "$(id -u):$(id -g)" \
+  --tmpfs /scratch:rw,exec,mode=1777 \
+  --mount "type=bind,src=$PWD,dst=$PWD,readonly" \
+  --mount "type=bind,src=$COMMON,dst=$COMMON,readonly" \
+  --mount "type=bind,src=$OUT,dst=/evidence" \
+  -e HOME=/scratch -e TMPDIR=/scratch -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=tools \
+  -w "$PWD" "$IMAGE" \
+  python3 -B tools/release-check.py guarded --out /evidence/record -- python3 -B -m unittest discover -v -s tools/kit_tests </dev/null
+```
+
+Run the plugin checks that do not need Claude.
+
+```sh
+COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
+docker run --rm --init --pull=never --network none --user "$(id -u):$(id -g)" \
+  --tmpfs /scratch:rw,exec,mode=1777 \
+  --mount "type=bind,src=$PWD,dst=$PWD,readonly" \
+  --mount "type=bind,src=$COMMON,dst=$COMMON,readonly" \
+  --mount "type=bind,src=$OUT,dst=/evidence" \
+  -e HOME=/scratch -e TMPDIR=/scratch -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=tools \
+  -w "$PWD" "$IMAGE" \
+  python3 -B tools/release-check.py guarded --out /evidence/record -- python3 -B tools/check-generate-plugins.py --without-claude </dev/null
+```
+
+Run the Claude check under the strict guard on this Mac.
+Use the registered checkout for acceptance.
+The validator needs a Git root.
+For this check alone, a private copy without a Git root needs one empty `git init` at its root.
+Verify the absolute Claude executable from PATH against the approved validator before the run.
+Keep PATH unchanged.
+Replace `<run>` with a unique identifier for the evidence directory.
+
+```sh
+CLAUDE="$(python3 -B -c 'import os, shutil; print(os.path.realpath(shutil.which("claude")))')"
+CHILD_HOME="$(mktemp -d "$HOME/.cache/adt-claude-home-XXXXXX")"
+PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded \
+  --out "$HOME/.cache/adt-claude-proof-<run>" -- \
+  /usr/bin/env HOME="$CHILD_HOME" CLAUDE_BIN="$CLAUDE" \
+  python3 -B tools/check-generate-plugins.py --claude-only </dev/null
+```
+
+After the run, you can remove the new private home directory of the child.
+Do not inspect its contents.
+Keep the evidence directory.
+
+Compare HEAD, `git --no-optional-locks status --short` and the digest of the index before and after.
+Require unchanged values, equal guard seals and exit zero for each command.
+Require no skipped test and no output line that starts with `FAIL`.
+On any failure, stop and retain all evidence.
+Do not repeat a command to obtain a pass.
 
 ## Ordinary batch driver
 
