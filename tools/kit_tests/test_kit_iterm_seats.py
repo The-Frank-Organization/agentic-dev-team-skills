@@ -3478,6 +3478,40 @@ class TestNewTeamLaunch(ItermSeatsCase):
             self.assertEqual(self.writer.call_count, count)
         return err.getvalue() if status else out.getvalue()
 
+    def test_new_stock_codex_command(self):
+        stock = (TestNewTeamTables.header + "kit adt-orchestrator:pair-planner\n"
+                 "choice kit.planner@p make=codex mode=stock\n")
+        bypass = stock.replace("mode=stock", "mode=bypass")
+        for table_args, launch_args in (([], []), (["--each-team"], ["--team", "kit"])):
+            with self.subTest(scope=table_args):
+                self.writer.reset_mock()
+                listing = self.invoke("table-new", stock, *table_args)
+                value = table_value(listing)
+                other = table_value(self.invoke("table-new", bypass, *table_args))
+                self.assertNotEqual(value, other)
+                for changed, stale in ((bypass, value), (stock, other)):
+                    error = self.invoke("open-new", changed, *launch_args, "--selection-check", stale, status=2)
+                    self.assertEqual(error, "iterm-seats: refused: " + TestNewTeamTables.changed_selection + "\n")
+                self.writer.assert_not_called()
+                args = [*launch_args, "--selection-check", value]
+                dry = self.invoke("open-new", stock, *args, "--dry-run")
+                self.writer.side_effect = [success(1, full=False)]
+                self.invoke("open-new", stock, *args)
+                self.writer.assert_called_once()
+                argv, = self.writer.call_args.args
+                command = argv[-1]
+                self.assertIn("    " + command + "\n", dry)
+                words = shlex.split(command.replace("\\\n", ""))
+                self.assertEqual(words[:4], ["cd", "--", self.repo, "&&"])
+                self.assertEqual(words[4:-1], ["codex"])
+                plan = self.m.parse_new_teams(stock)
+                self.assertEqual(words[-1], self.m.new_team_prompt(plan, plan.rows[0], self.repo))
+                self.assertIn("Codex in stock mode can stop and ask for permission before it claims its team. "
+                              "After the launch, look at each Codex pane and decide there. "
+                              "If you allow the command, the same session continues.", listing.splitlines())
+                row, = [line for line in listing.splitlines() if "adt-orchestrator:pair-planner" in line]
+                self.assertTrue(row.endswith("stock: no flag"), row)
+
     def test_new_launch_argv(self):
         header = TestNewTeamTables.header
         team = "b" * 64
@@ -4355,6 +4389,95 @@ class TestSeatInstructions(KitTreeCase):
 
 
 class TestShipped(KitTreeCase):
+    def test_new_team_text(self):
+        def section(text, title):
+            heading = "## " + title + "\n"
+            self.assertEqual(text.count(heading), 1, title)
+            return text.partition(heading)[2].partition("\n## ")[0]
+
+        def copies(skill):
+            name = f"skills/{skill}/SKILL.md"
+            yield self.canonical_text(name)
+            yield from self.installed_texts(name).values()
+
+        for text in copies("iterm-seats"):
+            teams = section(text, "New teams")
+            for rule in (
+                "new teams in project PROJECT", "parent v3.orchestrator-planner@PROJECT",
+                "orchestrator-planner", "domain-planner", "master-planner",
+                "adt-orchestrator:pair-planner", "adt-master:pair-planner",
+                "TEAM.planner@PROJECT", "Do not include a key path.", "Use one file per parent.",
+                "Do not include the parent or list a team twice.", "Check the project separately.",
+                "Check the full address on the `parent:` line", "The claim checks the team name",
+                "table-new FILE", "open-new FILE", "--selection-check VALUE", "--dry-run",
+                "The selection check includes the parent address and each skill.",
+                "Do not target a session.", "one tab per team, with one pane and no shell tab",
+                "adt seat claim planner --project PROJECT --team TEAM --parent PARENT --new-team",
+                "Do not repeat a claim.", "adt connect --key PATH", "boot relay", "Issue the Implementer",
+                "boot-file path", "SITREP", "NEEDS: none", "Do not include a key path in the report.",
+                "last confirmed stage for TEAM.planner@PROJECT: STAGE", "next step: STEP, RESULT",
+                "none, claimed, connected, boot relay filed, Implementer issued, reported",
+                "claim, connect, boot relay, issue, report", "next step: wait for a dispatch",
+                "refused (CODE)", "not confirmed, it may have worked", "usage error with exit 2",
+                "unknown", "handler_fault", "runtime_not_ready", "exit 75", "no answer",
+                "Only teams under `not sent` qualify", "outcome unknown", "--each-team", "--team TEAM",
+                "A team that is missing from the backup looks new.", "Use the ordinary seat file",
+                *TestNewTeamPrompt.codes,
+            ):
+                self.assertIn(rule, teams)
+        for text in copies("orchestrator-planner"):
+            init = section(text, "Init directive")
+            for rule in ("A connected top Planner does not claim another team.",
+                         "table-new", "open-new",
+                         "Each new Planner claims with `--parent TEAM --new-team`",
+                         "`adt seat claim planner --project NAME --team NEW_TEAM --parent TEAM --new-team`",
+                         "a vacant team of a migrated project", "lost window",
+                         "If your window closes, reclaim the top seat from a fresh session when the seat is free.",
+                         "adt seat replace-top SEAT_ADDRESS"):
+                self.assertIn(rule, init)
+        added = section(self.canonical_text("CHANGELOG.md"), "[Unreleased]").partition("### Added\n")[2]
+        self.assertIn("- The `iterm-seats` skill can open one session for the Planner of each new pair team, "
+                      "after the operator confirms one table. Each session claims its own team.",
+                      added.partition("\n### ")[0].splitlines())
+
+    def test_flag_stands_only_in_its_place(self):
+        step = "1. Run `adt seat claim planner --project NAME --team TEAM [--parent TEAM]` in a fresh session."
+        rules = (
+            "Choose the claim before you run step 1.",
+            "For a new team under an existing parent, run step 1 with --parent and with --new-team at its end.",
+            "For a vacant team of a migrated project, or after a lost window, run step 1 as it is written.",
+            "If the claim of a new team is refused or its answer is lost, stop and report. Do not claim again.",
+        )
+        recovery = (
+            "If your window closes, reclaim the top seat from a fresh session when the seat is free.",
+            "If its old occupancy still blocks the claim, ask the operator to unseat it or to run "
+            "`adt seat replace-top SEAT_ADDRESS`.",
+        )
+
+        def check(text):
+            standalone = text.partition("## Standalone pair (no orchestrator)\n")[2].partition("\n## ")[0]
+            delivery = text.partition("## Orchestrated delivery\n")[2].partition("\n## ")[0]
+            self.assertEqual(standalone.splitlines().count(step), 1)
+            self.assertNotIn("--new-team", standalone)
+            self.assertEqual(delivery.count("--new-team"), 1)
+            self.assertIn("\n".join(rules) + "\n\n" + step + "\n", delivery)
+            self.assertEqual(delivery.splitlines().count(step), 1)
+            self.assertIn("\n".join(recovery), delivery)
+
+        source = "skills/pair-planner/SKILL.md"
+        variant = "skills/variants/pair-planner/SKILL.md"
+        installed = self.installed_texts(source)
+        self.assertEqual(set(installed), set(TIERS))
+        for text in (self.canonical_text(source), self.canonical_text(variant), *installed.values()):
+            check(text)
+            before, heading, after = text.partition("## Orchestrated delivery\n")
+            flagged = step.replace("[--parent TEAM]", "[--parent TEAM] --new-team")
+            for changed in (before + heading + after.replace(step, flagged, 1),
+                            text.replace(rules[2], rules[2] + " --new-team", 1),
+                            before.replace(step, flagged, 1) + heading + after):
+                with self.assertRaises(AssertionError):
+                    check(changed)
+
     def test_skill_ships_in_every_tier(self):
         for tier in TIERS:
             with self.subTest(tier=tier):
