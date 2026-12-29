@@ -1385,9 +1385,52 @@ class StartRefusals(unittest.TestCase):
             self.assertFalse(os.path.exists(path), path)
 
     def test_out_is_file_is_setup_error(self):
-        repo = FixtureRepo(self)
+        parent = Path(tempfile.mkdtemp(prefix=".adt-px17-", dir=Path.home()))
+        owned = False
+        collision = False
+
+        def remove_parent():
+            if not collision:
+                shutil.rmtree(parent)
+
+        def check_parent():
+            self.assertEqual(list(parent.iterdir()), [repo.out] if collision else [])
+
+        # Cleanup runs in reverse order. Check the fixture before the fallback
+        # removes our private directory, even if the test failed.
+        self.addCleanup(remove_parent)
+        self.addCleanup(check_parent)
+        cleanups = []
+
+        def record_cleanup(fn, *args, **kwargs):
+            cleanups.append((fn, args, kwargs))
+
+        def clean_owned_output(fn, *args, **kwargs):
+            if owned:
+                fn(*args, **kwargs)
+
+        with mock.patch.object(sys.modules[__name__], "SCRATCH_BASE", parent):
+            repo = FixtureRepo(SimpleNamespace(addCleanup=record_cleanup))
+        for fn, args, kwargs in cleanups:
+            if args and args[0] == repo.out:
+                self.addCleanup(clean_owned_output, fn, *args, **kwargs)
+            else:
+                self.addCleanup(fn, *args, **kwargs)
+
         repo.passing("test_a_ok")
-        repo.out.write_text("not a directory\n")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            fd = os.open(repo.out, flags, 0o600)
+        except OSError:
+            # A dangling link also belongs to someone else.
+            collision = os.path.lexists(repo.out)
+            if collision:
+                self.fail(f"Output already exists, preserved at {repo.out}")
+            raise
+        owned = True
+        self.addCleanup(repo.out.unlink, missing_ok=True)
+        with os.fdopen(fd, "wb") as output:
+            output.write(b"not a directory\n")
         code, err = repo.run()
         self.assertEqual(code, 2, err)
         self.assertIn("not a directory", err)

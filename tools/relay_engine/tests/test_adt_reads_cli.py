@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from relay_engine import adt_cli, api_client, api_keys, api_service, header, strings
 from relay_engine.tests import test_api_relay_read as fixtures
@@ -33,6 +33,117 @@ def timezone(name):
             yield
     finally:
         time.tzset()
+
+
+class ArgumentFormTests(unittest.TestCase):
+    RELAY = '0192f3a4-5b6c-7d8e-9f01-23456789abcd'
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, COLUMNS='200', NO_COLOR='1'))
+        for name in ('FORCE_COLOR', 'ADT_READY_FILE', 'ADT_KEY_FILE', 'ADT_SESSION_ID'):
+            os.environ.pop(name, None)
+        self.resolver = Mock(return_value=adt_cli.WindowSession('key', 'session', 'ready'))
+        self.key = self.enterContext(patch.object(api_client, 'read_key_file',
+                                                  return_value=api_client.SeatKey('id', 'secret')))
+        self.client = self.enterContext(patch.object(adt_cli, '_open_read_endpoint')).return_value
+
+    def command(self, *args):
+        with io.TextIOWrapper(io.BytesIO(), encoding='utf-8', write_through=True) as out, io.StringIO() as err:
+            with redirect_stdout(out), redirect_stderr(err):
+                status = adt_cli.main(args, resolver=self.resolver)
+            return status, out.buffer.getvalue(), err.getvalue()
+
+    def assert_usage(self, args, message):
+        with patch.object(adt_cli, '_resolve') as resolve, \
+                patch.object(adt_cli.lifecycle_paths, 'running_ready_path') as ready, \
+                patch.object(adt_cli, '_open_read_endpoint') as endpoint:
+            blocked = (self.resolver, resolve, ready, self.key, endpoint)
+            for method in blocked:
+                method.reset_mock()
+                method.side_effect = AssertionError('usage must precede resolution and access')
+            status, out, err = self.command(*args)
+            for method in blocked:
+                method.assert_not_called()
+        self.assertEqual((status, out), (2, b''), err)
+        self.assertIn('usage: adt ' + args[0], err)
+        self.assertIn(message, err)
+
+    def test_inbox_needs_project(self):
+        for address in ('team.planner', 'operator', 'team.pair-planner@project', 'team.planner@',
+                        'team.planner@@project', 'Team.planner@project', ' team.planner@project', ''):
+            for options in ((), ('--json',), ('--ready', 'ready'), ('--json', '--ready', 'ready')):
+                with self.subTest(address=address, options=options):
+                    self.assert_usage(('inbox', address, *options),
+                                      'argument TEAM.ROLE@PROJECT: expected the full address with its project, '
+                                      'such as build.planner@shop')
+
+    def test_read_refuses_handle_forms(self):
+        for handle in ('#42', '42', '#42@project', '9' * 18, '#' + '9' * 18):
+            for options in ((), ('--source-project', 'project'), ('--key', 'key')):
+                with self.subTest(handle=handle, options=options):
+                    self.assert_usage(('read', handle, *options),
+                                      'argument RELAY_UUID: expected the relay UUID from adt inbox, '
+                                      'not a handle such as #42')
+
+    def test_qualified_inbox_sends_address(self):
+        for unanswered, expected in (('0', 0), ('1', 3)):
+            page = dict(total=unanswered, answered='0', unanswered=unanswered, imported='0',
+                        rows=[], truncated='false')
+            for options in ((), ('--json',), ('--before-handle', '8'), ('--json', '--before-handle', '8')):
+                with self.subTest(unanswered=unanswered, options=options):
+                    self.client.reset_mock()
+                    self.client.call.return_value = page
+                    status, out, err = self.command('inbox', INBOX, *options)
+                    self.assertEqual((status, err), (expected, ''), out)
+                    request = {'seat_address': INBOX, 'limit': '100'}
+                    if '--before-handle' in options:
+                        request['before_handle'] = '8'
+                    self.client.call.assert_called_once_with('relay.inbox', request)
+                    if '--json' in options:
+                        self.assertEqual(json.loads(out), dict(page, seat_address=INBOX))
+                    else:
+                        self.assertIn(INBOX.encode(), out)
+
+    def read(self, relay, reply, *options):
+        self.client.reset_mock()
+        self.client.call.side_effect = [{}, reply]
+        result = self.command('read', relay, *options)
+        request = {'relay_id': relay}
+        if options:
+            request['source_project'] = 'project'
+        self.assertEqual(self.client.call.call_args_list, [
+            call('session.resume', {'key_id': 'id', 'key_secret': 'secret', 'session_id': 'session'}),
+            call('relay.read', request),
+        ])
+        return result
+
+    def test_read_sends_id_unchanged(self):
+        envelope = dict(handle='1', kind='SITREP', sender=INBOX, to=[], cc=[], subject='hello',
+                        parent=None, parent_id=None, verdict=None, needs='none', created_at='0', imported='false')
+        reply = dict(envelope=envelope, unopened=[], refs=[], findings=[], body_base64='')
+        for relay in (self.RELAY, 'relay-id', '42@project', '#42@bad@project', '#42@', '#0', '042', '9' * 19):
+            for options in ((), ('--source-project', 'project')):
+                with self.subTest(relay=relay, options=options):
+                    status, out, err = self.read(relay, reply, *options)
+                    self.assertEqual((status, err), (0, ''), out)
+                    if options:
+                        self.assertIn(b'source_project: project\n', out)
+
+    def test_unknown_relay_keeps_answer(self):
+        refusal = api_client.ApiErrorValue('E_API_NOT_FOUND', 'lookup', {'kind': 'relay_unknown'}, 'check_relay_id')
+        result = {'code': 'E_API_NOT_FOUND', 'class': 'lookup', 'cause': {'kind': 'relay_unknown'},
+                  'remedy': 'check_relay_id'}
+        self.assertEqual(self.read(self.RELAY, refusal), (1, b'', str(strings.machine_result(result)) + '\n'))
+
+    def test_help_names_both_forms(self):
+        for command, phrases in (
+                ('inbox', (b'TEAM.ROLE@PROJECT', b'the seat address with its project')),
+                ('read', (b'RELAY_UUID', b'the relay UUID that adt inbox TEAM.ROLE@PROJECT lists', b'not a handle'))):
+            with self.subTest(command=command):
+                status, out, err = self.command(command, '--help')
+                self.assertEqual((status, err), (0, ''), out)
+                for phrase in phrases:
+                    self.assertIn(phrase, out)
 
 
 class AdtReadsTests(unittest.TestCase):

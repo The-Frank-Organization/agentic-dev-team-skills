@@ -119,7 +119,7 @@ def _host_session(value):
 
 def _arguments(args, clock_ms):
     _host_session(args.host_session)
-    if args.effect == 'lookup' and args.seat is not None:
+    if args.effect == 'lookup' and (args.seat is not None or getattr(args, 'receipt', False)):
         raise ValueError('recorded_lookup')
     if args.seat is not None and (not args.seat or '\x00' in args.seat
                                   or len(args.seat.encode('utf-8')) > 256):
@@ -129,6 +129,28 @@ def _arguments(args, clock_ms):
         raise ValueError('empty_argument')
     pr = None if args.pr is None else str(_uint64(args.pr))
     return pr, _uint64(clock_ms() + duration)
+
+
+def _receipt(answer) -> dict | None:
+    if 'slip_id' not in answer or 'revision' not in answer:
+        return None
+    slip, revision = answer['slip_id'], answer['revision']
+    if slip is None and revision is None:
+        return {}
+    if not isinstance(slip, str) or '\x00' in slip:
+        return None
+    try:
+        if not 1 <= len(slip.encode('utf-8')) <= 256:
+            return None
+    except UnicodeEncodeError:
+        return None
+    if not isinstance(revision, str) or revision.startswith('0'):
+        return None
+    try:
+        _uint64(revision)
+    except ValueError:
+        return None
+    return {'slip_id': slip, 'revision': revision}
 
 
 def _query(args, *, resolve_common_dir, connect, clock_ms, pr, deadline_ms, out):
@@ -181,7 +203,13 @@ def _query(args, *, resolve_common_dir, connect, clock_ms, pr, deadline_ms, out)
         }, deadline=deadline)
         if isinstance(answer, api_client.ApiErrorValue) or answer['outcome'] not in ('allow', 'deny', 'held'):
             return finish(_unavailable('seat-found-unavailable'))
-        return finish({key: answer[key] for key in _ANSWER_KEYS})
+        result = {key: answer[key] for key in _ANSWER_KEYS}
+        if getattr(args, 'receipt', False) and answer['outcome'] == 'allow':
+            receipt = _receipt(answer)
+            if receipt is None:
+                return finish(_unavailable('seat-found-unavailable'))
+            result.update(receipt)
+        return finish(result)
     except (api_client.EndpointUnavailable, TimeoutError) as error:
         if found_seat:
             return _write_fault(out, 'seat-found-unavailable')
@@ -254,6 +282,7 @@ def act_group(resolve_common_dir: Callable[[str], str]) -> CommandGroup:
         record = parser.add_mutually_exclusive_group(required=True)
         record.add_argument('--seat')
         record.add_argument('--no-record', action='store_true')
+        parser.add_argument('--receipt', action='store_true')
         parser.add_argument('--deadline-ms', default=DEFAULT_DEADLINE_MS)
         parser.set_defaults(handler=run)
 

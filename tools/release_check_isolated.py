@@ -116,6 +116,8 @@ APPROVED = {
              "the browser half does not run"),
             (JOIN + ".OperatorDaemonJoinTests.test_installed_cli_delivers_and_reaps_held_notifier_on_term",
              "the custodian inventory uses /proc and not lsof"),
+            (JOIN + ".OperatorDaemonJoinTests.test_waiver_context_from_real_producer",
+             "the browser half does not run"),
         )),
 }
 GUARD = ("tools/release-check.py", "tools/isolated_runner.py", *(

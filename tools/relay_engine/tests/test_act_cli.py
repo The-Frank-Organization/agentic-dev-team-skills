@@ -544,6 +544,126 @@ class ActCommandTests(unittest.TestCase):
                                   4, unavailable('no-service'))
 
 
+class ReceiptTests(unittest.TestCase):
+    def check_reply(self, result, status, expected):
+        code, stdout, stderr = result
+        self.assertEqual(stderr, '')
+        self.assertEqual(code, status)
+        text = json.dumps(expected, separators=(',', ':'), allow_nan=False) + '\n'
+        if stdout != text:
+            self.fail(f'expected {text!r}, got {stdout!r}')
+
+    def invoke(self, stub, *, receipt=True, **options):
+        return ActCommandTests().invoke(stub, run_args(receipt=receipt, **options))
+
+    def check_forms(self, receipt):
+        for effect in ('commit', 'pr-merge'):
+            merge = effect == 'pr-merge'
+            fields = dict(head='a' * 40, pr='84', target='v3') if merge else {}
+            for record in (None, 'seat-id'):
+                for parser in (False, True):
+                    with self.subTest(effect=effect, record=record, parser=parser):
+                        stub = Stub()
+                        if parser:
+                            argv = ['--effect', effect, *ARGS[2:-1]]
+                            argv += ['--seat', record] if record else ['--no-record']
+                            if merge:
+                                argv += ['--head', fields['head'], '--pr', '84', '--target', 'v3']
+                            if receipt:
+                                argv.append('--receipt')
+                            result = ActCommandTests().cli(argv, stub)
+                        else:
+                            result = self.invoke(stub, receipt=receipt, effect=effect, record=record, **fields)
+                        expected = line('allow', slip_id='slip-id', revision='9') if receipt else line('allow')
+                        self.check_reply(result, 0, expected)
+                        self.assertEqual([op for op, _, _ in stub.calls], ['seat.find', 'authority.act'])
+                        self.assertEqual(stub.calls[0][1]['record_seat_id'], record)
+                        self.assertEqual(stub.calls[1][1]['effect']['kind'], effect)
+                        self.assertEqual(stub.calls[0][2], stub.calls[1][2])
+                        self.assertTrue(stub.closed)
+
+    def test_receipt_on_slip_allow(self):
+        self.check_forms(True)
+        with self.subTest(boundary='maximum'):
+            pair = dict(slip_id='é' * 128, revision='18446744073709551615')
+            self.check_reply(self.invoke(Stub(act=ALLOW | pair)), 0, line('allow', **pair))
+
+    def test_default_output_unchanged(self):
+        self.check_forms(False)
+
+    def test_receipt_follows_replacement(self):
+        for slip in ('A', 'B'):
+            with self.subTest(slip=slip):
+                stub = Stub(act=ALLOW | dict(slip_id=slip, revision='1'))
+                self.check_reply(self.invoke(stub), 0, line('allow', slip_id=slip, revision='1'))
+                self.assertEqual([op for op, _, _ in stub.calls], ['seat.find', 'authority.act'])
+
+    def test_no_receipt_without_slip(self):
+        stub = Stub(act=ALLOW | dict(slip_id=None, revision=None))
+        self.check_reply(self.invoke(stub), 0, line('allow'))
+
+    def test_no_receipt_on_refusal(self):
+        for outcome, status in (('deny', 1), ('held', 2)):
+            with self.subTest(outcome=outcome):
+                expected = line(outcome, 'code', 'reason', 'operator', 'remedy')
+                self.check_reply(self.invoke(Stub(act=ALLOW | expected)), status, expected)
+        stub = Stub(dict(kind='not-current', cause='ended', project_id=None))
+        reason, remedy = slips.session_not_current_words('ended', None)
+        expected = line('held', 'authority.session-not-current', reason, 'operator', remedy)
+        self.check_reply(self.invoke(stub, record='other-seat'), 2, expected)
+        self.assertEqual([op for op, _, _ in stub.calls], ['seat.find'])
+        self.assertEqual(stub.calls[0][1]['record_seat_id'], 'other-seat')
+        self.check_reply(self.invoke(Stub(dict(kind='no-seat'))), 3, line('no-seat'))
+
+    @staticmethod
+    def malformed():
+        yield 'missing-id', {k: v for k, v in ALLOW.items() if k != 'slip_id'}
+        yield 'missing-revision', {k: v for k, v in ALLOW.items() if k != 'revision'}
+        yield 'missing-both', line('allow')
+        for name, value in [('null-id', None), ('number-id', 1), ('empty', ''), ('overlong', 'é' * 128 + 'a'),
+                            ('nul', 'x\0y'), ('surrogate', '\ud800')]:
+            yield name, ALLOW | dict(slip_id=value)
+        for name, value in [('null-revision', None), ('number-revision', 1), ('boolean', True), ('zero', '0'),
+                            ('leading-zero', '01'), ('non-ascii', '９'), ('overflow', '18446744073709551616'),
+                            ('negative', '-1'), ('empty-revision', ''), ('space', ' 1')]:
+            yield name, ALLOW | dict(revision=value)
+
+    def test_malformed_pair_is_unavailable(self):
+        for name, answer in self.malformed():
+            with self.subTest(case=name):
+                self.check_reply(self.invoke(Stub(act=answer)), 4, unavailable('seat-found-unavailable'))
+
+    def test_malformed_pair_without_option(self):
+        for name, answer in self.malformed():
+            with self.subTest(case=name):
+                self.check_reply(self.invoke(Stub(act=answer), receipt=False), 0, line('allow'))
+
+    def test_receipt_lookup_is_usage(self):
+        stub = Stub()
+        with patch.object(act_cli, '_connect', return_value=stub) as connect:
+            result = ActCommandTests().invoke(stub, run_args(effect='lookup', receipt=True), connect=connect)
+        self.check_reply(result, 5, line('usage'))
+        connect.assert_not_called()
+        self.assertFalse(stub.calls)
+
+    def test_receipt_hides_other_fields(self):
+        stub = Stub(act=ALLOW | dict(extra='synthetic-secret'))
+        self.check_reply(self.invoke(stub), 0, line('allow', slip_id='slip-id', revision='9'))
+
+    def test_receipt_keeps_transport_rules(self):
+        for fault in (TimeoutError(), REFUSAL):
+            with self.subTest(fault=type(fault).__name__):
+                self.check_reply(self.invoke(Stub(act=fault)), 4, unavailable('seat-found-unavailable'))
+        self.check_reply(self.invoke(Stub(TimeoutError())), 4, unavailable('deadline'))
+
+        class Closed(io.StringIO):
+            def write(self, value):
+                raise BrokenPipeError()
+
+        result = ActCommandTests().invoke(Stub(), run_args(receipt=True), stream=Closed())
+        self.assertEqual(result, (0, '', ''))
+
+
 class MergeActCommandTests(test_api_writer.GuardedWriterFixture):
     def test_merge_orchestrator_missing_slip(self):
         project, _, common, _ = test_api_act.StoppedProbeTests.seed_bound_checkout(self)

@@ -63,7 +63,7 @@ class TestExport(unittest.TestCase):
         old_digest = '9445baeef11240763072427eee4f9f629979f0a3cc03a6951428dc005784044a'
         artifact = self.export()
         self.assertNotEqual(artifact.digest, old_digest)
-        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 82)
+        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 84)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(load_generator().main(['--check']), 0)
 
@@ -87,7 +87,7 @@ class TestExport(unittest.TestCase):
             'protocol_window_v1', 'schema_payload_v1', 'negotiated_schema_v1'})
         scopes = [(rule.get('type_ref', rule.get('array_ref', rule.get('operation'))), rule['kind']) for rule in rules]
         self.assertEqual(scopes, sorted(set(scopes)))
-        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 82)
+        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 84)
         for item in doc['$defs'].values():
             if item.get('type') == 'object':
                 self.assertIs(item['additionalProperties'], False)
@@ -104,6 +104,7 @@ class TestExport(unittest.TestCase):
             'queue.raise': ('service', 'catalogue_write', 'operation_key', 'none'),
             'queue.withdraw': ('seat_session', 'catalogue_write', 'operation_key', 'none'),
             'queue.allows': ('operator', 'pure_observation', 'read_repeat', 'none'),
+            'queue.context': ('operator', 'pure_observation', 'read_repeat', 'none'),
             'queue.answer': ('operator', 'catalogue_write', 'operation_key', 'none'),
             'queue.revoke': ('operator', 'catalogue_write', 'operation_key', 'none'),
             'queue.dismiss': ('operator', 'catalogue_write', 'operation_key', 'none'),
@@ -218,6 +219,181 @@ class TestExport(unittest.TestCase):
                     self.export(replace(self.registry, types=types))
                 self.assertEqual(caught.exception.reason, 'unrepresentable_profile')
         self.assertIsInstance(self.export().canonical_bytes, bytes)
+
+    def _context_registry(self):
+        from relay_engine.api_platform import build_platform
+        return build_platform().registry
+
+    def _context_wire(self, graph, result):
+        from relay_engine import api_wire
+
+        checked = r.validate_operation_result(graph, 'queue.context', result, None)
+        self.assertIsInstance(checked, r.ValidatedResult)
+        envelope = {'request_id': '1', 'result': result}
+        wire = api_wire.encode_api_response(envelope, graph, 'queue.context', None)
+        self.assertEqual(int.from_bytes(wire[:4], 'big'), len(wire) - 4)
+        self.assertTrue(wire[4:] == jcs.jcs_encode(envelope))
+        self.assertTrue(json.loads(wire[4:]) == envelope)
+
+    def test_context_schema(self):
+        graph = self._context_registry()
+        exported = self.export(graph)
+        definitions = json.loads(exported.canonical_bytes)['$defs']
+        self.assertIn('QueueContextResult', [name for name in definitions if name.startswith('QueueContext')])
+        self.assertNotEqual(exported.digest, '31c7abdf13821e96afd3b463adec8dfdae00f0e0cf27a8c00900149b5311895b')
+        op = graph.operation('queue.context')
+        self.assertEqual((op.request_ref.name, op.result_ref.name), ('QueueContextArgs', 'QueueContextResult'))
+        self.assertEqual([(f.name, f.type_ref.name, f.optional) for f in graph.types['QueueContextArgs'].shape.fields],
+                         [('item_id', 'ItemId', False)])
+        self.assertEqual(set(graph.types['QueueContextMissingField'].shape.values), {
+            'claim_subject', 'request_subject', 'file_label', 'file_repository', 'reviewer_address',
+            'can_answer', 'claim_approver_address', 'objection_reviewer_address',
+            'objection_claim_approver_address'})
+
+        def member(*path):
+            ref = op.result_ref
+            for field in path:
+                shape = graph.types[ref.name].shape
+                if isinstance(shape, d.Nullable):
+                    shape = graph.types[shape.inner.name].shape
+                if isinstance(shape, d.Array):
+                    shape = graph.types[shape.item.name].shape
+                row, = (f for f in shape.fields if f.name == field)
+                self.assertFalse(row.optional, path)
+                ref = row.type_ref
+            return ref
+
+        def inner(*path):
+            shape = graph.types[member(*path).name].shape
+            self.assertIsInstance(shape, d.Nullable)
+            return shape.inner
+
+        for path in (('observed_at_ms',), ('observed_handle',), ('claim', 'handle'),
+                     ('review_request', 'handle'), ('requests', 'handle'), ('files', 'lock_ref'),
+                     ('objections_total',), ('objections', 'review_handle'), ('objections', 'claim_handle')):
+            self.assertEqual(member(*path).name, 'UInt64', path)
+        self.assertEqual(inner('missing', 'review_handle').name, 'UInt64')
+        for path in (('item_revision',), ('files', 'number'), ('files', 'request_index'), ('requests', 'index')):
+            self.assertEqual(member(*path).name, 'QueueInteger', path)
+        self.assertEqual(graph.types[member('objections', 'files').name].shape.item.name, 'QueueInteger')
+        for key in ('number', 'request_index'):
+            self.assertEqual(inner('missing', key).name, 'QueueInteger')
+        for name in ('review_request', 'reviewer'):
+            self.assertIsInstance(graph.types[member(name).name].shape, d.Nullable, name)
+        for path, values in (
+                (('state',), {'waived', 'pending', 'approved', 'objected'}),
+                (('claim', 'kind'), {'design', 'plan'}),
+                (('claim', 'origin'), {'review', 'stamp'}),
+                (('files', 'label_state'), {'shown', 'withheld'})):
+            self.assertEqual(set(graph.types[member(*path).name].shape.values), values, path)
+        from relay_engine import claims
+
+        for kind in ('design', 'plan'):
+            checks = list(claims.CLAIM_CHECKS[kind])
+            self.assertIsInstance(r.validate_type(graph, member('checks'), checks), r.ValidatedValue, kind)
+        self.assertEqual(member('project', 'name').name, 'EngineStatusText')
+        self.assertEqual(member('reviewer', 'can_answer').name, 'QueueNullableFlag')
+        self.assertEqual(member('missing', 'field').name, 'QueueContextMissingField')
+        self.assertEqual(set(graph.types[member('objections', 'verdict').name].shape.values),
+                         {'must-revise', 'reject-narrow', 'human-decision-required'})
+        address = inner('reviewer', 'address')
+        for path in (('claim', 'approver_address'), ('objections', 'reviewer_address'),
+                     ('objections', 'claim_approver_address')):
+            self.assertEqual(inner(*path), address)
+
+        def bounds(ref, minimum, maximum, valid, invalid):
+            shape = graph.types[ref.name].shape
+            self.assertEqual((shape.min_length, shape.max_length), (minimum, maximum))
+            for value in valid:
+                self.assertIsInstance(r.validate_type(graph, ref, value), r.ValidatedValue)
+            for value in invalid:
+                self.assertIsInstance(r.validate_type(graph, ref, value), r.ValidationFailure)
+
+        for name in ('claim', 'requests'):
+            bounds(inner(name, 'subject'), 1, 400, ['x', '🍐' * 400],
+                   ['', 'a' * 401, 'bad\x00subject', 'bad\rsubject', 'bad\nsubject'])
+        bounds(inner('files', 'label'), 1, 8192, ['x', 'x' * 8192], ['', 'x' * 8193])
+        bounds(inner('files', 'repository'), 1, 32, ['0', 'r' * 32, 'r-1'], ['', '-r', 'R', 'r/a', 'r' * 33])
+        bounds(address, 1, 119, ['operator', 'a.planner', _CONTEXT_ADDRESS],
+               ['', 'é.reviewer', _CONTEXT_ADDRESS + 'x'])
+        result = _context_vector('1', 'true', 'review', 'operator')
+        result['files'][0]['label'] = 'x' * 8192
+        self._context_wire(graph, result)
+        for path, maximum in [(('files',), 1170), (('requests',), 1170), (('objections', 'files'), 1170),
+                              (('objections',), 64), (('missing',), 7153), (('checks',), 2)]:
+            ref = member(*path)
+            self.assertEqual(graph.types[ref.name].shape.max_items, maximum)
+            row = result[path[0]][0] if len(path) == 1 else result['objections'][0]['files'][0]
+            self.assertIsInstance(r.validate_type(graph, ref, [row] * maximum), r.ValidatedValue)
+            failure = r.validate_type(graph, ref, [row] * (maximum + 1))
+            self.assertEqual(failure, r.ValidationFailure('array', ()))
+
+    def test_context_widths(self):
+        from relay_engine import api_wire
+
+        graph = self._context_registry()
+        for width in _CONTEXT_WIDTHS:
+            result = _context_vector(width, 'true', 'review', 'operator')
+            self._context_wire(graph, result)
+            for path, invalid in _context_narrow_values(width):
+                failure = r.validate_operation_result(graph, 'queue.context', invalid, None)
+                self.assertIsInstance(failure, r.ValidationFailure)
+                self.assertEqual(failure.path, path)
+                with self.assertRaisesRegex(ValueError, 'invalid_response'):
+                    api_wire.encode_api_response({'request_id': '1', 'result': invalid}, graph,
+                                                 'queue.context', None)
+
+    def test_context_missing_member(self):
+        graph = self._context_registry()
+        result = _context_vector('9', None, 'review', None)
+        self._context_wire(graph, result)
+        # The conditional rule belongs to the producer. The nullable member remains required.
+        row = result['missing'][-1]
+        self.assertEqual(row['field'], 'objection_reviewer_address')
+        row['review_handle'] = None
+        self._context_wire(graph, result)
+        del row['review_handle']
+        failure = r.validate_operation_result(graph, 'queue.context', result, None)
+        self.assertIsInstance(failure, r.ValidationFailure)
+        self.assertEqual(failure, r.ValidationFailure(
+            'missing_member', ('missing', str(len(result['missing']) - 1), 'review_handle')))
+
+    def test_context_flags(self):
+        graph = self._context_registry()
+        self.assertEqual(graph.types['QueueNullableFlag'].shape, d.Nullable(d.TypeRef('QueueFlag')))
+        self.assertEqual(graph.types['QueueFlag'].shape, d.LiteralSet(('false', 'true')))
+        for flag in ('true', 'false', None):
+            self._context_wire(graph, _context_vector('1', flag, 'review', 'operator'))
+        for flag in (True, False, '1', 'True', 'unknown'):
+            result = _context_vector('1', flag, 'review', 'operator')
+            failure = r.validate_operation_result(graph, 'queue.context', result, None)
+            self.assertIsInstance(failure, r.ValidationFailure)
+            self.assertEqual(failure.path, ('reviewer', 'can_answer'))
+
+    def test_context_approvers(self):
+        graph = self._context_registry()
+        self.assertEqual(len(_CONTEXT_ADDRESS.encode('ascii')), 119)
+        for result in _context_vectors():
+            self._context_wire(graph, result)
+        result = _context_vector('1', 'true', 'review', 'operator')
+        result['objections'][0]['claim_approver_address'] = 'other.planner'
+        self._context_wire(graph, result)
+
+    def test_context_unsigned_stable(self):
+        # Canonical definitions from 6b149b30, also checked at the Task 4 parent.
+        defs = json.loads(self.export(self._context_registry()).canonical_bytes)['$defs']
+        for name, expected in {
+            'QueueFlag': '2964fb4b2b040ca3a2b22ead1774e7270340893db5cf727e89c7b7324dbe5370',
+            'QueueGetResult': '09673342556a233352ff570c4270cdf7b4bf28c5b15e5fbd3658f53be03acf80',
+            'QueueListResult': '76f21d1afe17615662018ac5b27ced02b528b97896d308de2e376f2084e2c7d4',
+            'QueuePinsVerificationHeld': 'ddec483237861e1eb3738c74e18362ed912cac3e28c1825ede586ae34b676d42',
+            'QueuePinsVerificationHeldKind': '7b55c98207c5601539c8292a925eab16caf9be4e85d3057f8470584e11602ab3',
+        }.items():
+            self.assertEqual(hashlib.sha256(jcs.jcs_encode(defs[name])).hexdigest(), expected, name)
+        for name, shape in defs.items():
+            if name.startswith('Queue') and not name.startswith('QueueContext'):
+                self.assertNotIn('approver_address', shape.get('properties', {}), name)
+                self.assertNotIn('claim_approver_address', shape.get('properties', {}), name)
 
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -555,6 +731,66 @@ class TestToolchain(unittest.TestCase):
             self.assertFalse(exact_version(name, 'unparseable'))
 
 
+_CONTEXT_WIDTHS = ('1000000000000000', '18446744073709551615')
+_CONTEXT_ADDRESS = 'a' * 64 + '.orchestrator-reviewer@' + 'p' * 32
+
+
+def _context_vector(width, flag, origin, approver):
+    """Wire values only. Width probes do not model a ledger's handle allocation."""
+    missing = []
+
+    def absent(field, handle=None):
+        missing.append(dict(field=field, number=None, request_index=None, review_handle=handle))
+
+    if flag is None:
+        absent('can_answer')
+        absent('reviewer_address')
+    if approver is None:
+        absent('claim_approver_address')
+        absent('objection_claim_approver_address', width)
+    absent('objection_reviewer_address', width)
+    return dict(
+        item_id='00000000-0000-7000-8000-000000000001', item_revision='1',
+        observed_at_ms=width, observed_handle=width,
+        project=dict(project_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name='example'),
+        claim=dict(handle=width, kind='plan', origin=origin, subject='Review this plan',
+                   approver_address=approver),
+        review_request=dict(handle=width),
+        reviewer=dict(address=None if flag is None else 'team.reviewer', can_answer=flag),
+        checks=['one', 'two'], state='pending',
+        requests=[dict(index='1', handle=width, subject='File to review')],
+        files=[dict(number='1', lock_ref=width, label='plan.md', label_state='shown',
+                    repository='repo', digest='a' * 64, request_index='1')],
+        objections_total=width,
+        objections=[dict(review_handle=width, reviewer_address=None, verdict='must-revise',
+                         claim_handle=width, claim_approver_address=approver, files=['1'])],
+        missing=missing)
+
+
+def _context_vectors():
+    for width in _CONTEXT_WIDTHS:
+        for flag, origin, approver in (
+                ('true', 'review', _CONTEXT_ADDRESS), ('false', 'stamp', 'plan.reviewer'),
+                ('true', 'review', 'operator'), (None, 'review', None)):
+            yield _context_vector(width, flag, origin, approver)
+        # No reviewer was asked. Neither null indicates an unreadable field.
+        unassigned = _context_vector(width, 'true', 'review', 'operator')
+        unassigned.update(review_request=None, reviewer=None, objections_total='0', objections=[], missing=[])
+        yield unassigned
+
+
+def _context_narrow_values(width):
+    for path in (('item_revision',), ('files', 0, 'number'), ('files', 0, 'request_index'),
+                 ('requests', 0, 'index'), ('objections', 0, 'files', 0),
+                 ('missing', 0, 'number'), ('missing', 0, 'request_index')):
+        result = _context_vector(width, 'true', 'review', 'operator')
+        parent = result
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = width
+        yield tuple(map(str, path)), result
+
+
 def consumer_scenarios():
     from relay_engine import api_protocol as p, api_schema, api_wire as w
     compiled = load_generator().build_registry()
@@ -622,6 +858,7 @@ def consumer_scenarios():
                 condition_key='{"generation":7,"seat_id":"s-a"}',
                 raised_position='1', raised_at_ms='10', events_position='2')
     queue_rows = (
+        *(('queue.context', {'item_id': result['item_id']}, result) for result in _context_vectors()),
         ('queue.allows', {}, {'rows': [dict(sender_project_id='p', receiver_project_id='q',
             granted_at='100', revision='1', restore_job='')], 'unreadable': ['r']}),
         ('queue.revoke', dict(sender_project_id='p', receiver_project_id='q',
@@ -655,6 +892,10 @@ def consumer_scenarios():
         add({'action': 'encode_result', 'id': '4', 'type': spec.result_ref.name, 'value': result},
             {'hex': frame(response)})
         decode(response, op, '4')
+
+    for width in _CONTEXT_WIDTHS:
+        for _, invalid in _context_narrow_values(width):
+            decode({'request_id': '4', 'result': invalid}, 'queue.context', '4', valid=False)
 
     for arm in compiled.arms:
         cause = compiled.types[arm.cause_type.name].shape
@@ -1105,7 +1346,7 @@ class TestGeneratedConsumers(unittest.TestCase):
             'delivery.acknowledge', 'delivery.claim', 'delivery.list', 'delivery.wait',
             'engine.project-start', 'engine.project-stop', 'engine.status', 'engine.stop',
             'operator.terminal-act', 'operator.terminal-challenge',
-            'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema', 'queue.allows', 'queue.answer', 'queue.dismiss',
+            'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema', 'queue.allows', 'queue.answer', 'queue.context', 'queue.dismiss',
             'queue.dismiss-all', 'queue.get', 'queue.list', 'queue.open', 'queue.raise',
             'queue.revoke', 'queue.withdraw', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
             'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'seat.unseat', 'session.doorbell-state', 'session.end',

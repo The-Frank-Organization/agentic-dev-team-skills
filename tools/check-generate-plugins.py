@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import datetime
 import io
@@ -1625,9 +1626,20 @@ def run_check(name: str, check: Callable[[], object]) -> tuple[bool, object | No
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--claude-only", action="store_true", help="run only Claude validation")
+    selection.add_argument("--without-claude", action="store_true", help="skip Claude validation")
+    args = parser.parse_args()
+
     if not GENERATOR.is_file():
         print("FAIL generator present: generate-plugins.py not found")
         return 1
+
+    claude = ("per-plugin Claude validation", check_claude_plugin_validation)
+    if args.claude_only:
+        passed, _ = run_check(*claude)
+        return int(not passed)
 
     failures = 0
     for name, check in (
@@ -1665,7 +1677,9 @@ def main() -> int:
         install_metadata_passed, _ = run_check("cold-install metadata refusal", check_install_metadata_refusal)
         cold_install_passed, installations = run_check("cold install", lambda: check_cold_install(scratch_base))
         no_banner_passed, _ = run_check("no banner in comment-free formats", check_no_json_banner)
-        validator_passed, _ = run_check("per-plugin Claude validation", check_claude_plugin_validation)
+        validator_passed = True
+        if not args.without_claude:
+            validator_passed, _ = run_check(*claude)
         if not no_banner_passed:
             failures += 1
         if not validator_passed:
