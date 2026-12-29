@@ -527,6 +527,7 @@ class ProvisioningTests(unittest.TestCase):
                     return result
 
                 try:
+                    self.assertEqual(line(), 'relay-monitor: armed for platform.reviewer')
                     for relay in expected:
                         actual = line()
                         self.assertTrue(actual.startswith(f'relay: {relay} from '), (relay, actual))

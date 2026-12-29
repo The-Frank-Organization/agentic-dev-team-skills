@@ -1,4 +1,4 @@
-"""Private controls for guarded --barrier. Never use the account approval folder."""
+"""Private controls for guarded --barrier and --private. Never use the account approval folder."""
 
 import contextlib
 import copy
@@ -29,6 +29,11 @@ SANDBOX = "/usr/bin/sandbox-exec"
 DIRECT = [PY, "-B", "-m", "unittest"]
 QUIET, OTHER, THIRD = (str(uuid.uuid4()) for _ in range(3))
 OPTIONS = ["--barrier", "--quiet-project", QUIET]
+PRIVATE_NAMES = (
+    "relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal",
+    "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs",
+)
+WORKER_CASE = "example.Case.test_worker"
 
 
 def read(path):
@@ -183,6 +188,96 @@ class Rules(Private):
             choose(args)
         self.assertIn("tools/example.py", str(err.exception))
         self.assertIn(digest(self.fixture), str(err.exception))
+
+    # These four cases are portable. No sandbox or test process starts here.
+    def test_private_rejects_other_modes(self):
+        import seal_barrier as b
+        for options, platform, sandboxed, reason in (
+                (["--barrier"], "darwin", False, "--barrier"),
+                (["--quiet-project", QUIET], "darwin", False, "--quiet-project"),
+                (OPTIONS, "darwin", False, "--barrier"),
+                ([], "linux", False, "macOS"),
+                ([], "darwin", True, "unsandboxed")):
+            out = self.base / "unused"
+            with self.subTest(options=options, platform=platform), \
+                    mock.patch.object(b.sys, "platform", platform), \
+                    mock.patch.object(b, "SANDBOX", Path(PY)), \
+                    mock.patch.object(b, "in_sandbox", return_value=sandboxed), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected launch")), \
+                    contextlib.redirect_stderr(io.StringIO()) as stream, self.assertRaises(SystemExit) as err:
+                self.guard.main(["guarded", "--private", *options, "--out", str(out),
+                                 "--", *DIRECT, PRIVATE_NAMES[0]], environ=self.env)
+            self.assertEqual(err.exception.code, 2)
+            message = stream.getvalue().splitlines()[-1]
+            self.assertIn("--private", message)
+            self.assertIn(reason, message)
+            self.assertNotIn("unrecognized arguments", message)
+            self.assertFalse(out.exists())
+
+    def test_private_needs_one_listed_test(self):
+        import seal_barrier as b
+        first, second = PRIVATE_NAMES
+        module, cls, _ = first.rsplit(".", 2)
+        for args in (DIRECT, DIRECT + [module], DIRECT + [module + "." + cls],
+                     DIRECT + [first, second], DIRECT + [first, first],
+                     DIRECT + [first + ".extra"], DIRECT + ["example.Case.test_ok"],
+                     [PY, "-m", "unittest", first]):
+            out = self.base / uuid.uuid4().hex
+            with self.subTest(args=args), contextlib.chdir(self.base), \
+                    mock.patch.object(b.sys, "platform", "darwin"), \
+                    mock.patch.object(b, "SANDBOX", Path(PY)), \
+                    mock.patch.object(b, "in_sandbox", return_value=False), \
+                    mock.patch.object(b, "CHECKOUT", self.base), \
+                    mock.patch.object(b, "denied_paths", return_value=synthetic(self.base), create=True), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected launch")):
+                self.assertEqual(self.guard.main(["guarded", "--private", "--out", str(out),
+                                                  "--", *args], environ=self.env), 2)
+                result = read(out / "result.json")
+                self.assertIsNone(result["command_exit"])
+                self.assertRegex(result["error"], "listed test|unittest")
+                self.assertFalse((out / "guarded-child.json").exists())
+
+    def test_private_rows_have_a_valid_form(self):
+        import ast
+        import seal_barrier as b
+        self.assertEqual(set(b.PRIVATE), set(PRIVATE_NAMES))
+        for name, item in b.PRIVATE.items():
+            module, cls, method = name.rsplit(".", 2)
+            self.assertEqual(item.file, "tools/" + module.replace(".", "/") + ".py")
+            self.assertEqual(item.digests, ())
+            tree = ast.parse((b.CHECKOUT / item.file).read_bytes())
+            case, = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls]
+            self.assertIn(method, [n.name for n in case.body if isinstance(n, ast.FunctionDef)])
+
+    def test_private_output_is_checked_by_text(self):
+        import seal_barrier as b
+        import unicodedata
+        seal = self.base / "private" / "Séál"
+        seal.mkdir()
+        account = self.base / "account"
+        account.mkdir()
+        denied = (seal, account)
+        link = self.base / "linked"
+        link.symlink_to(seal.parent)
+        seal.parent.chmod(0)
+        self.addCleanup(seal.parent.chmod, 0o700)
+        for bad in (seal, seal / "child", seal.parent / ".." / "private" / seal.name,
+                    Path(unicodedata.normalize("NFD", str(seal).swapcase())) / "child",
+                    Path("/System/Volumes/Data" + str(seal)), Path("/.vol/1/2"),
+                    account, account / "output"):
+            with self.subTest(bad=bad), mock.patch.object(os, "lstat", side_effect=AssertionError("late")), \
+                    mock.patch.object(os, "stat", side_effect=AssertionError("late")), \
+                    mock.patch.object(os, "mkdir", side_effect=AssertionError("late")), \
+                    self.assertRaises(ValueError):
+                b.private_output(bad, denied)
+        with self.assertRaises(ValueError):
+            b.private_output(link / "out", denied)
+        with contextlib.chdir(self.base):
+            out = b.private_output(Path("new/../output"), denied)
+        self.assertEqual(out, self.base / "output")
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+        with self.assertRaises(ValueError):
+            b.private_output(out, denied)
 
     def test_production_rows_have_a_valid_form(self):
         import seal_barrier as b
@@ -390,6 +485,89 @@ def approval_folder(store, seal):
     return seal
 
 
+def synthetic(base):
+    return base / "protected" / "seal", base / "account"
+
+
+def configure_worker(b, guard, base, mode):
+    """Add two synthetic denials. Leave the guard's own denials in place."""
+    if not hasattr(b, "PRIVATE"):
+        return  # Let the unchanged parser report the missing option on the red run.
+    b.PRIVATE = {WORKER_CASE: b.Row("tools/example.py", (), ())}
+    targets = synthetic(base)
+    original_paths = b.denied_paths
+    b.denied_paths = lambda: (*original_paths(), *targets)
+    if mode == "unreadable":
+        for module, names in ((guard, ("_seal_path", "seal_record", "_seal_output")),
+                              (b, ("launch_input", "access_paths", "deny_part", "descriptors"))):
+            for name in names:
+                setattr(module, name, mock.Mock(side_effect=AssertionError(name)))
+
+    if mode in ("omit-seal", "omit-account", "wrong-path"):
+        make = b.private_profile
+
+        def altered(denied, own, docker):
+            profile = make(denied, own, docker)
+            target = b.quoted(targets[int(mode == "omit-account")])
+            assert target in profile
+            if mode == "wrong-path":
+                return profile.replace(target, b.quoted(base / "wrong"))
+            return "\n".join(line for line in profile.splitlines()
+                             if "(deny " not in line or target not in line)
+
+        b.private_profile = altered
+
+    original = b.launch_argv
+
+    def launch(direct, profile, source):
+        cfg = read(source)
+        worker, canary = Path(cfg["worker"]), Path(cfg["canary"])
+        out = source.parent
+        (out / "created").write_text(json.dumps([str(worker), str(canary)]))
+        binding = worker / "site/usercustomize.py"
+        if mode == "no-binding":
+            binding.unlink()
+        elif mode == "other-home":
+            binding.write_text("import pwd\n_saved = pwd.getpwuid\n"
+                               "def _wrong(uid):\n"
+                               "    row = list(_saved(uid))\n"
+                               f"    row[5] = {str(base / 'other')!r}\n"
+                               "    return pwd.struct_passwd(row)\npwd.getpwuid = _wrong\n")
+        elif mode == "omit-canary":
+            # Permit one synthetic canary only. No genuine target changes.
+            profile += f"\n(allow file-read* (subpath {b.quoted(canary)}))"
+        elif mode == "bad-profile":
+            profile = "("
+        elif mode == "bad-env":
+            cfg["env_sha256"] = "0" * 64
+        if mode in ("omit-canary", "bad-profile", "bad-env"):
+            cfg["profile_sha256"] = hashlib.sha256(profile.encode()).hexdigest()
+            source.write_text(json.dumps(cfg))
+        cmd = original(direct, profile, source)
+        if mode == "missing-sandbox":
+            cmd[0] = str(base / "absent")
+        return cmd
+
+    b.launch_argv = launch
+    if mode == "hold":
+        wait = b.PrivateLaunch.wait_for_checks
+        accept = b.PrivateLaunch.accept
+
+        def track(self, child, pending):
+            self.signals = pending
+            wait(self, child, pending)
+
+        def hold(self):
+            from relay_engine.tests.wait_support import wait_until
+            (self.out / "held").touch()
+            wait_until(lambda: self.signals or (self.out / "release").exists(), describe=lambda: "guard held")
+            if not self.signals:
+                accept(self)
+
+        b.PrivateLaunch.wait_for_checks = track
+        b.PrivateLaunch.accept = hold
+
+
 def private_main(base, mode, args, *, store=None, seal=None):
     """Run the real parser and guard with private data only."""
     sys.path.insert(0, str(TOOLS))
@@ -398,6 +576,9 @@ def private_main(base, mode, args, *, store=None, seal=None):
     guard = runner(root)
     b.CHECKOUT = base
     b.APPROVED = {"example": row(b, base)}
+    if mode.startswith("worker-"):
+        configure_worker(b, guard, base, mode.removeprefix("worker-"))
+        return guard.main(args, environ=dict(os.environ))
     original = b.launch_argv
 
     def launch(direct, profile, source):
@@ -507,6 +688,186 @@ def append(path):
         stream.write(b"+")
 
 
+def forbidden(operation, *args):
+    try:
+        operation(*args)
+    except OSError as error:
+        if error.errno == errno.EPERM:
+            return
+        raise
+    raise AssertionError(f"access allowed: {operation} {args}")
+
+
+def check_access(base):
+    lib = ctypes.CDLL(None, use_errno=True)
+
+    def clone(src, dst):
+        if lib.clonefile(os.fsencode(src), os.fsencode(dst), 0):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+
+    seal, account = synthetic(base)
+    incoming = base / "outside/incoming"
+    outgoing = base / "outside/outgoing"
+    for folder in (seal, account):
+        item = folder / "item"
+        new = folder / "new"
+        forbidden(folder.lstat)
+        forbidden(item.stat)
+        forbidden(os.listdir, folder)
+        forbidden(item.read_bytes)
+        forbidden(new.touch)
+        for src, dst in ((incoming, new), (item, outgoing)):
+            for operation in (os.rename, os.link, clone):
+                forbidden(operation, src, dst)
+        for alias in (Path("/System/Volumes/Data" + str(folder)), folder.with_name(folder.name.upper())):
+            forbidden(alias.lstat)
+            forbidden((alias / "item").read_bytes)
+    forbidden(os.listdir, seal.parent)
+    neighbour = seal.parent / "neighbour/data"
+    neighbour.write_bytes(b"usable")
+    if neighbour.read_bytes() != b"usable":
+        raise AssertionError("neighbour unavailable")
+
+
+def check_home(case, worker, executable):
+    from pwd import getpwuid
+    from relay_engine.account_paths import account_home
+    from relay_engine.approval_seal import production_root
+
+    home = worker / "home"
+    case.assertEqual(sys.executable, executable)
+    case.assertEqual(os.environ["HOME"], str(home))
+    case.assertEqual(getpwuid(os.getuid()).pw_dir, str(home))
+    case.assertEqual(pwd.getpwuid(os.getuid()).pw_dir, str(home))
+    case.assertEqual(account_home(), str(home))
+    seal = home / "Library/Application Support/adt-approval-seal"
+    case.assertEqual(production_root(), seal)
+    for folder in (worker, home, seal.parent.parent, seal.parent, seal):
+        case.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+    for name in ("TMPDIR", "TMP", "TEMP", "SQLITE_TMPDIR"):
+        case.assertEqual(os.environ[name], str(worker / "tmp"))
+    case.assertNotIn("PYTHONNOUSERSITE", os.environ)
+    case.assertEqual(os.environ["PYTHONPATH"].split(os.pathsep)[:2],
+                     [str(Path.cwd() / "tools"), str(worker / "site")])
+    return seal
+
+
+def approve(case, seal, projects, label):
+    """Use real service records in a fixture folder. Read them back after the overlap."""
+    from relay_engine.approval_seal import SealService
+    from relay_engine.seal_types import EventRow
+    service = SealService(seal, runtime_instance_id=str(uuid.uuid4()),
+                          clock_ms=lambda: 1234, report=lambda report: None)
+    chains = {project: str(uuid.uuid4()) for project in projects}
+    for project, chain in chains.items():
+        with (seal.parent / chain).open("xb") as ledger:
+            service.set_current(project, chain, ledger_fd=ledger.fileno(), expected=None, bind="first")
+        number = service.reserve(project, chain, kind="approve", subject=label, payload=b'{"verdict":"approve"}',
+                                 transaction=1, declared_kinds=("approve",))
+        case.assertEqual(number, 1)
+        previous = None
+        for index, kind in enumerate(("start", "approve")):
+            event = EventRow(project, chain, index, kind, {"subject": label}, 1234)
+            data = service.seal_record(event, previous and previous.mac, previous and previous.key_id)
+            case.assertIsNotNone(data)
+            case.assertTrue(service.folder.publish_record(project, chain, index, data))
+            previous = service.read_record(project, chain, index)
+
+    def verify():
+        case.assertEqual({p.name for p in (seal / "projects").iterdir()}, set(projects))
+        for project, chain in chains.items():
+            case.assertEqual(service.current_chain(project), chain)
+            case.assertEqual(service.counter_head(project, chain), 1)
+            case.assertEqual(service.folder.record_head(project, chain), 1)
+            record = service.read_record(project, chain, 1)
+            case.assertEqual(record.prev_mac, service.read_record(project, chain, 0).mac)
+            case.assertEqual(record.event, dict(kind="approve", payload={"subject": label}, at_ms=1234))
+            entry, = service.reservations_above(project, chain, 0)
+            case.assertTrue(entry.sealed)
+            case.assertEqual((entry.kind, entry.subject, entry.payload), ("approve", label, {"verdict": "approve"}))
+
+    verify()
+    return verify
+
+
+def worker_case(case):
+    out = Path(os.environ["FIXTURE_OUT"])
+    (out / "started").touch()
+    mode = os.environ["FIXTURE_MODE"]
+    worker = Path(read(out / "created")[0])
+    base = Path.cwd()
+    if mode == "access":
+        check_access(base)
+        for detached in (False, True):
+            subprocess.run([PY, "-B", HERE, "access", base], check=True, timeout=60, start_new_session=detached)
+    elif mode == "isolated":
+        subprocess.run(isolated("isolated-read", *synthetic(base)), check=True, timeout=60)
+    elif mode in ("home", "pair"):
+        seal = check_home(case, worker, os.environ["FIXTURE_PY"])
+        case.assertEqual(list(seal.iterdir()), [])
+        if mode == "home":
+            subprocess.run([PY, "-B", HERE, "home", worker, PY], check=True, timeout=60)
+        else:
+            verify = approve(case, seal, os.environ["FIXTURE_PROJECTS"].split(","), out.name)
+            (out / "ready").touch()
+            wait_path(out / "peer")
+            other = Path((out / "peer").read_text())
+            case.assertNotEqual(other, worker)
+            forbidden(other.stat)
+            forbidden(os.listdir, other)
+            forbidden((other / "new").touch)
+            verify()
+            (out / "checked").touch()
+            wait_path(out / "end")
+    elif mode in ("change", "remove"):
+        path = out / "barrier-checks.json"
+        original = read(path)
+        (out / "first").write_bytes(path.read_bytes())
+        if mode == "change":
+            original["completed_ns"] -= 1
+            path.write_text(json.dumps(original))
+        else:
+            path.unlink()
+    elif mode in ("leftover", "detached"):
+        # The helper does not share the guard's pipes. The parent test releases
+        # a detached helper after the guard exits, including on assertion failure.
+        proc = subprocess.Popen(isolated("linger", out, *synthetic(base)),
+                                start_new_session=mode == "detached", stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait_path(out / "alive")
+        case.assertIsNone(proc.poll())
+        if mode == "leftover":
+            os._exit(0)
+        proc.returncode = 0  # It outlives the guard. Its parent test ends it.
+    elif mode == "red":
+        case.fail("fixture red")
+    elif mode == "signal":
+        (out / "ready").touch()
+        wait_path(out / "end")
+
+
+def worker_helper(action, args):
+    if action == "access":
+        check_access(Path(args[0]))
+    elif action == "home":
+        check_home(unittest.TestCase(), Path(args[0]), args[1])
+    else:
+        if action == "linger":
+            out = Path(args.pop(0))
+            (out / "pid").write_text(str(os.getpid()))
+            (out / "alive").touch()
+            wait_path(out / "probe")
+        for folder in map(Path, args):
+            forbidden(folder.lstat)
+            forbidden((folder / "item").read_bytes)
+            forbidden((folder / "new").touch)
+        if action == "linger":
+            (out / "denied").touch()
+            wait_path(out / "stop")
+    return 0
+
+
 def isolated(*args):
     return [PY, "-I", "-B", "-S", str(HERE), *map(str, args)]
 
@@ -561,6 +922,242 @@ if sys.platform == "darwin":
 
         def policy(self, b):
             return b.make_profile(self.root, self.canary, self.env)
+
+        @contextlib.contextmanager
+        def worker(self, mode, projects=()):
+            seal, account = synthetic(self.base)
+            for folder in (seal, account):
+                if not folder.exists():
+                    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    (folder / "item").write_text("synthetic")
+            (seal.parent / "neighbour").mkdir(exist_ok=True)
+            if "worker_case" not in self.fixture.read_text():
+                self.fixture.write_text("import unittest\nfrom release_check_tests.test_seal_barrier import worker_case\n"
+                                        "class Case(unittest.TestCase):\n    test_worker = worker_case\n")
+            out = self.base / uuid.uuid4().hex
+            prefix = ["/usr/bin/env", "PYTHONNOUSERSITE=1", "HOME=/wrong", "TMPDIR=/wrong",
+                      "TMP=/wrong", "TEMP=/wrong", "SQLITE_TMPDIR=/wrong",
+                      f"FIXTURE_OUT={out}", f"FIXTURE_MODE={mode}", f"FIXTURE_PY={PY}",
+                      "FIXTURE_PROJECTS=" + ",".join(projects)]
+            args = [*prefix, *DIRECT, "-v", WORKER_CASE]
+            cmd = [PY, "-I", "-B", str(HERE), "guard", str(self.base), "worker-" + mode,
+                   "guarded", "--out", str(out), "--private", "--", *args]
+            env = dict(self.env, PYTHONPATH=os.pathsep.join((str(self.tools), str(TOOLS))))
+            log = out.with_suffix(".log")
+            with contextlib.ExitStack() as stack:
+                stream = stack.enter_context(log.open("xb"))
+                stdin = stack.enter_context((account / "item").open("rb")) if mode == "fd" else subprocess.DEVNULL
+                if mode == "unreadable":
+                    seal.parent.chmod(0)
+                    stack.callback(seal.parent.chmod, 0o700)
+                proc = stack.enter_context(subprocess.Popen(cmd, cwd=self.base, env=env, stdin=stdin,
+                                                           stdout=stream, stderr=stream))
+                try:
+                    yield out, proc
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+                        proc.wait(timeout=60)
+                    for name in ("probe", "stop"):
+                        if (out / "alive").exists():
+                            (out / name).touch(exist_ok=True)
+
+        def marker(self, job, name):
+            from relay_engine.tests.wait_support import wait_until
+            out, proc = job
+            marker = out / name
+            wait_until(lambda: marker.exists() or proc.poll() is not None, describe=lambda: str(marker))
+            if not marker.exists():
+                self.fail(out.with_suffix(".log").read_text())
+
+        def finish_worker(self, job, expected):
+            out, proc = job
+            status = proc.wait(timeout=90)
+            log = out.with_suffix(".log").read_text()
+            self.assertNotIn("unrecognized arguments", log)
+            self.assertEqual(status, expected, log)
+            result = read(out / "result.json")
+            self.assertEqual(result["exit"], expected)
+            self.assertEqual(result["argv"][-6:], [*DIRECT, "-v", WORKER_CASE])
+            if expected == 0:
+                self.assertIn("Ran 1 test", log)
+                self.assertTrue(log.rstrip().endswith("OK"), log)
+                self.assertEqual(result["command_exit"], 0)
+                self.assertIsNone(result["error"])
+                self.assertEqual(result["private"]["row"], WORKER_CASE)
+            return result
+
+        def run_worker(self, mode="ok", expected=0):
+            with self.worker(mode) as job:
+                return job[0], self.finish_worker(job, expected)
+
+        def test_private_never_reads_the_approval_folder(self):
+            self.run_worker("unreadable")
+
+        def test_private_denies_each_access(self):
+            self.run_worker("access")
+
+        def test_private_account_is_bound(self):
+            self.run_worker("home")
+
+        def test_private_refuses_without_binding(self):
+            for mode in ("no-binding", "other-home"):
+                with self.subTest(mode=mode):
+                    out, result = self.run_worker(mode, 2)
+                    self.assertIn("binding", result["error"])
+                    self.assertIsNone(result["command_exit"])
+                    self.assertFalse((out / "started").exists())
+            self.run_worker("home")  # Includes PYTHONNOUSERSITE=1 on the command.
+
+        def test_private_child_without_binding_is_denied(self):
+            self.run_worker("isolated")
+
+        def overlap(self, outside):
+            seal, _ = synthetic(self.base)
+            with contextlib.ExitStack() as stack:
+                jobs = []
+                for project in (OTHER, THIRD):
+                    job = stack.enter_context(self.worker("pair", (QUIET, project)))
+                    self.marker(job, "ready")
+                    jobs.append(job)
+                left, right = [job[0] for job in jobs]
+                workers = [Path(read(out / "created")[0]) for out in (left, right)]
+                self.assertNotEqual(*workers)
+                before = snapshot(seal)
+                if outside:
+                    verify = approve(self, seal, (QUIET,), "outside")
+                    after = snapshot(seal)
+                    self.assertNotEqual(before, after)
+                else:
+                    after = before
+                for out, peer in zip((left, right), reversed(workers)):
+                    target = out / "peer"
+                    tmp = out / "tmp"
+                    tmp.write_text(str(peer))
+                    tmp.rename(target)
+                for job in jobs:
+                    self.marker(job, "checked")
+                    self.assertIsNone(job[1].poll())
+                for out in (left, right):
+                    (out / "end").touch()
+                runs = [self.finish_worker(job, 0)["private"] for job in jobs]
+                self.assertLess(max(r["go_ns"] for r in runs), min(r["end_ns"] for r in runs))
+                self.assertEqual(snapshot(seal), after)
+                if outside:
+                    verify()
+
+        def test_two_private_workers_overlap(self):
+            self.overlap(False)
+
+        def test_approval_during_private_runs(self):
+            self.overlap(True)
+
+        def test_private_refuses_without_proof(self):
+            for mode, cause in (("omit-seal", "sandbox_check"), ("omit-account", "sandbox_check"),
+                                ("omit-canary", "canary"), ("wrong-path", "sandbox_check"),
+                                ("fd", "descriptor"), ("bad-env", "environment"),
+                                ("bad-profile", None), ("missing-sandbox", "absent")):
+                with self.subTest(mode=mode):
+                    out, result = self.run_worker(mode, 2)
+                    self.assertTrue(result["error"])
+                    if cause:
+                        self.assertIn(cause, result["error"])
+                    self.assertIsNone(result["command_exit"])
+                    self.assertFalse((out / "started").exists())
+                    self.assertFalse((out / "barrier-go").exists())
+
+        def test_private_keeps_the_first_proof(self):
+            for mode in ("change", "remove"):
+                with self.subTest(mode=mode):
+                    out, result = self.run_worker(mode, 2)
+                    self.assertEqual(result["command_exit"], 0)
+                    self.assertTrue(result["error"])
+                    self.assertEqual(result["private"]["checks"], read(out / "first"))
+
+        def test_private_start_waits_for_the_guard(self):
+            for interrupt in (False, True):
+                with self.subTest(interrupt=interrupt), self.worker("hold") as job:
+                    out, proc = job
+                    self.marker(job, "held")
+                    self.assertTrue((out / "barrier-checks.json").exists())
+                    self.assertFalse((out / "barrier-go").exists())
+                    self.assertFalse((out / "started").exists())
+                    if interrupt:
+                        proc.terminate()
+                    else:
+                        (out / "release").touch()
+                    result = self.finish_worker(job, 143 if interrupt else 0)
+                    self.assertEqual((out / "started").exists(), not interrupt)
+                    if interrupt:
+                        self.assertEqual(result["signal"], signal.SIGTERM)
+                        self.assertIsNone(result["command_exit"])
+                        self.assertFalse((out / "barrier-go").exists())
+
+        def cleaned(self, out, result):
+            worker, canary = map(Path, read(out / "created"))
+            self.assertNotEqual(worker, canary)
+            for folder in (worker, canary):
+                self.assertEqual(folder.parent, Path("/private/tmp"))
+                self.assertRegex(folder.name, rf"^adt-private-{os.getuid()}-[0-9a-f]{{12}}$")
+                self.assertFalse(os.path.lexists(folder), folder)
+            report = result["private"]
+            self.assertEqual(report["worker"], str(worker))
+            self.assertTrue(report["group_empty"])
+            self.assertTrue(report["removed"])
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(read(out / "guarded-child.json")["pgid"], 0)
+
+        def test_private_cleanup(self):
+            for mode, code in (("ok", 0), ("red", 1), ("signal", 143), ("bad-env", 2)):
+                with self.subTest(mode=mode), self.worker(mode) as job:
+                    if mode == "signal":
+                        self.marker(job, "ready")
+                        job[1].terminate()
+                    result = self.finish_worker(job, code)
+                    self.assertEqual(result["command_exit"], {"signal": -15, "bad-env": None}.get(mode, code))
+                    self.cleaned(job[0], result)
+
+        def test_private_leftover_in_group(self):
+            with self.worker("leftover") as job:
+                out = job[0]
+                result = self.finish_worker(job, 2)
+                self.assertEqual(result["command_exit"], 0)
+                self.assertIn("group", result["error"])
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int((out / "pid").read_text()), 0)
+                self.cleaned(out, result)
+
+        def test_private_detached_descendant_stays_denied(self):
+            from relay_engine.tests.wait_support import wait_until
+            with self.worker("detached") as job:
+                out = job[0]
+                result = self.finish_worker(job, 0)
+                self.cleaned(out, result)
+                pid = int((out / "pid").read_text())
+                self.assertEqual(os.getsid(pid), pid)
+                (out / "probe").touch()
+                wait_path(out / "denied")
+                (out / "stop").touch()
+
+                def gone():
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        return True
+
+                wait_until(gone, describe=lambda: f"detached process {pid}")
+
+        def test_private_result_is_not_strict(self):
+            out, result = self.run_worker()
+            self.assertNotIn("seal_difference", result)
+            for name in ("seal-before.json", "seal-after.json"):
+                self.assertFalse((out / name).exists())
+            report = result["private"]
+            self.assertTrue(report["build"])
+            self.assertLess(report["go_ns"], report["end_ns"])
+            self.assertEqual(report["checks"], read(out / "barrier-checks.json"))
+            self.assertEqual(report["profile_sha256"], hashlib.sha256(result["start"][2].encode()).hexdigest())
+            self.assertNotIn("no-sandbox", result["start"][2])
 
         def test_target_identity(self):
             import seal_barrier as b
@@ -973,6 +1570,8 @@ if sys.platform == "darwin":
 
 
 def helper(action, args):
+    if action in ("access", "isolated-read", "home", "linger"):
+        return worker_helper(action, args)
     if action == "guard":
         if args[1] == "approval":
             return private_main(Path(args[0]), args[1], args[4:], store=Path(args[2]), seal=Path(args[3]))

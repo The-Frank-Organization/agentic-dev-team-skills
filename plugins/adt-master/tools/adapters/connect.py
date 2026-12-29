@@ -1,6 +1,7 @@
 """Connect a host window using the seat-record transaction and one deadline."""
 import os
 from pathlib import Path
+import shlex
 import sys
 import time
 import uuid
@@ -9,7 +10,7 @@ from relay_engine import api_client, lifecycle_paths
 from relay_engine.adt_cli import CommandGroup
 from relay_engine.api_client import ApiClient, ApiErrorValue, EndpointUnavailable, LocalRefusal
 
-from . import pending_ends, seat_record, store_lock, window, window_record
+from . import doorbell_note, pending_ends, seat_record, store_lock, window, window_record
 from .delivery_lines import arrival_line
 from .sign_in import end_and_restore, identity_matches, render_client_fault, render_client_value
 
@@ -26,8 +27,11 @@ MACOS_START_MISMATCH = (
 BUSY = "adt connect: another connect is running on this machine; run this again when it has finished"
 WRITE_FAILED = "adt connect: the seat record for this window could not be written"
 RESTORE_FAILED = "adt connect: the seat record for this window could not be put back; run adt connect again"
-NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool; relays reach you "
-              "at your turn end and when the operator pastes a pointer")
+NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox {seat} "
+              "and read each relay with adt read <relay_id>. The operator may also paste a pointer.")
+CLAUDE_HINT = ('If your role skill is not loaded, load it now. It starts the doorbell. '
+               'Until you see "relay-monitor: armed for {seat}" with your own address, '
+               'check with adt inbox and read each relay with adt read <relay_id>.')
 
 
 SEAT_CHANGED_LINES = {
@@ -140,6 +144,26 @@ def _foreign_more(page):
     return value == "true" or value is True
 
 
+def _codex_hint(seat, thread):
+    # The list check must match the same watch from any installed plugin copy.
+    follow = f"follow --host codex --session {shlex.quote(thread)}"
+    root = str(Path(__file__).resolve().parents[2])
+    for char in ('\\', '"', '$', '`'):
+        root = root.replace(char, "\\" + char)
+    command = (f'{shlex.quote(sys.executable)} "{root}/tools/adapters/relay-monitor.py" '
+               f'{follow} --plugin-root "{root}"')
+    return (
+        "To start the doorbell, call the monitor tool with action list. "
+        f"Only if no watch runs relay-monitor.py {follow}, call the monitor tool with action start, "
+        f'command {command}, and description "Relay arrivals for the seat bound to this session".\n'
+        f'Until you see "relay-monitor: armed for {seat}" with your own address, '
+        f'check with adt inbox {seat} and read each relay with adt read <relay_id>.\n'
+        'If the monitor tool is absent, make no call against it. No doorbell starts in this chat. '
+        f'Check with adt inbox {seat} and read each relay with adt read <relay_id>. '
+        'Do not run adt connect again.'
+    )
+
+
 def run_connect(args, environ, *, open_client, home, clock=time):
     without_monitor_tool = getattr(args, "without_monitor_tool", False)
     connect_end = clock.monotonic() + CONNECT_DEADLINE_S
@@ -174,10 +198,13 @@ def run_connect(args, environ, *, open_client, home, clock=time):
         key = api_client.read_key_file(key_path)
         wait = min(seat_record.TRANSACTION_WAIT_S, max(0.0, service_end - clock.monotonic()))
         with seat_record.transaction(host, host_session_id, home=home, wait_s=wait) as tx:
-            previous = window_record.read(identity.key, home=home)
+            previous = window_record.read_checked(identity.key, home=home)
+            if isinstance(previous, window_record.Unreadable):
+                return _error("adt connect: this command could not read the window record. "
+                              "It did not connect. Tell the operator.")
+            if isinstance(previous, window_record.Absent):
+                previous = None
             connected = previous is not None and previous.connected
-            if connected and not args.switch and os.path.abspath(previous.key_path) != key_path:
-                return _other_seat(previous.seat_address, "the seat of this key")
             ready_path = environ.get("ADT_READY_FILE")
             if ready_path is None and previous is not None:
                 ready_path = previous.ready_path
@@ -189,9 +216,12 @@ def run_connect(args, environ, *, open_client, home, clock=time):
                 identified = client.identify(key, deadline=deadline())
                 if isinstance(identified, ApiErrorValue):
                     return _render(identified, operation_key)
-                if connected and previous.seat_id != identified["seat_id"] and not args.switch:
-                    return _other_seat(previous.seat_address, identified["seat_address"])
-                switching = connected and previous.seat_id != identified["seat_id"] and args.switch
+                same = (connected and previous.project_id == identified["project_id"]
+                        and previous.seat_id == identified["seat_id"])
+                if connected and not same and not args.switch:
+                    return _error("adt connect: this window's record names a different project or seat than this key. "
+                                  "This command did not connect. Tell the operator.")
+                switching = connected and not same and args.switch
                 if switching:
                     first_key = api_client.read_key_file(previous.key_path)
                     first_ready = api_client.read_ready_file(previous.ready_path)
@@ -348,10 +378,14 @@ def run_connect(args, environ, *, open_client, home, clock=time):
         count_cell = f"at least {count[0]} deliverable now"
     else:
         count_cell = f"{count[0]} deliverable now"
-    doorbell_cell = "doorbell unavailable" if without_monitor_tool else "doorbell starts with the host's monitor"
+    doorbell_cell = "doorbell unavailable" if without_monitor_tool else "doorbell not confirmed"
     print(f"connected as {seat} in {project}: {count_cell}; {doorbell_cell}")
     if without_monitor_tool:
-        print(NO_MONITOR)
+        print(NO_MONITOR.format(seat=seat))
+    elif host == "codex":
+        print(_codex_hint(seat, environ["CODEX_THREAD_ID"]))
+    else:
+        print(CLAUDE_HINT.format(seat=seat))
     return 0
 
 
@@ -451,7 +485,47 @@ def run_list(args, environ, *, open_client, home, clock=time):
     return 0
 
 
+def run_doorbell(args, environ, *, home) -> int:
+    if args.switch:
+        return _error("adt connect: --switch requires --key")
+    if args.without_monitor_tool:
+        return _error("adt connect: --without-monitor-tool requires --key")
+    host = window.resolve_host(environ)
+    session = environ.get("CODEX_SESSION_ID" if host == "codex" else "CLAUDE_CODE_SESSION_ID")
+    follow = environ.get("CODEX_THREAD_ID") if host == "codex" else session
+    identity = window.window_identity(environ, os.getpid(), home=home)
+    state = doorbell_note.State("unknown")
+    if isinstance(identity, window.Window) and identity.host == host:
+        state = doorbell_note.doorbell_state(identity.key, follow, host, session, home=home,
+                                             now_ms=time.time_ns() // 1_000_000)
+
+    if state.kind == "unknown":
+        print("doorbell: unknown — this window's record cannot be checked. Use the seat address from your "
+              "boot relay or role instructions with adt inbox, and read each relay with adt read <relay_id>. "
+              "If you know no seat address, follow the reconnect section of your role instructions.")
+    elif state.kind == "not connected":
+        print("doorbell: this window is not connected. This command does not connect. "
+              "Follow the reconnect section of your role instructions.")
+    elif state.kind == "armed":
+        print(f"doorbell: armed for {state.seat} (a follower reported in the last 10 s)")
+    else:
+        if state.kind == "off":
+            reason = state.reason if state.reason.isprintable() else "unknown"
+            if reason not in doorbell_note.LOCAL_EXITS:
+                print(f"doorbell: off ({reason}). Follow the reconnect section of your role instructions.")
+                return 0
+            print(f"doorbell: off ({reason})")
+        elif state.kind == "not started":
+            print("doorbell: not started in this window")
+        else:
+            print(f"doorbell: not heard for {state.seconds} s")
+        print(_codex_hint(state.seat, follow) if host == "codex" else CLAUDE_HINT.format(seat=state.seat))
+    return 0
+
+
 def _command(args):
+    if args.doorbell:
+        return run_doorbell(args, os.environ, home=Path.home())
     if args.list and args.without_monitor_tool:
         return _error("adt connect: --without-monitor-tool requires --key")
     run = run_list if args.list else run_connect
@@ -463,6 +537,7 @@ def _build(commands):
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--key")
     choice.add_argument("--list", action="store_true")
+    choice.add_argument("--doorbell", action="store_true")
     parser.add_argument("--switch", action="store_true")
     parser.add_argument("--without-monitor-tool", action="store_true")
     parser.set_defaults(handler=_command)

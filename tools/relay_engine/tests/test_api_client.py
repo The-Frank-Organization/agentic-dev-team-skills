@@ -1,6 +1,7 @@
 """Client identity, credential and response guards on isolated endpoints."""
 from contextlib import redirect_stdout, redirect_stderr
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, fields, replace
+import hashlib
 import io
 import json
 import os
@@ -184,6 +185,110 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(before, {p: p.read_bytes() for p in self.home.rglob('*') if p.is_file()})
         carrying = {r['op'] for r in requests if secret in json.dumps(r)}
         self.assertEqual(carrying, {'seat.identify', 'session.sign-in', 'session.resume', 'session.end'})
+
+    def test_ready_record_opens_once_and_hashes_the_read(self):
+        self.assertTrue(hasattr(self.c, 'read_ready_record'), 'ready bytes have no digest')
+        _, data = self.start()
+        # The service owns its publication inode through shutdown.
+        folder = self.temp / 'ready-copy'
+        folder.mkdir(mode=0o700)
+        path = folder / 'ready.json'
+        original = json.dumps({**data, 'socket': str(folder / 'api.sock')}).encode()
+        path.write_bytes(original)
+        path.chmod(0o600)
+        expected = self.c.read_ready_file(str(path))
+        replacement = path.with_name('replacement')
+        replacement.write_bytes(original + b'\n')
+        replacement.chmod(0o600)
+
+        # Replace the path after the descriptor check, while decoding the first buffer.
+        decode = json.loads
+
+        def swap(raw):
+            replacement.replace(path)
+            return decode(raw)
+
+        with patch('builtins.open', wraps=open) as opened, patch.object(json, 'loads', swap):
+            first = self.c.read_ready_record(str(path))
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(first, (expected, hashlib.sha256(original).hexdigest()))
+        for _ in range(2):
+            with patch('builtins.open', wraps=open) as opened:
+                second = self.c.read_ready_record(str(path))
+            self.assertEqual(opened.call_count, 1)
+            self.assertEqual(second, (expected, hashlib.sha256(original + b'\n').hexdigest()))
+        with patch('builtins.open', wraps=open) as opened:
+            self.assertEqual(self.c.read_ready_file(str(path)), expected)
+        self.assertEqual(opened.call_count, 1)
+
+    def test_ready_file_result_and_refusals_unchanged(self):
+        self.assertTrue(hasattr(self.c, 'read_ready_record'), 'no checked record reader')
+        path, data = self.start()
+        expected = self.c.ReadyFile(str(path.absolute()), data['socket'], data['store_id'],
+                                    data['build_id'], data['schema_digest'], data['pid'])
+        required = ('format', 'socket', 'store_id', 'build_id', 'schema_digest', 'pid')
+
+        def refuse(name=str(path), kind='ready_file_invalid'):
+            for reader in (self.c.read_ready_record, self.c.read_ready_file):
+                with self.assertRaises(self.c.LocalRefusal) as error:
+                    reader(name)
+                self.assertEqual(error.exception.kind, kind)
+
+        refuse('', 'endpoint_not_selected')
+        path.chmod(0o620)
+        refuse()
+        path.chmod(0o600)
+        path.parent.chmod(0o750)
+        try:
+            refuse()
+        finally:
+            path.parent.chmod(0o700)
+        for value in (data, {**data, 'extra': {}}, {key: data[key] for key in required}):
+            path.write_text(json.dumps(value))
+            self.assertEqual(self.c.read_ready_file(str(path)), expected)
+            self.assertEqual(self.c.read_ready_record(str(path))[0], expected)
+        for key in required:
+            path.write_text(json.dumps({k: v for k, v in data.items() if k != key}))
+            refuse()
+        for change in ({'format': 'other'}, {'socket': str(self.base / 'elsewhere')}):
+            path.write_text(json.dumps({**data, **change}))
+            refuse()
+
+    def test_connect_identity_from_reply(self):
+        reply = {}
+
+        def remember(value):
+            reply.update(value)
+            return value
+
+        ready, requests, _ = self.scripted(change=remember)
+        client = self.c.ApiClient.open(ready)
+        self.addCleanup(client.close)
+        self.assertTrue(hasattr(client, 'connect_identity'), 'validated connect identity missing')
+        identity = client.connect_identity
+        self.assertIsInstance(identity, self.c.ConnectIdentity)
+        self.assertIs(client.connect_identity, identity)
+        names = ('store_id', 'runtime_instance_id', 'build_id', 'schema_digest')
+        self.assertEqual(tuple(f.name for f in fields(identity)), names)
+        self.assertFalse(hasattr(identity, '__dict__'))
+        for name in names:
+            self.assertEqual(getattr(identity, name), reply[name])
+        with self.assertRaises(FrozenInstanceError):
+            identity.store_id = 'other'
+        with self.assertRaises(AttributeError):
+            client.connect_identity = None
+        self.assertEqual([row['op'] for row in requests], ['protocol.connect'])
+
+    def test_connect_identity_absent_without_open(self):
+        registry, digest = self.c._registry_and_digest()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            direct = self.c.ApiClient(peer, registry, digest)
+            self.assertTrue(hasattr(direct, 'connect_identity'), 'no direct-client identity property')
+            self.assertIsNone(direct.connect_identity)
+        wrong, _, _ = self.scripted(change=lambda result: {**result, 'store_id': 'wrong-store'})
+        with self.assertRaises(self.c.EndpointUnavailable) as error:
+            self.c.ApiClient.open(wrong).close()
+        self.assertEqual(error.exception.outcome, 'endpoint_mismatch')
 
     def test_ready_file_checks(self):
         path, data = self.start()

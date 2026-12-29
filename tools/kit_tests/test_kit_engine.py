@@ -1,5 +1,6 @@
 """Pin the alpha engine launch and notification instructions."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -50,7 +51,8 @@ FIRST_USE = (
     ('Start your first project', '2. The top Planner runs `adt seat claim ROLE --project NAME --team TEAM [--parent TEAM]` before running `adt connect --key PATH` with the printed key path.', (
         'Use `planner` for `ROLE` in a pair team, and `orchestrator-planner` in an orchestrator team.',
         'By default, with the engine running on this account, adt seat claim, adt connect --key PATH and adt sign-in find it.',
-        "If a command reports `no_session`, run `adt connect --key PATH` with the seat's key path.",
+        "If a command reports `no_session`, follow Reconnect in the role skill's `protocol.md`.",
+        "Run `adt connect --key PATH` only if this chat has not run a connect command and you have the seat's key path.",
     )),
     ('Running the engine', 'In the operator terminal, run `adt engine run --store-root ROOT --project-id ID`.', (
         'Use `~/.adt/store` for `ROOT`.',
@@ -232,8 +234,8 @@ class TestAlphaEngine(unittest.TestCase):
         """Check same-line paths after literal adt.
 
         The test proves that a path parses, not that its options or its words are right.
-        A group with add_help=False (currently act) fails this check even if it exists.
-        If documentation names such a group, update this test to handle it.
+        The act group disables help. With no options it must give its usage reply.
+        All other paths must accept --help.
 
         Implicit commands are invisible. A line break ends the path.
         The generator check covers plugin copies, so scan only canonical sources.
@@ -274,7 +276,19 @@ class TestAlphaEngine(unittest.TestCase):
         for path, places in sorted(locations.items()):
             first_three = list(dict.fromkeys(places))[:3]
             with self.subTest(command='adt ' + ' '.join(path), sources=', '.join(first_three)):
-                result = subprocess.run([sys.executable, '-B', 'tools/adt', *path, '--help'],
+                if path == ('act',):
+                    result = subprocess.run([sys.executable, '-B', 'tools/adt', 'act'],
+                                            cwd=ROOT, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 5)
+                    self.assertEqual(result.stderr, '')
+                    self.assertEqual(result.stdout.count('\n'), 1)
+                    self.assertTrue(result.stdout.endswith('\n'))
+                    self.assertEqual(json.loads(result.stdout)['outcome'], 'usage')
+                    continue
+                # inbox has no subcommands and checks its address before --help.
+                # Later words can be part of an address or prose.
+                help_path = ('inbox',) if path[0] == 'inbox' else path
+                result = subprocess.run([sys.executable, '-B', 'tools/adt', *help_path, '--help'],
                                         cwd=ROOT, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('usage:', result.stdout)

@@ -1,5 +1,6 @@
 """Window records hold credential paths, survive temporary-folder cleanup and share a durable lock."""
 from dataclasses import replace as evolve
+import errno
 import importlib
 import json
 import os
@@ -36,6 +37,76 @@ class WindowRecordTests(unittest.TestCase):
         return module.WindowRecord("cx-thread-1", "codex", "host-session", "seat-id", "v3-adapter.implementer",
                                    "project-id", str(self.home / "a b" / "é.key"), "internal-session", 2,
                                    str(self.home / "ready.json"), True, 1234)
+
+    def checked_reader(self, module):
+        self.assertTrue(callable(getattr(module, "read_checked", None)),
+                        "A1 requires a checked window read")
+        return module.read_checked
+
+    def test_checked_read_distinguishes_absent_and_valid_in_one_open(self):
+        m = self.module()
+        read_checked = self.checked_reader(m)
+        record = self.record(m)
+        path = self.home / ".adt/windows/cx-thread-1.json"
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with mock.patch.object(m.os, "open", wraps=os.open) as opened:
+            self.assertIsInstance(read_checked(record.window_key, home=self.home), m.Absent)
+            opened.assert_called_once_with(path, flags)
+        self.assertIsNone(m.read(record.window_key, home=self.home))
+
+        m.write(record, home=self.home)
+        path.write_bytes(path.read_bytes().ljust(65536, b" "))
+        with mock.patch.object(m.os, "open", wraps=os.open) as opened:
+            self.assertEqual(read_checked(record.window_key, home=self.home), record)
+            opened.assert_called_once_with(path, flags)
+        self.assertEqual(m.read(record.window_key, home=self.home), record)
+
+    def test_checked_read_only_open_enoent_means_absent(self):
+        m = self.module()
+        read_checked = self.checked_reader(m)
+        record = self.record(m)
+        m.write(record, home=self.home)
+        for operation, error in (("open", errno.EACCES), ("fstat", errno.ENOENT),
+                                 ("fdopen", errno.EIO)):
+            with self.subTest(operation=operation), mock.patch.object(
+                    m.os, operation, side_effect=OSError(error, os.strerror(error))) as fault:
+                self.assertIsInstance(read_checked(record.window_key, home=self.home), m.Unreadable)
+                self.assertEqual(fault.call_count, 1)
+                self.assertIsNone(m.read(record.window_key, home=self.home))
+        self.assertEqual(read_checked(record.window_key, home=self.home), record)
+
+    def test_checked_read_rejects_unsafe_or_invalid_records(self):
+        m = self.module()
+        read_checked = self.checked_reader(m)
+        record = self.record(m)
+        m.write(record, home=self.home)
+        path = self.home / ".adt/windows/cx-thread-1.json"
+        valid = path.read_bytes()
+
+        def assert_unreadable():
+            self.assertIsInstance(read_checked(record.window_key, home=self.home), m.Unreadable)
+            self.assertIsNone(m.read(record.window_key, home=self.home))
+
+        with self.subTest("wrong owner"), mock.patch.object(m.os, "getuid", return_value=os.getuid() + 1):
+            assert_unreadable()
+        with self.subTest("wrong mode"):
+            path.chmod(0o644)
+            assert_unreadable()
+        path.chmod(0o600)
+        for reason, data in (("oversize", valid.ljust(65537, b" ")),
+                             ("bad JSON", b"{"),
+                             ("another window", valid.replace(b"cx-thread-1", b"cx-thread-2"))):
+            with self.subTest(reason):
+                path.write_bytes(data)
+                assert_unreadable()
+        path.unlink()
+        with self.subTest("directory"):
+            path.mkdir(mode=0o600)
+            assert_unreadable()
+        path.rmdir()
+        with self.subTest("symlink"):
+            path.symlink_to(self.home / "missing")
+            assert_unreadable()
 
     def test_window_record_fields_no_secret(self):
         m = self.module()

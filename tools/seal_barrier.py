@@ -14,10 +14,12 @@ import os
 from pathlib import Path
 import pwd
 import re
+import shutil
 import signal
 import stat
 import sys
 import time
+import unicodedata
 import uuid
 
 CHECKOUT = Path(__file__).resolve().parents[1]
@@ -47,6 +49,62 @@ APPROVED = {
 }
 
 
+PRIVATE = {
+    "relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal":
+        Row("tools/relay_engine/tests/test_catalogue.py", (), ()),
+    "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs":
+        Row("tools/relay_engine/tests/test_store_layout.py", (), ()),
+}
+
+
+def denied_paths() -> tuple[Path, ...]:
+    """Never resolve the last component of either protected path."""
+    from relay_engine.account_layout import account_folder
+    from relay_engine.approval_seal import production_root
+
+    seal = production_root()
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    paths = (seal, account_folder(home))
+    return tuple(dict.fromkeys((*paths, *(p.parent.resolve() / p.name for p in paths))))
+
+
+def _protected(path, denied):
+    def folded(p):
+        return Path(unicodedata.normalize("NFD", str(p).casefold()))
+
+    name = folded(path)
+    if len(name.parts) < 2 or name.parts[0] != "/" or name.parts[1].startswith(".") or name.parts[1] == "system":
+        return True
+    return any(name.is_relative_to(folded(folder)) for folder in denied)
+
+
+def private_output(out: Path, denied: tuple[Path, ...]) -> Path:
+    path = Path(os.path.abspath(out))
+    if _protected(path, denied):
+        raise ValueError("unsafe --private output path")
+    # Walk from the root. Do not follow a link, even between lstat and open.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open("/", flags)
+    try:
+        for part in path.parts[1:-1]:
+            try:
+                info = os.lstat(part, dir_fd=fd)
+            except FileNotFoundError:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            else:
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ValueError("invalid --private output parent")
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        os.mkdir(path.name, 0o700, dir_fd=fd)
+    except OSError as error:
+        raise ValueError(f"cannot create --private output: {error}") from error
+    finally:
+        os.close(fd)
+    return path
+
+
 def in_sandbox():
     try:
         check = ctypes.CDLL(None).sandbox_check
@@ -58,13 +116,14 @@ def in_sandbox():
     return {0: False, 1: True}.get(value)
 
 
-def preflight():
+def preflight(option="--barrier"):
+    prefix = "--private: " if option == "--private" else ""
     if sys.platform != "darwin":
-        raise ValueError("--barrier requires macOS")
+        raise ValueError(f"{option} requires macOS")
     if not SANDBOX.is_file():
-        raise ValueError("sandbox-exec is unavailable")
+        raise ValueError(prefix + "sandbox-exec is unavailable")
     if in_sandbox() is not False:
-        raise ValueError("cannot establish an unsandboxed guard")
+        raise ValueError(prefix + "cannot establish an unsandboxed guard")
 
 
 def quiet_projects(before, ids):
@@ -249,13 +308,121 @@ def profile(root, canary, home, docker):
              f"(deny file-read-data (subpath {service}))",
              f"(deny network-outbound (remote unix-socket (subpath {service})))",
              '(allow process-exec (with no-sandbox) (literal "/bin/ps"))']
+    rules.extend(_helper_rules(docker))
+    return "\n".join(rules)
+
+
+def _helper_rules(docker):
+    rules = []
     for endpoint in docker.sockets:
         rules.append(f"(deny network-outbound (remote unix-socket (literal {quoted(endpoint)})))")
     binaries = {Path(p).resolve() for p in FIXED.values()} | set(docker.executables)
     binaries.update(map(Path, FIXED.values()))
     for binary in sorted(binaries):
         rules.append(f"(deny process-exec (literal {quoted(binary)}))")
-    return "\n".join(rules)
+    return rules
+
+
+def _private_docker(home, env, denied):
+    """Check each component before probing a socket or a command from PATH."""
+    def resolve(path):
+        todo = list(reversed(path.absolute().parts[1:]))
+        here = Path("/")
+        links = 0
+        while todo:
+            part = todo.pop()
+            if part == "..":
+                here = here.parent
+                continue
+            candidate = here / part
+            if _protected(candidate, denied):
+                raise ValueError("unsafe private helper path")
+            try:
+                target = Path(os.readlink(candidate))
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
+                    raise
+                here = candidate
+                continue
+            links += 1
+            if links > 40:
+                raise ValueError("too many helper links")
+            if target.is_absolute():
+                here = Path("/")
+                target = target.relative_to("/")
+            todo.extend(reversed(target.parts))
+        return here
+
+    sockets = {resolve(Path("/var/run/docker.sock")), resolve(home / ".docker/run/docker.sock")}
+    if "DOCKER_HOST" in env:
+        value = env["DOCKER_HOST"]
+        if not re.fullmatch(r"unix:///[^/?#%][^?#%]*", value):
+            raise ValueError("unsupported DOCKER_HOST")
+        sockets.add(resolve(Path(value.removeprefix("unix://"))))
+    helpers = set()
+    docker = False
+    for folder in set(os.get_exec_path(env)) | {"/opt/homebrew/bin", "/usr/local/bin"}:
+        for name in ("docker", "terminal-notifier"):
+            raw = (Path(folder) / name).absolute()
+            if _protected(raw, denied):
+                # Deny the spelling directly. Never probe an alias or account path.
+                helpers.add(raw)
+                continue
+            path = resolve(raw)
+            if path.is_file() and os.access(path, os.X_OK):
+                helpers.add(path)
+                docker |= name == "docker"
+    if docker and not any(socket_exists(p) for p in sockets):
+        raise ValueError("no known Docker socket")
+    return DockerPaths(tuple(sorted(sockets)), tuple(sorted(helpers)))
+
+
+_PRIVATE_OPS = ("file-read*", "file-write*", "file-link", "file-clone", "file-write-mode", "file-write-setugid")
+_WORKER_PARENT = Path("/private/tmp")
+
+
+def private_profile(denied: tuple[Path, ...], own: Path, docker: DockerPaths) -> str:
+    # A prefix rule covers workers created after this one starts. The exception
+    # applies only to this worker. The account rules always come last.
+    rules = ["(version 1)", "(allow default)", "(deny appleevent-send)", "(deny lsopen)"]
+    rules.extend(_helper_rules(docker))
+    for op in _PRIVATE_OPS:
+        rules.append(f'(deny {op} (regex #"^/private/tmp/adt-private-"))')
+    for op in _PRIVATE_OPS:
+        rules.append(f"(allow {op} (subpath {quoted(own)}))")
+    for folder in denied:
+        sub = f"(subpath {quoted(folder)})"
+        rules.extend(f"(deny {op} {sub})" for op in _PRIVATE_OPS)
+        rules.append(f"(deny network-outbound (remote unix-socket {sub}))")
+        rules.append(f"(deny file-read-data (literal {quoted(folder.parent)}))")
+        for parent in folder.parents:
+            rules.append(f"(deny file-write-unlink (literal {quoted(parent)}))")
+    return "\n".join(dict.fromkeys(rules))
+
+
+def _worker_env(env, worker):
+    home, tmp, site = (worker / name for name in ("home", "tmp", "site"))
+    library = home / "Library"
+    support = library / "Application Support"
+    for path in (home, library, support, support / "adt-approval-seal", tmp, site):
+        path.mkdir(mode=0o700)
+    # Keep the interpreter's sitecustomize. A Python child which ignores the
+    # site directory still inherits the kernel policy.
+    (site / "usercustomize.py").write_text(
+        "import os, pwd\n"
+        "_lookup = pwd.getpwuid\n"
+        "def _private_home(uid):\n"
+        "    row = _lookup(uid)\n"
+        "    if row.pw_uid != os.getuid():\n"
+        "        return row\n"
+        f"    return pwd.struct_passwd((*row[:5], {str(home)!r}, *row[6:]))\n"
+        "pwd.getpwuid = _private_home\n", encoding="utf-8")
+    paths = env["PYTHONPATH"].split(os.pathsep)
+    paths.insert(1, str(site))
+    env.update(HOME=str(home), PYTHONPATH=os.pathsep.join(paths))
+    env.pop("PYTHONNOUSERSITE", None)
+    for name in ("TMPDIR", "TMP", "TEMP", "SQLITE_TMPDIR"):
+        env[name] = str(tmp)
 
 
 def make_profile(root, canary, env):
@@ -373,12 +540,127 @@ def proof(config):
                 completed_ns=time.monotonic_ns())
 
 
+def _private_descriptors(denied):
+    opened = []
+    for name in os.listdir("/dev/fd"):
+        fd = int(name)
+        try:
+            info = os.fstat(fd)
+        except OSError as error:
+            if error.errno == errno.EBADF:
+                continue
+            raise
+        if stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode):
+            try:
+                raw = fcntl.fcntl(fd, getattr(fcntl, "F_GETPATH", 50), bytes(1024))
+            except OSError as error:
+                raise ValueError("unknown descriptor path") from error
+            path = Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+            if not path.is_absolute() or _protected(path, denied):
+                raise ValueError("unsafe standard descriptor")
+        opened.append(fd)
+    if sorted(opened) != [0, 1, 2]:
+        raise ValueError("unexpected descriptors")
+    return sorted(opened)
+
+
+_CANARY = ("lstat", "stat", "list", "open", "create", "link", "clone")
+_REQUIRED = ("file-read-metadata", "file-read-data", "file-write-data",
+             "file-write-create", "file-write-unlink")
+_OPTIONAL = ("file-link", "file-clone")
+
+
+def _canary_proof(canary, worker):
+    def require_denial(name, operation, *args):
+        try:
+            operation(*args)
+        except OSError as error:
+            if error.errno == errno.EPERM:
+                return
+            raise ValueError(f"canary {name}: {error}") from error
+        raise ValueError(f"canary {name} succeeded")
+
+    def clone(source, dest):
+        if ctypes.CDLL(None, use_errno=True).clonefile(os.fsencode(source), os.fsencode(dest), 0):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+
+    item = canary / "item"
+    require_denial("lstat", canary.lstat)
+    require_denial("stat", item.stat)
+    require_denial("list", os.listdir, canary)
+    require_denial("open", item.read_bytes)
+    require_denial("create", (canary / "new").touch)
+    require_denial("link", os.link, item, worker / "link")
+    require_denial("clone", clone, item, worker / "clone")
+    (worker / "probe").touch(exist_ok=False)
+    return dict.fromkeys(_CANARY, "EPERM")
+
+
+def _policy_proof(denied):
+    check = ctypes.CDLL(None, use_errno=True).sandbox_check
+    # The path is the first variadic argument on macOS.
+    check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+    check.restype = ctypes.c_int
+    answers = {}
+    for folder in denied:
+        for op in (*_REQUIRED, *_OPTIONAL, "parent"):
+            path = folder.parent if op == "parent" else folder
+            name = "file-read-data" if op == "parent" else op
+            ctypes.set_errno(0)
+            result = check(os.getpid(), name.encode(), 1, ctypes.c_char_p(os.fsencode(path)))
+            if op in _OPTIONAL and result == -1 and ctypes.get_errno() == errno.EINVAL:
+                result = "unsupported"
+            elif result != 1:
+                raise ValueError(f"sandbox_check {name} for {path} returned {result}")
+            answers.setdefault(str(folder), {})[op] = result
+    return answers
+
+
+def _private_proof(config, direct):
+    import subprocess
+
+    denied = tuple(map(Path, config["denied"]))
+    worker = Path(config["worker"])
+    fds = _private_descriptors(denied)
+    canary = _canary_proof(Path(config["canary"]), worker)
+    answers = _policy_proof(denied)
+    for name in os.environ.keys() - set(config["env_names"]):
+        del os.environ[name]
+    digest = env_digest(dict(os.environ))
+    if digest != config["env_sha256"]:
+        raise ValueError("private environment differs")
+    script = ("import json, os, pwd, sys\n"
+              "print(json.dumps([pwd.getpwuid(os.getuid()).pw_dir, os.environ['HOME'], sys.executable]))")
+    probe = subprocess.run([direct[0], "-B", "-c", script], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=60)
+    home = str(worker / "home")
+    if probe.returncode or probe.stdout != (json.dumps([home, home, direct[0]]) + "\n").encode():
+        raise ValueError("private account binding failed")
+    return dict(pid=os.getpid(), pgid=os.getpgrp(), sid=os.getsid(0), descriptors=fds,
+                canary=canary, writable=True, policy=answers, binding=json.loads(probe.stdout),
+                profile_sha256=config["profile_sha256"], env_sha256=digest,
+                completed_ns=time.monotonic_ns())
+
+
+def _wait_for_go(out):
+    limit = time.monotonic() + 60
+    while time.monotonic() < limit:
+        if read_receipt(out / "barrier-go") == {"pid": os.getpid()}:
+            return
+        time.sleep(0.01)
+    raise ValueError("private guard did not authorize the start")
+
+
 def launcher(source, direct):
     out = source.parent
     try:
         config = json.loads(source.read_bytes())
-        checks = proof(config)
+        private = config.get("private") is True
+        checks = _private_proof(config, direct) if private else proof(config)
         atomic(out / "barrier-checks.json", checks)
+        if private:
+            _wait_for_go(out)
     except Exception as error:
         # Do not write to an unverified stderr descriptor.
         try:
@@ -515,6 +797,147 @@ class Launch:
             if refused is not None:
                 return f"barrier setup: {refused.get('error', 'unknown error')}"
         return None
+
+
+def _empty_group(pid, seconds):
+    limit = time.monotonic() + seconds
+    while True:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= limit:
+            return False
+        time.sleep(0.02)
+
+
+class PrivateLaunch(Launch):
+    """The launcher must wait for the guard to validate its first proof."""
+
+    def __init__(self, out, denied):
+        super().__init__(out, ())
+        self.denied = denied
+        self.folders = []
+        del self.report["quiet"]
+        self.report.update(worker=None, go_ns=None, end_ns=None, group_empty=False, removed=False)
+
+    def _folder(self):
+        folder = _WORKER_PARENT / f"adt-private-{os.getuid()}-{uuid.uuid4().hex[:12]}"
+        folder.mkdir(mode=0o700)
+        self.folders.append(folder)
+        return folder
+
+    def prepare(self, command, environ):
+        direct, self.env = resolve(command, environ)
+        names = direct[5:] if direct[4:5] == ["-v"] else direct[4:]
+        if len(names) != 1 or names[0] not in PRIVATE:
+            raise ValueError("--private requires exactly one listed test")
+        row_for(direct, self.env, Path.cwd(), PRIVATE, CHECKOUT)
+        self.report.update(row=names[0], build=os_build())
+        worker = self._folder()
+        self.report["worker"] = str(worker)
+        canary = self._folder()
+        (canary / "item").write_bytes(b"private")
+        _worker_env(self.env, worker)
+        docker = _private_docker(account_home(), self.env, self.denied)
+        policy = private_profile(self.denied, worker, docker)
+        digest = hashlib.sha256(policy.encode()).hexdigest()
+        self.report["profile_sha256"] = digest
+        self.config = dict(private=True, worker=str(worker), canary=str(canary),
+                           denied=list(map(str, self.denied)), profile_sha256=digest,
+                           env_names=sorted(self.env), env_sha256=env_digest(self.env))
+        source = self.out / "barrier.json"
+        atomic(source, self.config)
+        self.start = launch_argv(direct, policy, source)
+
+    def wait_for_checks(self, child, pending):
+        super().wait_for_checks(child, pending)
+        if self.report["checks"] and not pending:
+            self.accept()
+
+    def valid(self, checks):
+        cfg = self.config
+        stamp = checks.get("completed_ns")
+        answers = checks.get("policy")
+        if not isinstance(answers, dict) or set(answers) != set(cfg["denied"]):
+            return False
+        for row in answers.values():
+            if not isinstance(row, dict) or set(row) != {*_REQUIRED, *_OPTIONAL, "parent"}:
+                return False
+            for name, answer in row.items():
+                if name in _OPTIONAL and answer == "unsupported":
+                    continue
+                if type(answer) is not int or answer != 1:
+                    return False
+        home = str(self.folders[0] / "home")
+        if not (checks.get("pid") == checks.get("pgid") == checks.get("sid") == self.pid
+                and checks.get("descriptors") == [0, 1, 2]
+                and checks.get("canary") == dict.fromkeys(_CANARY, "EPERM")
+                and checks.get("writable") is True
+                and checks.get("binding") == [home, home, sys.executable]
+                and checks.get("env_sha256") == cfg["env_sha256"]
+                and checks.get("profile_sha256") == cfg["profile_sha256"]
+                and hashlib.sha256(self.start[2].encode()).hexdigest() == cfg["profile_sha256"]
+                and type(stamp) is int and self.started <= stamp <= self.limit):
+            return False
+        self.report["checks"] = checks
+        return True
+
+    def accept(self):
+        self.report["go_ns"] = time.monotonic_ns()
+        atomic(self.out / "barrier-go", {"pid": self.pid})
+
+    def finish(self):
+        if self.pid is None:
+            return None
+        failed = read_receipt(self.out / "barrier-failed.json")
+        if failed is not None:
+            self.exec_failed = True
+            return f"private exec failed: {failed.get('error')}"
+        checks = self.report["checks"]
+        refused = read_receipt(self.out / "barrier-refused.json")
+        if refused is not None:
+            return f"private setup: {refused.get('error')}"
+        if checks is None:
+            return None
+        # atomic() writes sorted JSON. Reject changed bytes, even if the changed
+        # record would itself be a valid proof. Never replace the kept copy.
+        path = self.out / "barrier-checks.json"
+        original = json.dumps(checks, sort_keys=True).encode()
+        if not stat.S_ISREG(path.lstat().st_mode) or path.read_bytes() != original:
+            return "private startup checks changed"
+        return None
+
+    def close(self):
+        problems = []
+        empty = self.pid is None or _empty_group(self.pid, 2)
+        if not empty:
+            problems.append(f"private group {self.pid} survived the test")
+            try:
+                os.killpg(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError as error:
+                problems.append(str(error))
+            empty = _empty_group(self.pid, 10)
+        self.report["group_empty"] = empty
+        remaining = []
+        for folder in self.folders:
+            if empty:
+                try:
+                    shutil.rmtree(folder)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    problems.append(str(error))
+            if os.path.lexists(folder):
+                remaining.append(str(folder))
+        self.report["removed"] = not remaining
+        if remaining:
+            problems.append("private folders remain: " + ", ".join(remaining))
+        return "; ".join(problems) or None
 
 
 if __name__ == "__main__":

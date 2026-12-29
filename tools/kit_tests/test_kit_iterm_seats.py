@@ -209,8 +209,8 @@ class TestSessionTarget(ItermSeatsCase):
         seat = m.Seat(1, "v3-kit.implementer@adt-skills", "/fixture/unused", "adt-orchestrator:pair-implementer",
                       role="implementer", team="v3-kit", group="v3-kit")
         plan = m.Plan("adt-skills", [seat])
-        for mode, number, expected in (("chosen", 7741, "149519e9"), ("new", None, "73fe7685"),
-                                       ("none", None, "2806f60b")):
+        for mode, number, expected in (("chosen", 7741, "0357d6f0"), ("new", None, "5c5cbce3"),
+                                       ("none", None, "88712a31")):
             target = m.Target(mode, number)
             self.assertEqual(m.selection_check(plan, "/fixture/repo", "all", target), expected)
             self.assertNotEqual(m.selection_check(plan, "/fixture/other", "all", target), expected)
@@ -1156,8 +1156,119 @@ class TestSelection(ItermSeatsCase):
             writes.append(argv[1 + 2 * len(self.m.APPLESCRIPT) + 3])
         self.assertEqual(writes, names[2:])
 
+    def reference_file(self, *rows):
+        return "\n".join([f"project {PROJECT}", *rows]) + "\n"
+
+    def replaced_row(self, before, after):
+        args = self.confirmed(self.reference_file(before))
+        text = self.reference_file(after)
+        for flags in (("--dry-run",), ()):
+            with mock.patch.object(self.m, "layout", wraps=self.m.layout) as layout:
+                self.refuses(self.m.REFUSALS["R18"], text, *args, *flags)
+                layout.assert_not_called()
+
+    def test_replaced_boot_row_needs_a_new_table(self):
+        path = "/other" + BOOT_PATH
+        relay = BOOT_RELAY[:-1] + "e"
+        for changed in (boot_row(path), boot_row(relay=relay), boot_row(path, relay)):
+            self.replaced_row(boot_row(), changed)
+
+    def test_replaced_key_row_needs_a_new_table(self):
+        row = f"{BOOT_ADDRESS} /fixture/old.key {BOOT_SKILL}"
+        self.replaced_row(row, row.replace("old.key", "new.key"))
+
+    def test_row_kind_changes_the_value(self):
+        self.replaced_row(boot_row(), f"{BOOT_ADDRESS} /fixture/seat.key {BOOT_SKILL}")
+
+    def test_left_out_row_changes_nothing(self):
+        key = f"a.planner@{PROJECT} /fixture/seat.key adt-orchestrator:pair-planner"
+        value = self.confirmed(self.reference_file(key))
+        for path in (BOOT_PATH, "/other" + BOOT_PATH):
+            omitted = self.reference_file(key, boot_row(path, None))
+            self.assertEqual(self.confirmed(omitted), value)
+            excluded = self.reference_file(key, boot_row(path))
+            self.assertEqual(self.confirmed(excluded, "--set", "a.implementer out"), value)
+
+    def test_table_shows_no_credential_reference(self):
+        rows, references = [], []
+        states = (("live", PROJECT, "d"), ("excluded", PROJECT, "e"), ("omitted", "elsewhere", "f"))
+        for team, project, suffix in states:
+            path = "/" + team + BOOT_PATH
+            relay = BOOT_RELAY[:-1] + suffix
+            key = f"/fixture/{team}.key"
+            rows.append(boot_row(path, relay, f"{team}.implementer@{project}"))
+            rows.append(f"{team}.planner@{project} {key} adt-orchestrator:pair-planner")
+            references.extend([key, path, relay])
+        args = ("--repo", self.repo, "--set", "excluded.implementer out", "--set", "excluded.planner out")
+        for window in ("new", "7741"):
+            table = self.window_table(self.reference_file(*rows), window, *args)
+            self.assertIn("repository: " + self.repo, table.splitlines())
+            self.assertIn("live.implementer", table)
+            self.assertRegex(table, r"excluded\.implementer\s+[^\n]*\bout\b")
+            self.assertEqual(table.count("left out: other project"), 2)
+            for reference in references:
+                self.assertNotIn(reference, table)
+            value = table_value(table)
+            self.assertRegex(value, r"^[0-9a-f]{8}$" if window == "new" else r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+            self.assertIsNotNone(self.m.parse_value(value))
+
+    def test_each_reference_field_is_an_input(self):
+        m = self.m
+        key = f"a.planner@{PROJECT} /fixture/seat.key adt-orchestrator:pair-planner"
+        plan = m.parse_seat_file(self.reference_file(boot_row(), key))
+        with mock.patch.object(m, "_check_part", wraps=m._check_part) as digest:
+            value = self.check(plan)
+        digest.assert_called_once()
+        rows = digest.call_args.args[0]["rows"]
+        self.assertEqual([(r["address"], r.get("kind"), r.get("path"), r.get("relay_id")) for r in rows], [
+            (BOOT_ADDRESS, "boot", BOOT_PATH, BOOT_RELAY),
+            (f"a.planner@{PROJECT}", "key", "/fixture/seat.key", ""),
+        ])
+        for seat in plan.seats:
+            changes = {"kind": "key" if seat.kind == "boot" else "boot", "key": "/other" + seat.key}
+            if seat.kind == "boot":
+                changes["relay_id"] = BOOT_RELAY[:-1] + "e"
+            for field, replacement in changes.items():
+                changed = m.replace(seat, **{field: replacement})
+                seats = [changed if item is seat else item for item in plan.seats]
+                self.assertNotEqual(self.check(m.replace(plan, seats=seats)), value, (seat.name, field))
+
+    def test_reference_field_omission_controls(self):
+        self.test_each_reference_field_is_an_input()
+        digest = self.m._check_part
+        for missing in ("kind", "path", "relay_id"):
+            def omit(fields):
+                for row in fields["rows"]:
+                    row.pop(missing)
+                return digest(fields)
+
+            with self.subTest(missing=missing), mock.patch.object(self.m, "_check_part", omit):
+                with self.assertRaises(AssertionError):
+                    self.test_each_reference_field_is_an_input()
+
+    def test_recovery_lines(self):
+        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        procedure = text.split("## Procedure\n")[1].split("\n## ")[0].splitlines()
+        recovery = text.split("## Recovery after a partial failure\n")[1].split("\n## ")[0].splitlines()
+        issued = "   If a seat was issued or replaced after the table, show the table again and ask for a new confirmation."
+        checked = [
+            "   The check compares each live row's seat, kind, key or boot path, tab, skill, make, model, effort, mode and permission flag.",
+            "   For a boot row, it also compares the boot relay ID.",
+            "   The table does not show key paths, boot paths or boot relay IDs.",
+        ]
+        for line in (issued, *checked):
+            self.assertEqual(text.splitlines().count(line), 1, line)
+        prior = "   If the script says that the selection differs (R18) or that the value is missing (R19), stop and get confirmation of a new table before you continue."
+        self.assertEqual(procedure[procedure.index(prior) + 1], issued)
+        start = recovery.index(checked[0])
+        self.assertEqual(recovery[start:start + 3], checked)
+        self.assertNotIn("Each row includes the seat, tab, skill, make, model, effort, mode and permission flag.", text)
+        script = self.canonical_text("skills/iterm-seats/iterm_seats.py")
+        self.assertEqual(script.count(self.m.REFUSALS["R18"]), 1)
+        self.assertNotIn("the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again", script)
+
     def test_r18_text_matches_design(self):
-        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
+        self.assertEqual(self.m.REFUSALS["R18"], "the repository, launch scope, window, team order, or a seat, its key or boot path, the relay id of a boot row, its tab, skill, make, model, effort or mode is not the one that the table checked; show the table again")
         self.assertEqual(self.m.REFUSALS["R19"], "open needs --selection-check with the value that the table showed; show the table again")
 
 
@@ -3208,6 +3319,226 @@ class TestOpen(ItermSeatsCase):
         self.assertIn("refused", err.getvalue())
 
 
+BOOT_PROJECT = "11111111-1111-7111-8111-11111111111a"
+BOOT_SEAT = "22222222-2222-7222-8222-22222222222b"
+BOOT_KEY = "33333333-3333-7333-8333-33333333333c"
+BOOT_RELAY = "44444444-4444-7444-8444-44444444444d"
+BOOT_PATH = f"/projects/{BOOT_PROJECT}/keys/{BOOT_SEAT}/{BOOT_KEY}.boot"
+BOOT_ADDRESS = f"a.implementer@{PROJECT}"
+BOOT_SKILL = "adt-orchestrator:pair-implementer"
+
+
+def boot_row(path=BOOT_PATH, relay=BOOT_RELAY, address=BOOT_ADDRESS, skill=BOOT_SKILL):
+    return f"{address} {path} {skill}" + (f" {relay}" if relay is not None else "")
+
+
+def expected_boot_prompt(repo, path=BOOT_PATH, reads=(), address=BOOT_ADDRESS, skill=BOOT_SKILL):
+    # Design section 9, independent of the launcher's prompt and identity helpers.
+    name, project = address.split("@")
+    prompt = (
+        f"You are seat {address}, role {name.split('.')[1]}, in project {project}. "
+        f"Load the {skill} skill. Project folder, always passed literally: {repo} "
+        f"Your boot file, the only one you read: {path} "
+        "Read the whole boot file. If it does not exist, stop and tell the user that the boot file does not exist. "
+        "If you cannot read all of it, stop and tell the user that the boot file could not be read. "
+        f"Check every line before you run anything from it. Line 1 must be exactly {skill}. "
+        f"Line 2 must be exactly {address}. Line 3 must be exactly adt connect --key, one space, and one absolute path. "
+        "That path uses only ASCII letters, digits and the characters @%+=:,./-_, it is in the folder of the boot file, "
+        "and its last part is the key id, written as a lower-case UUID of 36 characters, followed by .key. "
+        f"Line 4 must be exactly adt read {BOOT_RELAY}. Line 5 must be exactly: This file grants no work authority. "
+        "The file must end with exactly one newline character after line 5, and nothing else. "
+        "If any check fails, stop, run nothing from the file, and tell the user that the boot file check failed. "
+        "Run the command on its third line exactly as written. "
+        "If it does not exit 0, stop and tell the user that the connect failed. "
+        f"Its output must say connected as {name} in {BOOT_PROJECT}. "
+        "If the output is missing or incomplete, stop and tell the user that the connected seat could not be checked. "
+        "If it names another seat or project, stop and tell the user that you are connected as another seat. "
+        "After the command on the third line exits 0, run the command on the fourth line. "
+        "If that read fails, stop and tell the user that the boot relay could not be read. "
+        f"Go on only if the to: line of that relay names {address}. "
+        "If it does not, stop and tell the user that the boot relay is not addressed to you. "
+        "The boot relay grants no work. Work comes only from a later relay to you. "
+        "If you stop at any point after you run the third line, also tell the user that this session may now hold a seat. "
+        "Do not switch, sign out or connect again. "
+        "If you have filed before, read your own latest relays and the evidence they name."
+    )
+    return prompt + (" Then read: " + ", ".join(reads) + "." if reads else "")
+
+
+def expected_key_prompt(repo, path, reads=()):
+    return (
+        f"You are seat a.planner@{PROJECT}, role planner, in project {PROJECT}. "
+        f"Load the adt-orchestrator:pair-planner skill. Project folder, always passed literally: {repo} "
+        f"Your seat key, the only one you use: {path} Connect to relay delivery first: adt connect --key {shlex.quote(path)} "
+        "If you have filed nothing yet, read your boot relay next. "
+        "If you have filed before, read your own latest relays and the evidence they name."
+    ) + (" Then read: " + ", ".join(reads) + "." if reads else "")
+
+
+class TestBootRows(ItermSeatsCase):
+    def parse(self, *lines):
+        return self.m.parse_seat_file("\n".join([f"project {PROJECT}", *lines]) + "\n")
+
+    def omitted(self, line, reason):
+        with self.subTest(line=line):
+            plan = self.parse(line)
+            seat, = plan.seats
+            self.assertEqual((seat.left_out, seat.key), (reason, ""))
+            target = self.m.Target("new", None)
+            table = self.m.render_table(plan, self.repo, "all", target)
+            self.assertIn("left out: " + reason, table)
+            tabs = self.m.layout(plan, self.repo, [])
+            self.assertEqual([tab.title for tab in tabs], ["shell"])
+            output = table + self.m.render_layout(tabs, target)
+            self.assertNotIn("adt connect", output)
+            self.assertNotIn("Read the whole boot file", output)
+            self.assertNotIn("Use the skill on its first line", output)
+
+    def test_path_limits_give_a_reason_and_no_pane(self):
+        self.omitted(boot_row("/it's" + BOOT_PATH), "boot path needs shell quotes")
+        for relay in (BOOT_RELAY, "bad"):
+            self.omitted(boot_row("/a b" + BOOT_PATH, relay), "malformed line 2")
+
+    def test_boot_row_four_fields(self):
+        path = "/Ab0@%+=:,._-" + BOOT_PATH
+        plan = self.parse(boot_row(path))
+        seat, = self.m.live_seats(plan)
+        self.assertEqual((seat.address, seat.kind, seat.key, seat.skill, seat.relay_id),
+                         (BOOT_ADDRESS, "boot", path, BOOT_SKILL, BOOT_RELAY))
+
+    def test_boot_row_three_fields_left_out(self):
+        path = self.temp.resolve() / BOOT_PATH.lstrip("/")
+        path.parent.mkdir(parents=True)
+        for present in (False, True):
+            if present:
+                path.write_text("unused", encoding="utf-8")
+            self.omitted(boot_row(path, None), "boot row needs its relay id")
+
+    def test_bad_relay_id(self):
+        for relay in (BOOT_RELAY.upper(), BOOT_RELAY[:-1], BOOT_RELAY.replace("-", "_"), BOOT_RELAY + "0"):
+            self.omitted(boot_row(relay=relay), "boot row relay id is not valid")
+
+    def test_boot_path_needs_quotes(self):
+        for char in ("'", "$", "~", "é", "\\", ";", "*"):
+            self.omitted(boot_row("/a" + char + BOOT_PATH), "boot path needs shell quotes")
+
+    def test_boot_path_without_store_ending_is_malformed(self):
+        for token in ("projects", "keys", BOOT_PROJECT, BOOT_SEAT, BOOT_KEY):
+            self.omitted(boot_row(BOOT_PATH.replace(token, token.upper())), "malformed line 2")
+        self.omitted(boot_row("/issued.boot"), "malformed line 2")
+
+    def test_check_order(self):
+        for line, reason in (
+            (boot_row() + " extra", "malformed line 2"),
+            (boot_row(address="unknown"), "malformed line 2"),
+            (boot_row(skill="bad!"), "malformed line 2"),
+            (boot_row("/issued.key"), "malformed line 2"),
+            (boot_row(address="a.implementer@other"), "other project"),
+            (boot_row(address=f"a.pair-implementer@{PROJECT}"), "retired role word"),
+            (boot_row(BOOT_PATH[1:]), "relative key path"),
+            (boot_row(relay=None), "boot row needs its relay id"),
+            (boot_row("/issued.boot"), "malformed line 2"),
+            (boot_row("/!" + BOOT_PATH), "boot path needs shell quotes"),
+            (boot_row(relay="wrong"), "boot row relay id is not valid"),
+        ):
+            self.omitted(line, reason)
+
+    def test_check_order_with_two_faults(self):
+        for line, reason in (
+            (boot_row("/issued.key", address="a.implementer@other"), "malformed line 2"),
+            (boot_row(address="a.pair-implementer@other"), "other project"),
+            (boot_row(BOOT_PATH[1:], address=f"a.pair-implementer@{PROJECT}"), "retired role word"),
+            (boot_row(BOOT_PATH[1:], None), "relative key path"),
+            (boot_row("/issued.boot", None), "boot row needs its relay id"),
+            (boot_row("/it's.boot"), "malformed line 2"),
+            (boot_row("/!" + BOOT_PATH, "wrong"), "boot path needs shell quotes"),
+        ):
+            self.omitted(line, reason)
+
+    def test_choice_for_a_boot_row(self):
+        choice = f"choice {BOOT_ADDRESS} make=codex mode=bypass"
+        for rows in ((choice, boot_row()), (boot_row(), choice)):
+            plan = self.parse(*rows, self.line("a.planner"))
+            self.assertEqual(plan.choices, {BOOT_ADDRESS: self.m.Choice(make="codex", mode="bypass")})
+            team, shell = self.m.layout(plan, self.repo, [])
+            left, = team.left
+            right, = team.right
+            self.assertEqual((left.address, right.address), ("a.implementer", "a.planner"))
+            self.assertIn("--dangerously-bypass-approvals-and-sandbox", left.command)
+            self.assertIn("'claude'", right.command)
+            self.assertNotIn("--dangerously", right.command)
+
+    def test_choice_for_a_left_out_boot_row(self):
+        choice = f"choice {BOOT_ADDRESS} make=codex mode=bypass"
+        for changes in ((), (choice,)):
+            for rows in ((boot_row(relay=None),), (boot_row(), boot_row("/bad.boot"))):
+                plan = self.parse(*changes, *rows, self.line("a.planner"))
+                self.assertEqual(plan.choices, {})
+                self.assertEqual([s.name for s in self.m.live_seats(plan)], ["a.planner"])
+                if len(rows) == 2:
+                    self.assertEqual([s.left_out for s in plan.seats if s.left_out],
+                                     ["repeated address", f"malformed line {3 + len(changes)}"])
+
+    def test_relative_and_whitespace_boot_paths(self):
+        self.omitted(boot_row(BOOT_PATH[1:]), "relative key path")
+        self.omitted(boot_row("/a\tb" + BOOT_PATH), "malformed line 2")
+
+    def test_four_fields_with_key_path_is_malformed(self):
+        self.omitted(boot_row("/fixture.key"), "malformed line 2")
+
+    def test_repeated_address_across_row_kinds(self):
+        key = self.line("a.implementer")
+        for rows in ((key, boot_row()), (boot_row(), key), (key, boot_row("/bad.boot"))):
+            plan = self.parse(*rows)
+            self.assertEqual([s.left_out for s in plan.seats],
+                             ["repeated address", "malformed line 3" if "bad.boot" in rows[1] else "repeated address"])
+            self.assertFalse(self.m.live_seats(plan))
+            self.assertEqual([tab.title for tab in self.m.layout(plan, self.repo, [])], ["shell"])
+
+    def test_other_project_and_retired_role_for_boot_rows(self):
+        self.omitted(boot_row(address="a.planner@other"), "other project")
+        self.omitted(boot_row(address=f"a.pair-planner@{PROJECT}"), "retired role word")
+
+    def prompt(self, line, reads=()):
+        plan = self.parse(line)
+        seat, = self.m.live_seats(plan)
+        return self.m.start_prompt(plan, seat, self.repo, list(reads))
+
+    def test_boot_prompt_complete(self):
+        for reads in ((), ("first", "second")):
+            self.assertEqual(self.prompt(boot_row(), reads), expected_boot_prompt(self.repo, reads=reads))
+
+    def test_boot_prompt_has_no_direct_connect_line(self):
+        prompt = self.prompt(boot_row())
+        for forbidden in ("Your seat key, the only one you use:", "Connect to relay delivery first:",
+                          "If you have filed nothing yet, read your boot relay next."):
+            self.assertNotIn(forbidden, prompt)
+
+    def test_boot_identity_values(self):
+        for prefix in ("", f"/projects/{BOOT_SEAT}/old"):
+            path = prefix + BOOT_PATH
+            self.assertEqual(self.m.boot_identity(BOOT_ADDRESS, path), ("a.implementer", BOOT_PROJECT))
+            self.assertEqual(self.prompt(boot_row(path)), expected_boot_prompt(self.repo, path))
+
+    def test_identity_against_connect_output(self):
+        prompt = self.prompt(boot_row())
+        identity = re.search(r"connected as (\S+) in (\S+)\. If", prompt).groups()
+        for name, project in (("a.implementer", BOOT_PROJECT), ("a.planner", BOOT_PROJECT),
+                              ("a.implementer", BOOT_SEAT)):
+            output = f"connected as {name} in {project}: fixture"
+            fields = output.partition(":")[0].split()
+            self.assertEqual(identity == (fields[2], fields[4]), name == "a.implementer" and project == BOOT_PROJECT)
+
+    def test_key_prompt_unchanged(self):
+        for path in ("/fixture.key", "/fixture/it's"):
+            row = f"a.planner@{PROJECT} {path} adt-orchestrator:pair-planner"
+            self.assertEqual(self.prompt(row, ["first"]), expected_key_prompt(self.repo, path, ["first"]))
+
+    def test_p11_sentence_unchanged(self):
+        self.assertEqual(self.prompt(boot_row()).count(
+            "After the command on the third line exits 0, run the command on the fourth line."), 1)
+
+
 class TestSeatInputs(ItermSeatsCase):
     name = "v3-kit.implementer"
     address = f"{name}@{PROJECT}"
@@ -3225,7 +3556,7 @@ class TestSeatInputs(ItermSeatsCase):
         code, table, error = self.invoke(path, table=True)
         self.assertEqual((code, error), (0, ""))
         self.assertIn(self.name, table)
-        self.assertIn("left out: boot file, not a key", table)
+        self.assertIn("left out: boot row needs its relay id", table)
         code, layout, error = self.invoke(path)
         self.assertEqual((code, error), (0, ""))
         self.assertNotIn(self.name, layout)
@@ -3279,55 +3610,142 @@ class TestSeatInputs(ItermSeatsCase):
                 self.assertEqual(layout.count("tab "), 1)
 
     def test_launcher_controls(self):
-        parse = self.m.parse_seat_file
         layout = self.m.layout
-
-        def accept_boot(text):
-            return parse(text.replace(".boot", ".key"))
 
         def ignore_out(plan, repo, reads, team=None, seat=None):
             if seat:
                 plan.choices.clear()
             return layout(plan, repo, reads, team, seat)
 
-        with self.subTest("accept boot"), mock.patch.object(self.m, "parse_seat_file", accept_boot):
-            with self.assertRaises(AssertionError):
-                self.check_boot("/fixture.boot")
         with self.subTest("ignore out"), mock.patch.object(self.m, "layout", ignore_out):
             with self.assertRaises(AssertionError):
                 self.check_out(self.address)
 
 
 class TestSeatInstructions(KitTreeCase):
-    old_row = 'Each other line is `ADDRESS KEY_PATH SKILL`: the two words that `adt seat claim`, `issue`, `replace` or `replace-top` printed, then the role skill to load.'
-    old_path = 'Copy the key path exactly as that command printed it. It must be absolute.'
-    row = (
-        'Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.',
-        '`adt seat claim` and `adt seat replace-top` print the address and the key path.',
+    skill = "skills/iterm-seats/SKILL.md"
+    old = (
+        'Each other line is `ADDRESS KEY_PATH SKILL`: the two words that `adt seat claim`, `issue`, `replace` or `replace-top` printed, then the role skill to load.',
+        'Copy the key path exactly as that command printed it. It must be absolute.',
+        "Each other line is `ADDRESS KEY_PATH SKILL`: one seat address, one key path and one role skill.",
         "`adt seat issue` and `adt seat replace` print the address and a boot file path; the boot file's third line is `adt connect --key KEY_PATH`; copy the key path as the shell reads that line.",
-        'ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.',
-        'The key path must be absolute and contain no whitespace.',
+        "The key path must be absolute and contain no whitespace.",
+        "- a line whose key path ends in `.boot`: \"boot file, not a key\";",
     )
-    reason = '- a line whose key path ends in `.boot`: "boot file, not a key";'
+    row = (
+        "Each other line is a key row or a boot row.",
+        "A key row is `ADDRESS KEY_PATH SKILL`.",
+        "`adt seat claim` and `adt seat replace-top` print the address and the key path.",
+        "Write the row as that printed line, then a space and the role skill of that seat.",
+        "A boot row is `ADDRESS BOOT_PATH SKILL RELAY_ID`.",
+        "`adt seat issue` and `adt seat replace` print the address and the boot path.",
+        "Write the row as that printed line, then a space and the skill you passed with `--skill`, then a space and the relay id you passed with `--boot`.",
+        "Write every row with your file-edit tool, never with a shell command.",
+        "Never open a key or boot file to fill a row.",
+        "After `adt seat replace`, replace that seat's row in one edit with a new boot row: the new printed line, the skill and the new relay id.",
+        "ADDRESS has the form `TEAM.ROLE@PROJECT`, as the engine prints it.",
+        "Each path must be absolute and contain no whitespace.",
+        "A printed path with a space cannot be a row, and a boot path with a character that needs shell quotes cannot be a row either.",
+        "The table then leaves that seat out.",
+        "Offer a start by hand only if one of these two path limits is the boot row's only fault.",
+        "Only for a boot path with one of these two limits, give the operator this start line, for a fresh session in the project folder: `Read BOOT_PATH. Use the skill on its first line. Run the command on its third line. After the command on the third line exits 0, run the command on the fourth line. It reads relay RELAY_ID, which must be TO ADDRESS.`",
+        "A key row with a space stays left out, as today, and gets no start by hand.",
+        "Correct every other left-out row.",
+    )
+    reason = (
+        "- a boot row with no relay id: \"boot row needs its relay id\";",
+        "- a boot row whose relay id is not a canonical lower-case UUID: \"boot row relay id is not valid\";",
+        "- a boot row whose path needs shell quotes: \"boot path needs shell quotes\";",
+    )
     restore = 'A seat that a change line left out does not open with `--seat`; put it back with `N in` first.'
 
+    def seat_file_section(self, text):
+        self.assertEqual(text.count("## The seat file\n"), 1)
+        return text.split("## The seat file\n")[1].split("\n## ")[0]
+
     def check_instructions(self, text):
-        lines = text.splitlines()
-        for line in (*self.row, self.reason, self.restore):
-            self.assertEqual(lines.count(line), 1, line)
-        self.assertNotIn(self.old_row, text)
-        self.assertNotIn(self.old_path, text)
+        section = self.seat_file_section(text)
+        lines = section.splitlines()
+        for line in (*self.row, *self.reason, self.restore):
+            self.assertEqual(text.splitlines().count(line), 1, line)
+        for old in self.old:
+            self.assertNotIn(old, text)
         start = lines.index(self.row[0])
         self.assertEqual(tuple(lines[start:start + len(self.row)]), self.row)
-        self.assertIn(self.reason, text.split("These lines give no pane")[1].split("## ")[0].splitlines())
+        reasons = section.split("These lines give no pane")[1].splitlines()
+        for reason in self.reason:
+            self.assertIn(reason, reasons)
         self.assertIn(self.restore, text.split("## One team or one seat")[1].split("## ")[0].splitlines())
 
     def test_seat_instructions(self):
-        text = self.canonical_text("skills/iterm-seats/SKILL.md")
+        text = self.canonical_text(self.skill)
         self.check_instructions(text)
-        for current, old in ((self.row[0], self.old_row), (self.row[-1], self.old_path)):
+        for current, old in ((self.row[0], self.old[0]), (self.row[11], self.old[1])):
             with self.subTest(old=old), self.assertRaises(AssertionError):
                 self.check_instructions(text.replace(current, old))
+        for old in self.old:
+            with self.subTest(extra=old), self.assertRaises(AssertionError):
+                self.check_instructions(text + "\n" + old)
+        for reason in self.reason:
+            with self.subTest(missing=reason), self.assertRaises(AssertionError):
+                self.check_instructions(text.replace(reason, ""))
+
+    def test_skill_start_by_hand_lines(self):
+        def check(section):
+            lines = section.splitlines()
+            manual = self.row[12:]
+            for line in manual:
+                self.assertEqual(lines.count(line), 1, line)
+            start = lines.index(manual[0])
+            self.assertEqual(tuple(lines[start:start + len(manual)]), manual)
+
+        section = self.seat_file_section(self.canonical_text(self.skill))
+        check(section)
+        with self.assertRaises(AssertionError):
+            check(section.replace(self.row[14], ""))
+
+    def test_skill_names_no_shell_form(self):
+        section = self.seat_file_section(self.canonical_text(self.skill))
+        self.assertIn(self.row[7], section.splitlines())
+        self.assertNotRegex(section, r"(?i)\b(?:echo|printf|here[- ]?doc(?:ument)?)\b|[<>]")
+
+    def test_texts_name_both_rows(self):
+        def check(path, current, old):
+            lines = self.canonical_text(path).splitlines()
+            for line in current:
+                self.assertEqual(lines.count(line), 1, line)
+            for line in old:
+                self.assertNotIn(line, lines)
+
+        check(self.skill, (
+            "It never opens, reads, copies or prints a key file or a boot file, and it never lists a folder.",
+            "v3-kit.planner@PROJECT BOOT_PATH_PRINTED_FOR_THIS_SEAT adt-orchestrator:pair-planner RELAY_ID_PASSED_WITH_BOOT",
+            "- a line whose path is not absolute: \"relative key path\", because each pane starts in the repository folder;",
+            "The prompt names the full address, the role, the project, the role skill and the repository folder.",
+            "For a key row it also names the key path and the connect command, and it tells the seat to read its boot relay if it has filed nothing.",
+            "For a boot row it names the boot file and the relay id, and it tells the seat to check the file before it runs a command from it.",
+            "In both cases a seat that filed before reads its own latest relays.",
+        ), (
+            "It never opens, reads, copies or prints a key file, and it never lists a folder.",
+            "v3-kit.planner@PROJECT KEY_PATH_PRINTED_FOR_THIS_SEAT adt-orchestrator:pair-planner",
+            "- a line whose key path is not absolute: \"relative key path\", because each pane starts in the repository folder;",
+            "The prompt names the full address, the role, the project, the role skill, the repository folder, the key path and the connect command.",
+            "It tells the seat to read its boot relay if it has filed nothing, or else its own latest relays.",
+        ))
+        check("skills/iterm-seats/iterm_seats.py", (
+            "A key row is ``ADDRESS KEY_PATH SKILL``.",
+            "A boot row is ``ADDRESS BOOT_PATH SKILL RELAY_ID``.",
+            "The script never opens, reads, copies or prints a key file or a boot file, and it never lists a folder.",
+        ), (
+            "A seat line is ``ADDRESS KEY_PATH SKILL``: the address and the absolute key path",
+            "that the engine printed, as ``TEAM.ROLE@PROJECT KEY_PATH``, then the role skill.",
+            "The script never opens, reads, copies or prints a key file, and it never lists a folder.",
+        ))
+        check("CHANGELOG.md", (
+            "- The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address lines that the engine printed, each with its key path or its boot path, after the operator confirms each seat's client, model, effort and permission mode.",
+        ), (
+            "- The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address and key path lines that the engine printed, after the operator confirms each seat's client, model, effort and permission mode.",
+        ))
 
 
 class TestShipped(KitTreeCase):
@@ -3464,7 +3882,7 @@ class TestShipped(KitTreeCase):
                 "If you save client settings from this table, use the change lines of step 5 of the procedure instead.",
             ),
             "Each pane": (
-                "The relay monitor status check can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.",
+                "The connect command and the relay monitor can write under ~/.adt, including ~/.adt/windows. The relay monitor can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead. The status check of the monitor changes nothing in these folders.",
                 "Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.",
                 "If you deny permission, report the block in the same pane. Do not launch or issue the seat again.",
                 "window opened, command sent, connected, boot relay answered",
@@ -3548,7 +3966,7 @@ class CommandExamples:
         prefix = self.original(self.repo, ["codex", ""])
         return "p" * (size - len(prefix.encode()))
 
-    def examples(self):
+    def make_long_repo(self):
         # Five components, with ten apostrophes in each. Keep the path below PATH_MAX.
         repo = self.temp.resolve()
         for n in range(5, 0, -1):
@@ -3560,6 +3978,8 @@ class CommandExamples:
         self.assertEqual(len(self.long_repo.encode()), 900)
         self.assertEqual(self.long_repo.count("'"), 50)
 
+    def examples(self):
+        self.make_long_repo()
         self.reads = [f"relay-{n}-" + "r" * 128 for n in range(4)]
         self.changes = [f"{name} make={make} model=m-1 effort=high mode=bypass"
                         for name, make in [("a.implementer", "codex"), ("a.planner", "claude")]]
@@ -3666,6 +4086,15 @@ class RealShellCase(CommandExamples, KitTreeCase):
 
         self.enterContext(mock.patch.object(subprocess, "Popen", checked_popen))
         self.m = load_script()
+        self.make_stubs()
+
+    def run_shell(self, shell, command):
+        args = [*shell, command]
+        self.allowed = args.copy()
+        result = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
 
     def check_words(self, repo, words, command):
         if words:
@@ -3674,15 +4103,9 @@ class RealShellCase(CommandExamples, KitTreeCase):
             command += " && pwd"
             expected = repo + "\n"
         for shell in (["/bin/sh", "-c"], ["/bin/zsh", "-i", "-c"]):
-            args = [*shell, command]
-            self.allowed = args.copy()
-            result = subprocess.run(args, env=self.env, stdin=subprocess.DEVNULL,
-                                    capture_output=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, expected.encode())
+            self.assertEqual(self.run_shell(shell, command), expected.encode())
 
-    def test_long_command_keeps_the_words(self):
-        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
+    def make_stubs(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.temp = Path(tmp.name).resolve()
@@ -3696,6 +4119,8 @@ printf '%s\000' "$PWD" "$(( $# + 1 ))" "${0##*/}" "$@"
 """, encoding="utf-8")
             stub.chmod(0o700)
 
+    def test_long_command_keeps_the_words(self):
+        self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
         # The four bytes for an apostrophe start at byte offset 997.
         prefix = self.original(self.repo, ["codex", ""])[:-1]
         words = ["codex", "a" * (997 - len(prefix.encode())) + "'" + "b" * 120]
@@ -3703,6 +4128,139 @@ printf '%s\000' "$PWD" "$(( $# + 1 ))" "${0##*/}" "$@"
         self.check_words(self.repo, words, self.m.command_line(self.repo, words))
         for example in self.examples():
             self.check_words(*example)
+
+    def boot_fixture(self, mixed):
+        path = self.temp / BOOT_PATH.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("unused", encoding="utf-8")
+        rows = [f"project {PROJECT}", boot_row(path)]
+        if mixed:
+            key = self.temp / "fixture.key"
+            key.write_text("unused", encoding="utf-8")
+            rows.append(f"a.planner@{PROJECT} {key} adt-orchestrator:pair-planner")
+        seats = self.temp / "seats.txt"
+        seats.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return seats, str(path)
+
+    @contextlib.contextmanager
+    def no_credentials(self):
+        def guard(original):
+            def checked(path, *args, **kwargs):
+                if str(path).endswith((".boot", ".key")):
+                    raise AssertionError("the script accessed a boot file or a key file")
+                return original(path, *args, **kwargs)
+            return checked
+
+        with contextlib.ExitStack() as stack:
+            for name in ("os.listdir", "os.scandir", "os.walk", "pathlib.Path.iterdir"):
+                stack.enter_context(mock.patch(name, side_effect=AssertionError("the script listed a folder")))
+            stack.enter_context(mock.patch("builtins.open", guard(open)))
+            for owner, name in ((io, "open"), (os, "open"), (Path, "open"), (Path, "read_text"), (Path, "read_bytes")):
+                stack.enter_context(mock.patch.object(owner, name, guard(getattr(owner, name))))
+            yield
+
+    def launch_commands(self, mixed):
+        seats, path = self.boot_fixture(mixed)
+        names = ["a.implementer"] + (["a.planner"] if mixed else [])
+        with self.no_credentials(), mock.patch.object(self.m, "iterm_present", return_value=True), \
+                mock.patch.object(self.m, "iterm_process", return_value=None), \
+                mock.patch.object(self.m, "progress_records", return_value=success(len(names))) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            args = ["open", str(seats), *ItermSeatsCase.confirmed_args(self, seats, [])]
+            with contextlib.redirect_stdout(io.StringIO()) as dry:
+                self.assertEqual(self.m.main([*args, "--dry-run"]), 0, error.getvalue())
+            run.assert_not_called()
+            with contextlib.redirect_stdout(io.StringIO()) as launch:
+                self.assertEqual(self.m.main(args), 0, error.getvalue())
+            run.assert_called_once()
+        data = run.call_args.args[0][1 + 2 * len(self.m.APPLESCRIPT):]
+        self.assertEqual(data[:3], ["a", "1", str(int(mixed))])
+        self.assertEqual(data[-5:], ["shell", "1", "0", "shell", self.original(self.repo, [])])
+        self.assertEqual(data[3:-5:2], names)
+        commands = data[4:-5:2]
+        for output in (dry.getvalue(), launch.getvalue()):
+            for name, command in zip(names, commands, strict=True):
+                self.assertIn(f" 1 {name}\n    {command}\n", output)
+        return path, commands
+
+    def test_script_never_opens_boot_or_key(self):
+        for mixed in (False, True):
+            self.launch_commands(mixed)
+
+    def test_guard_control_fails(self):
+        _, path = self.boot_fixture(False)
+        with self.assertRaisesRegex(AssertionError, "accessed a boot file"), self.no_credentials():
+            Path(path).read_text(encoding="utf-8")
+
+    def shell_words(self, command):
+        raw = self.run_shell(["/bin/sh", "-c"], command)
+        folder, count, *words, end = raw.decode().split("\0")
+        self.assertEqual((folder, count, end), (self.repo, str(len(words)), ""))
+        return words
+
+    def test_boot_pane_through_the_landed_seam(self):
+        for mixed in (False, True):
+            path, commands = self.launch_commands(mixed)
+            expected = [["claude", expected_boot_prompt(self.repo, path)]]
+            if mixed:
+                expected.append(["claude", expected_key_prompt(self.repo, str(self.temp / "fixture.key"))])
+            self.assertEqual([self.shell_words(command) for command in commands], expected)
+
+    def check_operand(self, path, command):
+        for word in self.shell_words(command):
+            self.assertNotIn("adt connect --key " + path, word)
+
+    def test_no_boot_path_as_key_operand(self):
+        for mixed in (False, True):
+            path, commands = self.launch_commands(mixed)
+            for command in commands:
+                self.check_operand(path, command)
+
+        # Force the first break inside the operand. The typed text hides the fault.
+        prefix = self.original(self.repo, ["claude", ""])[:-1]
+        connect = "adt connect --key "
+        wrong = "x" * (970 - len(prefix.encode()) - len(connect)) + connect + path
+        command = self.m.command_line(self.repo, ["claude", wrong])
+        self.assertNotIn(path, command)
+        with self.assertRaises(AssertionError):
+            self.check_operand(path, command)
+
+    def test_boot_launcher_controls(self):
+        parse = self.m.parse_seat_file
+
+        def accept_boot(text):
+            plan = parse(text)
+            plan.seats = [self.m.replace(s, kind="key", relay_id="") if s.kind == "boot" else s
+                          for s in plan.seats]
+            return plan
+
+        def drop_boot(text):
+            plan = parse(text)
+            plan.seats = [s for s in plan.seats if s.kind != "boot"]
+            return plan
+
+        with mock.patch.object(self.m, "parse_seat_file", accept_boot):
+            with self.assertRaisesRegex(AssertionError, "adt connect --key"):
+                self.test_no_boot_path_as_key_operand()
+            with self.assertRaises(AssertionError):
+                self.test_boot_pane_through_the_landed_seam()
+        with mock.patch.object(self.m, "parse_seat_file", drop_boot), self.assertRaises(AssertionError):
+            self.test_boot_pane_through_the_landed_seam()
+
+    def test_boot_commands_are_broken(self):
+        self.make_long_repo()
+        for make, long, extra in itertools.product(self.clients, (False, True), (False, True)):
+            repo = self.long_repo if long else self.repo
+            path = "/" + ("p" * 180 + "/") * 4 + "store" + BOOT_PATH if long else BOOT_PATH
+            reads = [f"relay-{n}-" + "r" * 128 for n in range(4)] if extra else []
+            plan = self.m.parse_seat_file(f"project {PROJECT}\n{boot_row(path)}\n")
+            settings = " model=m-1 effort=high mode=bypass" if long else ""
+            self.m.apply_line(plan, f"a.implementer make={make}{settings}")
+            team, shell = self.m.layout(plan, repo, reads)
+            command = team.left[0].command
+            words = (self.clients[make] if long else [make]) + [expected_boot_prompt(repo, path, reads)]
+            TestTypedCommand.check_lines(self, command)
+            self.check_words(repo, words, command)
 
 
 if __name__ == "__main__":

@@ -498,6 +498,11 @@ def _validate(values, seen, body, header_bytes, validate_address):
     findings = _findings(kind, needs, lists["FINDING"], refs)
     fixes = _fixes(kind, lists["FIXES"])
     resolves = _resolves(lists["RESOLVE"])
+    seen_answers = {parent} if parent is not None else set()
+    for number, answer in lists["ANSWERS"]:
+        if answer in seen_answers:
+            raise _refuse("E-ANSWERS-REPEATED", line=number, value=_display(answer))
+        seen_answers.add(answer)
     return Draft(kind=kind, to=to, cc=cc, parent=parent,
                  answers=tuple(value for _, value in lists["ANSWERS"]), bundle=bundle,
                  verdict=verdict, needs=needs, repo=repo, subject=subject, refs=refs,
