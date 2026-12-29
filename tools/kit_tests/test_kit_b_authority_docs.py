@@ -39,7 +39,6 @@ GAPS = {
     "workflows/browser": ("workflows", "browser merges", "no prevention"),
     "external-auto": ("externally armed", "automatic", "no prevention"),
     "after-fact": ("GitHub event records", "host transcripts", "after-the-fact"),
-    "hook-start": ("fails to start", "lets the tool call through"),
     "write_stdin": ("write_stdin", "does not run", "PreToolUse"),
     "push-not-merge": ("installed", "marked caller", "new commits", "protected branch",
                        "Git invokes", "gh", "API pull-request landing"),
@@ -51,6 +50,32 @@ GAPS = {
                        "pull-request merge", "passes", "no seat", "does not answer"),
     "classifier": ("classifier match", "does not prove", "hook ran"),
 }
+
+
+HOOK_MESSAGE = "`PreToolUse hook failed. This hook is configured to block continuation on failure.`"
+INACTIVE_HOOK = (
+    "A hook that was never approved or is disabled is not active and does no check, "
+    "but another hook can still refuse the call."
+)
+
+
+def check_hook_failure(text, case):
+    lines = text.splitlines()
+    terms = ("0.173.0 or later", "active `PreToolUse` hook", "does not start", "times out", "Codex refuses")
+    rules = [i for i, line in enumerate(lines) if all(term in line for term in terms)]
+    case.assertEqual(len(rules), 1, "hook failure rule")
+    case.assertEqual(text.count(HOOK_MESSAGE), 1, "fixed text")
+    messages = ("The agent then sees only " + HOOK_MESSAGE, "You then see only " + HOOK_MESSAGE)
+    following = rules[0] + 1
+    case.assertLess(following, len(lines), "fixed text")
+    case.assertIn(lines[following], messages, "fixed text")
+    case.assertEqual(lines.count(INACTIVE_HOOK), 1, "inactive hook")
+
+    failure = r"(?:fails to start|does not start|times out)"
+    permission = r"(?:lets the tool call through|does not block|goes through)"
+    for line in lines:
+        case.assertNotRegex(line, rf"(?i){failure}.*{permission}", "contradiction")
+        case.assertNotRegex(line, rf"(?i){permission}.*{failure}", "contradiction")
 
 
 def check_gaps(text, case):
@@ -147,7 +172,6 @@ class TestCodexDelivery(KitTreeCase):
             with self.subTest(path=path):
                 self.check_delivery(text)
                 for line in (
-                    "If `PreToolUse` fails to start, Codex lets the tool call through.",
                     "Input to an existing shell through `write_stdin` does not trigger `PreToolUse` again.",
                     "Git hooks still run for marked commits and pushes when installed and invoked by Git.",
                     "See `protocol.md` § Authority for v3 acts for the binding points and guide.",
@@ -342,6 +366,27 @@ class TestAuthorityDocs(KitTreeCase):
                 self.assertEqual(lines[start:start + len(idle)], idle)
                 self.assertIn("\n".join(stop), text)
 
+    def test_hook_failure_controls(self):
+        rule = ("In Codex 0.173.0 or later, if the active `PreToolUse` hook does not start, "
+                "times out or gives no usable answer, Codex refuses that tool call.")
+        fixed = "You then see only " + HOOK_MESSAGE
+        good = "\n".join((rule, fixed, INACTIVE_HOOK))
+        check_hook_failure(good, self)
+        old_adapter = ("Codex lets the tool call through when a host hook fails to start, "
+                       "times out, or fails without returning the blocking exit and reason.")
+        old_guide = "If `PreToolUse` fails to start, Codex lets the tool call through."
+        exchanged = rule.replace("Codex refuses that tool call", "Codex lets the tool call through")
+        for label, changed, message in (
+            ("old adapter", good + "\n" + old_adapter, "contradiction"),
+            ("old guide", good + "\n" + old_guide, "contradiction"),
+            ("exchanged result", good + "\n" + exchanged, "contradiction"),
+            ("missing rule", good.replace(rule, ""), "hook failure rule"),
+            ("missing fixed text", good.replace(fixed, ""), "fixed text"),
+            ("missing inactive hook", good.replace(INACTIVE_HOOK, ""), "inactive hook"),
+        ):
+            with self.subTest(control=label), self.assertRaisesRegex(AssertionError, message):
+                check_hook_failure(changed, self)
+
     def test_guardrail_coverage_categories(self):
         for path, authority in self.book_sections():
             with self.subTest(path=path):
@@ -349,6 +394,7 @@ class TestAuthorityDocs(KitTreeCase):
         for path, limits in self.guide_sections():
             with self.subTest(path=path):
                 check_gaps(limits, self)
+                check_hook_failure(limits, self)
                 with self.subTest(claim="blanket symlink claim"):
                     self.assertNotRegex(
                         limits,
@@ -369,7 +415,7 @@ class TestAuthorityDocs(KitTreeCase):
         for path, host in hosts.items():
             with self.subTest(path=path):
                 self.assertNotIn("does not depend on hooks", host)
-                self.assertRegex(host, r"(?i)fails to start[^.\n]*(lets the tool call through|does not block)")
+                check_hook_failure(host, self)
         rel = "skills/orchestrator-planner/handoff-templates.md"
         templates = {rel: self.canonical_text(rel), **self.installed_texts(rel)}
         self.assertTrue(self.installed_texts(rel))

@@ -1244,11 +1244,21 @@ class FollowProcessMixin:
                            session="psess", first_wait_completed=None, resume_fault=None,
                            unavailable_socket=None, full_pipe=False, fallback_marker=None,
                            extra_env=None, resume_trace=None, interrupt_u3=None,
-                           host="claude-code", actual_ready=None):
+                           host="claude-code", actual_ready=None, thread=None,
+                           wait_gate=None, fill_stdout=None, two_replies=None,
+                           hold_arrival=None, hold_startup=None, trace_locks=None,
+                           stall_after_first=None, refuse_on_resume=None, fill_stderr=None):
         window_start = utc_lstart(pid)
         env = {**os.environ, **(extra_env or {})}
         if host == "codex":
-            env["CODEX_THREAD_ID"] = session
+            env["CODEX_THREAD_ID"] = thread or session
+        barriers = {name: str(path) for name, path in dict(
+            wait_gate=wait_gate, fill_stdout=fill_stdout, two_replies=two_replies,
+            hold_arrival=hold_arrival, hold_startup=hold_startup, trace_locks=trace_locks,
+            stall_after_first=stall_after_first, refuse_on_resume=refuse_on_resume, fill_stderr=fill_stderr,
+        ).items() if path is not None}
+        if hold_startup:
+            env["ADT_TEST_STARTUP_DELAY"] = "120"
         if connected:
             self.connect_api_fixture(pid, session, window_start=window_start, host=host,
                                      ready_path=str(actual_ready) if actual_ready else "fixture-ready")
@@ -1263,6 +1273,82 @@ import json, os, runpy, subprocess, sys, time
 from pathlib import Path
 sys.path[:0] = [{str(SCRIPT.parent)!r}, {str(SCRIPT.parent.parent)!r}]
 from relay_engine import api_client
+
+# Optional barriers are local to this child. Do not change the transport for other tests.
+options = {barriers!r}
+if options:
+    import fcntl
+    from relay_engine.tests.wait_support import wait_until
+
+    def barrier(name):
+        path = Path(options[name])
+        path.with_suffix(".entered").touch()
+        wait_until(path.exists, describe=lambda: "child waiting for " + str(path), ceiling=120)
+
+    def unavailable(deadline):
+        if "stall_after_first" in options:
+            time.sleep(max(0, deadline - time.monotonic()))
+        raise api_client.EndpointUnavailable("unknown")
+
+    if "hold_startup" in options:
+        original_sleep = time.sleep
+
+        def startup(delay):
+            if delay == float(os.environ["ADT_TEST_STARTUP_DELAY"]):
+                barrier("hold_startup")
+            else:
+                original_sleep(delay)
+
+        time.sleep = startup
+    if "trace_locks" in options:
+        lock = fcntl.flock
+
+        def traced_lock(fd, op):
+            inode = os.fstat(fd).st_ino
+            result = "ok"
+            try:
+                return lock(fd, op)
+            except OSError as error:
+                result = type(error).__name__
+                raise
+            finally:
+                with open(options["trace_locks"], "a") as trace:
+                    print(json.dumps([inode, op, result]), file=trace)
+
+        fcntl.flock = traced_lock
+    if "hold_arrival" in options:
+        write_bytes = os.write
+
+        def hold_write(fd, data):
+            if fd == 1 and data.startswith(b"relay: fixture-row "):
+                barrier("hold_arrival")
+            return write_bytes(fd, data)
+
+        os.write = hold_write
+
+    def fill(fd, marker):
+        blocking = os.get_blocking(fd)
+        os.set_blocking(fd, False)
+        try:
+            for block in (b"x" * 4096, b"x"):
+                try:
+                    while True:
+                        os.write(fd, block)
+                except BlockingIOError:
+                    pass
+        finally:
+            os.set_blocking(fd, blocking)
+        Path(marker).touch()
+
+    def before_reply(number):
+        if number == 2 and "fill_stdout" in options:
+            fill(1, options["fill_stdout"])
+        if number == 2 and "fill_stderr" in options:
+            fill(2, options["fill_stderr"])
+        if number >= 2 and "wait_gate" in options:
+            barrier("wait_gate")
+        if number == 4 and "two_replies" in options:
+            Path(options["two_replies"]).touch()
 
 shared = {str(claims_path) if claims_path else ""!r}
 fault = {wait_fault!r}
@@ -1301,9 +1387,18 @@ def change_state(apply):
 
 class Client:
     waits = 0
+    reconnect = False
 
     def call(self, operation, args, **kwargs):
         global attempted_fault
+        if Client.reconnect:
+            if operation == "session.resume":
+                if "refuse_on_resume" in options:
+                    barrier("refuse_on_resume")
+                    return api_client.ApiErrorValue("E_API", "refused", {{"kind": "session_replaced"}}, "retry")
+                barrier("stall_after_first")
+            if "stall_after_first" in options:
+                unavailable(kwargs["deadline"])
         if operation == "session.doorbell-state" and shared and args["state"] == "armed":
             def arm(state):
                 instance = args["instance_id"]
@@ -1336,6 +1431,11 @@ class Client:
                 Path({str(marker)!r}).touch()
                 return api_client.ApiErrorValue("E_API", "refused", {{"kind": "session_replaced"}}, "retry")
             self.waits += 1
+            if self.waits == 2 and ("stall_after_first" in options or "refuse_on_resume" in options):
+                Client.reconnect = True
+                unavailable(kwargs["deadline"])
+            if options:
+                before_reply(self.waits)
             completed = {str(first_wait_completed) if first_wait_completed else ""!r}
             if completed and self.waits == 2:
                 Path(completed).touch()
@@ -2610,6 +2710,400 @@ class IdleCostTests(FollowProcessMixin, TmpEnv):
         error = proc.stderr.read() if proc.poll() is not None else b""
         self.assertTrue(marker.exists(), error)
         self.assertIsNone(proc.poll())
+
+
+class ReaderCheckTests(TmpEnv):
+    def test_real_pipes(self):
+        self.assertTrue(hasattr(self.rm, "reader_closed"), "reader_closed is missing")
+        check = self.rm.reader_closed
+        with tempfile.TemporaryFile() as regular:
+            self.assertFalse(check(regular.fileno()))
+        self.assertFalse(check(-1))
+        reader, writer = os.pipe()
+        with os.fdopen(writer, "wb") as stream, os.fdopen(reader, "rb") as first:
+            with os.fdopen(os.dup(reader), "rb"):
+                self.assertFalse(check(stream.fileno()))
+                first.close()
+                self.assertFalse(check(writer))
+                os.set_blocking(writer, False)
+                for block in (b"x" * 4096, b"x"):
+                    with self.assertRaises(BlockingIOError):
+                        while True:
+                            os.write(writer, block)
+                self.assertFalse(check(writer))
+            self.assertTrue(check(writer))
+
+    def test_made_up_masks(self):
+        self.assertTrue(hasattr(self.rm, "reader_closed"), "reader_closed is missing")
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb"), os.fdopen(writer, "wb"), mock.patch.object(select, "poll") as poll:
+            for system, proof in (("linux", select.POLLERR), ("darwin", select.POLLHUP), ("other", 0)):
+                with mock.patch.object(sys, "platform", system):
+                    for mask in (0, select.POLLOUT, select.POLLERR, select.POLLHUP, select.POLLNVAL,
+                                 select.POLLERR | select.POLLOUT, select.POLLHUP | select.POLLERR):
+                        with self.subTest(system=system, mask=mask):
+                            probe = poll.return_value = mock.Mock()
+                            probe.poll.return_value = [(writer, mask)] if mask else []
+                            self.assertEqual(self.rm.reader_closed(writer), bool(mask & proof))
+                            if proof:
+                                probe.register.assert_called_once_with(writer, select.POLLOUT)
+                                probe.poll.assert_called_once_with(0)
+                    poll.return_value.poll.side_effect = OSError("poll failed")
+                    self.assertFalse(self.rm.reader_closed(writer))
+
+
+def await_child(proc, condition, state):
+    from relay_engine.tests.wait_support import wait_until
+
+    def observe():
+        if proc.poll() is not None:
+            raise AssertionError((proc.returncode, state(), proc.stderr.read()))
+        return condition()
+
+    wait_until(observe, describe=state)
+
+
+def reader_exit(proc, store):
+    from relay_engine.tests.wait_support import wait_until
+
+    started = time.monotonic()
+    proc.stdout.close()
+    try:
+        wait_until(lambda: proc.poll() is not None, describe=lambda: repr(store.load()))
+    finally:
+        print("reader exit observation", proc.pid, proc.poll(), time.monotonic() - started)
+
+
+class CodexReaderExitTests(FollowProcessMixin, TmpEnv):
+    def _start(self, **options):
+        return self.spawn_api_follower(os.getpid(), host="codex", **options)
+
+    def _released(self, child, code=1):
+        self.assertEqual(child.returncode, code)
+        for lock in (self.rm.SessionLock("psess"), self.rm.WindowLock("cx-psess")):
+            try:
+                self.assertTrue(lock.acquire(), lock._path)
+            finally:
+                lock.release()
+
+    def test_closed_reader_ends_without_a_relay(self):
+        store = self.rm.NoteStore("psess")
+        for suppressed in (False, True):
+            with self.subTest(suppressed=suppressed):
+                if suppressed:
+                    store.update(lambda note: note.update(u3={"state": "suppressed"}))
+                marker = self.base / f"second-{suppressed}"
+                child = self._start(first_wait_completed=marker)
+                try:
+                    await_child(child, marker.exists, store.load)
+                    before = store.load()
+                    self.assertTrue(before["leader"]["doorbell_armed"])
+                    self.assertEqual(before["u3"]["state"], "suppressed" if suppressed else "printed")
+                    if not suppressed:
+                        self.assertEqual(child.stdout.readline(), b"relay-monitor: armed for b.implementer\n")
+                    os.set_blocking(child.stdout.fileno(), False)
+                    self.assertIsNone(child.stdout.read(1))
+                    reader_exit(child, store)
+                    self._released(child)
+                    self.assertEqual(child.stderr.read(), b"")
+                    entry = store.load()["exit"]
+                    self.assertEqual({k: v for k, v in entry.items() if k != "at"}, dict(
+                        reason="transport-failed", detail="output reader closed", window_key="cx-psess",
+                        instance=before["leader"]["instance"], session_id="api-session", generation=1))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=60)
+
+    def _exit_from_gate(self, child, gate, store):
+        from relay_engine.tests.wait_support import wait_until
+
+        child.stdout.close()
+        started = time.monotonic()
+        gate.touch()
+        try:
+            wait_until(lambda: child.poll() is not None, describe=lambda: (gate.name, store.load()))
+        finally:
+            print("reader exit observation", child.pid, child.poll(), time.monotonic() - started)
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=60)
+        self._released(child)
+
+    def test_closed_reader_during_a_failed_reconnect(self):
+        store = self.rm.NoteStore("psess")
+        for mode, busy in (("stall_after_first", False), ("refuse_on_resume", False),
+                           ("refuse_on_resume", True)):
+            with self.subTest(mode=mode, busy=busy):
+                gate = self.base / f"{mode}-{busy}"
+                child = self._start(**{mode: gate})
+                await_child(child, gate.with_suffix(".entered").exists, store.load)
+                instance = store.load()["leader"]["instance"]
+                with store.state_lock() if busy else contextlib.nullcontext():
+                    self._exit_from_gate(child, gate, store)
+                if mode == "refuse_on_resume" and not busy:
+                    entry = store.load()["exit"]
+                    self.assertEqual((entry["instance"], entry["reason"]), (instance, "replaced"))
+                    self.assertTrue(self.rm.doorbell_note.bound(entry))
+
+    def test_replay_worker_ends_after_cancel(self):
+        import pending_ends
+        from relay_engine.tests.wait_support import wait_until
+
+        entered = threading.Event()
+        clock = mock.Mock(wraps=time)
+        now = 100.0
+        clock.monotonic.side_effect = lambda: now
+        scans = []
+        worker = pending_ends.ReplayWorker(client_factory=mock.Mock(), home=self.base, clock=clock)
+
+        def scan(*, home, deadline, clock):
+            nonlocal now
+            scans.append((now, deadline))
+            if len(scans) == 1:
+                entered.set()
+                if not worker._stop.wait(timeout=60):
+                    scans.append("cancel did not reach the running pass")
+            now = deadline
+            raise TimeoutError
+
+        with mock.patch.object(pending_ends, "_scan", scan):
+            worker.start()
+            try:
+                wait_until(entered.is_set, describe=lambda: scans)
+                start = now
+            finally:
+                worker.cancel()
+        self.assertFalse(worker._thread.is_alive(), scans)
+        self.assertEqual(scans, [(100, 110), (110, 111)])
+        self.assertLessEqual(now - start, 11, scans)
+
+    def test_exit_never_waits_for_diagnostics(self):
+        store = self.rm.NoteStore("psess")
+        for full in (True, False):
+            for busy in (False, True):
+                gate = self.base / f"diagnostics-{full}-{busy}"
+                marker = gate.with_suffix(".full")
+                child = self._start(wait_gate=gate, fill_stderr=marker if full else None)
+                await_child(child, gate.with_suffix(".entered").exists, store.load)
+                if full:
+                    self.assertTrue(marker.exists())
+                else:
+                    child.stderr.close()
+                with store.state_lock() if busy else contextlib.nullcontext():
+                    self._exit_from_gate(child, gate, store)
+                if full:
+                    # Do not make space for a diagnostic before both locks are free.
+                    data = child.stderr.read()
+                    self.assertTrue(data)
+                    self.assertEqual(data.strip(b"x"), b"")
+
+    def test_successor_note_stays(self):
+        store = self.rm.NoteStore("psess")
+        gate = self.base / "successor"
+        child = self._start(wait_gate=gate)
+        await_child(child, gate.with_suffix(".entered").exists, store.load)
+        store.update(lambda note: note["leader"].update(instance="successor"))
+        before = store.path.read_bytes()
+        self._exit_from_gate(child, gate, store)
+        self.assertEqual(store.path.read_bytes(), before)
+        self.assertEqual(child.stderr.read(), b"")
+
+    def test_closed_reader_before_a_session(self):
+        child = self._start(connected=False, wait=False)
+        store = self.rm.NoteStore("psess")
+        await_child(child, lambda: (store.load().get("leader") or {}).get("pid") == child.pid, store.load)
+        self.assertEqual(store.load()["phase"], "waiting-for-binding")
+        reader_exit(child, store)
+        self._released(child)
+        self.assertEqual(child.stderr.read(), b"")
+        entry = store.load()["exit"]
+        self.assertEqual((entry["reason"], entry["detail"]), ("transport-failed", "output reader closed"))
+        self.assertTrue({"window_key", "session_id", "generation"}.isdisjoint(entry))
+
+    def test_slow_reader_keeps_the_follower(self):
+        for full in (True, False):
+            with self.subTest(full=full):
+                gate = self.base / f"gate-{full}"
+                replies = self.base / f"replies-{full}"
+                filled = self.base / "filled"
+                child = self._start(wait_gate=gate, fill_stdout=filled if full else None, two_replies=replies)
+                state = self.rm.NoteStore("psess").load
+                await_child(child, gate.with_suffix(".entered").exists, state)
+                self.assertTrue(state()["leader"]["doorbell_armed"])
+                if full:
+                    self.assertTrue(filled.exists())
+                gate.touch()
+                await_child(child, replies.exists, state)
+                self.assertIsNone(child.poll())
+                child.terminate()
+                child.wait(timeout=60)
+                self._released(child, 0)
+
+    def test_reader_closes_between_check_and_write(self):
+        claims = self.base / "claims"
+        offer, gate = self.base / "offer", self.base / "arrival"
+        claims.write_text(json.dumps(dict(trace=[], claims={}, marks=[], current=None)))
+
+        def state():
+            return json.loads(claims.read_text())
+
+        child = self._start(claims_path=claims, release_row=offer, hold_arrival=gate)
+        self.wait_for_armed(child)
+        offer.touch()
+        await_child(child, gate.with_suffix(".entered").exists, state)
+        first = state()
+        self.assertEqual(first["claims"], {"fixture-row": ["api-session", "doorbell", first["current"]]})
+        child.stdout.close()
+        gate.touch()
+        child.wait(timeout=60)
+        self._released(child)
+        entry = self.rm.NoteStore("psess").load()["exit"]
+        self.assertEqual(entry["reason"], "transport-failed")
+        self.assertIn("Broken pipe", entry["detail"])
+        self.assertEqual(state()["marks"], [])
+        successor = self._start(claims_path=claims, release_row=offer, connected=False)
+        await_child(successor, lambda: state()["marks"], state)
+        successor.terminate()
+        out, err = successor.communicate(timeout=60)
+        self.assertEqual(successor.returncode, 0, err)
+        self.assertEqual(out.count(b"adt read fixture-row"), 1)
+        self.assertNotEqual(state()["current"], first["current"])
+        self.assertEqual(state()["claims"]["fixture-row"][2], state()["current"])
+        self.assertEqual(state()["marks"], ["fixture-row"])
+
+    def test_signal_wins_over_closed_reader(self):
+        gate = self.base / "second"
+        child = self._start(wait_gate=gate)
+        state = self.rm.NoteStore("psess").load
+        await_child(child, gate.with_suffix(".entered").exists, state)
+        stamp = self.rm.WindowLock("cx-psess")._path
+        self.assertTrue(stamp.read_bytes())
+        child.terminate()
+        await_child(child, lambda: not stamp.read_bytes(), state)
+        child.stdout.close()
+        gate.touch()
+        child.wait(timeout=60)
+        self._released(child, 0)
+        self.assertEqual(state()["exit"]["reason"], "terminated")
+
+
+class ReleaseBudgetTests(FollowProcessMixin, TmpEnv):
+    def test_reader_exit_within_the_budget(self):
+        for route, calls, limit in (
+            ("healthy", [("wait", 6), ("worker", 11)], 19),
+            ("unavailable", [("open", 5), ("resume", 5), ("worker", 11)], 23),
+            ("refused", [("open", 5), ("resume", 5), ("off", 5), ("worker", 11), ("refusal", 0.1)], 28.1),
+        ):
+            with self.subTest(route=route):
+                self._budget(route, calls + [("record", 2), ("window", 0), ("session", 0)], limit)
+
+    def _budget(self, route, expected, limit):
+        import pending_ends
+        from relay_engine import api_client as api
+
+        m = self.rm
+        self.connect_api_fixture(os.getpid(), session=route, host="codex")
+        trace = []
+        now = 100.0
+        start = None
+        waits = opens = 0
+        reader, writer = os.pipe()
+        clock = mock.Mock(wraps=time)
+        clock.monotonic.side_effect = lambda: now
+
+        def debit(name, duration):
+            nonlocal now
+            trace.append((name, round(duration, 6), now))
+            now += duration
+            if len(trace) > len(expected) + 2 and name in ("wait", "open", "pause"):
+                self.fail(f"no release within step limit: {trace}")
+
+        def close_reader():
+            nonlocal start
+            if start is None:
+                start = now
+                pipe.close()
+
+        def pause(delay):
+            nonlocal now
+            if start is None:
+                now += delay
+            else:
+                debit("pause", delay)
+
+        class Client:
+            def call(client, op, args, *, deadline):
+                nonlocal waits
+                if op == "session.resume":
+                    if start is not None:
+                        debit("resume", deadline - now)
+                        if route == "refused":
+                            return api.ApiErrorValue("E_API", "refused", {"kind": "session_replaced"}, "retry")
+                        raise api.EndpointUnavailable("unknown")
+                    return dict(session_id="api-session", generation="1", seat_id="seat", project_id="project")
+                if op == "session.doorbell-state":
+                    if args["state"] == "off":
+                        debit("off", deadline - now)
+                    return {}
+                self.assertEqual(op, "delivery.wait")
+                waits += 1
+                if waits > 1:
+                    if route != "healthy":
+                        raise api.EndpointUnavailable("unknown")
+                    close_reader()
+                    debit("wait", deadline - now)
+                return ApiDoorbellTests.answer(bound="0", held="0")
+
+            def close(client):
+                pass
+
+        def open_client(ready, *, deadline):
+            nonlocal opens
+            opens += 1
+            if opens > 1:
+                close_reader()
+                debit("open", deadline - now)
+            return Client()
+
+        real_update = m.NoteStore.update_owner
+
+        def update(store, instance, fn, *, timeout=m.WRITE_BUDGET):
+            if start is None:
+                return real_update(store, instance, fn, timeout=timeout)
+            debit({"set_refusal": "refusal", "finish": "record"}.get(fn.__name__, fn.__name__), timeout)
+            raise m.LockTimeout()
+
+        def observe_release(name, release):
+            def observed(lock):
+                held = lock._fd is not None
+                release(lock)
+                if held:
+                    debit(name, 0)
+            return observed
+
+        # _ApiDoorbell captures its default clock at import. Inject the same clock here.
+        loop = m._ApiDoorbell
+        worker = mock.Mock()
+        worker.cancel.side_effect = lambda: debit("worker", 11)
+        with (
+            os.fdopen(reader, "rb") as pipe, os.fdopen(writer, "w") as output,
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()),
+            mock.patch.object(m, "time", clock),
+            mock.patch.object(m, "_follow_wait", side_effect=pause),
+            mock.patch.object(m, "_ApiDoorbell", lambda *a, **kw: loop(*a, now=clock.monotonic, **kw)),
+            mock.patch.object(m.NoteStore, "update_owner", update),
+            mock.patch.object(m.WindowLock, "release", observe_release("window", m.WindowLock.release)),
+            mock.patch.object(m.SessionLock, "release", observe_release("session", m.SessionLock.release)),
+            mock.patch.object(pending_ends, "ReplayWorker", return_value=worker),
+            mock.patch.object(api, "read_key_file", return_value=api.SeatKey("fixture", "secret")),
+            mock.patch.object(api, "read_ready_record", return_value=(object(), "1" * 64)),
+            mock.patch.object(api.ApiClient, "open", side_effect=open_client),
+        ):
+            result = m.follow(ns(host="codex", session=route))
+        self.assertEqual(result, 1, trace)
+        self.assertEqual([(step, cap) for step, cap, tick in trace], expected, trace)
+        self.assertLessEqual(now - start, limit + 1, trace)
 
 
 class ApiFollowerProcessTests(FollowProcessMixin, TmpEnv):
@@ -5461,6 +5955,166 @@ class WindowRecordBindingTests(TmpEnv):
 
 
 class LandedWindowBindingTests(TmpEnv):
+    def test_resumed_codex_seat_gets_one_wake(self):
+        from base64 import b64encode
+        from adapters import window_record
+        from relay_engine import delivery_state
+        from relay_engine.tests.test_api_service import ApiServiceTests, draft
+
+        service = ApiServiceTests()
+        self.addCleanup(service.doCleanups)
+        service.setUp()
+        use_account(self, service.home)
+        ready, metadata = service.start()
+        state = delivery_state.state_for(metadata["store_id"])
+        marks = self.enterContext(mock.patch.object(state, "mark_acknowledged", wraps=state.mark_acknowledged))
+        adt = [sys.executable, str(SCRIPT.parents[1] / "adt"), "connect"]
+        thread = "resume-test"
+        store = self.rm.NoteStore(thread)
+
+        def run(args, env, payload=""):
+            result = subprocess.run(args, env=env, capture_output=True, input=payload, text=True, timeout=60)
+            self.assertEqual((result.returncode, result.stderr), (0, ""), result)
+            return result.stdout
+
+        def connect(role, session):
+            key = service.keys[role]
+            path = service.home / (role + ".key")
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
+                file.write(f"adt-seat-key-v1 {key['key_id']} {key['key_secret']}\n")
+            env = dict(os.environ, ADT_HOST="codex", CODEX_SESSION_ID=session, CODEX_THREAD_ID=session,
+                       ADT_READY_FILE=str(ready), ADT_CODEX_FORK="1")
+            run([*adt, "--key", str(path)], env)
+            return env, window_record.read("cx-" + session, home=service.home)
+
+        env, before = connect("implementer", thread)
+        _, planner = connect("planner", "sender")
+        sender = service.connect()
+        reply = sender.call("session.resume", dict(service.keys["planner"], session_id=planner.session_id))
+        self.assertIn("result", reply, reply)
+
+        def submit(number, to, cc=None):
+            receipt = sender.call("relay.submit", {
+                "draft_base64": b64encode(draft(to=to, cc=cc, subject=f"resume {number}")).decode(),
+                "submission_key": f"resume-control-{number}",
+            })
+            self.assertIn("result", receipt, receipt)
+            return receipt["result"]["relay_id"]
+
+        def launch(argv, environment):
+            child = subprocess.Popen(argv, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+            def cleanup():
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=60)
+                child.stdout.close()
+                child.stderr.close()
+            self.addCleanup(cleanup)
+            return child
+
+        command = follow_argv(session=thread, host="codex")
+        first = launch(command, env)
+        self.assertTrue(select.select([first.stdout], [], [], 60)[0], store.load())
+        self.assertEqual(first.stdout.readline(), f"relay-monitor: armed for {before.seat_address}\n".encode())
+        reader_exit(first, store)
+        self.assertEqual((first.returncode, first.stderr.read()), (1, b""))
+        check = [*adt, "--doorbell"]
+        lines = run(check, env).splitlines()
+        self.assertEqual(lines[0], "doorbell: off (transport-failed)")
+        self.assertIn("action list", lines[2])
+        watches = [p for p in [first] if p.poll() is None]
+        self.assertFalse(watches)
+        printed = shlex.split(lines[2].split("action start, command ", 1)[1].split(", and description ", 1)[0])
+
+        def is_test_python(path):
+            return os.path.isabs(path) and os.path.samefile(path, command[0])
+
+        self.assertFalse(is_test_python(adt[1]))  # The executable tools/adt is a different file.
+        self.assertTrue(is_test_python(printed[0]), (printed[0], command[0]))
+        self.assertEqual(printed[1:], [*command[1:], "--plugin-root", str(REPO)])
+        self.assertIn("Otherwise start one monitor only.", lines[3])
+
+        # Extend only this disposable account's startup fixture. Keep the printed argv intact.
+        events = service.base / "events"
+        events.touch()
+        site = pathlib.Path(env["PYTHONPATH"].split(os.pathsep)[0]) / "sitecustomize.py"
+        self.assertTrue(site.resolve().is_relative_to(service.temp))
+        with site.open("a") as file:
+            file.write(r'''
+import sys
+if os.environ.get("TRACE_WAKE") and sys.argv[0].endswith("relay-monitor.py"):
+    import json
+    from relay_engine import api_client
+
+    raw_write = os.write
+    original_call = api_client.ApiClient.call
+
+    def event(name, data):
+        with open(os.environ["TRACE_WAKE"], "a") as target:
+            print(json.dumps([name, data]), file=target)
+
+    def write(fd, data):
+        n = raw_write(fd, data)
+        if fd == 1 and n:
+            event("stdout", data[:n].hex())
+        return n
+
+    def call(client, op, args, **kwargs):
+        if op == "delivery.acknowledge":
+            event("ack", args["relay_id"])
+        answer = original_call(client, op, args, **kwargs)
+        if op == "delivery.wait" and isinstance(answer, dict):
+            event("wait", [row["relay_id"] for row in answer["rows"]])
+        return answer
+
+    os.write = write
+    api_client.ApiClient.call = call
+''')
+
+        def trace():
+            return [json.loads(line) for line in events.read_text().splitlines(keepends=True) if line.endswith("\n")]
+
+        second = launch(printed, dict(env, TRACE_WAKE=str(events)))
+        watches.append(second)
+
+        def answered():
+            note = store.load()
+            leader = note.get("leader") or {}
+            return (leader.get("pid") == second.pid
+                    and (note.get("last_wait") or {}).get("instance") == leader["instance"])
+
+        await_child(second, answered, store.load)
+        self.assertEqual(trace()[0], ["wait", []])
+        self.assertTrue(run(check, env).startswith("doorbell: armed for " + before.seat_address))
+        self.assertEqual([p for p in watches if p.poll() is None], [second])
+        stop = [sys.executable, str(SCRIPT), "drain", "--host", "codex", "--session", thread]
+        self.assertEqual(json.loads(run(stop, env, json.dumps(dict(session_id=thread, stop_hook_active=False)))), {})
+
+        copied = submit(1, "platform.planner", "platform.implementer")
+        addressed = submit(2, "platform.implementer")
+
+        def after_ack():
+            rows = trace()
+            return ["ack", addressed] in rows and ["wait", []] in rows[rows.index(["ack", addressed]) + 1:]
+
+        await_child(second, after_ack, trace)
+        second.terminate()
+        out, err = second.communicate(timeout=60)
+        self.assertEqual((second.returncode, err), (0, b""))
+        arrivals = [line for line in out.splitlines(keepends=True) if line.startswith(b"relay: ")]
+        self.assertEqual(len(arrivals), 1, out)
+        self.assertIn(f"adt read {addressed}\n".encode(), arrivals[0])
+        self.assertNotIn(copied.encode(), out)
+        rows = trace()
+        self.assertEqual([value for op, value in rows if op == "ack"], [addressed])
+        ack = rows.index(["ack", addressed])
+        self.assertEqual(b"".join(bytes.fromhex(data) for op, data in rows[:ack] if op == "stdout"), arrivals[0])
+        self.assertEqual(next(data for op, data in rows[ack + 1:] if op == "wait"), [])
+        self.assertEqual(marks.call_count, 1)
+        self.assertEqual(marks.call_args.args[:3], (before.project_id, before.seat_id, addressed))
+        self.assertEqual(window_record.read(before.window_key, home=service.home), before)
+
     def test_cc_relay_never_rings(self):
         from base64 import b64encode
         from relay_engine.tests.test_api_service import ApiServiceTests, draft
@@ -8961,7 +9615,195 @@ class DoorbellOwner:
         return self.store.load()
 
 
-class LocalDoorbellTests(TmpEnv):
+class HolderCases:
+    """Canonical writer values and deterministic answers for a fictional process."""
+
+    def __init__(self):
+        from adapters import window
+
+        linux = "linux:12345678-abcd-1234-abcd-123456789abc:"
+        darwin = sys.platform == "darwin"
+        self.start = "darwin:123.000123" if darwin else linux + "123"
+        self.other = "darwin:124.000123" if darwin else linux + "124"
+        self.padded = "darwin:0123.000123" if darwin else linux + "0123"
+        self.foreign = linux + "123" if darwin else "darwin:123.000123"
+        self.when = time.strftime(window.LSTART, time.gmtime(1700000000))
+        self.later = time.strftime(window.LSTART, time.gmtime(1700000001))
+        self.spaced = self.when.replace(" ", "  ", 1)
+        self.live = dict(instance="a", pid=123, start_id=self.start)
+        self.old = dict(instance="a")
+
+    def faults(self):
+        for key, values in (
+            ("pid", [2**100, 2147483648, 0, -1, True, "123"]),
+            ("start_id", ["", "broken", self.foreign, self.padded]),
+            ("start_time", ["", "broken", self.spaced]),
+            ("instance", [""]),
+        ):
+            for value in values:
+                bad = dict(self.live, **{key: value})
+                yield bad, self.live
+                yield self.old, bad
+        yield self.old, None
+
+    @contextlib.contextmanager
+    def process(self, result="alive"):
+        from adapters import window
+
+        def probe(pid, sig):
+            if result != "alive":
+                code = {"unknown": errno.EIO, "dead": errno.ESRCH, "eperm": errno.EPERM}[result]
+                raise OSError(code, "fixture")
+
+        with (mock.patch.object(os, "kill", side_effect=probe),
+              mock.patch.object(window, "process_start_id", return_value=self.start),
+              mock.patch.object(window, "process_start", return_value=self.when)):
+            yield
+
+    def write(self, owner, stamp, *, leader=True, recent=True, exit_reason=None, previous="a"):
+        path = owner.rm.WindowLock(owner.win.key)._path
+        if path.is_dir():
+            path.rmdir()
+        else:
+            path.unlink(missing_ok=True)
+        if stamp == "unreadable":
+            path.mkdir()
+        elif stamp is not None:
+            path.write_bytes(stamp if isinstance(stamp, bytes) else json.dumps(stamp).encode())
+        identity = dict(window_key=owner.win.key, session_id=owner.a.session_id, generation=owner.a.generation)
+        note = {"leader": self.live if leader is True else leader}
+        if recent:
+            note["last_wait"] = dict(identity, instance="a", at_ms=11000)
+        if exit_reason is not None:
+            note["exit"] = dict(identity, instance=previous, reason=exit_reason)
+        owner.store.path.write_text(json.dumps(note))
+
+
+class LocalDoorbellTests(FollowProcessMixin, TmpEnv):
+    def test_holder_results(self):
+        from adapters import window
+
+        dn = self.rm.doorbell_note
+        self.assertTrue(hasattr(dn, "holder_state"), "holder_state is missing")
+        data = HolderCases()
+        stamp_file = self.base / "stamp"
+
+        def check(stamp, leader, wanted, probe="alive", *, inspect=True):
+            def liveness(record, timeout):
+                return dn.process_liveness(record, timeout, window=window, probe_pid=dn.process_probe,
+                                           start_time=window.process_start)
+            callback = mock.Mock(side_effect=liveness)
+            with self.subTest(stamp=stamp, leader=leader, probe=probe), data.process(probe):
+                self.assertEqual(dn.holder_state(stamp, leader, callback, 5), wanted)
+                if not inspect:
+                    callback.assert_not_called()
+
+        for stamp, leader in data.faults():
+            check(stamp, leader, "unknown", inspect=False)
+        check(data.live, None, "unknown", "unknown")
+        check(dict(data.live, instance=None), None, "alive")
+        check(dict(instance="a", pid=123, start_time=data.when), None, "alive", "unknown")
+        check(data.live, None, "alive", "eperm")
+        check(data.live, None, "dead", "dead")
+        check(dict(data.live, start_id=data.other), None, "dead")
+        check(dict(instance="a", pid=123, start_time=data.later), None, "dead")
+        check(dn.read_stamp(stamp_file), None, "dead", inspect=False)
+        stamp_file.write_bytes(b"")
+        check(dn.read_stamp(stamp_file), None, "dead", inspect=False)
+        for raw in (b" ", b"\xff", b"[]", b"{}", b"{", b'{"instance":"a","instance":"b"}'):
+            stamp_file.write_bytes(raw)
+            check(dn.read_stamp(stamp_file), None, "unknown", inspect=False)
+
+    def test_state_rows(self):
+        data = HolderCases()
+        owner = DoorbellOwner(self.rm)
+
+        def check(expected, probe="alive"):
+            with data.process(probe):
+                self.assertEqual(owner.state().kind, expected)
+
+        owner.write(dataclasses.replace(owner.a, connected=False))
+        check("not connected")
+        owner.write(owner.a)
+        owner.store.path.write_bytes(b"{")
+        check("unknown")
+        data.write(owner, data.live, leader="damaged")
+        check("unknown")
+        for stamp, leader in data.faults():
+            with self.subTest(stamp=stamp, leader=leader):
+                data.write(owner, stamp, leader=leader)
+                check("uncertain")
+        data.write(owner, data.live)
+        check("uncertain", "unknown")
+        owner.store.path.unlink()
+        check("uncertain")
+        check("not started", "dead")
+        data.write(owner, data.live, leader=None)
+        check("starting")
+        data.write(owner, data.live, exit_reason="")
+        check("unknown")
+        data.write(owner, data.live, exit_reason="transport-failed")
+        check("not heard")
+        check("off", "dead")
+        data.write(owner, data.live, exit_reason="replaced")
+        check("off")
+        data.write(owner, data.live, exit_reason="terminated", previous="old")
+        check("armed")
+        data.write(owner, data.live)
+        check("not running", "dead")
+        check("armed")
+        data.write(owner, data.live, recent=False)
+        check("not heard")
+
+    def test_contender_changes_nothing(self):
+        import fcntl
+        from adapters import window_record
+        from .test_connect import codex_success
+
+        owner = DoorbellOwner(self.rm)
+        claims = self.base / "claims"
+        claims.write_text(json.dumps(dict(trace=[], claims={}, marks=[], current=None)))
+        gate = self.base / "startup"
+        session = self.rm.SessionLock(owner.follow)._path
+        window = self.rm.WindowLock(owner.win.key)._path
+        record = window_record._path(owner.win.key, home=owner.home)
+        paths = session, window, owner.store.path, record, claims
+
+        def snapshot():
+            return [(p.stat().st_ino, p.read_bytes()) if p.exists() else None for p in paths]
+
+        def spawn(name, **kwargs):
+            return self.spawn_api_follower(os.getpid(), wait=False, connected=False, session=name,
+                                           host="codex", thread=owner.follow, claims_path=claims, **kwargs)
+
+        first = spawn(owner.follow, hold_startup=gate)
+        await_child(first, gate.with_suffix(".entered").exists, snapshot)
+        self.assertEqual(window.read_bytes(), b"")
+        self.assertIn(codex_success().splitlines()[1], owner.lines())
+        initial = snapshot()
+        attempt = fcntl.LOCK_EX | fcntl.LOCK_NB
+        for name in (owner.follow, "another-session"):
+            trace = self.base / name
+            contender = spawn(name, trace_locks=trace)
+            out, err = contender.communicate(timeout=60)
+            self.assertEqual((contender.returncode, out, err), (0, b"", b""))
+            own = self.rm.SessionLock(name)._path.stat().st_ino
+            if name == owner.follow:
+                expected = [[session.stat().st_ino, attempt, "BlockingIOError"]]
+            else:
+                self.assertNotEqual(own, session.stat().st_ino)
+                expected = [[own, attempt, "ok"], [window.stat().st_ino, attempt, "BlockingIOError"]]
+                self.assertFalse(self.rm.NoteStore(name).path.exists())
+            self.assertEqual([json.loads(row) for row in trace.read_text().splitlines()], expected)
+            self.assertEqual(snapshot(), initial)
+            self.assertEqual(window.read_bytes(), b"")
+            self.assertIsNone(first.poll())
+        gate.touch()
+        armed = self.wait_for_armed(first, session=owner.follow)
+        stamp = json.loads(window.read_bytes())
+        self.assertEqual((stamp["pid"], stamp["instance"]), (first.pid, armed["leader"]["instance"]))
+        self.assertEqual(json.loads(claims.read_text())["current"], stamp["instance"])
+
     def identity(self, owner, entry, record):
         self.assertEqual((entry["instance"], entry["window_key"], entry["session_id"], entry["generation"]),
                          ("owner", owner.win.key, record.session_id, record.generation))
@@ -9046,7 +9888,7 @@ class LocalDoorbellTests(TmpEnv):
         self.assertEqual(owner.lines()[0], "doorbell: off (terminated)")
 
     def test_local_reasons(self):
-        from .test_connect import CLAUDE_HINT, codex_success
+        from .test_connect import CLAUDE_HINT, START, W5, W6
         for action, detail in (("terminated", None), ("window-gone", None),
                                ("transport-failed", "blocked"), ("follower-error", "ValueError")):
             host = "claude-code" if action == "window-gone" else "codex"
@@ -9056,17 +9898,17 @@ class LocalDoorbellTests(TmpEnv):
             self.identity(owner, note["exit"], owner.a)
             self.assertEqual((note["exit"]["reason"], note["exit"]["detail"]), (action, detail))
             self.assertEqual((owner.state().kind, owner.state().reason), ("off", action))
-            hints = [CLAUDE_HINT] if host == "claude-code" else codex_success().splitlines()[1:]
+            hints = [CLAUDE_HINT] if host == "claude-code" else [W6, START, W5]
             self.assertEqual(owner.lines(), [f"doorbell: off ({action})", *hints])
 
     def test_stop_before_service_and_legacy_exits(self):
-        from .test_connect import codex_success
+        from .test_connect import START, W1, W5, W6
         owner = DoorbellOwner(self.rm)
         entry = owner.run("before")["exit"]
         self.assertEqual(entry["reason"], "terminated")
         self.assertFalse(set(entry) & {"instance", "window_key", "session_id", "generation"})
         self.assertEqual(owner.state().kind, "not running")
-        self.assertEqual(owner.lines(), ["doorbell: not heard for 11 s", *codex_success().splitlines()[1:]])
+        self.assertEqual(owner.lines(), [W1, W6, START, W5])
         bound = owner.run()["exit"]
         for field in ("instance", "window_key", "session_id", "generation", "inferred"):
             old = dict(bound)
@@ -9188,7 +10030,7 @@ class LocalDoorbellTests(TmpEnv):
         self.assertEqual(sum(line.startswith("relay: relay-1 ") for line in normal), 1)
 
     def test_predecessor_wait_and_exit(self):
-        from .test_connect import codex_success
+        from .test_connect import W2
         owner = DoorbellOwner(self.rm)
         previous = owner.run()
         self.assertEqual(owner.state().kind, "off")
@@ -9198,7 +10040,7 @@ class LocalDoorbellTests(TmpEnv):
         for instance in (None, "next"):
             self.assertTrue(lock.stamp(instance, os.getpid()))
             self.assertEqual((owner.state().kind, owner.state().seconds), ("starting", 11))
-            self.assertEqual(owner.lines(), ["doorbell: not heard for 11 s", *codex_success().splitlines()[1:]])
+            self.assertEqual(owner.lines(), ["doorbell: not heard for 11 s", W2])
         owner.store.update(lambda n: n.update(leader={"instance": "next"}))
         self.assertEqual((owner.state().kind, owner.state().seconds), ("not heard", 11))
         owner.store.update(lambda n: n.update(exit=None))

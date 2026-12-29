@@ -552,7 +552,7 @@ def _follow_wait(delay: float):
         select.select([_STOP_WAKE[0]], [], [], delay)
 
 
-def record_own_exit(store, *, reason, instance, served=None, refused=None, detail=None):
+def record_own_exit(store, *, reason, instance, served=None, refused=None, detail=None, quiet: bool = False):
     """Keep a delivery refusal unless this owner then confirmed a version mismatch."""
     def finish(note):
         previous = note.get("exit")
@@ -575,13 +575,15 @@ def record_own_exit(store, *, reason, instance, served=None, refused=None, detai
         if store.update_owner(instance, finish, timeout=2.0) is not None:
             return
     except LockTimeout:
-        print(f"relay-monitor: exit not recorded: {reason} (note lock timed out)", file=sys.stderr)
+        if not quiet:
+            print(f"relay-monitor: exit not recorded: {reason} (note lock timed out)", file=sys.stderr)
         if reason == "follower-error":
             # The last-resort handler reports both errors and re-raises the original.
             raise
         return
-    print(f"relay-monitor: exit not recorded: {reason} (this instance is no longer the leader)",
-          file=sys.stderr)
+    if not quiet:
+        print(f"relay-monitor: exit not recorded: {reason} (this instance is no longer the leader)",
+              file=sys.stderr)
 
 
 def stop_line(fd: int, reason: str, *, end_partial: bool = False) -> None:
@@ -1540,6 +1542,25 @@ def _write_mismatch(sink, line: str, *, partial: bool) -> int:
     return 0
 
 
+def reader_closed(fd: int) -> bool:
+    """Only the platform's pipe event proves closure. A full pipe is inconclusive."""
+    if sys.platform == "darwin":
+        proof = select.POLLHUP
+    elif sys.platform == "linux":
+        proof = select.POLLERR
+    else:
+        return False
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            return False
+        probe = select.poll()
+        probe.register(fd, select.POLLOUT)
+        return any(key == fd and mask & proof and not mask & select.POLLNVAL
+                   for key, mask in probe.poll(0))
+    except (OSError, ValueError, OverflowError):
+        return False
+
+
 def _follow(args, session: str) -> int:
     host = decide_host(args, None, os.environ)
     if _STOP_SIGNAL:
@@ -1640,6 +1661,8 @@ def _follow(args, session: str) -> int:
             return "terminated"
         if watch is not None and watch.gone():
             return "window-gone"
+        if host == "codex" and reader_closed(output_fd):
+            return "reader-closed"
         return None
 
     def pause():
@@ -1647,7 +1670,8 @@ def _follow(args, session: str) -> int:
         while stop_reason() is None and (remaining := end - time.monotonic()) > 0:
             _follow_wait(min(0.1, remaining))
 
-    sink = FdSink(sys.stdout.fileno())
+    output_fd = sys.stdout.fileno()
+    sink = FdSink(output_fd)
     partial_write = False
     published_armed = False
 
@@ -1747,6 +1771,11 @@ def _follow(args, session: str) -> int:
             _test_stop_delay()
         if reason == "window-gone" and isinstance(win, window.Window):
             _finish_window_session(win.key, "claude-code", end=time.monotonic() + STATUS_BUDGET)
+        if reason == "reader-closed":
+            # Even stderr can block while this follower holds both locks.
+            record_own_exit(store, reason="transport-failed", instance=me["instance"], served=served,
+                            detail="output reader closed", quiet=True)
+            return 1
         record_own_exit(store, reason=reason, instance=me["instance"], served=served, refused=refused)
         if reason == "version-mismatch":
             # Keep the window through the last byte. The finally releases it.

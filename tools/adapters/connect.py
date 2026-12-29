@@ -27,8 +27,39 @@ MACOS_START_MISMATCH = (
 BUSY = "adt connect: another connect is running on this machine; run this again when it has finished"
 WRITE_FAILED = "adt connect: the seat record for this window could not be written"
 RESTORE_FAILED = "adt connect: the seat record for this window could not be put back; run adt connect again"
-NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox {seat} "
-              "and read each relay with adt read <relay_id>. The operator may also paste a pointer.")
+PROJECT_HELP = "PROJECT is the project name in your boot file or in your first message, not the project ID."
+NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox {seat}@PROJECT "
+              f"and read each relay with adt read <relay_id>. {PROJECT_HELP} The operator may also paste a pointer.")
+UNCONFIRMED = (
+    "Notices for this chat are not confirmed. Do not start a monitor now. If this was your first check, "
+    "wait 30 seconds, run adt connect --doorbell a second time and do what it prints. "
+    "If this was your second check, tell the operator. Until an arrival line appears here, "
+    "check with adt inbox {seat}@PROJECT and read each relay with adt read <relay_id>. "
+    f"{PROJECT_HELP}"
+)
+CHECK_WATCH = (
+    "Call the monitor tool with action list. If it lists a running watch of relay-monitor.py follow "
+    "--host codex --session {thread}, the monitor runs. If it does not, or if the call fails, "
+    "do not start a monitor now. If this was your first check, wait 30 seconds, run adt connect --doorbell "
+    "a second time and do what it prints. If this was your second check, tell the operator and check with "
+    "adt inbox {seat}@PROJECT. "
+    f"{PROJECT_HELP}"
+)
+CONFIRM_START = (
+    "If the list call fails, or if the list shows a watch that already runs this follower, start nothing, "
+    "tell the operator and check with adt inbox {seat}@PROJECT. Otherwise start one monitor only. "
+    "After the start, wait 20 seconds and run adt connect --doorbell to confirm. After this confirmation "
+    "start nothing and do not run adt connect again now, whatever it prints. If it says armed and the "
+    "monitor tool lists this watch, the monitor runs. In every other case tell the operator. "
+    'The line "relay-monitor: armed for {seat}" does not appear again in the same session. '
+    "Until an arrival line appears here, check with adt inbox {seat}@PROJECT when you begin each task "
+    f"and read each relay with adt read <relay_id>. {PROJECT_HELP}"
+)
+WITHOUT_TOOL = (
+    "This line is only for a chat without the monitor tool. Make no call against that tool and start nothing. "
+    "Tell the operator. Check with adt inbox {seat}@PROJECT and read each relay with adt read <relay_id>. "
+    f"{PROJECT_HELP} Do not run adt connect again now. The next lines are only for a chat with the monitor tool."
+)
 CLAUDE_HINT = ('If your role skill is not loaded, load it now. It starts the doorbell. '
                'Until you see "relay-monitor: armed for {seat}" with your own address, '
                'check with adt inbox and read each relay with adt read <relay_id>.')
@@ -144,7 +175,7 @@ def _foreign_more(page):
     return value == "true" or value is True
 
 
-def _codex_hint(seat, thread):
+def _codex_start(thread):
     # The list check must match the same watch from any installed plugin copy.
     follow = f"follow --host codex --session {shlex.quote(thread)}"
     root = str(Path(__file__).resolve().parents[2])
@@ -155,11 +186,17 @@ def _codex_hint(seat, thread):
     return (
         "To start the doorbell, call the monitor tool with action list. "
         f"Only if no watch runs relay-monitor.py {follow}, call the monitor tool with action start, "
-        f'command {command}, and description "Relay arrivals for the seat bound to this session".\n'
+        f'command {command}, and description "Relay arrivals for the seat bound to this session".'
+    )
+
+
+def _codex_hint(seat, thread):
+    return (
+        f'{_codex_start(thread)}\n'
         f'Until you see "relay-monitor: armed for {seat}" with your own address, '
-        f'check with adt inbox {seat} and read each relay with adt read <relay_id>.\n'
+        f'check with adt inbox {seat}@PROJECT and read each relay with adt read <relay_id>. {PROJECT_HELP}\n'
         'If the monitor tool is absent, make no call against it. No doorbell starts in this chat. '
-        f'Check with adt inbox {seat} and read each relay with adt read <relay_id>. '
+        f'Check with adt inbox {seat}@PROJECT and read each relay with adt read <relay_id>. '
         'Do not run adt connect again.'
     )
 
@@ -508,7 +545,10 @@ def run_doorbell(args, environ, *, home) -> int:
               "Follow the reconnect section of your role instructions.")
     elif state.kind == "armed":
         print(f"doorbell: armed for {state.seat} (a follower reported in the last 10 s)")
-    else:
+        if host == "codex":
+            print(WITHOUT_TOOL.format(seat=state.seat))
+            print(CHECK_WATCH.format(seat=state.seat, thread=follow))
+    elif state.kind in ("off", "not started", "not running"):
         if state.kind == "off":
             reason = state.reason if state.reason.isprintable() else "unknown"
             if reason not in doorbell_note.LOCAL_EXITS:
@@ -518,8 +558,19 @@ def run_doorbell(args, environ, *, home) -> int:
         elif state.kind == "not started":
             print("doorbell: not started in this window")
         else:
+            print("doorbell: no active follower confirmed in this window")
+        if host == "codex":
+            print(WITHOUT_TOOL.format(seat=state.seat))
+            print(_codex_start(follow))
+            print(CONFIRM_START.format(seat=state.seat))
+        else:
+            print(CLAUDE_HINT.format(seat=state.seat))
+    else:
+        if state.kind == "uncertain":
+            print("doorbell: not confirmed — the state of this window's follower cannot be read")
+        else:
             print(f"doorbell: not heard for {state.seconds} s")
-        print(_codex_hint(state.seat, follow) if host == "codex" else CLAUDE_HINT.format(seat=state.seat))
+        print(UNCONFIRMED.format(seat=state.seat))
     return 0
 
 

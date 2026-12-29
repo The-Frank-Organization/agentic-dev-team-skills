@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import time
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ def _invalid_constant(value: str):
     raise ValueError("invalid JSON constant")
 
 
-def read_note(path: Path) -> dict | Missing | Malformed | Unreadable:
+def _read_bytes(path: Path) -> bytes | Missing | Unreadable:
     """Only ENOENT at open proves absence. Never follow a link or wait on a pipe."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -57,13 +58,41 @@ def read_note(path: Path) -> dict | Missing | Malformed | Unreadable:
             os.close(fd)
     except OSError as exc:
         return Unreadable(exc)
+    return data
 
+
+def read_note(path: Path) -> dict | Missing | Malformed | Unreadable:
+    data = _read_bytes(path)
+    if not isinstance(data, bytes):
+        return data
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object,
                            parse_constant=_invalid_constant)
     except (ValueError, RecursionError):
         return Malformed()
     return value if isinstance(value, dict) else Malformed()
+
+
+def read_stamp(path: Path) -> dict | Missing | Malformed | Unreadable:
+    """Only an absent file or a zero-byte stamp permits recovery without a PID."""
+    data = _read_bytes(path)
+    if not isinstance(data, bytes):
+        return data
+    if not data:
+        return Missing()
+    try:
+        text = data.decode("utf-8").strip()
+        stamp = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    except json.JSONDecodeError:
+        # Old followers wrote the instance alone. Never reinterpret a torn object.
+        if not text or text.startswith("{"):
+            return Malformed()
+        return {"instance": text}
+    except (ValueError, RecursionError):
+        return Malformed()
+    if not isinstance(stamp, dict) or "instance" not in stamp:
+        return Malformed()
+    return stamp
 
 
 def valid_session_id(session) -> bool:
@@ -158,6 +187,53 @@ def live_holder(stamp, leader, liveness, timeout):
     return liveness(process, timeout) != PROC_DEAD
 
 
+def valid_process(record: dict) -> bool:
+    """Reject noncanonical identities before a text mismatch can imply PID reuse."""
+    from adapters import window
+
+    instance = record.get("instance")
+    if instance is not None and (not isinstance(instance, str) or not instance):
+        return False
+    pid = record.get("pid")
+    if type(pid) is not int or not 1 <= pid <= 2147483647:
+        return False
+    start_id = record.get("start_id")
+    if start_id is not None:
+        if sys.platform == "darwin":
+            pattern = r"darwin:(?:0|[1-9][0-9]*)\.[0-9]{6}"
+        elif sys.platform == "linux":
+            pattern = r"linux:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}:(?:0|[1-9][0-9]*)"
+        else:
+            return False
+        if not isinstance(start_id, str) or not re.fullmatch(pattern, start_id):
+            return False
+    started = record.get("start_time")
+    if started is None:
+        return True
+    if not isinstance(started, str):
+        return False
+    try:
+        return started == time.strftime(window.LSTART, time.gmtime(window.lstart_epoch(started)))
+    except (ValueError, OverflowError, OSError):
+        return False
+
+
+def holder_state(stamp, leader, liveness, timeout) -> str:
+    """Keep an uncertain holder distinct from a dead one for the doorbell command."""
+    if isinstance(stamp, Missing):
+        return PROC_DEAD
+    if not isinstance(stamp, dict) or "instance" not in stamp:
+        return PROC_UNKNOWN
+    process = stamp
+    if stamp.get("pid") is None:
+        if not stamp["instance"] or not isinstance(leader, dict) or leader.get("instance") != stamp["instance"]:
+            return PROC_UNKNOWN
+        process = leader
+    if not valid_process(process):
+        return PROC_UNKNOWN
+    return liveness(process, timeout)
+
+
 LOCAL_EXITS = frozenset({"transport-failed", "follower-error", "window-gone", "terminated"})
 
 
@@ -196,21 +272,24 @@ def doorbell_state(window_key, follow_key, host, pair_session, *, home, now_ms) 
     if not valid_session_id(follow_key):
         return State("unknown")
     seat = record.seat_address
-    stamp = read_holder(account_layout.windows(home) / f"{window_key}.lock")
+    stamp = read_stamp(account_layout.windows(home) / f"{window_key}.lock")
     note = read_note(note_folder() / f"{follow_key}.json")
-    if isinstance(note, Missing):
-        return State("not started", seat)
-    if not isinstance(note, dict):
+    if not isinstance(note, (dict, Missing)):
         return State("unknown")
 
     def liveness(process, timeout):
         return process_liveness(process, timeout, window=window, probe_pid=process_probe,
                                 start_time=window.process_start)
 
-    leader = note.get("leader")
+    leader = note.get("leader") if isinstance(note, dict) else None
     if leader is not None and not isinstance(leader, dict):
         return State("unknown")
-    held = live_holder(stamp, leader, liveness, 5.0)
+    holder = holder_state(stamp, leader, liveness, 5.0)
+    if holder == PROC_UNKNOWN:
+        return State("uncertain", seat)
+    held = holder == PROC_ALIVE
+    if isinstance(note, Missing):
+        return State("uncertain" if held else "not started", seat)
     instance = stamp["instance"] if held else None
 
     def matches(entry):
@@ -229,6 +308,8 @@ def doorbell_state(window_key, follow_key, host, pair_session, *, home, now_ms) 
         reason = previous.get("reason")
         if not isinstance(reason, str) or not reason:
             return State("unknown")
+        if held and reason in LOCAL_EXITS:
+            return State("not heard", seat, seconds)
         return State("off", seat, reason=reason)
     if not held:
         return State("not running", seat, seconds)
