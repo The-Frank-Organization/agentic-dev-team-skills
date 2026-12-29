@@ -24,7 +24,15 @@ Claude Code is this kit's default harness and has no such file.
 
 ## Relay lint
 
-If `PreToolUse` fails to start, Codex lets the tool call through.
+In Codex 0.173.0 or later, if the active `PreToolUse` hook does not start, times out or gives no usable answer, Codex refuses that tool call.
+You then see only `PreToolUse hook failed. This hook is configured to block continuation on failure.`
+This text does not name the plugin, the cause or the state of earlier jobs.
+A refusal by a kit rule is different: it names a reason code.
+Earlier jobs can still run.
+Keep their records and check each job by its own result before you repeat work.
+Before a new attempt, ask the operator to check `/hooks` and to give you the error line of this hook run, without commands, credentials, private paths or session IDs.
+Codex before 0.173.0 does not have this rule, so do not rely on the refusal there.
+A hook that was never approved or is disabled is not active and does no check, but another hook can still refuse the call.
 Input to an existing shell through `write_stdin` does not trigger `PreToolUse` again.
 Git hooks still run for marked commits and pushes when installed and invoked by Git.
 See `protocol.md` § Authority for v3 acts for the binding points and guide.

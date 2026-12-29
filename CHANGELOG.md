@@ -72,6 +72,9 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Fixed
 
+- The Codex guides say that Codex 0.173.0 or later refuses a tool call when the active `PreToolUse` hook fails, and what to check then.
+  After a kit update, a hook with changed content needs a new approval in `/hooks`.
+  Other failures have other causes.
 - When the operator gives the go-ahead for a waiting pull request, the engine sends the Orchestrator Planner a notice, and the orchestrator-planner skill says what to do next.
 - The pair skills and the dispatch templates say that a plan approval names the seat that files a direct IMPL, and what to do if it does not.
 - Starting the service with the operator page bridge no longer waits about 30 seconds on Macs with slow reverse lookup for `127.0.0.1`.
