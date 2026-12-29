@@ -12,6 +12,8 @@ MAX_RELAY_BODY_BYTES = 8_388_608
 class RelayReadsPort(Protocol):
     def read(self, args: Mapping, binding: SeatBinding) -> Mapping | ComponentRefusal: ...
 
+    def findings(self, args: Mapping, binding: SeatBinding) -> Mapping | ComponentRefusal: ...
+
     def inbox(self, args: Mapping) -> Mapping | ComponentRefusal: ...
 
     def inbox_foreign(self, args: Mapping, binding: SeatBinding) -> Mapping | ComponentRefusal: ...
@@ -60,6 +62,26 @@ def reads_definitions() -> d.DefinitionGraph:
             ('summary', 'Utf8'), ('check', 'NullableUInt64'),
         )),
         d.TypeDef('RaisedFindings', d.Array(ref('RaisedFinding'), 409)),
+        record('RelayFindingsArgs', (('relay_id', 'OpaqueId'),)),
+        d.TypeDef('FindingText', d.String(r'[^\x00]+', 1, 200)),
+        d.TypeDef('NullableFindingText', d.Nullable(ref('FindingText'))),
+        d.TypeDef('FindingTransition', d.LiteralSet((
+            'raised', 'fixes', 'fix-accepted', 'fix-refused', 'withdrawn',
+        ))),
+        record('BundleFinding', (
+            ('handle', 'UInt64'), ('severity', 'FindingSeverity'), ('status', 'FindingStatus'),
+            ('holds', 'InboxFlag'), ('summary', 'FindingText'), ('check', 'NullableUInt64'),
+            ('raised_in', 'OpaqueId'), ('raised_handle', 'UInt64'), ('raiser', 'OpaqueId'),
+            ('last_transition', 'FindingTransition'), ('last_in', 'OpaqueId'),
+            ('last_handle', 'UInt64'), ('last_seat', 'OpaqueId'),
+            ('commit', 'NullableOpaqueId'), ('reason', 'NullableFindingText'),
+        )),
+        d.TypeDef('BundleFindingRows', d.Array(ref('BundleFinding'), 2048)),
+        record('RelayFindingsResult', (
+            ('bundle_id', 'OpaqueId'), ('bundle_name', 'OpaqueId'), ('through_handle', 'UInt64'),
+            ('through_at', 'UInt64'), ('total', 'UInt64'), ('holding', 'UInt64'),
+            ('rows', 'BundleFindingRows'),
+        )),
         record('RelayReadResult', (
             ('relay_id', 'OpaqueId'), ('envelope', 'RelayEnvelope'), ('body_base64', 'RelayBodyBase64'),
             ('unopened', 'RelayPointers'), ('refs', 'RefLines'), ('findings', 'RaisedFindings'),
@@ -100,6 +122,8 @@ def reads_definitions() -> d.DefinitionGraph:
         ))),
     )
     operations = (
+        d.OperationDef('relay.findings', ref('RelayFindingsArgs'), ref('RelayFindingsResult'),
+                       error, 'seat_session', 'pure_observation', 'read_repeat', 'none'),
         d.OperationDef('relay.inbox', ref('RelayInboxArgs'), ref('RelayInboxResult'),
                        error, 'unsigned', 'pure_observation', 'read_repeat', 'none'),
         d.OperationDef('relay.inbox-foreign', ref('RelayInboxForeignArgs'),
@@ -109,6 +133,10 @@ def reads_definitions() -> d.DefinitionGraph:
                        error, 'seat_session', 'relay_open', 'read_repeat', 'none'),
     )
     return d.DefinitionGraph(types, operations, error)
+
+
+def _findings(args, binding, port):
+    return port.reads.findings(args, binding)
 
 
 def _inbox(args, principal, port):
@@ -124,4 +152,5 @@ def _read(args, binding, port):
 
 
 def reads_handlers() -> Mapping[str, Callable]:
-    return {'relay.inbox': _inbox, 'relay.inbox-foreign': _inbox_foreign, 'relay.read': _read}
+    return {'relay.findings': _findings, 'relay.inbox': _inbox,
+            'relay.inbox-foreign': _inbox_foreign, 'relay.read': _read}

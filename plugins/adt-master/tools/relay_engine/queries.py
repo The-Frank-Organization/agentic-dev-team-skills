@@ -19,6 +19,7 @@ import io
 import itertools
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import sqlite3
@@ -141,6 +142,40 @@ class FindingRow:
     raised_in: str
     raiser_seat_id: str
     fixed_commit: str | None
+
+
+@dataclass(frozen=True)
+class BundleFinding:
+    handle: int
+    severity: str
+    status: str
+    holds: bool
+    summary: str
+    check: int | None
+    raised_in: str
+    raised_handle: int
+    raiser: str
+    last_transition: str
+    last_in: str
+    last_handle: int
+    last_seat: str
+    commit: str | None
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class BundleFindings:
+    bundle_id: str
+    bundle_name: str
+    through_handle: int
+    through_at: int
+    total: int
+    holding: int
+    rows: tuple[BundleFinding, ...]
+
+
+class FindingsTooLarge(Exception):
+    """The bundle exceeds the row budget before any details are read."""
 
 
 @dataclass(frozen=True)
@@ -329,9 +364,34 @@ _LINEAGE_SQL = (
     " WHERE r.parent_id IS NOT NULL AND w.depth < ?)"
     " SELECT " + _relay_columns("r.") +
     " FROM walk w JOIN relays r ON r.id = w.id ORDER BY w.depth")
+# The merge check and the list both describe the state before waivers.
+_HOLDS_SQL = "f.severity = 'blocking' AND f.status IN (?, ?)"
 _BLOCKING_SQL = (
-    "SELECT " + _FINDING_COLUMNS + " FROM findings WHERE bundle_id = ? AND severity = 'blocking'"
-    " AND status IN ('open', 'fixed') ORDER BY handle")
+    "SELECT " + _FINDING_COLUMNS + " FROM findings AS f WHERE bundle_id = ? AND "
+    + _HOLDS_SQL + " ORDER BY handle")
+
+# Count from findings alone, by bundle as the merge check does. A damaged detail or project
+# must never reduce both the count and the list.
+_BUNDLE_COUNTS = (
+    "SELECT count(*), coalesce(sum(" + _HOLDS_SQL + "), 0)"
+    " FROM findings AS f INDEXED BY findings_bundle_status WHERE f.bundle_id = ?")
+
+# Restrict the scan to this bundle before sorting by handle. One relay may change a
+# finding twice, and the relay making the change may belong to a different bundle.
+_BUNDLE_ROWS = (
+    "SELECT f.handle, f.severity, f.status, (" + _HOLDS_SQL + "), f.summary,"
+    " f.check_edge_id, edge.ordinal, f.raised_in, raised.handle, f.raiser_seat_id,"
+    " e.transition, e.relay_id, changed.handle, " + party_sql("changed.sender_") + ","
+    " e.fixed_commit, e.reason, e.to_status"
+    " FROM findings AS f INDEXED BY findings_bundle_status"
+    " LEFT JOIN edges edge ON edge.id = f.check_edge_id AND edge.kind = 'ref'"
+    " AND edge.from_relay_id = f.raised_in"
+    " LEFT JOIN relays raised ON raised.id = f.raised_in AND raised.project_id = f.project_id"
+    " AND raised.bundle_id = f.bundle_id AND raised.sender_seat_id = f.raiser_seat_id"
+    " LEFT JOIN finding_events e ON e.id ="
+    " (SELECT max(id) FROM finding_events WHERE finding_id = f.id)"
+    " LEFT JOIN relays changed ON changed.id = e.relay_id AND changed.project_id = f.project_id"
+    " WHERE f.bundle_id = ? AND f.project_id = ? ORDER BY f.handle")
 
 
 def read(conn, relay_id, seat_id, at_ms, meta=False, *, foreign_release: ForeignReleaseCheck=None):
@@ -754,7 +814,81 @@ def parent_candidates(conn, seat_id, bundle_id=None, kind=None, *, project_id=No
 
 
 def blocking_findings(conn, bundle_id):
-    return [FindingRow(*row) for row in conn.execute(_BLOCKING_SQL, (bundle_id,))]
+    args = (bundle_id, *BLOCKING_STATUSES)
+    return [FindingRow(*row) for row in conn.execute(_BLOCKING_SQL, args)]
+
+
+def _finding_address(conn, project_id, seat_id):
+    if seat_id in schema.SPECIALS:
+        return seat_id
+    # Historical senders keep their address after the team closes.
+    row = conn.execute(
+        "SELECT t.name, s.role, p.name FROM seats s JOIN team_instances t ON t.id = s.team_instance_id"
+        " JOIN projects p ON p.id = t.project_id WHERE s.id = ? AND p.id = ?",
+        (seat_id, project_id)).fetchone()
+    if row is None:
+        raise ValueError("missing finding seat")
+    return addresses.render(addresses.Address(team=row[0], role=row[1], project=row[2]))
+
+
+def _bundle_finding(row, address):
+    (handle, severity, status, holds, summary, edge, check, raised_in, raised_handle, raiser,
+     transition, last_in, last_handle, sender, commit, reason, to_status) = row
+    if transition is None or last_handle is None or to_status != status:
+        raise ValueError("missing or inconsistent finding event")
+    if raised_handle is None or not summary or (edge is not None and (check is None or check < 1)):
+        raise ValueError("invalid finding detail")
+    if transition == "fixes":
+        if reason is not None or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit or ""):
+            raise ValueError("invalid fix event")
+    elif transition == "raised":
+        if commit is not None or reason is not None or last_in != raised_in:
+            raise ValueError("invalid raised event")
+    elif commit is not None or not reason or len(reason) > 200:
+        raise ValueError("invalid finding event reason")
+    return BundleFinding(handle, severity, status, bool(holds), summary, check, raised_in,
+                         raised_handle, address(raiser), transition, last_in, last_handle,
+                         address(sender), commit, reason)
+
+
+def bundle_findings(conn, project_id, relay_id) -> BundleFindings:
+    """Read one complete bundle in the caller's read transaction.
+
+    The caller holds the snapshot across the counts, rows and project boundary.
+    This query neither opens a transaction nor writes activity or delivery state.
+    """
+    start = conn.execute(
+        "SELECT r.bundle_id, b.name FROM relays r"
+        " LEFT JOIN bundles b ON b.id = r.bundle_id AND b.project_id = r.project_id"
+        " WHERE r.project_id = ? AND r.id = ?", (project_id, relay_id)).fetchone()
+    if start is None:
+        raise KeyError(relay_id)
+    bundle_id, name = start
+    if bundle_id is None:
+        raise errors.error_for("E-AUTHORITY-NO-BUNDLE")
+    if not name:
+        raise ValueError("missing finding bundle")
+
+    args = (*BLOCKING_STATUSES, bundle_id)
+    total, holding = conn.execute(_BUNDLE_COUNTS, args).fetchone()
+    if total > 2048:
+        raise FindingsTooLarge(total)
+
+    seats = {}
+
+    def address(seat_id):
+        if seat_id not in seats:
+            seats[seat_id] = _finding_address(conn, project_id, seat_id)
+        return seats[seat_id]
+
+    with closing(conn.execute(_BUNDLE_ROWS, (*args, project_id))) as cursor:
+        rows = tuple(_bundle_finding(row, address) for row in cursor)
+    if len(rows) != total or sum(row.holds for row in rows) != holding:
+        raise ValueError("incomplete finding event list")
+    through, at = conn.execute(
+        "SELECT handle, created_at FROM relays WHERE project_id = ? ORDER BY handle DESC LIMIT 1",
+        (project_id,)).fetchone()
+    return BundleFindings(bundle_id, name, through, at, total, holding, rows)
 
 
 def unopened_in_lineage(conn, relay_id, seat_id) -> list[tuple[str, int]]:
