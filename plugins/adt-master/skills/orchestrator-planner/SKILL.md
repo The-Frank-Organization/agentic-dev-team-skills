@@ -118,6 +118,9 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
     If the commits differ or the approval has no such line, stop the merge.
     Ask the reviewer to check the affected evidence and give a new verdict on the same merge claim.
     Before merging, verify the new approval and compare the target commit again.
+    To see which merge slip an allow uses, run this command before the merge:
+    `adt act --effect pr-merge --checkout "$PWD" --ref refs/heads/<head branch> --pr <number> --head <full head SHA> --target <target branch> --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`
+    In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
     When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.

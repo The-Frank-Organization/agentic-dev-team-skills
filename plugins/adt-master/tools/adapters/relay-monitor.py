@@ -221,13 +221,11 @@ class NoteStore:
         if not valid_session_id(session):
             raise ValueError("invalid-session-id")
         self.session = session
+        self.read_only = read_only
         folder = note_dir(read_only=read_only)
         self.path = folder / f"{session}.json"
         self._state_path = folder / f"{session}.state"
         self.observer = None
-
-    def owner_lock_path(self, instance: str) -> Path:
-        return note_dir() / f"{self.session}.owner.{instance}"
 
     @contextlib.contextmanager
     def state_lock(self, timeout: float | None = None):
@@ -975,36 +973,6 @@ class Binding:
     anchor: str | None
     binding_gen: int
     source: str
-
-
-def sweep_owner_files(store: NoteStore) -> int:
-    """
-    Under the state lock: remove unreferenced owner files whose flock is acquirable.
-    Never touches the referenced file.
-    """
-    removed = 0
-    referenced = (
-        (store.load().get("frame") or {}).get("identity", {}).get("owner") or {}
-    ).get("lock")
-    for path in note_dir().glob(f"{store.session}.owner.*"):
-        if str(path) == referenced:
-            continue
-        try:
-            fd = os.open(path, os.O_RDWR)
-        except OSError:
-            continue
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(fd)
-            continue  # held: a live owner
-        with contextlib.suppress(OSError):
-            os.unlink(path)
-            removed += 1
-        with contextlib.suppress(OSError):
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        os.close(fd)
-    return removed
 
 
 def _remaining(end: float) -> float:
@@ -2181,7 +2149,10 @@ def readiness(store: NoteStore, _between=None, *, ps_timeout: float = 5.0):
     because every write replaces it atomically.
     """
     key = store.load().get("window")
-    stamp = WindowLock(key if valid_window_key(key) else session_window_key(store.session)).holder()
+    stamp = WindowLock(
+        key if valid_window_key(key) else session_window_key(store.session),
+        read_only=store.read_only,
+    ).holder()
     if _between is not None:
         _between()
     note = store.load()
@@ -2343,13 +2314,14 @@ def status_line(store: NoteStore, plugin_root: str | None, *, end: float | None 
                 "root": note["root"], "plugin_root": plugin_root, "at": now, "ident": ident,
                 "client": client_id, "daemon": daemon,
             }
-        with contextlib.suppress(LockTimeout):
-            store.update(
-                lambda n: n.update(
-                    {"client_identity": client_id, "daemon_identity": daemon, "identity_cache": cache}
-                ),
-                timeout=min(WRITE_BUDGET, _remaining(end)),
-            )
+        if not store.read_only:
+            with contextlib.suppress(LockTimeout):
+                store.update(
+                    lambda n: n.update(
+                        {"client_identity": client_id, "daemon_identity": daemon, "identity_cache": cache}
+                    ),
+                    timeout=min(WRITE_BUDGET, _remaining(end)),
+                )
     reason = shown_exit_reason(note) if state == "unavailable" and note.get("leader") is None and note.get("exit") else note.get("reason")
     suffix = f": {reason}" if state == "unavailable" and reason else ""
     binding = "window" if connected else "none"
@@ -2517,12 +2489,9 @@ def status(args) -> int:
         if not valid_session_id(session):
             print("relay-monitor: invalid-session-id", file=sys.stderr)
             return 2
+        store = NoteStore(session, read_only=True)
         if getattr(args, "json", False):
-            store = NoteStore(session, read_only=True)
             return emit_json(_status_document(store, decide_host(args, None, os.environ), end))
-        store = NoteStore(session)
-        with contextlib.suppress(LockTimeout), store.state_lock(timeout=0.05):
-            sweep_owner_files(store)  # eventual cleanup; never the referenced file; skipped while busy (F3)
         print(status_line(store, args.plugin_root, end=end, host=decide_host(args, None, os.environ)))
         return 0
 

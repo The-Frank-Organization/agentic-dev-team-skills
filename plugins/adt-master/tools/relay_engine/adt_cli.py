@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from relay_engine import api_client, api_service, approval_seal, lifecycle_paths, serve_diagnostics, strings, store_join, store_layout, version
+from relay_engine import addresses, api_client, api_service, approval_seal, lifecycle_paths, serve_diagnostics, strings, store_join, store_layout, version
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,33 @@ def _decimal_arg(text):
     if not text.isascii() or not text.isdecimal():
         raise argparse.ArgumentTypeError('expected decimal digits')
     return text
+
+
+def _seat_address_arg(text: str) -> str:
+    message = 'expected the full address with its project, such as build.planner@shop'
+    try:
+        address = addresses.parse_address(text)
+    except addresses.AddressRefused:
+        raise argparse.ArgumentTypeError(message) from None
+    if address.special is not None or address.project is None:
+        raise argparse.ArgumentTypeError(message)
+    return text
+
+
+def _relay_id_arg(text: str) -> str:
+    # Relay IDs are opaque. Only reject complete handle spellings.
+    target, qualified, project = text.partition('@')
+    number = target.removeprefix('#')
+    if not (1 <= len(number) <= 18 and number.isascii() and number.isdecimal() and number[0] != '0'):
+        return text
+    if qualified:
+        if not target.startswith('#'):
+            return text
+        try:
+            addresses.validate_name('project', project)
+        except addresses.AddressRefused:
+            return text
+    raise argparse.ArgumentTypeError('expected the relay UUID from adt inbox, not a handle such as #42')
 
 
 def local_midnight_ms(text: str) -> int:
@@ -91,10 +118,12 @@ def _parser(groups):
     sign_out = commands.add_parser('sign-out')
     sign_out.add_argument('--operation-key')
     read = commands.add_parser('read')
-    read.add_argument('relay_id')
+    read.add_argument('relay_id', type=_relay_id_arg, metavar='RELAY_UUID',
+                      help='the relay UUID that adt inbox TEAM.ROLE@PROJECT lists, not a handle such as #42')
     read.add_argument('--source-project', metavar='P')
     inbox = commands.add_parser('inbox')
-    inbox.add_argument('seat_address')
+    inbox.add_argument('seat_address', type=_seat_address_arg, metavar='TEAM.ROLE@PROJECT',
+                       help='the seat address with its project')
     inbox.add_argument('--since', type=local_midnight_ms, metavar='YYYYMMDD')
     inbox.add_argument('--before-handle', type=_decimal_arg, metavar='N')
     inbox.add_argument('--limit', type=_decimal_arg, default='100', metavar='N')

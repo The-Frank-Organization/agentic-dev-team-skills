@@ -291,16 +291,6 @@
   },
   {
     "file": "tools/adapters/tests/test_relay_monitor.py",
-    "function": "hold_owner_lock.<script>",
-    "call": "time.sleep(60)",
-    "value": 60,
-    "unit": "s",
-    "count": 1,
-    "reason": "child scenario, held gate or simulated delay for owner review",
-    "class": "D"
-  },
-  {
-    "file": "tools/adapters/tests/test_relay_monitor.py",
     "function": "FollowProcessMixin.spawn",
     "call": "p.wait(timeout=10)",
     "value": 10,
