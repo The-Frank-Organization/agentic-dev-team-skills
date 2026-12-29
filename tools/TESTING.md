@@ -210,7 +210,7 @@ It still checks for living orphans after the test process exits.
 | `relay_engine.tests.test_no_bridge_runtime` | 18 |
 | `relay_engine.tests.test_store_create_request` | 26 |
 | `relay_engine.tests.test_api_service` | 171 |
-| `relay_engine.tests.test_operator_daemon_join` | 61 |
+| `relay_engine.tests.test_operator_daemon_join` | 62 |
 
 Run each of the last two modules alone with one worker.
 Use a limit of 900 seconds for the service tests and 600 seconds for the join tests.
@@ -222,6 +222,7 @@ These notes do not change the result.
 - The join tests use HTTP for the guarded reply.
   The projects test omits its browser checks.
   The notifier test uses `/proc` for the custodian inventory.
+  The browser half of `test_waiver_context_from_real_producer` does not run.
   The image has no `ps`, so cleanup that needs it can fail.
 - Keep the native checks, including the checks with a browser and the macOS process checks.
 
