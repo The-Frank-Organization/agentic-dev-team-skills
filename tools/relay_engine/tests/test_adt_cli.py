@@ -191,7 +191,7 @@ class PrCommandTests(unittest.TestCase):
             def close(client):
                 client.closed = True
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:  # The gh stub must run. TMPDIR can be noexec.
             root = Path(directory).resolve()
             with patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
                             clear=True):
