@@ -10,6 +10,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
+- `adt findings` lists all findings of a bundle and shows which ones hold its merge.
 - `adt act --receipt` also prints `slip_id` and `revision` when an allow used a slip, so a seat can record which slip allowed a commit or merge.
 - The `iterm-seats` skill can target one iTerm session by its full ID. `table --sessions` lists the open sessions with window and terminal.
 - The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address lines that the engine printed, each with its key path or its boot path, after the operator confirms each seat's client, model, effort and permission mode.
