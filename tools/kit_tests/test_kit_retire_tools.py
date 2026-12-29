@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -245,6 +247,70 @@ class TestCoherence(BatteryCase):
             lints = self.coherence("dropped").engine_lints()
         linted = {self.from_address(argv) for argv, _ in lints}
         self.assertEqual(VOCABULARY_ADDRESSES - linted, {"t-x.planner"})
+
+
+class TestCheckerSelection(unittest.TestCase):
+    CLAUDE = "per-plugin Claude validation"
+    WITHOUT = "--without-claude"
+    ONLY = "--claude-only"
+
+    def invoke(self, *args, fail=None):
+        names = []
+
+        def record(name, check):
+            names.append(name)
+            return name != fail, None
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["check-generate-plugins.py", *args]), \
+                patch.object(CHECKER, "run_check", record), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            try:
+                status = CHECKER.main()
+            except SystemExit as exc:
+                status = exc.code
+        return status, names, output.getvalue().splitlines()
+
+    def test_selections_cover_the_default_list_once(self):
+        code, names, _ = self.invoke()
+        self.assertEqual(code, 0, "default status")
+        self.assertEqual(len(names), len(set(names)), "duplicate default check")
+        self.assertIn(self.CLAUDE, names, "missing Claude check")
+        code, others, _ = self.invoke(self.WITHOUT)
+        self.assertEqual(code, 0, "without status")
+        self.assertEqual(others, [n for n in names if n != self.CLAUDE], "without selection differs")
+        code, only, _ = self.invoke(self.ONLY)
+        self.assertEqual(code, 0, "only status")
+        self.assertEqual(only, [self.CLAUDE], "only selection differs")
+
+    def test_each_failure_reaches_its_exit_code(self):
+        _, names, _ = self.invoke()
+        for name in names:
+            for args, expected in (((), 1), ((self.WITHOUT,), int(name != self.CLAUDE)),
+                                   ((self.ONLY,), int(name == self.CLAUDE))):
+                status, _, _ = self.invoke(*args, fail=name)
+                self.assertEqual(status, expected, f"{args or 'default'} failure for {name}")
+
+    def test_failed_cold_install_stays_a_failure(self):
+        message = "FAIL protocol/linter coherence: cold install did not produce scratch installations"
+        for args in ((), (self.WITHOUT,)):
+            status, names, lines = self.invoke(*args, fail="cold install")
+            self.assertEqual(status, 1, f"{args or 'default'} lost cold failure")
+            self.assertEqual(lines, [message], f"{args or 'default'} coherence diagnostic")
+            self.assertNotIn("protocol/linter coherence", names, "coherence ran without installations")
+
+    def test_option_errors_stop_before_the_first_check(self):
+        for args in ((self.ONLY, self.WITHOUT), ("--unknown",), ("--claude",), ("--without",)):
+            status, names, _ = self.invoke(*args)
+            self.assertEqual(status, 2, f"option status for {args}")
+            self.assertEqual(names, [], f"checks started for {args}")
+
+        with tempfile.TemporaryDirectory() as empty:
+            with patch.object(CHECKER, "GENERATOR", Path(empty) / "absent.py"):
+                for args in ((), (self.WITHOUT,), (self.ONLY,)):
+                    status, names, _ = self.invoke(*args)
+                    self.assertEqual(status, 1, f"missing generator status for {args or 'default'}")
+                    self.assertEqual(names, [], f"checks started without generator for {args or 'default'}")
 
 
 if __name__ == "__main__":
