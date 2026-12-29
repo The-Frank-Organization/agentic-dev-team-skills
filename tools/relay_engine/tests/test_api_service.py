@@ -5108,6 +5108,113 @@ print('stopped', flush=True)
             result = conn.call('relay.submit', self.submit_args())
             self.assertIn('result', result, result)
         self.assertEqual(set(self.rows('SELECT sender_seat_id FROM relays')), {('planner',), ('implementer',)})
+        completed, connections, positive = [], [], []
+        self._check_context_connection_independence(completed, connections, positive)
+        self.assertEqual(completed, ['full', 'missing', 'mixed', 'over-limit'])
+        self.assertEqual(len(set(connections)), 4)
+        self.assertEqual(positive, ['page'])
+        self.assertEqual(set(self.rows('SELECT sender_seat_id FROM relays')), {('planner',), ('implementer',)})
+
+    def _pending_context_item(self, queue):
+        from relay_engine.api_principals import ServicePrincipal
+        from relay_engine.operator_queue import records
+        from relay_engine.submit import new_uuid7
+
+        claim = new_uuid7(next(self.tick))
+        request = new_uuid7(next(self.tick))
+        self.assertEqual(self.rows('SELECT 1 FROM verification_requests WHERE claim_relay_id=? '
+                                   'OR request_relay_id=?', (claim, request)), [])
+        pins = dict(claim_relay_id=claim, claim_kind='plan', expected_request_relay_id=request)
+        key = dict(claim_relay_id=claim, request_relay_id=request)
+        raise_request = records.RaiseRequest(
+            'verification_held', None, P, {'sentence': 'Check the plan'}, pins, key, 'raise-context-' + claim)
+        actor = ServicePrincipal('authority_service')
+        now = next(self.tick)
+        item = queue.port.catalogue(lambda db: records.raise_item(
+            db, actor, raise_request, now, enabled=queue.enabled))
+        self.assertIsInstance(item, records.RaiseResult)
+        self.assertFalse(item.replayed)
+        self.assertEqual((item.state, item.revision), ('pending', 1))
+        row = queue.port.read_catalogue(lambda db: db.execute(
+            'SELECT kind, state, project_id, pins FROM queue_items WHERE item_id=?',
+            (item.item_id,)).fetchone())
+        self.assertIsNotNone(row)
+        self.assertEqual(tuple(row[:3]), ('verification_held', 'pending', P))
+        self.assertEqual(json.loads(row[3]), pins)
+        return {'item_id': item.item_id}, pins
+
+    def _check_context_connection_independence(self, completed, connections, positive):
+        from relay_engine import api_wire, claims
+        from relay_engine.api_principals import OperatorPrincipal
+        from relay_engine.operator_queue import component, saga
+
+        # This service has no bridge to schedule the queue pass.
+        queue = self.service.operation_ports['queue.context']
+        recorded = queue.port.read_catalogue(lambda db: db.execute(
+            "SELECT item_id FROM queue_answers WHERE phase='recorded'").fetchall())
+        self.assertEqual(recorded, [])
+        self.assertEqual(saga.reconcile_pass(queue.port, queue.runtime, queue.clock),
+                         saga.ReconcileReport(0, 0, 0))
+        self.assertTrue(queue.runtime.ready)
+        args, pins = self._pending_context_item(queue)
+        schema = self.service.runtime.schemas['3.0']
+        entries, reads, lookups = [], [], []
+        decode = component.args_from_wire
+        read = claims.waiver_context
+        lookup = claims._read_waiver_context
+
+        def observe_entry(operation, values):
+            if operation == 'queue.context':
+                entries.append(dict(values))
+            return decode(operation, values)
+
+        def observe_read(db, project, values):
+            reads.append((project, dict(values)))
+            return read(db, project, values)
+
+        def observe_lookup(db, project, values):
+            result = lookup(db, project, values)
+            lookups.append((project, dict(values), result))
+            return result
+
+        with (patch.object(component, 'args_from_wire', observe_entry),
+              patch.object(claims, 'waiver_context', observe_read),
+              patch.object(claims, '_read_waiver_context', observe_lookup)):
+            # All four unbound requests have the same shape. No fixture data crosses this socket.
+            for mode in ('full', 'missing', 'mixed', 'over-limit'):
+                with self.subTest(mode=mode), closing(self.connect()) as conn:
+                    self.assertEqual(conn.connected['result']['protocol'], schema.protocol)
+                    self.assertEqual(conn.connected['result']['schema_digest'], schema.digest)
+                    start, before, prior = len(entries), len(reads), len(lookups)
+                    answer = conn.call('queue.context', args)
+                    completed.append(mode)
+                    connections.append(conn)
+                    self.assertEqual(len(entries) - start, 0)
+                    self.assertEqual(len(reads) - before, 0)
+                    self.assertEqual(len(lookups) - prior, 0)
+                    self.assertEqual(answer, {
+                        'request_id': '2',
+                        'error': {'code': 'E_API_AUTH', 'class': 'auth',
+                                  'cause': {'kind': 'not_signed_in'}, 'remedy': 'sign_in_first'},
+                    })
+
+            # Use the page callback as a positive control for the same three observers.
+            state = p.ConnectionState('connected', None, schema.protocol, schema.digest)
+            request = api_wire.ApiRequest('1', 'queue.context', args)
+            start, before, prior = len(entries), len(reads), len(lookups)
+            outcome = self.service._page_dispatch(state, request, principal=OperatorPrincipal('page'))
+            positive.append('page')
+            self.assertEqual(len(entries) - start, 1)
+            self.assertEqual(len(reads) - before, 1)
+            self.assertEqual(len(lookups) - prior, 1)
+            self.assertEqual(entries[start:], [args])
+            self.assertEqual(reads[before:], [(P, pins)])
+            self.assertEqual(lookups[prior:], [(P, pins, claims.ContextChanged())])
+            self.assertEqual(outcome.response, {
+                'request_id': '1',
+                'error': {'code': 'E_QUEUE_STATE', 'class': 'conflict',
+                          'cause': {'kind': 'context_changed'}, 'remedy': 'refresh_item'},
+            })
 
     def test_closed_connection_keeps_session_open(self):
         self.start()
