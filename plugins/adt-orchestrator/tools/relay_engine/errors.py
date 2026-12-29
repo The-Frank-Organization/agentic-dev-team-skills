@@ -1361,6 +1361,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             ("item_not_pending", "refresh_item"),
             ("answer_unroutable", "refresh_item"),
             ("item_not_found", "refresh_list"),
+            ("context_changed", "refresh_item"),
             ("project_not_active", "check_subject"),
         )),
         ("E_TERMINAL_CHALLENGE", "conflict", "ApiTerminalChallengeCause", (
@@ -1386,6 +1387,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             ("subject_unresolved", "check_subject"),
             ("text_too_long", "shorten_text"),
             ("not_a_notice", "refresh_item"),
+            ("not_a_verification_item", "refresh_item"),
             ("stale_continuation", "restart_query"),
         )),
     )
