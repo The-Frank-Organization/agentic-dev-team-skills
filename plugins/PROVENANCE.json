@@ -110,7 +110,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/SKILL.md",
-    "sha256": "4b72db0c24090a2e9750ad4df02b395a1e96f412afbacf64c9fd913e1c801c86",
+    "sha256": "92436d47d319a0743e979f177f6152ea2f7d9ca14b28cf41713ceabcabb3a152",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
@@ -524,7 +524,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/relay-monitor.py",
-    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
+    "sha256": "4bb7e7474ba90d1bd0787e689455b14950c90a9e376884eda9a2860787ebe64e",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -1508,7 +1508,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/SKILL.md",
-    "sha256": "4b72db0c24090a2e9750ad4df02b395a1e96f412afbacf64c9fd913e1c801c86",
+    "sha256": "92436d47d319a0743e979f177f6152ea2f7d9ca14b28cf41713ceabcabb3a152",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
@@ -1844,7 +1844,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/relay-monitor.py",
-    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
+    "sha256": "4bb7e7474ba90d1bd0787e689455b14950c90a9e376884eda9a2860787ebe64e",
     "source": "tools/adapters/relay-monitor.py"
   },
   {
@@ -2828,7 +2828,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/SKILL.md",
-    "sha256": "4b72db0c24090a2e9750ad4df02b395a1e96f412afbacf64c9fd913e1c801c86",
+    "sha256": "92436d47d319a0743e979f177f6152ea2f7d9ca14b28cf41713ceabcabb3a152",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
@@ -3068,7 +3068,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/relay-monitor.py",
-    "sha256": "8f23a270c5345291ced12a99844933cff9bc306f59acc846e1c84c179bf1c25c",
+    "sha256": "4bb7e7474ba90d1bd0787e689455b14950c90a9e376884eda9a2860787ebe64e",
     "source": "tools/adapters/relay-monitor.py"
   },
   {

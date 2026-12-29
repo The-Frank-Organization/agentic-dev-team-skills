@@ -1199,90 +1199,6 @@ class GateSink:
         pass
 
 
-def hold_owner_lock(test, path):
-    """
-    Start a child that holds an exclusive flock on `path` for the test's life; returns
-    once it reports the hold.
-    """
-    code = (
-        "import fcntl, sys, time; f = open(sys.argv[1], 'w');"
-        " fcntl.flock(f, fcntl.LOCK_EX); print('held', flush="
-        "True); time.sleep(60)"
-    )
-    p = subprocess.Popen(
-        [sys.executable, "-c", code, str(path)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-    )
-    test.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
-    test.assertEqual(p.stdout.readline().strip(), "held")
-    return p
-
-
-class DeliveryTests(TmpEnv):
-    def setUp(self):
-        super().setUp()
-        self.store = self.rm.NoteStore("sess")
-        self.inst = "leader-1"
-
-
-    def bind(self, anchor=None):
-        cur = dict(self.rm.SENTINEL) if anchor is None else anchor
-
-        def fn(n):
-            n.update(
-                {
-                    "seat": "b.implementer",
-                    "root": str(self.root),
-                    "anchor": cur["file"],
-                    "binding_gen": 1,
-                    "binding_source": "hook",
-                    "leader": {
-                        "pid": os.getpid(),
-                        "start_time": "x",
-                        "instance": self.inst,
-                    },
-                }
-            )
-            n["progress"][str(self.root)] = dict(cur)
-
-        self.store.update(fn)
-
-
-    def plant_owner_frame(self, lock, leader="drain-other"):
-        frame = {
-            "identity": {
-                "root": str(self.root),
-                "seat": "b.implementer",
-                "binding_gen": 1,
-                "leader": leader,
-                "file": "lane/r1.md",
-                "owner": {"lock": str(lock)},
-            },
-            "data": "00",
-            "accepted": 1,
-        }
-        self.store.update(lambda n: n.__setitem__("frame", frame))
-        return frame
-
-    def test_sweep_removes_only_unreferenced_acquirable_owner_files(self):
-        self.bind()
-        referenced = self.store.owner_lock_path("drain-referenced")
-        referenced.touch()
-        self.plant_owner_frame(referenced)
-        orphan = self.store.owner_lock_path("drain-orphan")
-        orphan.touch()
-        live = self.store.owner_lock_path("drain-live")
-        hold_owner_lock(self, live)
-        with self.store.state_lock():
-            self.assertEqual(self.rm.sweep_owner_files(self.store), 1)
-        self.assertTrue(referenced.exists())
-        self.assertFalse(orphan.exists())
-        self.assertTrue(live.exists())
-        self.assertIsNotNone(self.store.load()["frame"])
-
-
 class FollowProcessMixin:
     """
     Helpers for real-subprocess follower witnesses.
@@ -2010,8 +1926,11 @@ print(json.dumps({"elapsed": now[0] - 1024.0, "waits": waits, "cache_writes": ca
                 first_line = text.splitlines()[0]
                 self.assertIn(" daemon=- ", first_line, "daemon_unchecked")
                 self.assertNotIn("engine=no-answer", first_line, "daemon_unchecked")
-                self.assertTrue(record["cache_writes"], "cache_write_seen")
-                self.assertTrue(all(value is None for value in record["cache_writes"]), "no_cache")
+                if mode == "status":
+                    self.assertEqual(record["cache_writes"], [])
+                else:
+                    self.assertTrue(record["cache_writes"], "cache_write_seen")
+                    self.assertTrue(all(value is None for value in record["cache_writes"]), "no_cache")
 
     def test_session_start_bounded_while_state_lock_held(self):
         payload = json.dumps({"session_id": "sess", "hook_event_name": "SessionStart", "source": "startup"})
@@ -6620,6 +6539,73 @@ class MismatchTests(FollowProcessMixin, TmpEnv):
             self.assertEqual(marked, generation if expected else (1 if committed else None))
 
 
+def _plain_status_child():
+    """Record even a write that the monitor catches. Keep controls out of the measured tree."""
+    import fcntl
+
+    mode, scratch, *argv = sys.argv[1:]
+    control = pathlib.Path(scratch) / "control"
+    phase = "command"
+    write_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+    def audit(event, args):
+        if event == "open":
+            if not args[2] & write_flags:
+                return
+        elif event not in {"os.mkdir", "os.chmod", "os.remove", "os.rename", "os.rmdir",
+                           "os.truncate", "fcntl.flock"}:
+            return
+        target = args[0]
+        if isinstance(target, int):
+            info = os.fstat(target)
+            detail = {"fd": target, "dev": info.st_dev, "ino": info.st_ino}
+        else:
+            paths = [os.path.abspath(os.fsdecode(p)) for p in args[:2 if event == "os.rename" else 1]]
+            if not any(os.path.commonpath([scratch, p]) == scratch for p in paths):
+                return
+            detail = {"paths": paths}
+        if event == "open":
+            detail["flags"] = args[2]
+        row = json.dumps(dict(phase=phase, event=event, **detail))
+        os.write(2, ("AUDIT " + row + "\n").encode())
+        if mode == "refuse":
+            raise PermissionError(event)
+
+    sys.addaudithook(audit)
+    monitor = load_script()
+    phase = "control"
+    with mock.patch.dict(os.environ, TMPDIR=str(control)):
+        try:
+            store = monitor.NoteStore("control")
+            with store.state_lock():
+                monitor.WindowLock("cx-control", home=control)
+        except PermissionError:
+            if mode != "refuse":
+                raise
+        else:
+            if mode == "refuse":
+                raise AssertionError("path control was not refused")
+
+    # The first refusal can precede state_lock. Probe a known descriptor independently.
+    phase = "descriptor"
+    with (control / "probe").open("rb") as probe:
+        try:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except PermissionError:
+            if mode != "refuse":
+                raise
+        else:
+            if mode == "refuse":
+                raise AssertionError("descriptor control was not refused")
+
+    phase = "command"
+    # Supply only the service answer. The window, leader, generation and stamp are real.
+    monitor.watched_service_identity = lambda record, end: ("match", {"answer": "ok"})
+    monitor.STATUS_BUDGET = monitor.IDENTITY_BUDGET = ROOMY_DEADLINE_S
+    with monitor.root_budget(ROOMY_DEADLINE_S):
+        raise SystemExit(monitor.main(argv))
+
+
 class StatusEvidenceTests(TmpEnv):
     hosts = ("codex", "claude-code")
     stamp = "2026-12-20T12:00:00.000Z"
@@ -6795,6 +6781,131 @@ class StatusEvidenceTests(TmpEnv):
         store.update(lambda n: n.update(leader=leader, host=host, window=win.key))
         return store, record, leader
 
+    def _check_status_controls(self, proc, control, mode):
+        probe = control / "probe"
+        events = [json.loads(line[6:]) for line in proc.stderr.splitlines() if line.startswith("AUDIT ")]
+        controls = [row for row in events if row["phase"] == "control"]
+        descriptors = [row for row in events if row["phase"] == "descriptor"]
+        measured = [row for row in events if row["phase"] == "command"]
+        self.assertTrue(controls, proc.stderr)
+        self.assertEqual(controls[0]["event"], "os.mkdir")
+        self.assertEqual(controls[0]["paths"], [str(control / "adt-relay-monitor")])
+        if mode == "allow":
+            self.assertTrue(any(r["event"] == "fcntl.flock" for r in controls))
+            self.assertTrue(any(r["event"] == "os.chmod" and "fd" in r for r in controls))
+        else:
+            self.assertEqual(len(controls), 1)
+        self.assertEqual(len(descriptors), 1, proc.stderr)
+        self.assertEqual(descriptors[0]["event"], "fcntl.flock")
+        self.assertEqual((descriptors[0]["dev"], descriptors[0]["ino"]),
+                         (probe.stat().st_dev, probe.stat().st_ino))
+        return measured
+
+    def _status_case(self, host, case, mode, command="status", *, check_note=False):
+        from .account_fixture import disposable_account
+
+        # The control has a sibling directory outside snapshot(). Each case starts anew.
+        scratch = pathlib.Path(tempfile.mkdtemp(dir=self.base))
+        control = scratch / "control"
+        control.mkdir()
+        (control / "probe").touch()
+        home = scratch / "measured" / "home"
+        home.mkdir(parents=True)
+        with (mock.patch.object(self, "base", home.parent), disposable_account(home),
+              mock.patch.dict(os.environ, TMPDIR=str(home.parent), ADT_CODEX_FORK="1")):
+            session = "thread-" + host
+            windows = self.rm.account_layout.windows(home)
+            notes = self.rm.note_dir(read_only=True)
+            note = notes / (session + ".json")
+            connected = case == "connected"
+            if connected:
+                store, record, leader = self.seed(host)
+                self.assertEqual(store.path, note)
+                self.assertEqual(record.generation, 7)
+                self.assertTrue(leader["doorbell_armed"])
+                (notes / (session + ".owner.stale")).touch()
+            elif case == "legacy":
+                self.rm.NoteStore(session)
+                windows.mkdir(parents=True)
+                self.assertTrue((self.root / ".engine").is_dir())
+                note.write_text(json.dumps(dict(version=1, host=host, root=str(self.root))))
+                (self.plugin / "tools/relay").write_text(
+                    "import json, sys\n"
+                    "answer = {'kit': '9', 'fingerprint': 'f' * 16} if sys.argv[1] == 'version' else "
+                    "{'daemon': {'identity': {'kit': '9', 'fp': 'f' * 16}}}\n"
+                    "print(json.dumps(answer))\n")
+            else:
+                self.assertEqual(case, "fresh")
+                self.assertFalse(notes.exists())
+                self.assertFalse(windows.exists())
+            if case != "fresh":
+                notes.chmod(0o750)
+                windows.chmod(0o750)
+
+            before = self.snapshot()
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "from tools.adapters.tests.test_relay_monitor import _plain_status_child; _plain_status_child()",
+                 mode, str(scratch), command, "--host", host, "--session", session,
+                 "--plugin-root", str(self.plugin)],
+                input=json.dumps(dict(session_id=session, source="startup")), text=True,
+                capture_output=True, timeout=60)
+            after = self.snapshot()
+            measured = self._check_status_controls(proc, control, mode)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+            if command == "session-start":
+                for folder in (notes, windows):
+                    self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+                if case == "legacy":
+                    cache = json.loads(note.read_text())["identity_cache"]
+                    self.assertEqual(cache["ident"], "ok")
+                    self.assertEqual(cache["root"], str(self.root))
+                return
+
+            lines = proc.stdout.splitlines()
+            if connected:
+                self.assertTrue(lines[0].startswith("relay-monitor: armed "), lines)
+                for cell in ("binding=window", "seat=seat@v3", "generation=7", "daemon=v3"):
+                    self.assertIn(cell, lines[0].split())
+                self.assertEqual(lines[1:], [])
+            else:
+                self.assertTrue(lines[0].startswith("relay-monitor: not-started "), lines)
+                self.assertIn("binding=none", lines[0].split())
+                self.assertEqual(lines[1:], ["not connected — ask for your seat name and key"])
+                if case == "legacy":
+                    self.assertIn("client=9@ffffffff", lines[0].split())
+                    self.assertIn("daemon=9@ffffffff", lines[0].split())
+            if check_note:
+                self.assertEqual(note.read_bytes(), before[note][-1])
+                for folder in (notes, windows):
+                    self.assertEqual(folder.stat().st_mode & 0o777, 0o750)
+            # Retain inode matches even for the stale file that the old sweep removes.
+            inodes = {str(p): value[2] for p, value in {**before, **after}.items()
+                      if p in (windows, windows.parent, note) or p.name.endswith((".state", ".owner.stale"))}
+            self.assertEqual(measured, [], json.dumps(dict(events=measured, inodes=inodes)))
+            self.assertEqual(after, before)
+
+    def test_plain_status_records_no_change(self):
+        for host in self.hosts:
+            for case in ("fresh", "connected", "legacy"):
+                with self.subTest(host=host, case=case):
+                    self._status_case(host, case, "allow")
+
+    def test_plain_status_works_when_writes_are_refused(self):
+        for host in self.hosts:
+            for case in ("fresh", "connected", "legacy"):
+                with self.subTest(host=host, case=case):
+                    self._status_case(host, case, "refuse")
+
+    def test_session_start_keeps_its_writes(self):
+        for host in self.hosts:
+            for case in ("legacy", "fresh"):
+                with self.subTest(host=host, case=case, command="session-start"):
+                    self._status_case(host, case, "allow", "session-start")
+            with self.subTest(host=host, case="legacy", command="status"):
+                self._status_case(host, "legacy", "allow", check_note=True)
+
     def test_status_json_fields_and_no_write(self):
         for host in self.hosts:
             before = self.snapshot()
@@ -6805,7 +6916,7 @@ class StatusEvidenceTests(TmpEnv):
         self.assertFalse((self.base / "adt-relay-monitor").exists())
         for host in self.hosts:
             store, record, leader = self.seed(host)
-            store.owner_lock_path("stale").touch()
+            (store.path.parent / f"{store.session}.owner.stale").touch()
             store.path.parent.chmod(0o750)
             self.rm.account_layout.windows(pathlib.Path.home()).chmod(0o750)
             client = mock.Mock(connect_identity=self.identity)
@@ -6813,7 +6924,6 @@ class StatusEvidenceTests(TmpEnv):
             with (
                 mock.patch.object(self.api, "read_ready_record", return_value=(self.ready(record), "2" * 64)),
                 mock.patch.object(self.api.ApiClient, "open", return_value=client),
-                mock.patch.object(self.rm, "sweep_owner_files", side_effect=AssertionError("sweep")),
                 mock.patch.object(self.rm.NoteStore, "save", side_effect=AssertionError("save")),
             ):
                 doc = self.status(host, store.session)

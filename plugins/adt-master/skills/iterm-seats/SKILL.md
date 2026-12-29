@@ -231,7 +231,7 @@ A sent command does not prove a connection.
 A new seat answers its boot relay.
 A seat that filed before continues from its latest relays without another answer.
 
-The relay monitor status check can write under ~/.adt, including ~/.adt/windows. It can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead.
+The connect command and the relay monitor can write under ~/.adt, including ~/.adt/windows. The relay monitor can also write under $TMPDIR/adt-relay-monitor. If TMPDIR is empty or unset, it uses /tmp/adt-relay-monitor instead. The status check of the monitor changes nothing in these folders.
 Stock Codex can ask for permission before these writes. Decide in that pane. If you agree, allow only that command.
 If you deny permission, report the block in the same pane. Do not launch or issue the seat again.
 After permission, continue with the same seat in the same pane.
