@@ -32,6 +32,9 @@ OPTIONS = ["--barrier", "--quiet-project", QUIET]
 PRIVATE_NAMES = (
     "relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal",
     "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_slow_custodian_start_within_window_enables_notices",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_closed_channel_fails_acknowledgement_at_once",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline",
 )
 WORKER_CASE = "example.Case.test_worker"
 

@@ -55,6 +55,12 @@ PRIVATE = {
         Row("tools/relay_engine/tests/test_catalogue.py", (), ()),
     "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs":
         Row("tools/relay_engine/tests/test_store_layout.py", (), ()),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_slow_custodian_start_within_window_enables_notices":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("delay", "adt")),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_closed_channel_fails_acknowledgement_at_once":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("pass",)),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("adt",)),
 }
 
 
