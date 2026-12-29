@@ -1427,7 +1427,8 @@ class SubmitServiceTests(unittest.TestCase):
         platform = ('store.resolve-question', 'engine.status', 'engine.stop', 'engine.project-stop', 'engine.project-start',
                     'console.open-at', 'delivery.acknowledge', 'delivery.claim', 'delivery.list',
                     'delivery.wait', 'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema',
-                    'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit', 'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top',
+                    'relay.findings', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
+                    'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top',
                     'session.doorbell-state', 'session.end', 'session.is-open', 'session.resume', 'session.sign-in')
         queue = ('queue.allows', 'queue.answer', 'queue.context', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
                  'queue.list', 'queue.open', 'queue.raise', 'queue.revoke', 'queue.withdraw')
@@ -1455,6 +1456,7 @@ class SubmitServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(api_compose.CompositionError, '^duplicate_operation$'):
             api_compose.compose_components(tuple(clash if c.owner == 'act' else c for c in components))
         self.assertIs(self.ports['relay.submit'], self.ports['session.sign-in'])
+        self.assertIs(self.ports['relay.findings'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.inbox'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.inbox-foreign'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.read'], self.ports['relay.submit'])

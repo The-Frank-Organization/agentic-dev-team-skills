@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 from uuid import UUID
 
+from relay_engine import api_relay_reads
 from relay_engine import api_keys, api_protocol, api_service, api_sessions, api_submit, api_wire, api_writer
 from relay_engine import queries, store_layout, xproject
 from relay_engine import api_relay_reads_service as reads
@@ -74,6 +75,30 @@ class ForeignReadTests(admission._SubmitServiceFixture, unittest.TestCase):
 
     def opened(self, relay):
         return self.durable('SELECT opened_at FROM xproject_recipients WHERE relay_id=?', (relay,))
+
+    def test_findings_second_project(self):
+        self.assertIn('relay.findings', [op.name for op in api_relay_reads.reads_definitions().operations])
+        relay = self.make_relay()
+        binding = remote_binding(self, lambda: 21000, 'foreign-findings')
+        service = RelayReadsService(self.context)
+        self.addCleanup(lambda: service.close(time.monotonic() + 3))
+        self.assertEqual(binding.project_id, Q)
+        self.assertEqual(self.opened(relay), [(None,)])
+        self.assertIsNotNone(self.durable('SELECT bundle_id FROM relays WHERE id=?', (relay,))[0][0])
+        reads_seen = []
+        read = self.writer.read_declared
+
+        def trace(declared, callback):
+            reads_seen.append((declared.catalogue, dict(declared.ledgers)))
+            return read(declared, callback)
+
+        with mock.patch.object(self.writer, 'read_declared', side_effect=trace):
+            unknown = service.findings({'relay_id': 'missing'}, binding)
+            foreign = service.findings({'relay_id': relay}, binding)
+        self.assertEqual(unknown, api_protocol.ComponentRefusal('E_API_NOT_FOUND', 'relay_unknown'))
+        self.assertEqual(foreign, unknown)
+        self.assertEqual(reads_seen, [(None, {Q: 'read'})] * 2)
+        self.assertEqual(self.opened(relay), [(None,)])
 
     def test_foreign_read_opens_once(self):
         relay = self.make_relay()

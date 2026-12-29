@@ -25,6 +25,7 @@ _NOTE_CAPACITY = 64
 _INVALID_ARGS = ComponentRefusal('E_API_PROTOCOL', 'invalid_args')
 _NOT_READY = ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
 _HANDLER_FAULT = ComponentRefusal('E_API_INTERNAL', 'handler_fault')
+_FINDINGS_TOO_LARGE = ComponentRefusal('E_API_UNAVAILABLE', 'findings_too_large')
 _RELAY_UNKNOWN = ComponentRefusal('E_API_NOT_FOUND', 'relay_unknown')
 _PROJECT_UNKNOWN = ComponentRefusal('E_API_NOT_FOUND', 'project_unknown')
 
@@ -46,6 +47,22 @@ def party_address(conn, party: str) -> str:
 
 def _decimal(value):
     return None if value is None else str(value)
+
+
+def project_findings(bundle: queries.BundleFindings) -> dict:
+    rows = [{
+        'handle': str(row.handle), 'severity': row.severity, 'status': row.status,
+        'holds': 'true' if row.holds else 'false', 'summary': row.summary, 'check': _decimal(row.check),
+        'raised_in': row.raised_in, 'raised_handle': str(row.raised_handle), 'raiser': row.raiser,
+        'last_transition': row.last_transition, 'last_in': row.last_in,
+        'last_handle': str(row.last_handle), 'last_seat': row.last_seat,
+        'commit': row.commit, 'reason': row.reason,
+    } for row in bundle.rows]
+    return {
+        'bundle_id': bundle.bundle_id, 'bundle_name': bundle.bundle_name,
+        'through_handle': str(bundle.through_handle), 'through_at': str(bundle.through_at),
+        'total': str(bundle.total), 'holding': str(bundle.holding), 'rows': rows,
+    }
 
 
 def _project_envelope(conn, envelope, *, receiver=None):
@@ -303,6 +320,40 @@ class RelayReadsService:
             except Exception:
                 # The sender already committed, and activity is advisory.
                 continue
+
+    def findings(self, args: Mapping, binding: SeatBinding) -> Mapping | ComponentRefusal:
+        port = self.context.port
+        project_id, relay_id = binding.project_id, args['relay_id']
+
+        def snapshot(conns):
+            # A declared read can open a stopped project for a short time.
+            if project_id not in port.served_projects():
+                return _NOT_READY
+            conn = conns[project_id]
+            require_current_binding(conn, binding)
+            try:
+                bundle = queries.bundle_findings(conn, project_id, relay_id)
+            except KeyError as error:
+                return _RELAY_UNKNOWN if error.args == (relay_id,) else _HANDLER_FAULT
+            except queries.FindingsTooLarge:
+                return _FINDINGS_TOO_LARGE
+            result = project_findings(bundle)
+            checked = r.validate_operation_result(_registry(), 'relay.findings', result, None)
+            if isinstance(checked, r.ValidationFailure):
+                return _HANDLER_FAULT
+            envelope = {'request_id': _MAX_REQUEST_ID, 'result': result}
+            if len(jcs.jcs_encode(envelope)) > MAX_API_FRAME:
+                return _FINDINGS_TOO_LARGE
+            return result
+
+        try:
+            return port.read_declared(store_steps.Declared(None, {project_id: 'read'}), snapshot)
+        except errors.EngineError as error:
+            return map_refusal(error)
+        except (WriterUnavailable, BindingUnavailable, store_layout.LayoutFault, OSError, sqlite3.Error):
+            return _NOT_READY
+        except (ValueError, KeyError):
+            return _HANDLER_FAULT
 
     def read(self, args: Mapping, binding: SeatBinding) -> Mapping | ComponentRefusal:
         try:

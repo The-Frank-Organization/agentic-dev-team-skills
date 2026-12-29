@@ -1311,6 +1311,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             ("receiver_unavailable", "ask_top_seat"),
             ("admission_unknown", "retry_same_submission"),
             ("allows_too_large", "use_the_page"),
+            ("findings_too_large", "ask_top_seat"),
             ("revoke_unavailable", "retry_same_revoke"),
             ("seal_unusable", "check_seal_then_retry"),
         )),
