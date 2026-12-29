@@ -205,6 +205,33 @@ class EngineStateTests(unittest.TestCase):
         self.assertEqual((result.state, result.holder.pid), ('busy', os.getpid()))
         self.assertEqual(result.restore_observation, state.RestoreNotChecked())
 
+    def test_restore_guard_lines_and_observations(self):
+        root, conn = self.open_store()
+        conn.close()
+        backup = '/saved/shared backup'
+        single = (f'A restore of store {root} from {backup} (job one) began to replace the store '
+                  'and did not finish. The engine cannot start. No adt command can finish it. '
+                  f'Leave {root}, {root}/recovery/one and {backup} unchanged.')
+        failed = (f'The engine store at {root} could not be checked for an unfinished restore '
+                  '(OSError: broken recovery). Run this command again; if this line repeats, '
+                  'the store needs the operator.')
+        cases = [
+            (store_backup.UnfinishedRestore('one', backup), state.RestoreUnfinished('one', backup), single),
+            (OSError('broken recovery'), state.RestoreCheckFailed('OSError'), failed),
+        ]
+        for jobs in (('b', 'a'), ('a', 'b', 'c')):
+            multiple = (f'Restores of store {root} (jobs {", ".join(jobs)}) began to replace the store '
+                        'and did not finish. The engine cannot start. Do not choose a backup. '
+                        f'Leave {root} and every folder in {root}/recovery unchanged.')
+            cases.append((store_backup.RestoreAmbiguous(jobs), state.RestoreAmbiguousObservation(jobs), multiple))
+        for result, observation, line in cases:
+            with (self.subTest(observation=observation),
+                  patch.object(store_backup, 'unfinished_restore', side_effect=[result])):
+                status = self.without_ready(root)
+                self.assertEqual((status.state, status.down_reason), ('down', 'restore_blocked'))
+                self.assertEqual(status.restore_observation, observation)
+                self.assertEqual(status.lines, (line,))
+
     def test_engine_state_five_states(self):
         root, conn = self.open_store()
         with contextlib.closing(conn):

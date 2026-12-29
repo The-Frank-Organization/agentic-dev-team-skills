@@ -6,7 +6,6 @@ from datetime import datetime
 import os
 from pathlib import Path
 import re
-from shlex import quote
 import sqlite3
 import time
 from uuid import UUID, uuid4
@@ -180,17 +179,18 @@ def _guard_lines(root):
     try:
         unfinished = store_backup.unfinished_restore(root)
     except store_backup.RestoreAmbiguous as error:
-        return (f'Two restores of store {root} (jobs {", ".join(error.job_ids)}) stopped while replacing '
-                'the store, so the engine does not start. Run adt store restore with either backup; '
-                'it names both.')
+        return (f'Restores of store {root} (jobs {", ".join(error.job_ids)}) began to replace the store '
+                'and did not finish. The engine cannot start. Do not choose a backup. '
+                f'Leave {root} and every folder in {root}/recovery unchanged.')
     except Exception as error:
         return (f'The engine store at {root} could not be checked for an unfinished restore '
                 f'({type(error).__name__}: {error}), so the engine does not start. Run this command '
                 'again; if this line repeats, the store needs the operator.')
     if unfinished is not None:
         return (f'A restore of store {root} from {unfinished.backup} (job {unfinished.recovery_job_id}) '
-                f'stopped while replacing the store, so the engine does not start. Run adt store restore '
-                f'{quote(unfinished.backup)} to finish it, then run this command again.')
+                'began to replace the store and did not finish. The engine cannot start. '
+                'No adt command can finish it. '
+                f'Leave {root}, {root}/recovery/{unfinished.recovery_job_id} and {unfinished.backup} unchanged.')
     return None
 
 

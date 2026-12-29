@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from relay_engine import adt_cli, api_client, api_service, api_wire, api_writer, jcs, lifecycle_paths
 from relay_engine import lifecycle_cli, lifecycle_lock, lifecycle_state as state
 from relay_engine import addresses, errors, operator_terminal, owner_start
-from relay_engine import store_backup, store_cli, store_layout, supervision
+from relay_engine import store_backup, store_cli, store_layout, store_steps, supervision
 from relay_engine.tests import test_api_lifecycle_page as page, test_api_service as service
 from relay_engine.tests.test_api_provisioning import bytecode_message, bytecode_state, bytecode_written
 
@@ -1163,7 +1163,14 @@ class LifecycleActTests(_StatusCLI, unittest.TestCase):
             ('project', page.P, 'project_stop|terminal'), ('store', None, 'engine_stop|terminal'),
         ])
 
+    @staticmethod
+    def unfinished_line(root, backup, job):
+        return (f'A restore of store {root} from {backup} (job {job}) began to replace the store '
+                f'and did not finish. The engine cannot start. No adt command can finish it. '
+                f'Leave {root}, {root}/recovery/{job} and {backup} unchanged.')
+
     def test_guard_precedes_each_no_service_act(self):
+        expected = self.unfinished_line(self.root.resolve(), '/saved/backup', 'restore-job')
         with (patch.object(store_backup, 'unfinished_restore',
                            return_value=store_backup.UnfinishedRestore('restore-job', '/saved/backup')) as guard,
               patch.object(store_layout, 'read_store_id', side_effect=AssertionError('read identity')) as read,
@@ -1176,10 +1183,64 @@ class LifecycleActTests(_StatusCLI, unittest.TestCase):
                     with self.subTest(act=act, project=project):
                         code, out, err = self.run_act(act, project)
                         self.assertEqual((code, err), (1, ''))
-                        self.assertIn('from /saved/backup (job restore-job) stopped', out)
+                        self.assertEqual(out, expected + '\n')
             self.assertEqual(guard.call_count, 4)
         for operation in (read, catalogue, write, confirm):
             operation.assert_not_called()
+
+    def test_swapped_interval_real_journal_and_act_and_status_parity(self):
+        self.root = self.root.rename(self.root.with_name('other store'))
+        root = str(self.root.resolve())
+        backup = '/saved/shared backup'
+        jobs = []
+        # A restore remains unfinished after all moves, until restore-done.
+        for number in (3, 1, 2):
+            job = f'019a7850-0000-7000-8000-{number:012d}'
+            jobs.append(job)
+            folder = store_steps.recovery_dir(self.root, job)
+            with closing(store_steps.open_journal(folder, create=True)) as journal:
+                journal.checkpoint('restore-start', dict(job_id=job, backup=backup))
+                journal.checkpoint('restore-swap', ['machine.sqlite3'])
+                journal.checkpoint('restore-swapped', True)
+            if len(jobs) == 1:
+                expected = self.unfinished_line(root, backup, job)
+            else:
+                ids = ', '.join(sorted(jobs))
+                expected = (f'Restores of store {root} (jobs {ids}) began to replace the store '
+                            'and did not finish. The engine cannot start. Do not choose a backup. '
+                            f'Leave {root} and every folder in {root}/recovery unchanged.')
+            with self.subTest(jobs=len(jobs), guard='cli'):
+                self.assertEqual(lifecycle_cli._guard_lines(root), expected)
+            code, status_line = self.run_status()
+            with self.subTest(jobs=len(jobs), guard='status'):
+                self.assertEqual((code, status_line), (75, expected + '\n'))
+            for act in ('start', 'stop'):
+                with (self.subTest(jobs=len(jobs), act=act),
+                      patch.object(store_layout, 'read_store_id') as identity,
+                      patch.object(store_layout, 'open_catalogue_readonly') as catalogue,
+                      patch.object(store_layout, 'open_catalogue') as writer,
+                      patch.object(api_writer, 'record_lifecycle_act') as write, self.confirm() as confirm):
+                    code, out, err = self.run_act(act)
+                    for operation in (identity, catalogue, writer, write, confirm):
+                        operation.assert_not_called()
+                    self.assertEqual((code, out, err), (1, status_line, ''))
+                    for advice in ('adt store', 'adt engine', 'Run ', 'release'):
+                        self.assertNotIn(advice, out)
+
+    def test_restore_guard_terminal_escape_kept(self):
+        record = store_backup.UnfinishedRestore('job', '/saved/a\nb')
+        expected = self.unfinished_line(self.root.resolve(), r'/saved/a\u000ab', 'job') + '\n'
+        with patch.object(store_backup, 'unfinished_restore', return_value=record):
+            self.assertEqual(self.run_status(), (75, expected))
+            self.assertEqual(self.run_act('start'), (1, expected, ''))
+
+    def test_restore_guard_failed_read_unchanged(self):
+        root = str(self.root.resolve())
+        with patch.object(store_backup, 'unfinished_restore', side_effect=OSError('broken recovery')):
+            self.assertEqual(lifecycle_cli._guard_lines(root), (
+                f'The engine store at {root} could not be checked for an unfinished restore '
+                '(OSError: broken recovery), so the engine does not start. Run this command '
+                'again; if this line repeats, the store needs the operator.'))
 
     def check_offline_snapshot_unsettled(self, outcome):
         child = """

@@ -616,7 +616,9 @@ def _locked_observation(root, path, identity_ok, identity_fault):
         return _unavailable(path=path, why='restore_blocked',
                             restore=RestoreAmbiguousObservation(error.job_ids),
                             line=(f'Restores of store {root} (jobs {", ".join(error.job_ids)}) '
-                                  'stopped while replacing the store. Run this command again.'))
+                                  'began to replace the store and did not finish. The engine cannot start. '
+                                  'Do not choose a backup. '
+                                  f'Leave {root} and every folder in {root}/recovery unchanged.'))
     except Exception as error:
         return _unavailable(
             path=path, why='restore_blocked', restore=RestoreCheckFailed(type(error).__name__),
@@ -627,9 +629,10 @@ def _locked_observation(root, path, identity_ok, identity_fault):
         return _unavailable(path=path, why='restore_blocked',
                             restore=RestoreUnfinished(unfinished.recovery_job_id, unfinished.backup),
                             line=(f'A restore of store {root} from {unfinished.backup} (job '
-                                  f'{unfinished.recovery_job_id}) stopped while replacing the store. '
-                                  f'Run adt store restore {quote(unfinished.backup)} --store-root '
-                                  f'{quote(root)} to finish it, then run this command again.'))
+                                  f'{unfinished.recovery_job_id}) began to replace the store and did not finish. '
+                                  'The engine cannot start. No adt command can finish it. '
+                                  f'Leave {root}, {root}/recovery/{unfinished.recovery_job_id} '
+                                  f'and {unfinished.backup} unchanged.'))
     clear = RestoreClear()
     if not identity_ok:
         return _unavailable(path=path, why='identity_unavailable', restore=clear,
