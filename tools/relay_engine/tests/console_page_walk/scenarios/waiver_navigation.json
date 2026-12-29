@@ -182,7 +182,7 @@
           "objections": [
             {
               "review_handle": "510",
-              "reviewer_address": "payments.reviewer510",
+              "reviewer_address": "payments510.reviewer",
               "verdict": "must-revise",
               "claim_handle": "410",
               "claim_approver_address": "payments.planner",

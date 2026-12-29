@@ -597,7 +597,7 @@ function coverage(data) {
   function appendRows(rows) {
     for (const row of rows) {
       const source = requests.get(row.request_index);
-      const parts = ['File ' + row.number, row.label ?? 'name withheld'];
+      const parts = ['File ' + row.number, row.label ?? (row.label_state === 'withheld' ? 'name withheld' : 'name unavailable')];
       if (row.repository) parts.push(row.repository);
       parts.push('from #' + source.handle + ': ' + (source.subject ?? 'subject unavailable'),
         'version ' + row.digest.slice(0, 12), row.digest);

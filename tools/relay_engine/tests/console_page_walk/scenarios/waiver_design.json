@@ -191,7 +191,7 @@
                 "objections": [
                   {
                     "review_handle": "503",
-                    "reviewer_address": "payments.reviewer503",
+                    "reviewer_address": "payments503.reviewer",
                     "verdict": "must-revise",
                     "claim_handle": "403",
                     "claim_approver_address": "payments.planner",
