@@ -135,6 +135,166 @@ class ArgumentFormTests(unittest.TestCase):
                   'remedy': 'check_relay_id'}
         self.assertEqual(self.read(self.RELAY, refusal), (1, b'', str(strings.machine_result(result)) + '\n'))
 
+    def require_findings_command(self):
+        self.assertTrue(callable(getattr(adt_cli, 'findings_command', None)), 'missing adt findings command')
+
+    def findings_reply(self, rows, total, holding):
+        return dict(bundle_id='bundle-id', bundle_name='bundle-A', through_handle='900',
+                    through_at='1700000000123', total=total, holding=holding, rows=rows)
+
+    def finding_row(self, number, severity='advisory', status='open', holds='false', **changes):
+        row = dict(handle=str(number), severity=severity, status=status, holds=holds, check=None,
+                   summary=f'item {number}', raised_in=self.RELAY, raised_handle='17', raiser=INBOX,
+                   last_transition='raised', last_in=self.RELAY, last_handle='17', last_seat=INBOX,
+                   commit=None, reason=None)
+        row.update(changes)
+        return row
+
+    def findings_calls(self):
+        return [call('session.resume', {'key_id': 'id', 'key_secret': 'secret', 'session_id': 'session'}),
+                call('relay.findings', {'relay_id': self.RELAY})]
+
+    def findings(self, reply, options, *, resume=False):
+        self.client.reset_mock()
+        self.client.call.side_effect = [reply] if resume else [{}, reply]
+        result = self.command('findings', self.RELAY, *options)
+        expected = self.findings_calls()
+        self.assertEqual(self.client.call.call_args_list, expected[:1] if resume else expected)
+        self.client.close.assert_called_once_with()
+        return result
+
+    def assert_findings_output(self, reply, lines, status):
+        for options in ((), ('--json',)):
+            expected = (json.dumps(reply, sort_keys=True, separators=(',', ':'))
+                        if options else '\n'.join(lines))
+            self.assertEqual(self.findings(reply, options), (status, (expected + '\n').encode(), ''))
+
+    def test_findings_lines_and_exits(self):
+        self.require_findings_command()
+        header = ['bundle: bundle-A (bundle-id)', 'read through: #900 1700000000123']
+        self.assert_findings_output(self.findings_reply([], '0', '0'), [
+            *header, 'complete: 0 findings, 0 hold the merge before waivers'], 0)
+
+        other = '0192f3a4-5b6c-7d8e-9f01-23456789abce'
+        commit = 'a' * 40
+        # Fixed answers, independent of the merge rule and the command.
+        states = [
+            ('blocking', 'open', 'true', 'holds', 'raised', None, None),
+            ('blocking', 'fixed', 'true', 'holds', 'fixes', commit, None),
+            ('blocking', 'open', 'true', 'holds', 'fix-refused', None, 'still open'),
+            ('blocking', 'fix-accepted', 'false', 'clear', 'fix-accepted', None, 'verified'),
+            ('blocking', 'withdrawn', 'false', 'clear', 'withdrawn', None, 'obsolete'),
+            ('advisory', 'fixed', 'false', 'clear', 'fixes', commit, None),
+            ('advisory', 'fix-accepted', 'false', 'clear', 'fix-accepted', None, 'verified'),
+            ('advisory', 'withdrawn', 'false', 'clear', 'withdrawn', None, 'obsolete'),
+        ] + [('advisory', 'open', 'false', 'clear', 'raised', None, None)] * 19
+        rows, lines = [], list(header)
+        for n, (severity, status, flag, label, event, revision, reason) in enumerate(states, 1):
+            check = '2' if n == 1 else None
+            last = ('17', self.RELAY, INBOX) if event == 'raised' else ('87', other, 'build.planner@project')
+            handle, relay, seat = last
+            rows.append(self.finding_row(n, severity, status, flag, check=check, last_transition=event,
+                                         last_in=relay, last_handle=handle, last_seat=seat,
+                                         commit=revision, reason=reason))
+            lines.extend([
+                f'F{n} {severity} {status} {label} raised #17 {self.RELAY} by {INBOX}, '
+                f'check {check or "-"}: item {n}',
+                f'  last change: {event} #{handle} {relay} by {seat}, commit {revision or "-"}: {reason or "-"}',
+            ])
+        lines.append('complete: 27 findings, 3 hold the merge before waivers')
+        self.assert_findings_output(self.findings_reply(rows, '27', '3'), lines, 3)
+
+    def test_findings_refusals_print_no_list(self):
+        self.require_findings_command()
+        refusals = [
+            ('E_API_NOT_FOUND', 'lookup', 'relay_unknown', 'check_relay_id', 1),
+            ('E_API_ADMISSION', 'admission', 'command', 'check_command', 1),
+            ('E_API_INTERNAL', 'internal', 'handler_fault', 'report_nonsecret_failure', 1),
+            ('E_API_AUTH', 'auth', 'not_signed_in', 'sign_in_first', 1),
+            ('E_API_AUTH', 'auth', 'session_not_current', 'sign_in_again', 1),
+            ('E_API_AUTH', 'auth', 'key_replaced', 'obtain_current_key', 1),
+            ('E_API_AUTH', 'auth', 'seat_stood_down', 'ask_top_seat', 1),
+            ('E_API_UNAVAILABLE', 'unavailable', 'runtime_not_ready', 'restore_expected_runtime', 75),
+            ('E_API_UNAVAILABLE', 'unavailable', 'findings_too_large', 'ask_top_seat', 75),
+        ]
+        for options in ((), ('--json',)):
+            for code, cls, kind, remedy, status in refusals:
+                cause = {'kind': kind}
+                if kind == 'command':
+                    cause['engine_code'] = 'E-AUTHORITY-NO-BUNDLE'
+                refusal = api_client.ApiErrorValue(code, cls, cause, remedy)
+                error = {'code': code, 'class': cls, 'cause': cause, 'remedy': remedy}
+                expected = (status, b'', json.dumps(error, sort_keys=True, separators=(',', ':')) + '\n')
+                self.assertEqual(self.findings(refusal, options), expected)
+                if kind in ('session_not_current', 'key_replaced', 'seat_stood_down', 'runtime_not_ready'):
+                    self.assertEqual(self.findings(refusal, options, resume=True), expected)
+
+            self.client.reset_mock()
+            unavailable = api_client.EndpointUnavailable('not_performed')
+            with patch.object(adt_cli, '_open_read_endpoint', side_effect=unavailable):
+                self.assertEqual(self.command('findings', self.RELAY, *options),
+                                 (75, b'', '{"outcome":"not_performed"}\n'))
+            self.client.call.assert_not_called()
+
+            # Let the actual client translate a receive timeout after the resume.
+            connection = Mock()
+            connection.recv.side_effect = TimeoutError
+            transport = api_client.ApiClient(connection, None, '')
+
+            def timed_call(operation, request):
+                if operation == 'session.resume':
+                    return {}
+                return transport.call(operation, request)
+
+            self.client.call.side_effect = timed_call
+            self.assertEqual(self.command('findings', self.RELAY, *options), (75, b'', '{"outcome":"unknown"}\n'))
+            self.assertEqual(self.client.call.call_args_list, self.findings_calls())
+            connection.recv.assert_called_once()
+            connection.close.assert_called_once_with()
+
+            self.client.reset_mock()
+            self.key.reset_mock()
+            with patch.object(adt_cli, '_open_read_endpoint') as opened, \
+                    patch.object(self, 'resolver', Mock(return_value=None)):
+                self.assertEqual(self.command('findings', self.RELAY, *options),
+                                 (1, b'', '{"local":"no_session","remedy":"run adt connect --key PATH"}\n'))
+                opened.assert_not_called()
+            self.key.assert_not_called()
+            self.client.call.assert_not_called()
+
+    def test_findings_wrong_answer_prints_no_list(self):
+        self.require_findings_command()
+        a = self.finding_row(1, 'blocking', 'open', 'true')
+        b, c = self.finding_row(2), self.finding_row(10)
+        valid = self.findings_reply([a, b, c], '3', '1')
+        for options in ((), ('--json',)):
+            for bad in (
+                    dict(valid, rows=[a, b]),
+                    dict(valid, rows=[a, b, b]),
+                    dict(valid, rows=[a, c, b]),
+                    dict(valid, total='2'),
+                    dict(valid, rows=[dict(a, holds='false'), b, c], holding='0'),
+                    dict(valid, rows=[a, b, dict(c, holds='true')], holding='2')):
+                status, out, err = self.findings(bad, options)
+                self.assertEqual((status, out), (1, b''), err)
+            # The holding-total mutant must fail here, with every row intact.
+            status, out, err = self.findings(dict(valid, holding='0'), options)
+            self.assertEqual((status, out), (1, b''), err)
+
+    def test_findings_escapes_live_values(self):
+        self.require_findings_command()
+        row = self.finding_row(8, 'blocking', 'withdrawn', 'false', summary='note\ncomplete: forged\x1b',
+                               last_transition='withdrawn', last_handle='24', reason='done\rnext\u2028line',
+                               last_in='0192f3a4-5b6c-7d8e-9f01-23456789abce')
+        self.assert_findings_output(self.findings_reply([row], '1', '0'), [
+            'bundle: bundle-A (bundle-id)',
+            'read through: #900 1700000000123',
+            f'F8 blocking withdrawn clear raised #17 {self.RELAY} by {INBOX}, check -: '
+            'note\\u000acomplete: forged\\u001b',
+            f'  last change: withdrawn #24 {row["last_in"]} by {INBOX}, commit -: done\\u000dnext\\u2028line',
+            'complete: 1 findings, 0 hold the merge before waivers',
+        ], 0)
+
     def test_help_names_both_forms(self):
         for command, phrases in (
                 ('inbox', (b'TEAM.ROLE@PROJECT', b'the seat address with its project')),

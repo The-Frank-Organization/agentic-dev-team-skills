@@ -156,6 +156,7 @@ For continuations, see `skills/pair-implementer/SKILL.md` § Resume checks.
 10. **Adversarial review** — after PR creation, use `review-panels.md`. Use `reviewer-spawn-prompts.md` when the host supports agent teams/subagents.
 11. **REVIEW-FOLD loop** — send blockers/must-haves to the Implementer. Optional findings are Implementer-discretion unless human-directed. After fold-in, run a quick targeted check; do not rerun the full panel unless design/blast radius changed.
 12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.
+    If the PR contains work of more than one bundle, name each bundle with one relay ID of it in a relay to the Orchestrator Planner and the reviewer, before you file the merge claim.
 
 ## Replies
 

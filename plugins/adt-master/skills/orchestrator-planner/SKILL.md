@@ -132,6 +132,10 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
     To see which merge slip an allow uses, run this command before the merge:
     `adt act --effect pr-merge --checkout "$PWD" --ref refs/heads/<head branch> --pr <number> --head <full head SHA> --target <target branch> --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`
     In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.
+    Directly before the merge, run `adt findings <relay_id>` for each bundle whose work is in the PR.
+    Always stop the merge if the exit is not 0 or 3, if the last line does not start with `complete:`, or if the printed bundle is not the expected one.
+    No waiver replaces a list.
+    Stop the merge also if a finding holds it, unless the operator waived the review and the waiver showed this finding.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
     When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.
