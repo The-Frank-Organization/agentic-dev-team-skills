@@ -87,7 +87,8 @@ XPROJECT_AFTER: dict[str, str | None] = {
 
 REPLY_ANCHORS: dict[str, tuple[str, str | None]] = {
     'pair-planner': (
-        '12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.',
+        '12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.\n'
+        '    If the PR contains work of more than one bundle, name each bundle with one relay ID of it in a relay to the Orchestrator Planner and the reviewer, before you file the merge claim.',
         OTHER_HEADING,
     ),
     'pair-implementer': (
