@@ -54,6 +54,20 @@ def expected_verification(role):
         review = "Review completed work actively and independently before each merge."
         route = (
             "Answer the engine's merge claim with `KIND: REVIEW`, and an addressed gate review with its own envelope below.\n"
+            "An approval of a merge claim carries one more header line: `MERGE_CLAIM: <claim> <repository> <PR> <head> <target branch>`.\n"
+            "Set `PARENT` to the engine's merge claim.\n"
+            "Its relay ID is the claim, and its body gives the repository ID.\n"
+            "Take the PR, the full head and the target branch from the work that you reviewed, and compare them with the merge claim before you file.\n"
+            "The engine refuses an approval without this line or with a value that differs from the claim, and it records no verdict.\n"
+            "After such a refusal check `PARENT` first.\n"
+            "Do not copy the values of the merge claim only to pass the check.\n"
+            "Write the full commit of the target branch that your combined result used into the body, as `Reviewed base: <commit>`.\n"
+            "The engine does not compare this commit.\n"
+            "Only an approval carries the `MERGE_CLAIM` line.\n"
+            "If you approved the wrong merge claim, correct the verdict on that claim with the same `PARENT`.\n"
+            "The latest verdict for that claim counts.\n"
+            "If you have not reviewed that claim, file `must-revise` at once and say that the approval was a mistake.\n"
+            "Review the intended merge claim separately before you answer it.\n"
             "Only the reviewer that the merge route assigns gives this verdict, and nobody adds a second approval."
         )
     return f"""
@@ -151,6 +165,20 @@ class TestReviewRules(KitTreeCase):
         for role, where, text in self.role_copies():
             with self.subTest(where=where):
                 self.check_timing(role, _section(text, "## Verification requests"))
+
+    def test_merge_base_text(self):
+        expected = (
+            "    A seat's merge needs the engine's act check to allow it at the PR's head and target.\n"
+            "    If the merge rests on a reviewer's approval, compare its `Reviewed base` commit with the present commit of the target branch directly before the merge.\n"
+            "    The engine checks the head and the target branch, but not this commit.\n"
+            "    If the commits differ or the approval has no such line, stop the merge.\n"
+            "    Ask the reviewer to check the affected evidence and give a new verdict on the same merge claim.\n"
+            "    Before merging, verify the new approval and compare the target commit again.\n"
+        )
+        skill = "skills/orchestrator-planner/SKILL.md"
+        for path in (ROOT / skill, PLUGINS / "adt-master" / skill, PLUGINS / "adt-orchestrator" / skill):
+            with self.subTest(path=path):
+                self.assertIn(expected, path.read_text(encoding="utf-8"))
 
     def test_review_timing_controls(self):
         for role in REVIEWERS:

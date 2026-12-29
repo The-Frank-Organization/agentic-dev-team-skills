@@ -161,6 +161,10 @@ ANSWER_FAULTED_TEXTS: Mapping[str, str] = MappingProxyType({
     'merge_go_ahead': _AUTHORITY_ANSWER_FAULTED,
     'verification_held': _AUTHORITY_ANSWER_FAULTED,
 })
+GO_AHEAD_UNFILED_TEXT: str = (
+    "Your {decision} for PR {pr} is not in effect yet. v3 will retry notifying the agent. "
+    "No reply is needed. This notice closes on success or if the decision no longer applies."
+)
 PIN_TOKENS: Mapping[str, tuple[str, str]] = MappingProxyType({
     'seat_record_missing': ('<seat>', 'seat_id'),
 })

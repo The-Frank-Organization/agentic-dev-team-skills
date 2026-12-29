@@ -171,6 +171,50 @@ def _review_route(conn, ctx, team_id, restore_authorizer):
     return reviewer, address, CheckedDirectory()
 
 
+class NoticeUnfiled(Exception):
+    """The system notice could not be filed in the go-ahead transaction."""
+
+
+def _file_go_ahead_notice(conn, claim_id: str, holder_seat_id: str, *, waive: bool, now_ms: int) -> None:
+    row = _one(conn, 'SELECT c.project_id, b.name, c.repository_id, c.pr, c.head, c.target_branch,'
+                     ' t.id, t.name, s.role FROM merge_claims c'
+                     ' JOIN bundles b ON b.id=c.bundle_id AND b.project_id=c.project_id'
+                     ' JOIN seats s ON s.id=?'
+                     ' JOIN team_instances t ON t.id=s.team_instance_id AND t.project_id=c.project_id'
+                     ' WHERE c.id=?', (holder_seat_id, claim_id))
+    if row is None:
+        raise ValueError('go-ahead needs the claim bundle and holder in the same project')
+    project, bundle, repository, pr, head, target, team_id, team, role = row
+    address = f'{team}.{role}'
+    holder = submit.SeatRef(holder_seat_id, address, role, team_id, project)
+    system = submit.SeatRef(submit.SYSTEM, submit.SYSTEM, submit.SYSTEM, team_id, project)
+
+    class HolderDirectory:
+        def resolve(self, to, sender):
+            if to != address or sender != system:
+                raise header.AddressRefused('not the selected merge slip holder')
+            return holder
+
+    ctx = submit.SubmitContext(holder, None, lambda: now_ms, HolderDirectory(), 'merge-go-ahead')
+    decision = 'go-ahead without review' if waive else 'go-ahead'
+    subject = f'PR {pr}: the operator gave the go-ahead. Request the merge slip again'
+    body = [
+        f'Repository: {repository}', f'PR: {pr}', f'Claim: {claim_id}', f'Head: {head}',
+        f'Target branch: {target}', f'Decision: {decision}', '',
+        'This notice grants nothing and needs no reply. It is not the merge check.',
+        f'Next: run adt pr request-slip --claim {claim_id} and follow its answer.',
+        'The engine can still refuse the merge, for example because of a blocking finding'
+        ' that came after the decision.',
+    ]
+    try:
+        submit.file_system_notice(conn, ctx, bundle=bundle, to=address, subject=subject,
+                                  body_lines=body, restore_authorizer=None)
+    except errors.EngineError as error:
+        if error.code == 'E-STORE-BUSY':
+            raise
+        raise NoticeUnfiled() from error
+
+
 def _grant(conn, ctx, bundle_name, route, identity, now_ms, restore_authorizer, *, custody):
     reviewer, address, directory = route
     project = ctx.sender.project_id
@@ -577,6 +621,8 @@ def _record_go_ahead(conn, claim_id: str, *, waive: bool, shown_findings: tuple[
     unresolved = tuple(finding.id for finding in queries.blocking_findings(conn, bundle)) if waive else ()
     shown = tuple(sorted(set(shown_findings))) if waive else ()
     after_handle = _one(conn, 'SELECT coalesce(max(handle),0) FROM relays WHERE project_id=?', (project,))[0]
+    # Keep the notice beyond the waiver boundary and file it before reserving a seal number.
+    _file_go_ahead_notice(conn, claim_id, holder[0], waive=waive, now_ms=now_ms)
     sid = submit.new_uuid7(now_ms)
     approvals.record(conn, project, 'merge-go-ahead',
                      {'claim_id': claim_id, 'repository_id': repository, 'pr': pr, 'head': head,

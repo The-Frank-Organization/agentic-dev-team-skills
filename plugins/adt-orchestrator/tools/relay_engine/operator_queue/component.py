@@ -161,7 +161,7 @@ _INTEGER_ARGS = {
 def args_from_wire(operation: str, args: Mapping) -> Mapping | records.QueueRefusal:
     if operation == 'queue.raise':
         return _normalize_raise(args)
-    if operation == 'queue.allows':
+    if operation in {'queue.allows', 'queue.context'}:
         return args
     member = _INTEGER_ARGS[operation]
     return dict(args, **{member: int(args[member])})
@@ -307,11 +307,68 @@ class QueueService:
             return {'kind': 'stale', 'stale_pin': outcome.stale_pin}
         return {'kind': outcome.status}
 
+    def _run_context(self, args, principal):
+        import json
+        import sqlite3
+
+        from relay_engine import api_writer, approvals, claims, store_layout
+        from relay_engine.api_principals import OperatorPrincipal
+        from relay_engine.operator_queue import records
+
+        if not isinstance(principal, OperatorPrincipal):
+            return records.QueueRefusal('E_API_AUTH', 'not_operator')
+        if principal.surface not in {'page', 'terminal'}:
+            return records.QueueRefusal('E_QUEUE_INVALID', 'surface_not_allowed')
+
+        item_id = args['item_id']
+
+        def read_item(conn):
+            row = records._one(conn, 'SELECT kind,state,revision,project_id,pins FROM queue_items WHERE item_id=?',
+                               (item_id,))
+            if row is None:
+                return records.QueueRefusal('E_QUEUE_STATE', 'item_not_found')
+            kind, _state, revision, project_id, pins = row
+            if kind != 'verification_held':
+                return records.QueueRefusal('E_QUEUE_INVALID', 'not_a_verification_item')
+            # A moved item can still explain its claim. State does not gate this observation.
+            project = store_layout.route(conn, project_id=project_id)
+            return project, revision, json.loads(pins)
+
+        def read_revision(conn):
+            return records._one(conn, 'SELECT revision FROM queue_items WHERE item_id=?', (item_id,))
+
+        try:
+            item = self.port.read_catalogue(lambda conn: _read_snapshot(conn, read_item))
+            if isinstance(item, records.QueueRefusal):
+                return item
+            project, revision, pins = item
+            project_id = project.project_id
+            observed_at_ms = self.clock()
+            context = self.port.read_ledger(
+                project_id, lambda conn: claims.waiver_context(conn, project_id, pins))
+            if isinstance(context, claims.ContextChanged):
+                return records.QueueRefusal('E_QUEUE_STATE', 'context_changed')
+
+            # The catalogue and the ledger have separate snapshots. Check the revision across the gap.
+            current = self.port.read_catalogue(lambda conn: _read_snapshot(conn, read_revision))
+            if current is None:
+                return records.QueueRefusal('E_QUEUE_STATE', 'context_changed')
+            if current[0] != revision:
+                return records.QueueRefusal('E_QUEUE_STATE', 'context_changed')
+        except (api_writer.WriterUnavailable, api_writer.UndeclaredFile, store_layout.LayoutFault,
+                store_layout.RouteUnavailable, sqlite3.Error, OSError, approvals.RecordsFault):
+            return records.QueueRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
+
+        return dict(item_id=item_id, item_revision=revision, observed_at_ms=observed_at_ms,
+                    project=dict(project_id=project_id, name=project.name), **asdict(context))
+
     def run(self, operation: str, args: Mapping, principal) -> Mapping | records.QueueRefusal:
         from relay_engine.operator_queue import operations, records
 
         if not self.runtime.ready:
             return records.QueueRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
+        if operation == 'queue.context':
+            return self._run_context(args, principal)
         if operation in {'queue.allows', 'queue.revoke'}:
             return self._run_standing_allow(operation, args, principal)
         if operation == 'queue.list':
@@ -433,6 +490,11 @@ _WITHDRAW_REFUSALS = {
 }
 
 
+# Reserve the largest request ID and the envelope on both operator surfaces.
+ENVELOPE_MAX = 47
+CONTEXT_LIMIT = 8 * 1024 * 1024 - ENVELOPE_MAX
+
+
 def _handle(operation, args, principal, port):
     from relay_engine.operator_queue import records
 
@@ -448,12 +510,19 @@ def _handle(operation, args, principal, port):
             pair = _WITHDRAW_REFUSALS.get(pair, pair)
         payload = result_to_wire(operation, result.payload) if result.payload is not None else None
         return api_protocol.ComponentRefusal(*pair, payload)
-    return result_to_wire(operation, result)
+    wire = result_to_wire(operation, result)
+    if operation == 'queue.context':
+        from relay_engine import jcs
+
+        if len(jcs.jcs_encode(wire)) > CONTEXT_LIMIT:
+            return api_protocol.ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready')
+    return wire
 
 
 _OPERATIONS = (
     ('queue.allows', 'QueueAllowsArgs', 'QueueAllowsResult', 'operator'),
     ('queue.answer', 'QueueAnswerArgs', 'QueueAnswerResult', 'operator'),
+    ('queue.context', 'QueueContextArgs', 'QueueContextResult', 'operator'),
     ('queue.dismiss', 'QueueItemActionArgs', 'QueueItemActionResult', 'operator'),
     ('queue.dismiss-all', 'QueueDismissAllArgs', 'QueueDismissAllResult', 'operator'),
     ('queue.get', 'QueueGetArgs', 'QueueGetResult', 'unsigned'),
@@ -624,6 +693,67 @@ def queue_definitions() -> d.DefinitionGraph:
     record('QueueListResult', (('items', 'QueueItems'), *read))
     record('QueueGetResult', (('item', 'QueueDetailItem'), ('events', 'QueueEvents'), *read))
 
+    record('QueueContextArgs', (('item_id', 'ItemId'),))
+    record('QueueContextProject', (('project_id', 'OpaqueId'), ('name', 'EngineStatusText')))
+    literal('QueueContextOrigin', ('review', 'stamp'))
+    literal('QueueContextState', ('waived', 'pending', 'approved', 'objected'))
+    literal('QueueContextLabelState', ('shown', 'withheld'))
+    literal('QueueContextVerdict', ('must-revise', 'reject-narrow', 'human-decision-required'))
+    literal('QueueContextMissingField', (
+        'claim_subject', 'request_subject', 'file_label', 'file_repository', 'reviewer_address',
+        'can_answer', 'claim_approver_address', 'objection_reviewer_address',
+        'objection_claim_approver_address',
+    ))
+    add('QueueContextSubject', d.String(r'[^\x00\r\n]+', 1, 400))
+    add('QueueContextLabel', d.String(r'[^\x00-\x1f\x7f-\x9f]+', 1, 8192))
+    add('QueueContextRepository', d.String(r'[a-z0-9][a-z0-9-]*', 1, 32))
+    add('QueueContextAddress', d.String(
+        r'(?:operator|[a-z0-9][a-z0-9-]{0,63}\.[a-z-]{1,21}(?:@[a-z0-9][a-z0-9-]{0,31})?)', 1, 119))
+    add('QueueNullableFlag', d.Nullable(ref('QueueFlag')))
+    for name in ('Subject', 'Label', 'Repository', 'Address', 'ReviewRequest', 'Reviewer'):
+        add('QueueContextNullable' + name, d.Nullable(ref('QueueContext' + name)))
+    add('QueueContextNullableHandle', d.Nullable(ref('UInt64')))
+
+    record('QueueContextClaim', (
+        ('handle', 'UInt64'), ('kind', 'QueueClaimKind'), ('origin', 'QueueContextOrigin'),
+        ('subject', 'QueueContextNullableSubject'), ('approver_address', 'QueueContextNullableAddress'),
+    ))
+    record('QueueContextReviewRequest', (('handle', 'UInt64'),))
+    record('QueueContextReviewer', (
+        ('address', 'QueueContextNullableAddress'), ('can_answer', 'QueueNullableFlag'),
+    ))
+    record('QueueContextRequest', (
+        ('index', 'QueueInteger'), ('handle', 'UInt64'), ('subject', 'QueueContextNullableSubject'),
+    ))
+    record('QueueContextFile', (
+        ('number', 'QueueInteger'), ('lock_ref', 'UInt64'), ('label', 'QueueContextNullableLabel'),
+        ('label_state', 'QueueContextLabelState'), ('repository', 'QueueContextNullableRepository'),
+        ('digest', 'Digest'), ('request_index', 'QueueInteger'),
+    ))
+    record('QueueContextObjection', (
+        ('review_handle', 'UInt64'), ('reviewer_address', 'QueueContextNullableAddress'),
+        ('verdict', 'QueueContextVerdict'), ('claim_handle', 'UInt64'),
+        ('claim_approver_address', 'QueueContextNullableAddress'), ('files', 'QueueContextFileNumbers'),
+    ))
+    record('QueueContextMissing', (
+        ('field', 'QueueContextMissingField'), ('number', 'QueueNullableInteger'),
+        ('request_index', 'QueueNullableInteger'), ('review_handle', 'QueueContextNullableHandle'),
+    ))
+    add('QueueContextChecks', d.Array(ref('QueueDisplayText'), 2))
+    add('QueueContextRequests', d.Array(ref('QueueContextRequest'), 1170))
+    add('QueueContextFiles', d.Array(ref('QueueContextFile'), 1170))
+    add('QueueContextFileNumbers', d.Array(ref('QueueInteger'), 1170))
+    add('QueueContextObjections', d.Array(ref('QueueContextObjection'), 64))
+    add('QueueContextMissingRows', d.Array(ref('QueueContextMissing'), 7153))
+    record('QueueContextResult', (
+        ('item_id', 'ItemId'), ('item_revision', 'QueueInteger'), ('observed_at_ms', 'UInt64'),
+        ('observed_handle', 'UInt64'), ('project', 'QueueContextProject'), ('claim', 'QueueContextClaim'),
+        ('review_request', 'QueueContextNullableReviewRequest'), ('reviewer', 'QueueContextNullableReviewer'),
+        ('checks', 'QueueContextChecks'), ('state', 'QueueContextState'), ('requests', 'QueueContextRequests'),
+        ('files', 'QueueContextFiles'), ('objections_total', 'UInt64'), ('objections', 'QueueContextObjections'),
+        ('missing', 'QueueContextMissingRows'),
+    ))
+
     record('QueueAllowsArgs', ())
     add('QueueAllowRestoreJob', d.String(r'[^\x00]*', 0, 256))
     record('QueueAllowRow', (
@@ -648,11 +778,12 @@ def queue_definitions() -> d.DefinitionGraph:
     add('QueueRevokeResult', d.TaggedUnion('kind', tuple(ref(name) for name in (
         'QueueRevokeApplied', 'QueueRevokeStale', 'QueueRevokeRefused'))))
 
+    observations = {'queue.allows', 'queue.context'}
     error = ref('ApiError')
     definitions = tuple(d.OperationDef(
         name, ref(request), ref(result), error, principal,
-        'pure_observation' if principal == 'unsigned' or name == 'queue.allows' else 'catalogue_write',
-        'read_repeat' if principal == 'unsigned' or name == 'queue.allows' else 'operation_key',
+        'pure_observation' if principal == 'unsigned' or name in observations else 'catalogue_write',
+        'read_repeat' if principal == 'unsigned' or name in observations else 'operation_key',
         name if principal == 'unsigned' else 'none',
     ) for name, request, result, principal in _OPERATIONS)
     return d.DefinitionGraph(tuple(types), definitions, error)

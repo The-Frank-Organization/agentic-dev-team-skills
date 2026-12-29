@@ -291,22 +291,22 @@
   },
   {
     "file": "tools/adapters/tests/test_relay_monitor.py",
-    "function": "hold_owner_lock.<script>",
-    "call": "time.sleep(60)",
-    "value": 60,
-    "unit": "s",
-    "count": 1,
-    "reason": "child scenario, held gate or simulated delay for owner review",
-    "class": "D"
-  },
-  {
-    "file": "tools/adapters/tests/test_relay_monitor.py",
     "function": "FollowProcessMixin.spawn",
     "call": "p.wait(timeout=10)",
     "value": 10,
     "unit": "s",
     "count": 1,
     "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn_api_follower.<script>.unavailable",
+    "call": "time.sleep(max(0, deadline - time.monotonic()))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "T3 simulates an unavailable service until the caller's wait or resume deadline.",
     "class": "D"
   },
   {

@@ -356,7 +356,7 @@ class TestErrorCatalog(unittest.TestCase):
             ('schema_digest', 'Digest', False),
         ])
         registry = p.discovery_registry()
-        self.assertEqual(len(registry.error_arms()), 82)
+        self.assertEqual(len(registry.error_arms()), 84)
         expected = {
             'code': 'E_API_UNAVAILABLE', 'class': 'unavailable',
             'cause': {'kind': 'held_identity_unavailable', 'runtime_instance_id': 'held-runtime',
@@ -457,6 +457,7 @@ class TestErrorCatalog(unittest.TestCase):
                 ('E_QUEUE_STATE', 'conflict', 'item_not_pending', 'refresh_item'),
                 ('E_QUEUE_STATE', 'conflict', 'answer_unroutable', 'refresh_item'),
                 ('E_QUEUE_STATE', 'conflict', 'item_not_found', 'refresh_list'),
+                ('E_QUEUE_STATE', 'conflict', 'context_changed', 'refresh_item'),
                 ('E_QUEUE_STATE', 'conflict', 'project_not_active', 'check_subject'),
                 ('E_QUEUE_INVALID', 'wire', 'kind_not_raisable', 'use_permitted_kind'),
                 ('E_QUEUE_INVALID', 'wire', 'surface_not_allowed', 'answer_on_permitted_surface'),
@@ -464,6 +465,7 @@ class TestErrorCatalog(unittest.TestCase):
                 ('E_QUEUE_INVALID', 'wire', 'subject_unresolved', 'check_subject'),
                 ('E_QUEUE_INVALID', 'wire', 'text_too_long', 'shorten_text'),
                 ('E_QUEUE_INVALID', 'wire', 'not_a_notice', 'refresh_item'),
+                ('E_QUEUE_INVALID', 'wire', 'not_a_verification_item', 'refresh_item'),
                 ('E_QUEUE_INVALID', 'wire', 'stale_continuation', 'restart_query'),
             })
 
@@ -721,7 +723,7 @@ class TestErrorCatalog(unittest.TestCase):
         }
         def digest(data):
             return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-        self.assertEqual(digest(value), '1f75899d90f1b3b1dda0e1bb68597f60c96e3c2e3785d56064998255ac7e3659')
+        self.assertEqual(digest(value), '8588978670cc43b2b41151cfd05054ae127f9691ec9f72ec0168f56149cd6921')
         self.assertFalse(any(k.startswith('E_API_') for k in errors.ERRORS))
         changed = dict(value, errors=dict(value['errors'], E_API_INTERNAL={}))
         self.assertNotEqual(digest(changed), digest(value))
@@ -734,6 +736,22 @@ class TestErrorCatalog(unittest.TestCase):
             'cause': 'unknown op unrecognized-input (sha256:0123456789ab, length 7)',
             'remedy': 'use an op from the daemon op table', 'cls': 'wire',
         })
+
+    def test_context_causes(self):
+        from relay_engine import errors
+
+        required = {('E_QUEUE_STATE', 'conflict', 'context_changed', 'refresh_item'),
+                    ('E_QUEUE_INVALID', 'wire', 'not_a_verification_item', 'refresh_item')}
+        catalog = errors.api_error_catalog()
+        actual = {(v.code, v.api_class, b.cause_kind, b.remedy)
+                  for v in catalog.variants for b in v.branches}
+        self.assertEqual(required - actual, set())
+        registry = self.admission_registry()
+        for code, _, cause, remedy in required:
+            from relay_engine import api_protocol
+            error = api_protocol.api_error(registry, cause)
+            self.assertEqual((error['code'], error['cause'], error['remedy']),
+                             (code, {'kind': cause}, remedy))
 
 
 class TestCompile(unittest.TestCase):
@@ -888,7 +906,7 @@ class TestCompile(unittest.TestCase):
                 with self.assertRaises(self.r.RegistryCompileError) as caught:
                     self.compile(graph)
                 self.assertIn(caught.exception.reason, self.r.COMPILE_REASONS)
-        self.assertEqual(len(self.compile().error_arms()), 82)
+        self.assertEqual(len(self.compile().error_arms()), 84)
 
     def test_compile_refuses_branch_defects(self):
         from dataclasses import replace
@@ -971,7 +989,7 @@ class TestCompile(unittest.TestCase):
 
     def test_error_arms_are_complete_records(self):
         registry = self.compile()
-        self.assertEqual(len(registry.error_arms()), 82)
+        self.assertEqual(len(registry.error_arms()), 84)
         for arm in registry.error_arms():
             leaf = registry.types[arm.cause_type.name].shape
             kind = registry.types[leaf.fields[0].type_ref.name].shape.values[0]

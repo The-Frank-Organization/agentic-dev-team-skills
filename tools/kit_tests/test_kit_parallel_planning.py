@@ -156,7 +156,7 @@ class TestParallelPlanning(KitTreeCase):
     def test_template_and_protocol_contract(self):
         # Break caught: shared/template contract disappears or exceeds size cap.
         self.assert_carriers([PROTOCOL, TEMPLATE])
-        self.assertLess(len((ROOT / PROTOCOL).read_bytes()), 15000)
+        self.assertLess(len((ROOT / PROTOCOL).read_bytes()), 16000)  # R17 recovery text, including a separate cap on each installed copy.
 
     def test_generated_carriers_match_contract(self):
         # Break caught: a missing tier/copy or broken Pair derivation hides a duty.

@@ -72,5 +72,66 @@
         }
       }
     }
+  ],
+  "queue.context": [
+    {
+      "args": {
+        "item_id": "22222222-2222-7222-8222-000000000001"
+      },
+      "status": 200,
+      "body": {
+        "request_id": "1",
+        "result": {
+          "item_id": "22222222-2222-7222-8222-000000000001",
+          "item_revision": "7",
+          "observed_at_ms": "1793787120000",
+          "observed_handle": "1500",
+          "project": {
+            "project_id": "payments",
+            "name": "Payments"
+          },
+          "claim": {
+            "handle": "44",
+            "kind": "plan",
+            "origin": "review",
+            "subject": "Check <approval> 1",
+            "approver_address": "payments.planner"
+          },
+          "review_request": {
+            "handle": "51"
+          },
+          "reviewer": {
+            "address": "payments.reviewer",
+            "can_answer": "true"
+          },
+          "checks": [
+            "approval names this exact plan digest and lineage",
+            "independent completeness search with a known-positive control"
+          ],
+          "state": "pending",
+          "requests": [
+            {
+              "index": "1",
+              "handle": "31",
+              "subject": "Check <source> 1"
+            }
+          ],
+          "files": [
+            {
+              "number": "1",
+              "lock_ref": "18",
+              "label": "Guide.md",
+              "label_state": "shown",
+              "repository": "payments-repo",
+              "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+              "request_index": "1"
+            }
+          ],
+          "objections_total": "0",
+          "objections": [],
+          "missing": []
+        }
+      }
+    }
   ]
 }

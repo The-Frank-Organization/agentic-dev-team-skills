@@ -24,7 +24,7 @@ from relay_engine.tests.writer_support import serve_for_test
 
 
 QUEUE_OPS = (
-    'queue.allows', 'queue.revoke', 'queue.answer', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
+    'queue.allows', 'queue.revoke', 'queue.answer', 'queue.context', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
     'queue.list', 'queue.open', 'queue.raise', 'queue.withdraw',
 )
 PAGE = OperatorPrincipal('page')
@@ -41,6 +41,132 @@ def doorbell(key='raise-1', generation='7'):
     return dict(kind='notice', subkind='doorbell_off', project_id=P,
                 texts={'sentence': 'Doorbell unavailable'}, pins=dict(subject),
                 condition_key=subject, actor_address=None, operation_key=key)
+
+
+class _ContextSeed:
+    """C-17: one shared set of locks, not an admission or a seal test.
+
+    No relay bodies, claim REF edges or verification_answers are seeded.
+    The adverse replies feed the standing query only. The subject is pending.
+    """
+
+    count = 1170
+    subject = 'X' * 399 + '🍐'
+    repo = 'r' * 32
+    role = 'orchestrator-reviewer'
+
+    def __init__(self, db):
+        from hashlib import sha256
+        from uuid import uuid4
+        from relay_engine import approvals, schema
+
+        def identity():
+            return str(uuid4())
+
+        db.execute('PRAGMA foreign_keys=ON')
+        schema.init_v3(db)
+        with db:
+            db.execute("INSERT INTO projects (id,name,created_at) VALUES (?,'p',1)", (P,))
+            approvals.mint_chain(db, P, predecessor=None, job_id=None)
+        self.initial = self._history(db)
+        self.repository = identity()
+        self.seats = [identity() for _ in range(66)]
+        self.teams = [identity() for _ in self.seats]
+        self.names = [f'team{i:060d}' for i in range(66)]
+        self.addresses = [name + '.' + self.role for name in self.names]
+        self.labels = []
+        self.files = []
+        self.reviews = []
+        self.handle = 10 ** 18
+        digest = sha256(b'fixture').hexdigest()
+        self.digest = digest
+
+        def relay(kind, *, sender=None, parent=None, verdict=None, needs='none'):
+            self.handle += 1
+            rid = identity()
+            seat = self.seats[sender] if sender is not None else None
+            team = self.teams[sender] if sender is not None else None
+            db.execute(
+                'INSERT INTO relays (id,handle,project_id,team_instance_id,kind,verdict,needs,subject,'
+                'parent_id,sender_seat_id,sender_special,sender_role,created_at,body_sha256,meta_sha256,'
+                'body_bytes,header_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,4000)',
+                (rid, self.handle, P, team, kind, verdict, needs, self.subject, parent, seat,
+                 'system' if seat is None else None, self.role if seat else None,
+                 self.handle - 10 ** 18 + 100, sha256(b'').hexdigest(), digest))
+            return rid, self.handle
+
+        with db:
+            db.execute('INSERT INTO repositories (id,project_id,name) VALUES (?,?,?)',
+                       (self.repository, P, self.repo))
+            db.executemany("INSERT INTO team_instances (id,project_id,name,level,opened_at,opened_by) "
+                           "VALUES (?, ?, ?, 'orchestrator',1,'operator')",
+                           ((team, P, name) for team, name in zip(self.teams, self.names)))
+            db.executemany("INSERT INTO seats (id,team_instance_id,role,state) VALUES (?,?,?,'occupied')",
+                           ((seat, team, self.role) for seat, team in zip(self.seats, self.teams)))
+
+            alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
+            commit = 'a' * 40
+            for index in range(self.count):
+                pair = alphabet[index // 36] + alphabet[index % 36]
+                label = '🍐"' + pair + ('xx' if index == self.count - 1 else '')
+                self.labels.append(label)
+                request, handle = relay('PLAN', sender=1, needs='review')
+                edge = identity()
+                artifact = f'{self.repository}:{label}'
+                lock = 2 * 10 ** 18 + index
+                db.execute("INSERT INTO edges (id,from_relay_id,ordinal,kind,target_type,spelling,"
+                           "target_repository_name,target_repository_id,target_rev,target_commit,"
+                           "target_path,digest_at_submit) VALUES (?,?,1,'ref','git',?,?,?,?,?,?,?)",
+                           (edge, request, f'{self.repo}@{commit}:{label}', self.repo, self.repository,
+                            commit, commit, label, digest))
+                db.execute('INSERT INTO snapshots (id,handle,relay_id,edge_id,artifact,content_sha256,'
+                           'bytes_len,has_bytes) VALUES (?,?,?,?,?,?,7,0)',
+                           (identity(), lock, request, edge, artifact, digest))
+                self.files.append((artifact, lock, request, handle, edge))
+
+            # The last claim has its own unanswered request, even though it reuses reviewer zero.
+            for index in range(65):
+                reviewer = index % 64
+                approver = 64 + index % 2
+                claim, approved = relay('PLAN-REVIEW', sender=approver,
+                                        parent=self.files[0][2], verdict='approve')
+                request, asked = relay('REVIEW', needs='review')
+                db.executemany(
+                    "INSERT INTO verification_requests (claim_relay_id,artifact,kind,snapshot_handle,"
+                    "snapshot_request_relay_id,content_sha256,request_relay_id,reviewer_seat_id,created_at) "
+                    "VALUES (?,?,'plan',?,?,?,?,?,?)",
+                    ((claim, artifact, lock, source, digest, request, self.seats[reviewer], asked - 10 ** 18 + 100)
+                     for artifact, lock, source, _, _ in self.files))
+                if index == 64:
+                    self.claim, self.approved = claim, approved
+                    self.request, self.asked = request, asked
+                else:
+                    _, review = relay('REVIEW', sender=reviewer, parent=request, verdict='human-decision-required')
+                    self.reviews.append((review, reviewer, approved, approver))
+
+    @staticmethod
+    def _history(db):
+        return tuple(db.execute(f'SELECT * FROM {name} ORDER BY rowid').fetchall()
+                     for name in ('approval_chains', 'authority_events', 'verification_answers'))
+
+    def check(self, case, db):
+        case.assertEqual(self._history(db), self.initial)
+        case.assertEqual(db.execute('PRAGMA foreign_keys').fetchone(), (1,))
+        case.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+        for table, count in (('repositories', 1), ('team_instances', 66), ('seats', 66),
+                             ('relays', 1364), ('snapshots', 1170), ('edges', 1170),
+                             ('verification_requests', 76050), ('verification_answers', 0), ('bodies', 0)):
+            case.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone(), (count,), table)
+        case.assertEqual(len(set(self.labels)), self.count)
+        case.assertEqual(sum(len(label.encode()) for label in self.labels), 8192)
+        case.assertEqual(len(set(self.addresses)), 66)
+        case.assertEqual({len(a.encode('ascii')) for a in self.addresses}, {86})
+        case.assertEqual(db.execute(
+            "SELECT count(*) FROM verification_requests v JOIN relays r ON r.parent_id=v.request_relay_id "
+            "AND r.sender_seat_id=v.reviewer_seat_id WHERE r.kind='REVIEW' AND r.verdict IS NOT NULL"
+        ).fetchone(), (74880,))
+        case.assertEqual(db.execute('SELECT count(*) FROM relays WHERE parent_id=?',
+                                    (self.request,)).fetchone(), (0,))
 
 
 class RegistryTests(unittest.TestCase):
@@ -298,6 +424,7 @@ class RegistryTests(unittest.TestCase):
             'queue.withdraw': ('seat_session', 'catalogue_write', 'operation_key', 'none'),
             'queue.answer': ('operator', 'catalogue_write', 'operation_key', 'none'),
             'queue.allows': ('operator', 'pure_observation', 'read_repeat', 'none'),
+            'queue.context': ('operator', 'pure_observation', 'read_repeat', 'none'),
             'queue.revoke': ('operator', 'catalogue_write', 'operation_key', 'none'),
             'queue.dismiss': ('operator', 'catalogue_write', 'operation_key', 'none'),
             'queue.open': ('operator', 'catalogue_write', 'operation_key', 'none'),
@@ -719,6 +846,655 @@ for name in exports:
                                    PAGE)['error']['cause']['kind'], 'operation_key_reused')
         self.assertEqual(self.fixture.snapshot(), before)
         self.assertIsNone(self.registry.operation('queue.dismiss_all'))
+
+    def test_context_registration(self):
+        self.assertIn('queue.context', tuple(n for n in self.registry.operations if n.startswith('queue.')))
+        op = self.registry.operation('queue.context')
+        self.assertEqual((op.principal, op.effect, op.retry, op.browser_get),
+                         ('operator', 'pure_observation', 'read_repeat', 'none'))
+        answer = self.registry.operation('queue.answer')
+        self.assertEqual((answer.effect, answer.retry), ('catalogue_write', 'operation_key'))
+        args = {'item_id': self.raise_notice()['item_id']}
+        self.assertEqual(self.component.args_from_wire('queue.context', args), args)
+
+    def _context_item(self, *, no_reviewer=False):
+        from relay_engine.tests import test_apply_calls
+
+        # Real admission and a single poll for ordinary cases. Only C-17 uses the large seed.
+        case = test_apply_calls.TestVerificationRaisers()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        if no_reviewer:
+            with case.conn:
+                changed = case.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?",
+                                            (test_apply_calls.REVIEWER.seat_id,))
+                self.assertEqual(changed.rowcount, 1)
+        _, claim = case.claim()
+        request, reviewer = case.request(claim)
+        case.poll(case.clock)
+        if no_reviewer:
+            self.assertEqual((request, reviewer), (None, None))
+            item = case.assert_held(claim, None, kind='plan', actor=None)
+        else:
+            self.assertIsNotNone(request)
+            item = case.assert_held(claim, request, kind='plan')
+        self.assertEqual(case.project, P)
+        return SimpleNamespace(conn=case.conn, catalogue=case.catalogue, item=item,
+                               args={'item_id': item.item_id}, claim=claim.relay_id,
+                               request=request, reviewer=reviewer, case=case, approval=claim)
+
+    def _context_read(self, f, *, principal=PAGE, args=None, direct=False, first_error=None,
+                      ledger_error=None, second=None, after_ledger=None, expected_project=P):
+        # Observe each connection used for the read. Do not raise assertions inside dispatch.
+        catalogue, ledger = f.catalogue, f.conn
+        trace, projects, changes = [], [], []
+        events = 'SELECT count(*) FROM authority_events'
+
+        def ledger_state():
+            return (ledger.execute(events).fetchone(), ledger.execute('SELECT count(*) FROM waivers').fetchone(),
+                    ledger.total_changes, ledger.in_transaction)
+
+        before = ledger_state()
+
+        def snapshot():
+            return tuple(catalogue.execute(f'SELECT * FROM {t} ORDER BY rowid').fetchall()
+                         for t in ('queue_items', 'queue_answers', 'queue_conditions',
+                                   'queue_events', 'queue_receipts'))
+
+        saved = [snapshot(), catalogue.total_changes]
+
+        def observed(conn, callback):
+            n = conn.total_changes
+            try:
+                return callback(conn)
+            finally:
+                changes.append(conn.total_changes - n)
+
+        def read_catalogue(callback):
+            trace.append('catalogue')
+            if first_error is not None:
+                raise first_error
+            db = second if second is not None and trace.count('catalogue') == 2 else catalogue
+            return observed(db, callback)
+
+        def read_ledger(project, callback):
+            trace.append('ledger')
+            projects.append(project)
+            if project != expected_project:
+                raise records.JobUnavailable('wrong_project')
+            if ledger_error is not None:
+                raise ledger_error
+            value = observed(ledger, callback)
+            if after_ledger is not None:
+                # The independent writer owns this change, outside both reader callbacks.
+                after_ledger()
+                saved[:] = [snapshot(), catalogue.total_changes]
+            return value
+
+        with patch.object(self.port, 'read_catalogue', read_catalogue), \
+                patch.object(self.port, 'read_ledger', read_ledger):
+            args = f.args if args is None else args
+            if direct:
+                reply = self.component._handle('queue.context', args, principal, self.service)
+            else:
+                reply = self.call('queue.context', args, principal)
+        self.assertEqual(projects, [expected_project] * len(projects))
+        if second is not None:
+            self.assertFalse(second.in_transaction)
+        self.assertEqual(changes, [0] * len(changes))
+        self.assertTrue(saved[0] == snapshot())
+        self.assertEqual(catalogue.total_changes, saved[1])
+        self.assertEqual(ledger_state(), before)
+        self.assertFalse(catalogue.in_transaction)
+        f.trace = trace
+        return reply
+
+    def _context_error(self, reply, code, cause, remedy):
+        error = reply.get('error', {})
+        actual = error.get('code'), error.get('cause', {}).get('kind'), error.get('remedy')
+        self.assertEqual(actual, (code, cause, remedy),
+                         f'expected {code} {cause} {remedy}, received {actual!r}')
+        self.assertEqual(set(reply), {'request_id', 'error'})
+        self.assertEqual(error['cause'], {'kind': cause})
+
+    def _unavailable(self, reply):
+        self._context_error(reply, 'E_API_UNAVAILABLE', 'runtime_not_ready', 'restore_expected_runtime')
+
+    def _changed(self, reply):
+        self._context_error(reply, 'E_QUEUE_STATE', 'context_changed', 'refresh_item')
+
+    def _facts(self, f, **kwargs):
+        reply = self._context_read(f, **kwargs)
+        self.assertIn('result', tuple(reply), f"expected facts, received {reply.get('error')!r}")
+        self.assertEqual(f.trace, ['catalogue', 'ledger', 'catalogue'])
+        self.assertEqual(reply['result']['item_id'], f.item.item_id)
+        return reply['result']
+
+    def test_context_runtime(self):
+        f = self._context_item()
+        self.runtime.ready = False
+        self._unavailable(self._context_read(f))
+        self.assertEqual(f.trace, [])
+
+    def test_context_principal(self):
+        f = self._context_item()
+        fake = SimpleNamespace(surface='page')
+        refusal = self._context_read(f, principal=fake, direct=True)
+        self.assertIs(type(refusal), api_protocol.ComponentRefusal)
+        self.assertEqual(refusal, api_protocol.ComponentRefusal('E_API_AUTH', 'not_operator'))
+        self.assertEqual(f.trace, [])
+        for principal in (None, ENGINE):
+            self._context_error(self._context_read(f, principal=principal), 'E_API_AUTH',
+                                'not_signed_in', 'sign_in_first')
+            self.assertEqual(f.trace, [])
+        self._facts(f)
+
+    def test_context_surface(self):
+        f = self._context_item()
+        reply = self._context_read(f, principal=OperatorPrincipal('frank_panel'))
+        self._context_error(reply, 'E_QUEUE_INVALID', 'surface_not_allowed', 'answer_on_permitted_surface')
+        self.assertEqual(f.trace, [])
+        self.assertEqual(self._facts(f), self._facts(f, principal=OperatorPrincipal('terminal')))
+
+    def test_context_args(self):
+        f = self._context_item()
+        for args in ({}, {'item_id': 'invalid'}, dict(f.args, item_revision='1')):
+            self._context_error(self._context_read(f, args=args), 'E_API_PROTOCOL',
+                                'invalid_args', 'resend_valid_request')
+            self.assertEqual(f.trace, [])
+
+    def test_context_absent(self):
+        f = self._context_item()
+        # A valid ID from a different disposable catalogue.
+        args = {'item_id': self.raise_notice()['item_id']}
+        self.assertNotEqual(args, f.args)
+        self._context_error(self._context_read(f, args=args), 'E_QUEUE_STATE', 'item_not_found', 'refresh_list')
+        self.assertEqual(f.trace, ['catalogue'])
+
+    def test_context_wrong_kind(self):
+        f = self._context_item()
+        f.catalogue = self.fixture.conn
+        args = {'item_id': self.raise_notice()['item_id']}
+        self._context_error(self._context_read(f, args=args), 'E_QUEUE_INVALID',
+                            'not_a_verification_item', 'refresh_item')
+        self.assertEqual(f.trace, ['catalogue'])
+
+    def _raise_context_item(self, conn, claim, request, *, project=P, **changes):
+        pins = dict(claim_relay_id=claim, claim_kind='plan', expected_request_relay_id=request)
+        pins.update(changes)
+        key = dict(claim_relay_id=pins['claim_relay_id'],
+                   request_relay_id=pins['expected_request_relay_id'] or 'no-reviewer')
+        with conn:
+            item = records.raise_item(conn, AUTHORITY, records.RaiseRequest(
+                'verification_held', None, project, {'sentence': 'Check the plan'}, pins, key,
+                'raise-context-' + claim), 1000, enabled=test_queue_records.ALL)
+        self.assertIsInstance(item, records.RaiseResult)
+        return item
+
+    def test_context_pins(self):
+        f = self._context_item()
+        self._facts(f)
+        for change in (dict(expected_request_relay_id=f.claim), dict(expected_request_relay_id=None),
+                       dict(claim_kind='design'), dict(claim_relay_id=f.request)):
+            # Raise a new condition in a fresh catalogue, without rewriting an admitted pin.
+            other = test_queue_records.TestQueueRecords()
+            self.addCleanup(other.doCleanups)
+            other.setUp()
+            f.catalogue = other.conn
+            item = self._raise_context_item(f.catalogue, f.claim, f.request, **change)
+            self._changed(self._context_read(f, args={'item_id': item.item_id}))
+
+    def test_context_project(self):
+        f = self._context_item()
+        self.assertEqual(self._facts(f)['project'], {'project_id': P, 'name': 'Apply fixture'})
+        # The second project is real. Its catalogue item must not reveal the first project's claim.
+        f.catalogue = self.fixture.conn
+        item = self._raise_context_item(f.catalogue, f.claim, f.request, project=Q)
+        self._changed(self._context_read(f, args={'item_id': item.item_id}, expected_project=Q))
+        self.assertIn('ledger', f.trace)
+
+    def test_context_linked_project(self):
+        from relay_engine import claims
+
+        f = self._context_item()
+        self._facts(f)
+        original = claims._linked_handle
+        links = [f.request, claims.claim_locks(f.conn, f.claim)[0].request_relay_id]
+        self.assertNotEqual(*links)
+        for target in links:
+            # Model only a foreign project comparison at the selected link. Preserve every main row.
+            seen = []
+
+            def foreign(conn, project, relay):
+                if relay == target:
+                    seen.append(project)
+                    return original(conn, Q, relay)
+                return original(conn, project, relay)
+
+            with patch.object(claims, '_linked_handle', foreign):
+                self._changed(self._context_read(f))
+            self.assertEqual(seen, [P])
+
+    def test_context_revision(self):
+        f = self._context_item()
+        self._facts(f)
+        self._changed(self._context_read(f, after_ledger=lambda: f.case._record_waiver_job(f.item)))
+        self.assertEqual(f.trace, ['catalogue', 'ledger', 'catalogue'])
+        self.assertEqual(f.case._item_state(f.item), ('applying', 2))
+
+    def test_context_disappeared(self):
+        f = self._context_item()
+        self._facts(f)
+        # An empty second catalogue models a missing second row. Never delete a retained item.
+        self._changed(self._context_read(f, second=self.fixture.conn))
+        self.assertEqual(f.trace, ['catalogue', 'ledger', 'catalogue'])
+
+    def test_context_store_fault(self):
+        f = self._context_item()
+        with self.assertRaises(records.JobUnavailable) as caught:
+            self.port.read_catalogue(lambda db: db.execute('SELECT * FROM absent_store_table'))
+        self.assertIsInstance(caught.exception.__cause__, sqlite3.Error)
+        for fault in (OSError('unreadable'), caught.exception,
+                      store_layout.LayoutFault('missing'), api_writer.UndeclaredFile()):
+            self._unavailable(self._context_read(f, first_error=fault))
+            self.assertEqual(f.trace, ['catalogue'])
+        self._unavailable(self._context_read(f, ledger_error=store_layout.LayoutFault('missing')))
+        self.assertEqual(f.trace, ['catalogue', 'ledger'])
+
+    def _context_failure(self, fault):
+        from relay_engine import claims
+
+        f = self._context_item()
+        self._facts(f)
+        observed = []
+
+        def fail(conn, claim):
+            observed.append((conn.in_transaction, claim, type(fault), str(fault)))
+            raise fault
+
+        self.assertFalse(f.conn.in_transaction)
+        with patch.object(claims, 'verification_state', fail):
+            self._unavailable(self._context_read(f))
+        self.assertEqual(observed, [(True, f.claim, type(fault), str(fault))])
+        self.assertFalse(f.conn.in_transaction)
+        self.assertEqual(f.trace, ['catalogue', 'ledger'])
+
+    def test_context_ledger_fault(self):
+        self._context_failure(sqlite3.OperationalError('failed ledger read'))
+
+    def test_context_records_fault(self):
+        from relay_engine import approvals
+
+        self._context_failure(approvals.RecordsFault('authority.verification-chain-lineage'))
+
+    def test_context_snapshot(self):
+        f = self._context_item()
+        statements = []
+        f.conn.set_trace_callback(statements.append)
+        try:
+            result = self._facts(f)
+            self.assertEqual([s for s in statements if s in ('BEGIN', 'ROLLBACK', 'COMMIT')],
+                             ['BEGIN', 'ROLLBACK'])
+            f.conn.execute('BEGIN')
+            statements.clear()
+            self.assertEqual(self._facts(f), result)
+            self.assertTrue(f.conn.in_transaction)
+            self.assertFalse(any(s in ('BEGIN', 'ROLLBACK', 'COMMIT') for s in statements))
+        finally:
+            f.conn.set_trace_callback(None)
+            if f.conn.in_transaction:
+                f.conn.rollback()
+        self.assertEqual(result['item_revision'], '1')
+        self.assertEqual(result['observed_at_ms'], '1000')
+        self.assertEqual(result['observed_handle'], str(f.conn.execute(
+            'SELECT max(handle) FROM relays WHERE project_id=?', (P,)).fetchone()[0]))
+        self.assertNotEqual(result['review_request']['handle'], result['requests'][0]['handle'])
+        self.assertEqual(result['files'][0]['request_index'], result['requests'][0]['index'])
+
+    def test_context_moved(self):
+        f = self._context_item()
+        job = f.case._record_waiver_job(f.item)
+        applying = self._facts(f)
+        self.assertEqual((applying['item_revision'], applying['state']), ('2', 'pending'))
+        f.case.clock += 1
+        f.case.verify(f.approval)
+        result = f.case._apply_recorded_waiver(job)
+        self.assertEqual((result.status, result.stale_pin), ('stale', 'verification_resolved'))
+        self.assertEqual(f.case._item_state(f.item), ('superseded', 3))
+        moved = self._facts(f)
+        self.assertEqual((moved['item_revision'], moved['state']), ('3', 'approved'))
+
+    def test_context_flags(self):
+        f = self._context_item()
+        self.assertEqual(self._facts(f)['reviewer']['can_answer'], 'true')
+        f.conn.execute('SAVEPOINT inactive')
+        try:
+            self.assertEqual(f.conn.execute("UPDATE seats SET state='stood-down' WHERE id=?",
+                                            (f.reviewer,)).rowcount, 1)
+            reply = self._context_read(f, direct=True)
+            flag = reply['reviewer']['can_answer']
+            self.assertIs(type(flag), str)
+            self.assertEqual(flag, 'false')
+        finally:
+            f.conn.execute('ROLLBACK TO inactive')
+            f.conn.execute('RELEASE inactive')
+        self.assertEqual(self._facts(f)['reviewer']['can_answer'], 'true')
+
+        # Release the first fixture's seal before admission on a separate store.
+        f.case.doCleanups()
+        unassigned = self._facts(self._context_item(no_reviewer=True))
+        self.assertIsNone(unassigned['review_request'])
+        self.assertIsNone(unassigned['reviewer'])
+        self.assertEqual(unassigned['missing'], [])
+
+    def _context_size(self, result):
+        from relay_engine import jcs
+
+        size = len(jcs.jcs_encode(result))
+        self.assertLessEqual(size, 6178473)
+        envelope = dict(request_id='18446744073709551615', result=result)
+        response = api_wire.encode_api_response(envelope, self.registry, 'queue.context', None)
+        self.assertEqual(int.from_bytes(response[:4], 'big'), size + 47)
+        self.assertEqual(len(response), size + 51)
+        self.assertTrue(response[4:] == jcs.jcs_encode(envelope))
+        self.assertTrue(json.loads(response[4:]) == envelope)
+        return size
+
+    def _large_context(self):
+        from time import monotonic_ns
+
+        cls = type(self)
+        if '_large' not in vars(cls):
+            root = tempfile.TemporaryDirectory()
+            self.addClassCleanup(root.cleanup)
+            path = Path(root.name).resolve() / 'ledger.sqlite3'
+            start = monotonic_ns()
+            with closing(sqlite3.connect(path)) as db:
+                seed = _ContextSeed(db)
+                seed.check(self, db)
+            print(f'C-17 seed ns={monotonic_ns() - start} bytes={path.stat().st_size}', flush=True)
+            cls._large = seed, path
+            self.addClassCleanup(delattr, cls, '_large')
+        return cls._large
+
+    def _project_missing(self, db, table, field, ids):
+        # Replace just one column, or omit selected identity lookups. Preserve the original rowids.
+        columns = [row[1] for row in db.execute(f'PRAGMA main.table_info({table})')]
+        rows = db.execute(f'SELECT rowid, * FROM main.{table} ORDER BY rowid').fetchall()
+        key = columns.index('id') + 1
+        self.assertEqual(len(ids), sum(row[key] in ids for row in rows))
+        quoted = ','.join(db.execute('SELECT quote(?)', (i,)).fetchone()[0] for i in sorted(ids))
+        names = ['rowid AS rowid', *columns]
+        expected = []
+        if table == 'seats':
+            where = f' WHERE id NOT IN ({quoted})'
+            expected = [row for row in rows if row[key] not in ids]
+        else:
+            where = ''
+            pos = columns.index(field) + 1
+            names[pos] = f'CASE WHEN id IN ({quoted}) THEN NULL ELSE {field} END AS {field}'
+            for row in rows:
+                expected.append(row[:pos] + (None,) + row[pos + 1:] if row[key] in ids else row)
+        db.execute(f'CREATE TEMP VIEW {table} AS SELECT {", ".join(names)} FROM main.{table}{where}')
+        self.assertTrue(db.execute(f'SELECT * FROM temp.{table} ORDER BY rowid').fetchall() == expected, table)
+
+    def _expect_large(self, result, seed, hidden):
+        from relay_engine import claims
+
+        absent = []
+        subjects = hidden.get('relays', set())
+        labels = hidden.get('edges', set())
+        identities = hidden.get('seats', set())
+        missing = [(row['field'], row['number'], row['request_index'], row['review_handle'])
+                   for row in result['missing']]
+        if len(identities) == 66:
+            # The newest review loses both lookups. Neither member may displace the other.
+            handle = str(seed.reviews[-1][0])
+            for field in ('objection_claim_approver_address', 'objection_reviewer_address'):
+                pair = (field, None, None, handle)
+                self.assertEqual(missing.count(pair), 1, f'expected exactly one {pair!r}')
+
+        def address(i, field, review=None):
+            if seed.seats[i] in identities:
+                absent.append((field, None, None, review))
+                return None
+            return seed.addresses[i]
+
+        claim_subject = seed.subject
+        if seed.claim in subjects:
+            absent.append(('claim_subject', None, None, None))
+            claim_subject = None
+        self.assertEqual(result['claim'], dict(handle=str(seed.approved), kind='plan', origin='review',
+                                               subject=claim_subject,
+                                               approver_address=address(64, 'claim_approver_address')))
+        self.assertEqual(result['review_request'], dict(handle=str(seed.asked)))
+        reviewer = address(0, 'reviewer_address')
+        if reviewer is None:
+            absent.append(('can_answer', None, None, None))
+        self.assertEqual(result['reviewer'], dict(address=reviewer, can_answer='true' if reviewer else None))
+        self.assertEqual(result['observed_handle'], str(seed.handle))
+        self.assertEqual(result['checks'], list(claims.CLAIM_CHECKS['plan']))
+        self.assertEqual(result['state'], 'pending')
+        self.assertEqual(result['project'], dict(project_id=P, name='p'))
+        self.assertEqual((len(result['requests']), len(result['files'])), (1170, 1170))
+        for i, (_, lock, request, handle, edge) in enumerate(seed.files):
+            n = str(i + 1)
+            subject = seed.subject
+            label = seed.labels[i]
+            repo = seed.repo
+            if request in subjects:
+                absent.append(('request_subject', None, n, None))
+                subject = None
+            if edge in labels:
+                absent.append(('file_label', n, None, None))
+                label = None
+            if 'repositories' in hidden:
+                absent.append(('file_repository', n, None, None))
+                repo = None
+            self.assertEqual(result['requests'][i], dict(index=n, handle=str(handle), subject=subject))
+            self.assertEqual(result['files'][i], dict(number=n, lock_ref=str(lock), label=label,
+                                                      label_state='shown', repository=repo, digest=seed.digest,
+                                                      request_index=n))
+        numbers = list(map(str, range(1, 1171)))
+        self.assertEqual((result['objections_total'], len(result['objections'])), ('64', 64))
+        for row, (review, who, approved, by) in zip(result['objections'], reversed(seed.reviews)):
+            h = str(review)
+            self.assertEqual(row['review_handle'], h)
+            self.assertEqual(row['claim_handle'], str(approved))
+            self.assertEqual(row['verdict'], 'human-decision-required')
+            self.assertEqual(row['reviewer_address'], address(who, 'objection_reviewer_address', h))
+            self.assertEqual(row['claim_approver_address'], address(by, 'objection_claim_approver_address', h))
+            self.assertTrue(row['files'] == numbers, h)
+        self.assertCountEqual(missing, absent)
+
+    def _real_context(self, mode):
+        from hashlib import file_digest
+        from time import monotonic_ns
+
+        seed, path = self._large_context()
+        start = monotonic_ns()
+        item = self._raise_context_item(self.fixture.conn, seed.claim, seed.request)
+        hidden = {}
+        if mode == 'missing':
+            hidden = dict(relays={seed.claim, *(file[2] for file in seed.files)},
+                          edges={file[4] for file in seed.files}, repositories={seed.repository},
+                          seats=set(seed.seats))
+        elif mode == 'mixed':
+            # Only the second approver is hidden. Half the requests and labels remain visible.
+            hidden = dict(relays={file[2] for file in seed.files[::2]},
+                          edges={file[4] for file in seed.files[1::2]}, seats={seed.seats[65]})
+        fields = dict(relays='subject', edges='target_path', repositories='name', seats=None)
+        with path.open('rb') as stream:
+            before = file_digest(stream, 'sha256').digest()
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, isolation_level=None)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            seed.check(self, db)
+            f = SimpleNamespace(conn=db, catalogue=self.fixture.conn, item=item, args={'item_id': item.item_id})
+
+            def read(projections):
+                if projections:
+                    db.execute('SAVEPOINT simulate')
+                try:
+                    for table, ids in projections.items():
+                        self._project_missing(db, table, fields[table], ids)
+                    self.assertEqual(db.in_transaction, bool(projections))
+                    begin = monotonic_ns()
+                    result = self._facts(f)
+                    elapsed = monotonic_ns() - begin
+                    self._expect_large(result, seed, projections)
+                    return result, elapsed
+                finally:
+                    if projections:
+                        db.execute('ROLLBACK TO simulate')
+                        db.execute('RELEASE simulate')
+                    self.assertFalse(db.in_transaction)
+                    self.assertEqual(db.execute("SELECT name FROM sqlite_temp_master WHERE type='view'").fetchall(), [])
+
+            for table, ids in hidden.items():
+                read({table: ids})
+            result, elapsed = read(hidden)
+            self.assertEqual(len(result['missing']), {'full': 0, 'mixed': 1202, 'missing': 3642}[mode])
+            size = self._context_size(result)
+            seed.check(self, db)
+        with path.open('rb') as stream:
+            self.assertEqual(before, file_digest(stream, 'sha256').digest())
+        print(f'C-17 {mode} ns={monotonic_ns() - start} read_ns={elapsed} result_bytes={size}', flush=True)
+
+    def test_context_real_full(self):
+        self._real_context('full')
+
+    def test_context_real_missing(self):
+        self._real_context('missing')
+
+    def test_context_real_mixed(self):
+        self._real_context('mixed')
+
+    def _synthetic_context(self, mode):
+        """Independent wire maxima, including values that cannot occur together on a ledger."""
+        from relay_engine import claims
+
+        f = self._context_item()
+        high = 18446744073709551615
+        address = 'a' * 64 + '.orchestrator-reviewer@' + 'p' * 32
+        self.assertEqual(len(address.encode('ascii')), 119)
+        subject = '\x01' * 400
+        numbers = tuple(range(1, 1171))
+        name = '\x01' * 262144
+        with f.catalogue:
+            f.catalogue.execute('UPDATE project_routes SET name=? WHERE project_id=?', (name, P))
+        absent = []
+
+        def optional(field, value, hide, **keys):
+            if hide:
+                absent.append(claims.MissingField(field, **keys))
+                return None
+            return value
+
+        def hide(i):
+            return mode == 'missing' or (mode == 'mixed' and i % 2 == 0)
+
+        claim = claims.ContextClaim(high, 'design', 'review', optional('claim_subject', subject, hide(1)),
+                                    optional('claim_approver_address', address, hide(1)))
+        reviewer = claims.ContextReviewer(optional('reviewer_address', address, hide(1)),
+                                          optional('can_answer', False, hide(1)))
+        requests = []
+        files = []
+        for i in numbers:
+            text = optional('request_subject', subject, hide(i), request_index=i)
+            requests.append(claims.SnapshotRequest(i, high, text))
+            label = optional('file_label', '"' * (9 if i == 1170 else 7), hide(i), number=i)
+            repo = optional('file_repository', 'r' * 32, hide(i), number=i)
+            files.append(claims.ContextFile(i, high, label, 'withheld', repo, 'a' * 64, i))
+        objections = []
+        for i in range(64):
+            who = optional('objection_reviewer_address', address, hide(i), review_handle=high)
+            by = optional('objection_claim_approver_address', address, hide(i), review_handle=high)
+            objections.append(claims.ContextObjection(high, who, 'human-decision-required', high, by, numbers))
+        self.assertEqual(len(absent), {'full': 0, 'missing': 3642, 'mixed': 1819}[mode])
+        context = claims.WaiverContext(high, claim, claims.ReviewRequest(high), reviewer,
+                                       claims.CLAIM_CHECKS['plan'], 'approved', tuple(requests), tuple(files),
+                                       high, tuple(objections), tuple(absent))
+        with patch.object(self.service, 'clock', return_value=high):
+            with patch.object(claims, 'waiver_context', return_value=context) as reader:
+                result = self._facts(f)
+                reader.assert_called_once()
+            self.assertEqual(len(result['missing']), len(absent))
+            self.assertTrue(all(row['review_handle'] == (str(high) if row['field'].startswith('objection_')
+                                                          else None) for row in result['missing']))
+            self.assertEqual(result['reviewer']['can_answer'], None if hide(1) else 'false')
+            self.assertTrue(result['project']['name'] == name)
+            self._context_size(result)
+
+            # A separate list bound. Repeated keys and simultaneous indices model size only.
+            longest = claims.MissingField('objection_claim_approver_address', 1170, 1170, high)
+            maximum = replace(context, missing=(longest,) * 7153)
+            with patch.object(claims, 'waiver_context', return_value=maximum):
+                result = self._facts(f)
+            self.assertEqual(len(result['missing']), 7153)
+            self._context_size(result)
+            # Keep the real catalogue revision. Widen only its copy for the wire calculation.
+            self._context_size(dict(result, item_revision='9' * 15))
+
+        for key in ('observed_at_ms', 'observed_handle', 'objections_total'):
+            self.assertEqual(result[key], str(high))
+        for key in ('claim', 'review_request'):
+            self.assertEqual(result[key]['handle'], str(high))
+        for key, field in (('files', 'lock_ref'), ('requests', 'handle'), ('objections', 'review_handle'),
+                           ('objections', 'claim_handle'), ('missing', 'review_handle')):
+            self.assertEqual({row[field] for row in result[key]}, {str(high)})
+        self.assertEqual([len(result[key]) for key in ('requests', 'files', 'objections')], [1170, 1170, 64])
+        self.assertTrue(all(len(row['files']) == 1170 for row in result['objections']))
+
+    def test_context_synthetic_full(self):
+        self._synthetic_context('full')
+
+    def test_context_synthetic_missing(self):
+        self._synthetic_context('missing')
+
+    def test_context_synthetic_mixed(self):
+        self._synthetic_context('mixed')
+
+    def _padded_context(self, extra):
+        from relay_engine import claims, jcs
+
+        f = self._context_item()
+        context = claims.waiver_context(f.conn, P, f.item.pins)
+        self.assertIsInstance(context, claims.WaiverContext)
+        self.assertFalse(context.missing)
+        with patch.object(claims, 'waiver_context', return_value=context):
+            sample = self._context_read(f, direct=True)
+        # Change only this subject. It deliberately exceeds the schema limit.
+        empty = dict(sample, claim=dict(sample['claim'], subject=''))
+        target = 8388561 + extra
+        text = 'a' * (target - len(jcs.jcs_encode(empty)))
+        expected = dict(empty, claim=dict(empty['claim'], subject=text))
+        self.assertEqual(len(jcs.jcs_encode(expected)), target)
+        padded = replace(context, claim=replace(context.claim, subject=text))
+        with patch.object(claims, 'waiver_context', return_value=padded):
+            reply = self._context_read(f, direct=True)
+        if extra:
+            self.assertIs(type(reply), api_protocol.ComponentRefusal)
+            self.assertEqual(reply, api_protocol.ComponentRefusal('E_API_UNAVAILABLE', 'runtime_not_ready'))
+            with patch.object(claims, 'waiver_context', return_value=padded):
+                self._unavailable(self._context_read(f))
+        else:
+            self.assertIs(type(reply), dict)
+            self.assertTrue(reply == expected)
+            self.assertEqual(len(jcs.jcs_encode(reply)), 8388561)
+        return reply
+
+    def test_context_limit(self):
+        self._padded_context(0)
+
+    def test_context_overflow(self):
+        self._padded_context(1)
+
+    def test_context_envelope(self):
+        from relay_engine import jcs
+
+        result = self._padded_context(0)
+        for request_id, size in [('18446744073709551615', 8388608), ('1', 8388589)]:
+            self.assertEqual(len(jcs.jcs_encode(dict(request_id=request_id, result=result))), size)
 
 
 class WriterPortTests(unittest.TestCase):

@@ -437,6 +437,15 @@ _SUBMIT_TEXT = {
     "error-parent-wrong-kind-cause": "line {line}: PARENT {value} is not an IMPL with NEEDS act",
     "error-parent-wrong-kind-remedy": "name the implementation dispatch as PARENT",
     "error-parent-wrong-kind-explain": "an authenticated implementation report joins the lineage of an implementation dispatch",
+    "error-merge-claim-required-cause": "line {line}: PARENT {value} is a merge claim, and this approval has no MERGE_CLAIM line",
+    "error-merge-claim-required-remedy": "check that this is the right PARENT, then file a REVIEW with MERGE_CLAIM and the values of the work that you reviewed",
+    "error-merge-claim-required-explain": "an approval of a merge claim names the claim, repository, PR, head and target branch that it approves",
+    "error-merge-claim-mismatch-cause": "line {line}: MERGE_CLAIM differs from the claim of the PARENT in: {fields}",
+    "error-merge-claim-mismatch-remedy": "check PARENT first, then compare the reviewed work with the merge claim",
+    "error-merge-claim-mismatch-explain": "the engine compares all five values with the parent claim, and it does not compare the target commit",
+    "error-merge-claim-parent-cause": "line {line}: PARENT is not a merge claim that a reviewer answers, so MERGE_CLAIM has no claim to match",
+    "error-merge-claim-parent-remedy": "name the merge claim as PARENT, or remove MERGE_CLAIM",
+    "error-merge-claim-parent-explain": "MERGE_CLAIM belongs only to an approval of a merge claim",
     "error-parent-not-grant-cause": "line {line}: PARENT {value} is not your native implementation dispatch",
     "error-parent-not-grant-remedy": "name a native implementation dispatch with a registered repository and only your seat in TO",
     "error-parent-not-grant-explain": "an authenticated implementation report requires a native dispatch addressed only to its implementer",
@@ -469,7 +478,7 @@ _FINDING_STATUSES = {"open", "fixed", "fix-accepted", "withdrawn"}
 _TRANSITIONS = {"fixes", "fix-accepted", "fix-refused", "withdrawn"}
 strings.register_inventory(_SUBMIT_TEXT, {
     (key, field): {"line": _is_line, "field": _is_header_key,
-                   "value": _is_header_text,
+                   "value": _is_header_text, "fields": _is_header_text,
                    "status": lambda v: v in _FINDING_STATUSES,
                    "transition": lambda v: v in _TRANSITIONS}[field]
     for key, template in _SUBMIT_TEXT.items()
@@ -966,6 +975,9 @@ ERRORS = {
     "E-REPO-UNKNOWN": _spec("repo-unknown", "integrity"),
     "E-PARENT-NOT-MEMBER": _spec("parent-not-member", "integrity"),
     "E-PARENT-WRONG-KIND": _spec("parent-wrong-kind", "integrity"),
+    "E-MERGE-CLAIM-REQUIRED": _spec("merge-claim-required", "integrity"),
+    "E-MERGE-CLAIM-MISMATCH": _spec("merge-claim-mismatch", "integrity"),
+    "E-MERGE-CLAIM-PARENT": _spec("merge-claim-parent", "integrity"),
     "E-PARENT-NOT-GRANT": _spec("parent-not-grant", "integrity"),
     "E-ANSWERS-UNKNOWN": _spec("answers-unknown", "integrity"),
     "E-ANSWERS-NOT-ADDRESSED": _spec("answers-not-addressed", "integrity"),
@@ -1349,6 +1361,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             ("item_not_pending", "refresh_item"),
             ("answer_unroutable", "refresh_item"),
             ("item_not_found", "refresh_list"),
+            ("context_changed", "refresh_item"),
             ("project_not_active", "check_subject"),
         )),
         ("E_TERMINAL_CHALLENGE", "conflict", "ApiTerminalChallengeCause", (
@@ -1374,6 +1387,7 @@ def api_error_catalog() -> api_definitions.ClosedErrorDefinitions:
             ("subject_unresolved", "check_subject"),
             ("text_too_long", "shorten_text"),
             ("not_a_notice", "refresh_item"),
+            ("not_a_verification_item", "refresh_item"),
             ("stale_continuation", "restart_query"),
         )),
     )

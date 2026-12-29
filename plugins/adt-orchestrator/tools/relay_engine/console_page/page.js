@@ -142,6 +142,7 @@ async function recheckSession(owner = null) {
   if (state.sessionRechecked) return false;
   state.sessionRechecked = true;
   state.csrf = null;
+  if (contextRecord) render();
   try {
     await session(undefined, owner);
     return true;
@@ -494,6 +495,234 @@ function waiverAction(item, label, choice, description) {
   return group;
 }
 
+let contextRecord = null;
+let contextAttempt = 0;
+
+// A replacement for the same item waits here, even across Back and another open.
+const contextFlights = new Set();
+
+async function readContext(owner) {
+  try {
+    const result = await api.act('queue.context', { item_id: owner.itemId });
+    if (!result) return { result: null, failure: 'not_sent' };
+    if (result.reviewer) flagValue(result.reviewer.can_answer);
+    return { result, failure: null };
+  } catch (error) {
+    return { result: null, failure: error.kind ?? 'typed',
+      changed: error.error?.cause?.kind === 'context_changed' };
+  }
+}
+
+function beginContext(item, mismatches = 0) {
+  contextRecord = { itemId: item.item_id, revision: item.revision, token: state.csrf,
+    attempt: ++contextAttempt, state: 'loading', result: null, mismatches };
+  void runContext(contextRecord);
+}
+
+async function runContext(owner) {
+  if (contextFlights.has(owner.itemId)) return;
+  contextFlights.add(owner.itemId);
+  const { result, failure, changed } = await readContext(owner);
+  contextFlights.delete(owner.itemId);
+
+  const item = state.snapshot?.item;
+  if (state.lost || state.signedOut || state.itemId !== owner.itemId || item?.item_id !== owner.itemId) return;
+  if (owner !== contextRecord) {
+    // Only the newest queued read can start. Never apply or retry the obsolete reply.
+    if (contextRecord?.itemId === owner.itemId && contextRecord.state === 'loading' &&
+        contextRecord.revision === item.revision && contextRecord.token === state.csrf) {
+      void runContext(contextRecord);
+    }
+    return;
+  }
+  if (owner.token !== state.csrf || owner.revision !== item.revision) return;
+  const mismatch = result && result.item_revision !== owner.revision;
+  if (mismatch && result.item_id === owner.itemId && !owner.mismatches) {
+    beginContext(item, 1);
+  } else {
+    const stale = changed || mismatch || (result && result.item_id !== owner.itemId);
+    const status = stale ? 'changed' : failure ? 'unavailable' : 'ready';
+    contextRecord = { ...owner, state: status, result: status === 'ready' ? result : null };
+  }
+  render();
+}
+
+function syncContext(item) {
+  if (item?.kind !== 'verification_held' || state.itemId !== item.item_id || !authorityPins(item) ||
+      !state.csrf || state.signedOut || state.lost) {
+    contextRecord = null;
+  } else if (contextRecord?.itemId !== item.item_id || contextRecord.revision !== item.revision ||
+      contextRecord.token !== state.csrf) {
+    // After a send, wait for the queue detail instead of reading against a partial answer.
+    if (state.loading) contextRecord = null;
+    else beginContext(item);
+  }
+}
+function flagValue(value) {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (value === null) return null;
+  throw new TypeError('Invalid reviewer flag');
+}
+
+function approvalBy(address) {
+  return address ? ' by ' + address : ' (approver unavailable)';
+}
+
+function missingWords(data) {
+  const objections = new Map(data.objections.map(row => [row.review_handle, row.claim_handle]));
+  const requests = new Map(data.requests.map(row => [row.index, row.handle]));
+  const lines = new Set();
+  for (const field of data.missing) {
+    const names = {
+      claim_subject: 'the approval subject',
+      request_subject: 'the subject of request #' + requests.get(field.request_index),
+      file_label: 'the name of file ' + field.number,
+      file_repository: 'the repository of file ' + field.number,
+      reviewer_address: 'the reviewer name',
+      can_answer: 'whether the reviewer can answer',
+      claim_approver_address: 'who filed this approval',
+      objection_claim_approver_address: 'who filed approval #' + objections.get(field.review_handle),
+      objection_reviewer_address: 'who filed objection #' + field.review_handle,
+    };
+    lines.add(names[field.field]);
+  }
+  return 'v3 could not read part of this approval: ' + [...lines].join(', ') + '.';
+}
+
+function coverage(data) {
+  const requests = new Map(data.requests.map(row => [row.index, row]));
+  const files = element('ul');
+  files.setAttribute('aria-label', 'Files');
+  function appendRows(rows) {
+    for (const row of rows) {
+      const source = requests.get(row.request_index);
+      const parts = ['File ' + row.number, row.label ?? (row.label_state === 'withheld' ? 'name withheld' : 'name unavailable')];
+      if (row.repository) parts.push(row.repository);
+      parts.push('from #' + source.handle + ': ' + (source.subject ?? 'subject unavailable'),
+        'version ' + row.digest.slice(0, 12), row.digest);
+      files.append(element('li', parts.join(' · ')));
+    }
+  }
+  appendRows(data.files.slice(0, 32));
+  const nodes = [element('p', 'Approval #' + data.claim.handle + approvalBy(data.claim.approver_address) +
+    ': ' + (data.claim.subject ?? 'subject unavailable')), authorityRecord([['Kind', data.claim.kind]]), files];
+  const total = data.files.length;
+  if (total > 32) {
+    const more = button('Show all ' + total + ' files', () => {
+      appendRows(data.files.slice(32));
+      more.remove();
+    });
+    nodes.push(more);
+  }
+  const checks = element('ul');
+  for (const text of data.checks) checks.append(element('li', text));
+  nodes.push(element('p', 'One waiver covers all ' + total + ' files of this approval, including any not shown.'),
+    element('h2', 'What this verification covers'), checks);
+  return nodes;
+}
+
+function objectionRows(data) {
+  if (!data?.objections.length) return [];
+  const heading = 'Earlier objections on these exact files';
+  const list = element('ul');
+  list.setAttribute('aria-label', heading);
+  for (const row of data.objections) {
+    const reviewer = row.reviewer_address ? ' by ' + row.reviewer_address : ' (reviewer unavailable)';
+    list.append(element('li', '#' + row.review_handle + ' ' + row.verdict + reviewer +
+      ' on approval #' + row.claim_handle + approvalBy(row.claim_approver_address) +
+      ', for files ' + row.files.join(', ')));
+  }
+  const nodes = [element('h2', heading), list];
+  if (Number(data.objections_total) > data.objections.length) {
+    nodes.push(element('p', data.objections_total + ' objections. The newest 64 are listed.'));
+  }
+  return nodes;
+}
+
+const waiverEffect = "If you waive this verification: v3 records your waiver of this approval's check for every file in this approval. Objections on these exact file versions that are recorded before your waiver stop blocking. This includes any objection to this approval, and any objection recorded after this page read the list. A later objection from another approval of these files can still block. The reviewer's history stays, and other checks still apply. A waiver is not a new approval of the files.";
+const incompleteEffect = "If you waive this verification: v3 records your waiver of this approval's check for every file in this approval, including files this page could not show. Objections on those file versions that are recorded before your waiver stop blocking. A later objection from another approval of these files can still block. The reviewer's history stays, and other checks still apply. A waiver is not a new approval of the files.";
+
+function verificationState(item, data) {
+  const pending = item.state === 'pending';
+  if (item.state === 'applying') return {}; // The queue status already describes application.
+  const verdict = {
+    approved: 'The reviewer checked this approval and agreed.',
+    objected: 'The reviewer objected to this approval.',
+    waived: 'This verification is already waived.',
+  }[data?.state];
+  if (verdict) return { line: verdict, ahead: pending };
+  if (!pending) return { line: data?.state === 'pending'
+    ? 'This item is closed. v3 has no verdict for this approval yet.'
+    : 'v3 could not read the verification result.' };
+  if (data?.state !== 'pending') return { effect: incompleteEffect };
+  // Missing optional fields do not change the consequence of a known pending state.
+  const effect = waiverEffect;
+  const wait = 'If you wait: this approval stays held until you waive it.';
+  if (!data.review_request) return { line: "No reviewer was asked to check this approval when it was filed. A reviewer assigned now is not asked.", wait, effect };
+  const name = data.reviewer?.address;
+  const canAnswer = flagValue(data.reviewer?.can_answer ?? null);
+  if (canAnswer === null) return { line: 'v3 could not read whether the reviewer can answer.', effect };
+  if (!canAnswer) return {
+    line: (name ? 'The recorded reviewer, ' + name + ',' : 'The recorded reviewer') +
+      ' can no longer answer. A reviewer assigned now is not asked.',
+    wait, effect,
+  };
+  return {
+    line: name ? name + ' was asked to check this approval and has not answered yet.' :
+      'The recorded reviewer has not answered yet.',
+    wait: 'If you wait: this approval stays held until ' + (name || 'the reviewer') + ' answers or you waive it.',
+    effect,
+  };
+}
+
+function contextSection(item, record) {
+  const data = record?.result;
+  const nodes = [element('h2', 'What this approval covers')];
+  let reviewer;
+  if (data) {
+    nodes.push(...coverage(data));
+    reviewer = data.review_request ? data.reviewer?.address ?? 'reviewer unavailable' : 'no reviewer';
+  } else {
+    const pins = authorityPins(item);
+    nodes.push(authorityRecord([['Claim', pins.claim_relay_id], ['Kind', pins.claim_kind]]));
+    reviewer = pins.expected_request_relay_id === null ? 'no reviewer' :
+      (typeof item.actor_address === 'string' && item.actor_address || 'reviewer unavailable');
+  }
+  const facts = authorityRecord([['Reviewer', reviewer], ['Wait', waiverWait(item.raised_at_ms)]]);
+  facts.lastElementChild.dataset.waiverWait = '';
+  nodes.push(element('h2', 'State'), facts);
+  const { line, ahead, wait, effect } = verificationState(item, data);
+  if (line) {
+    const stateLine = element('p', line);
+    stateLine.dataset.verificationState = '';
+    nodes.push(stateLine);
+  }
+  if (ahead) nodes.push(element('p', 'A new waiver will not take effect.'));
+  if (data) {
+    if (data.missing.length) nodes.push(element('p', missingWords(data)));
+    nodes.push(element('p', 'Read at ' + formatTime(data.observed_at_ms, 'ms').slice(-5)));
+  } else {
+    const message = element('p', record?.state === 'changed' ? 'This approval changed while the page was reading it.' :
+      record?.state === 'unavailable' ? 'v3 could not read what this approval covers.' : 'Reading the files of this approval.');
+    if (!line && item.state !== 'applying') message.dataset.verificationState = '';
+    nodes.push(message);
+  }
+  if (record && record.state !== 'loading') nodes.push(button('Read again', () => {
+    if (canAct() && record === contextRecord) {
+      beginContext(item);
+      render();
+    }
+  }));
+  nodes.push(...objectionRows(data));
+  if (wait) nodes.push(element('p', wait));
+  if (effect) nodes.push(element('p', effect));
+  if (item.state === 'pending') nodes.push(
+    element('p', 'Only this approval gets a waiver. Earlier objections to these same file versions also stop blocking other approvals of these versions.'),
+    waiverAction(item, 'Waive this one verification', 'waive', 'The waiver is recorded as yours.'));
+  return nodes;
+}
+
 function authorityDetail(item) {
   const content = element('div', undefined, 'authority-answer');
   const pins = authorityPins(item);
@@ -523,16 +752,7 @@ function authorityDetail(item) {
         'This records your go-ahead without waiting for a review of the head shown.'));
     }
   } else {
-    const reviewer = pins.expected_request_relay_id === null ? 'no reviewer' :
-      (typeof item.actor_address === 'string' && item.actor_address || 'reviewer unavailable');
-    const record = authorityRecord([
-      ['Claim', pins.claim_relay_id], ['Kind', pins.claim_kind], ['Reviewer', reviewer],
-      ['Wait', waiverWait(item.raised_at_ms)],
-    ]);
-    record.lastElementChild.dataset.waiverWait = '';
-    content.append(record, element('p', 'No verification result yet.'));
-    if (item.state === 'pending') content.append(waiverAction(item, 'Waive this one verification', 'waive',
-      'Work can continue without this verification. The waiver is recorded as yours.'));
+    content.append(...contextSection(item, contextRecord));
   }
   return content;
 }
@@ -713,6 +933,7 @@ function heldDetail(section, item, events, project, status) {
 
 function detailView({ item, events, projectNames, projectStatus }) {
   const section = element('section', undefined, 'detail');
+  if (item.kind === 'verification_held') section.dataset.verificationItem = item.item_id;
   const back = button('Back to the list', () => {
     if (canAct()) views.show('list');
   }, 'back');
@@ -738,6 +959,7 @@ function detailView({ item, events, projectNames, projectStatus }) {
   if (status) {
     const warning = ['refused', 'faulted', 'superseded'].includes(item.state);
     const line = element('p', status, warning ? 'status warning' : 'status');
+    if (item.kind === 'verification_held' && item.state === 'applying') line.dataset.verificationState = '';
     line.setAttribute('role', 'status');
     section.append(line);
   }
@@ -1260,11 +1482,15 @@ function render() {
   renderNotice();
   renderAllows();
   const snapshot = state.snapshot;
-  const key = JSON.stringify([state.signedOut, state.scope, snapshot]);
+  syncContext(snapshot?.item);
+  const key = JSON.stringify([state.signedOut, state.scope, snapshot, contextRecord?.attempt, contextRecord?.state]);
   if (key !== viewKey) {
     viewKey = key;
-    const focusedAnswer = document.activeElement?.id === 'answer-text';
-    const selection = focusedAnswer ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    const active = document.activeElement;
+    const selection = active?.id === 'answer-text' ? [active.selectionStart, active.selectionEnd] : null;
+    const keepFocus = snapshot?.item?.kind === 'verification_held' && snapshot.item.item_id === state.itemId &&
+      active?.closest('.detail')?.dataset.verificationItem === state.itemId &&
+      active.matches('button, textarea, [data-verification-state]');
     if (state.signedOut) view.replaceChildren();
     else if (!snapshot) view.replaceChildren(element('h1', 'Operator Console'));
     else view.replaceChildren(snapshot.item ? detailView(snapshot) : listView(snapshot));
@@ -1272,6 +1498,14 @@ function render() {
     if (selection && textarea) {
       textarea.focus();
       textarea.setSelectionRange(...selection);
+    } else if (keepFocus) {
+      const control = active.matches('button') &&
+        [...view.querySelectorAll('button')].find(node => node.textContent === active.textContent);
+      const target = control || view.querySelector('[data-verification-state]');
+      if (target) {
+        if (!control) target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
     }
   } else {
     const wait = view.querySelector('[data-waiver-wait]');

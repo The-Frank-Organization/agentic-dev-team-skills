@@ -69,9 +69,9 @@ NOTES = {
     20: ('You can revoke an allow in the Allowed always section of the console page or in the terminal.'),
     21: ('Kit 3.0 is a large change, not a patch. The README\'s "Migrating existing installs" section '
          'lists its migration steps.'),
-    22: ('On a Codex fork without the `monitor` tool, a connected window can receive a reminder when the '
-         'doorbell is absent. The Stop hook gives this reminder once per absence. The agent makes no '
-         'monitor call. Setting `ADT_CODEX_FORK=0` suppresses all output from this Stop hook.'),
+    22: ('On a Codex fork, the Stop hook gives no doorbell reminder. '
+         'To check the doorbell, run `adt connect --doorbell`. '
+         'Setting `ADT_CODEX_FORK=0` suppresses all output from this Stop hook.'),
     23: ("If a doorbell's acknowledgement reply is lost and another holder takes the relay, the doorbell "
          'does not ring that relay again. The doorbell prints the overflow line with `adt connect '
          '--list`. While another holder has the relay, the list cannot show it.'),
@@ -369,7 +369,7 @@ class ReleaseNotes(unittest.TestCase):
         ordered(ENGINE / 'console_page/page.js', "element('h2', 'Allowed always')")
         ordered(ROOT / 'README.md', '### Migrating existing installs')
         ordered(ADAPTERS / 'relay-monitor.py', 'def _reconcile_ambiguous_ack(', 'self.emit(overflow_line(int(held)))',
-                'def _emit_stop(', 'note.get("stop_rearm") != marker', 'def drain(',
+                'def drain(',
                 'os.environ.get("ADT_CODEX_FORK") == "0"', 'return emit_json({})')
         ordered(ADAPTERS / 'tests/test_relay_monitor.py', 'def test_ambiguous_ack_held_elsewhere_counts_in_held(')
         ordered(ENGINE / 'submit.py', 'r.sender_seat_id', 'recipient.seat_id != seat',

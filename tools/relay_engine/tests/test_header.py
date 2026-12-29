@@ -56,9 +56,12 @@ class TestRegistry(unittest.TestCase):
     def test_fields_registry_names_reader(self):
         names = [spec.name for spec in header.FIELDS]
         self.assertEqual(sorted(names), sorted({
-            "KIND", "TO", "CC", "PARENT", "ANSWERS", "BUNDLE", "VERDICT", "NEEDS",
+            "KIND", "TO", "CC", "PARENT", "ANSWERS", "BUNDLE", "VERDICT", "MERGE_CLAIM", "NEEDS",
             "SUBJECT", "REF", "FINDING", "FIXES", "RESOLVE", "REPO"}))
         self.assertEqual(len(names), len(set(names)))
+        self.assertIn(header.FieldSpec("MERGE_CLAIM", "0-1", frozenset({"REVIEW"}),
+                                       "submit._require_merge_ruling -> comparison with merge_claims"),
+                      header.FIELDS)
         for spec in header.FIELDS:
             self.assertTrue(spec.reader, spec.name)
             self.assertIn(spec.count, {"1", "0-1", "0-n"}, spec.name)
@@ -149,6 +152,51 @@ class TestParse(Refused):
             error = self.refused(draft(BASE + ["ANSWERS: " + spelling]),
                                  "E-FIELD-SHAPE", line=6)
             self.assertIn("ANSWERS", error.cause)
+
+    def test_answers_refuse_repeated_spelling(self):
+        # Breaks: the check ignores a qualified target or depends on PARENT position.
+        uuid = "0192f3a4-5b6c-7d8e-9f01-23456789abcd"
+
+        def repeated(lines, line, value):
+            with self.subTest(lines=lines):
+                error = self.refused(draft(lines), "E-ANSWERS-REPEATED", line=line)
+                self.assertEqual(error.params["value"], value)
+
+        reply = replace("BUNDLE", None)
+        for value in ("#12", uuid, "#12@p", uuid + "@p"):
+            parent = "PARENT: " + value
+            answer = "ANSWERS: " + value
+            repeated(reply + [parent, answer], 6, value)
+            repeated(reply + [answer, parent], 5, value)
+            repeated(BASE + [answer, answer], 7, value)
+            repeated(BASE + [answer, "ANSWERS: #3", answer], 8, value)
+
+        # A fixed priority for either kind of collision gets one of these wrong.
+        repeated(reply + ["ANSWERS: #3", "ANSWERS: #3", "ANSWERS: #12", "PARENT: #12"],
+                 6, "#3")
+        repeated(reply + ["ANSWERS: #12", "ANSWERS: #3", "ANSWERS: #3", "PARENT: #12"],
+                 5, "#12")
+
+    def test_answers_keep_distinct_spellings(self):
+        # Breaks: a prefix or the part before @ is treated as the entire target.
+        uuid = "0192f3a4-5b6c-7d8e-9f01-23456789abcd"
+        for first, second in (("#12", "#12@p"), ("#12@p", "#12@q"),
+                              ("#1", "#12"), ("#12", uuid)):
+            with self.subTest(first=first, second=second):
+                answer = "ANSWERS: " + second
+                reply = header.parse(draft(replace("BUNDLE", None) + ["PARENT: " + first, answer]))
+                self.assertEqual((reply.parent, reply.answers), (first, (second,)))
+                root = header.parse(draft(BASE + ["ANSWERS: " + first, answer]))
+                self.assertEqual(root.answers, (first, second))
+
+    def test_repeated_answer_keeps_header_errors(self):
+        # Breaks: duplicate detection masks a later parser error.
+        lines = replace("BUNDLE", None) + ["PARENT: #12", "ANSWERS: #12"]
+        for fault, code in (("ANSWERS: #0", "E-FIELD-SHAPE"),
+                            ("VERDICT: approve", "E-FIELD-FORBIDDEN"),
+                            ("RESOLVE: bad", "E-FIELD-SHAPE")):
+            with self.subTest(fault=fault):
+                self.refused(draft(lines + [fault]), code, line=7)
 
     def test_valid_minimal_draft(self):
         parsed = header.parse(draft())

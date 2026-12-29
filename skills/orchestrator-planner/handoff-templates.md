@@ -305,6 +305,7 @@ Set this relay's `PARENT` to the design completion SITREP.
 The pair Planner uses this PROCEED-TO-PLAN relay as `PARENT` on the gated PLAN and cites the locked design in `REF`.
 The approving DESIGN-REVIEW stays in the lineage through the completion SITREP.
 The delegated IMPL uses the approving PLAN-REVIEW as `PARENT`.
+Each PLAN-REVIEW names the Orchestrator Planner on `CC`, so that a direct IMPL can use the approving one as `PARENT`.
 PROCEED-TO-PLAN is a subject-line and body designation, not a phase, an authority, or a filename token; the filename follows the normal grammar. There is no PROCEED-TO-DESIGN or PROCEED-TO-IMPL phase either — proceeds are sequencing messages, not phases.
 
 LOCKED scope:
@@ -365,7 +366,11 @@ Written plan + Implementer plan review + SCOPE_DIFF if delegated dispatch is bei
 ## Template E — IMPL dispatch
 
 Use this draft to request a live implement slip for one Implementer.
-Set `PARENT` to the applicable plan or approving review.
+If the plan has a PLAN-REVIEW, set `PARENT` to the PLAN-REVIEW that approves it, for a direct and for a delegated IMPL.
+If it has none, set `PARENT` to the applicable plan.
+You must be the sender of the `PARENT` relay or stand on its `TO` or `CC`.
+If an approving PLAN-REVIEW exists and does not name you, stop, and ask the pair Planner to file the plan again for review.
+Do not use the plan, an earlier plan or a summary as `PARENT` in its place.
 A pair Planner needs live delegation from the governing PLAN and must check that scope stays in bounds.
 Fill `REPO` with the registered repository ID.
 

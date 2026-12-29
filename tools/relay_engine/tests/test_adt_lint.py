@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from relay_engine import adt_cli, api_client, errors, header, refs
+from relay_engine import adt_cli, api_client, errors, header, queries, refs
 from relay_engine.tests import test_adt_cli, test_submit
 from relay_engine.tests.test_header import BASE, draft, replace
 
@@ -29,6 +29,10 @@ ADT = Path(__file__).resolve().parents[2] / "adt"
 CHILD_PYTHON = (sys.executable, "-B")
 REVIEW = ["KIND: REVIEW", "TO: v3-engine.planner", "NEEDS: act", "SUBJECT: s",
           "PARENT: #3", "VERDICT: must-revise"]
+APPROVE = replace("VERDICT", "approve", REVIEW)
+CLAIM = "10000000-0000-4000-8000-00000000000b"
+REPO = "10000000-0000-4000-8000-00000000000a"
+MERGE = f"MERGE_CLAIM: {CLAIM} {REPO} 24 {'a' * 40} v3"
 FOLD = replace("KIND", "REVIEW-FOLD", BASE)
 IMPL = replace("NEEDS", "act", replace("KIND", "IMPL"))
 LONG = b"SUBJECT: " + b"x" * header.HEADER_CAP
@@ -94,12 +98,18 @@ RULES = {
         (draft(BASE + ["REPO: repo"]), "E-FIELD-FORBIDDEN", 6),
         (draft(IMPL + ["REPO: Bad"]), "E-FIELD-SHAPE", 6),
         (draft(IMPL), "E-FIELD-REQUIRED", None),
+        (draft(replace("BUNDLE", None) + ["PARENT: #12", "ANSWERS: #12"]),
+         "E-ANSWERS-REPEATED", 6),
     ),
     "_verdict": (
         (draft(BASE + ["VERDICT: approve"]), "E-FIELD-FORBIDDEN", 6),
         (draft(replace("NEEDS", "review", REVIEW)), "E-FIELD-FORBIDDEN", 6),
         (draft(replace("VERDICT", None, REVIEW)), "E-FIELD-REQUIRED", None),
         (draft(replace("VERDICT", "good", REVIEW)), "E-FIELD-ENUM", 6),
+    ),
+    "_merge_claim": (
+        (review(MERGE), "E-FIELD-FORBIDDEN", 7),
+        (draft(APPROVE + ["MERGE_CLAIM: bad"]), "E-FIELD-SHAPE", 7),
     ),
     "_findings": (
         (draft(BASE + ["FINDING: advisory x"]), "E-FIELD-FORBIDDEN", 6),
@@ -308,6 +318,87 @@ class SubmitParityTests(test_submit.Store):
     key_path = test_adt_cli.AdtTests.key_path
     begin = test_adt_cli.AdtTests.begin
     run_command = test_adt_cli.AdtTests.run_command
+
+    def check_merge_field(self, lines, code, line):
+        data = draft(lines)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "review.md"
+            path.write_bytes(data)
+            result = lint_in_child(path)
+        self.refused(code, data, line=line)
+        assert_lint_refusal(self, result, code, line)
+
+    def test_merge_claim_field_places(self):
+        for verdict in ("must-revise", "reject-narrow", "human-decision-required"):
+            with self.subTest(verdict=verdict):
+                self.check_merge_field(replace("VERDICT", verdict, REVIEW) + [MERGE], "E-FIELD-FORBIDDEN", 7)
+        for kind in ("DESIGN-REVIEW", "PLAN-REVIEW"):
+            with self.subTest(kind=kind):
+                self.check_merge_field(replace("KIND", kind, APPROVE) + [MERGE], "E-FIELD-FORBIDDEN", 7)
+        with self.subTest(kind="SITREP"):
+            self.check_merge_field(BASE + [MERGE], "E-FIELD-FORBIDDEN", 6)
+        with self.subTest(duplicate=True):
+            self.check_merge_field(APPROVE + [MERGE, MERGE], "E-HEADER-DUPLICATE", 8)
+
+    def test_merge_claim_field_form(self):
+        for old, new in ((CLAIM, "bad"), (REPO, "bad"), (CLAIM, CLAIM.upper()), (REPO, REPO.upper()),
+                         ("a" * 40, "a" * 7), ("a" * 40, "A" * 40), ("a" * 40, "g" * 64),
+                         (" 24 ", " 0 "), (" 24 ", " 024 "), (" 24 ", " +1 "), (" 24 ", " ٢٤ "),
+                         (" 24 ", " 9223372036854775808 "), (" 24 ", " " + "9" * 5000 + " "),
+                         (" v3", ""), (" v3", " v3 more"), (" v3", " v3\tx"), (" 24 ", "  24 ")):
+            with self.subTest(old=old, new=new[:24]):
+                self.check_merge_field(APPROVE + [MERGE.replace(old, new)], "E-FIELD-SHAPE", 7)
+
+        from relay_engine.tests.test_merges import TestMergeClaims, merge_line
+        fixture = TestMergeClaims()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        claim = fixture.merge_claim(head="a" * 64)
+        # Seed SQLite's upper bound directly. The claim event uses the smaller JSON integer range.
+        with fixture.conn:
+            fixture.conn.execute("UPDATE merge_claims SET pr=? WHERE id=?", (2**63 - 1, claim))
+        value = merge_line(claim, pr=2**63 - 1, head="a" * 64)
+        data = test_submit.draft(kind="REVIEW", parent=claim, verdict="approve", merge_claim=value)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "review.md"
+            path.write_bytes(data)
+            self.assertEqual(lint_in_child(path), (0, "", ""))
+        fixture.rule(claim, value)
+        self.assertEqual(fixture.ruling_state(claim), "approved")
+
+    def test_adt_lint_leaves_aliases_to_submit(self):
+        # Breaks: literal comparison replaces the store's resolved-ID check.
+        sender = test_submit.IMPL
+        candidate = Path(self.enterContext(tempfile.TemporaryDirectory())) / "draft.md"
+
+        def opened():
+            target = self.submit(test_submit.draft(to=sender.address))
+            queries.read(self.conn, target.relay_id, sender.seat_id, self.clock)
+            return target
+
+        def linted(**fields):
+            data = test_submit.draft(**fields)
+            candidate.write_bytes(data)
+            self.assertEqual(lint_in_child(candidate), (0, "", ""))
+            return data
+
+        target = opened()
+        number = f"#{target.handle}"
+        alias = target.relay_id
+        for data, line in ((linted(parent=number, answers=(alias,)), 4),
+                           (linted(answers=(number, alias)), 5)):
+            with self.subTest(line=line):
+                error = self.refused("E-ANSWERS-REPEATED", data, sender=sender, line=line)
+                self.assertEqual(error.params["line"], line)
+
+        parent, other = opened(), opened()
+        reply = self.submit(linted(parent=f"#{parent.handle}", answers=(other.relay_id,)),
+                            sender=sender)
+        for target in (parent, other):
+            row = self.conn.execute(
+                "SELECT answered_by FROM recipients WHERE relay_id = ? AND seat_id = ?",
+                (target.relay_id, sender.seat_id)).fetchone()
+            self.assertEqual(row, (reply.relay_id,))
 
     def test_adt_lint_matches_submit_per_rule(self):
         test_adt_cli.AdtTests.setUp(self)

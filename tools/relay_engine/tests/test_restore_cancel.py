@@ -257,6 +257,24 @@ class TestCancel(RestoreStore):
 
 
 class TestCut(RestoreStore):
+    def test_restore_keeps_ruling_without_the_line(self):
+        from unittest.mock import patch
+        from relay_engine import submit
+        from relay_engine.tests.test_merges import TestMergeClaims
+        fixture = TestMergeClaims()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        claim = fixture.merge_claim()
+        # Bypass only the new check for one filing to reproduce a real pre-rule approval.
+        with patch.object(submit, '_require_merge_ruling', create=True):
+            receipt = fixture.rule(claim)
+        self.assertEqual(fixture.ruling_state(claim), 'approved')
+        self.rc().cancel_all(fixture.conn, PROJECT, 'cut-old-approval', fixture.clock)
+        self.assertEqual(fixture.ruling_state(claim), 'pending')
+        self.assertEqual(fixture.conn.execute(
+            'SELECT reply_relay_id,verdict FROM verification_answers WHERE claim_relay_id=?',
+            (claim,)).fetchall(), [(receipt.relay_id, 'approve')])
+
     def standing(self):
         import hashlib
         from relay_engine import claims
