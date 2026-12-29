@@ -3073,6 +3073,241 @@ class TestChosenLaunch(ItermSeatsCase):
                          [self.m.ITERM_PROCESSES, "99 stamp", "7741", "abc", "/dev/ttys002"])
 
 
+class TestNewTeamTables(ItermSeatsCase):
+    header = "new teams in project p\nparent v3.orchestrator-planner@p\n"
+    rows = "v3-kit adt-orchestrator:pair-planner\nv3-store adt-orchestrator:pair-planner\n"
+    base = header + rows
+    address = "v3-kit.planner@p"
+    example = base + "choice v3-kit.planner@p make=codex mode=bypass\n"
+    parent_error = ("the second line of this file must be: parent TEAM.ROLE@PROJECT, "
+                    "with the role orchestrator-planner, domain-planner or master-planner")
+    changed_selection = ("the repository, launch scope, window, team order, or a seat, its key or boot path, "
+                         "the relay id of a boot row, its tab, skill, make, model, effort or mode is not the "
+                         "one that the table checked; show the table again")
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.temp / "input.txt"
+        self.writer = self.enterContext(mock.patch.object(
+            self.m, "progress_records", side_effect=AssertionError("unexpected launch")))
+
+    def call(self, command, text, *opts, repo=None):
+        self.path.write_text(text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.m.main([command, str(self.path), "--repo", repo or self.repo, *opts])
+            except SystemExit as exc:
+                if "--sessions" in opts:
+                    raise
+                self.fail(f"F2 requires {command} with these options, got exit {exc.code}: {err.getvalue()}")
+        self.writer.assert_not_called()
+        return code, out.getvalue(), err.getvalue()
+
+    def table(self, text, *opts, command="table-new", window="new", repo=None):
+        code, out, err = self.call(command, text, "--set", "window " + window, *opts, repo=repo)
+        self.assertEqual((code, err), (0, ""))
+        return out
+
+    def refused(self, reason, command, text, *opts):
+        self.assertEqual(self.call(command, text, *opts), (2, "", "iterm-seats: refused: " + reason + "\n"))
+
+    def stale(self, command, text, value):
+        self.refused(self.changed_selection, command, text, "--set", "window new", "--selection-check", value)
+
+    def test_new_teams_file(self):
+        self.assertTrue(callable(getattr(self.m, "parse_new_teams", None)), "F2 requires parse_new_teams")
+        plan = self.m.parse_new_teams(self.example)
+        self.assertEqual((plan.project, plan.parent), ("p", "v3.orchestrator-planner@p"))
+        self.assertEqual([(r.number, r.project, r.team, r.skill, r.address) for r in plan.rows], [
+            (1, "p", "v3-kit", "adt-orchestrator:pair-planner", self.address),
+            (2, "p", "v3-store", "adt-orchestrator:pair-planner", "v3-store.planner@p"),
+        ])
+        self.assertEqual(plan.choices, {self.address: self.m.Choice(make="codex", mode="bypass")})
+
+    def test_new_teams_refusals(self):
+        self.assertTrue(callable(getattr(self.m, "parse_new_teams", None)), "F2 requires parse_new_teams")
+        parse = self.m.parse_new_teams
+        for parent in ("", "parent", "parent v3.orchestrator-planner@q", "parent v3.planner@p",
+                       "parent v3.implementer@p", "parent v3.domain-reviewer@p"):
+            with self.subTest(parent=parent):
+                with self.assertRaises(self.m.Refused) as caught:
+                    parse("new teams in project p\n" + parent + "\n" + self.rows)
+                self.assertEqual(str(caught.exception), self.parent_error)
+        bad_row = "line 3: a new team row is TEAM SKILL, with no key path"
+        bad_skill = "line 3: the skill must be adt-orchestrator:pair-planner or adt-master:pair-planner"
+        for rows, reason in (
+            ("v3-kit", bad_row),
+            ("v3-kit adt-master:pair-planner /fixture.key", bad_row),
+            ("v3-kit planner adt-master:pair-planner", bad_row),
+            ("v3-kit planner", bad_skill),
+            ("v3-kit adt-master:pair-implementer", bad_skill),
+            ("v3-kit adt-pair:pair-planner", bad_skill),
+            (self.rows + "v3-kit adt-master:pair-planner", "team v3-kit is named twice"),
+            ("v3 adt-master:pair-planner", "team v3 is the parent, so it is not new"),
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaises(self.m.Refused) as caught:
+                    parse(self.header + rows)
+                self.assertEqual(str(caught.exception), reason)
+        with self.assertRaises(self.m.Refused):
+            parse(self.header)
+        prefix = "choice " + self.address
+        invalid = ["choice", prefix, "choice all mode=stock", "choice 1 mode=stock",
+                   "choice v3-kit.planner make=codex", "choice x.planner@p mode=stock",
+                   prefix + " make=codex\n" + prefix + " mode=stock"]
+        settings = ["mode=bypass", "make=vim", "mode=yolo", "skill=x", "model=$x", "effort=$x",
+                    "mode=bypass mode=stock", "mode=stock mode=stock", "model=a model=a",
+                    "effort=high effort=low", "make=codex make=codex", "out", "in", "in out", "model"]
+        settings.extend(" ".join(s) for s in itertools.permutations(("make=codex", "mode=bypass", "make=claude")))
+        for line in invalid + [prefix + " " + setting for setting in settings]:
+            with self.subTest(choice=line), self.assertRaises(self.m.Refused):
+                parse(self.base + line + "\n")
+
+    def test_files_do_not_mix(self):
+        issued = self.seat_file(["v3-kit.planner"], project="p")
+        for command in ("table", "open"):
+            self.refused("this file is for new teams; use table-new and open-new", command, self.example)
+            self.refused("this file is for issued seats; use table and open", command + "-new", issued)
+        self.m.read_iterm.assert_not_called()
+
+    def test_new_table_shows_all_fields(self):
+        text = self.header
+        rows = []
+        for i, (make, mode) in enumerate(itertools.product(("claude", "codex"), ("stock", "bypass")), 1):
+            team = f"team-{i}"
+            skill = ("adt-master" if i % 2 else "adt-orchestrator") + ":pair-planner"
+            text += f"{team} {skill}\n"
+            rows.append((team, skill, make, f"model-{i}", f"effort-{i}", mode))
+        for team, _, make, model, effort, mode in rows:
+            text += f"choice {team}.planner@p make={make} model={model} effort={effort} mode={mode}\n"
+        lines = self.table(text).splitlines()
+        self.assertIn("repository: " + self.repo, lines)
+        self.assertIn("parent: v3.orchestrator-planner@p", lines)
+        self.assertIn("iterm-seats — project p — 4 new teams — window: new", lines)
+        flags = {"claude": "--dangerously-skip-permissions", "codex": "--dangerously-bypass-approvals-and-sandbox"}
+        for team, skill, make, model, effort, mode in rows:
+            with self.subTest(team=team):
+                row, = [line for line in lines if skill in line and team in line.split()]
+                for token in (team, "planner", skill, make, model, effort):
+                    self.assertIn(token, row.split())
+                self.assertTrue(row.endswith("stock: no flag" if mode == "stock" else "bypass: " + flags[make]), row)
+                for client, flag in flags.items():
+                    self.assertEqual(flag in row, mode == "bypass" and client == make)
+
+    def test_new_table_lines(self):
+        text = self.example.replace("mode=bypass", "mode=stock")
+        lines = self.table(text, window="7741").splitlines()
+        warning = ("Codex in stock mode can stop and ask for permission before it claims its team. "
+                   "After the launch, look at each Codex pane and decide there. "
+                   "If you allow the command, the same session continues.")
+        for line in (
+            "iterm-seats — project p — 2 new teams — window: iTerm window ID 7741",
+            "parent: v3.orchestrator-planner@p",
+            "This launch is only for teams that do not exist yet. Leave out every team that exists. "
+            "If you include an existing team, the claim fails. The team stays unchanged.",
+            "If this project was restored from a backup, check first which teams existed. "
+            "A team that is missing from the backup looks new.",
+            warning,
+        ):
+            self.assertEqual(lines.count(line), 1, line)
+        self.assertNotIn(warning, self.table(self.example))
+        self.assertNotIn(warning, self.table(text, "--set", "1 out"))
+
+    def test_parent_is_shown_and_bound(self):
+        first = table_value(self.table(self.example))
+        for address in ("root.orchestrator-planner@p", "v3.domain-planner@p", "v3.master-planner@p"):
+            changed = self.example.replace("v3.orchestrator-planner@p", address)
+            table = self.table(changed)
+            self.assertIn("parent: " + address, table.splitlines())
+            self.assertNotEqual(first, table_value(table))
+            self.stale("open-new", changed, first)
+        self.refused(self.parent_error, "table-new", self.example.replace("planner@p", "planner@q", 1))
+
+    def test_new_check_binds(self):
+        check = table_value(self.table(self.example))
+        for label, text, args, repo, window in (
+            ("skill", self.example.replace("adt-orchestrator:", "adt-master:", 1), (), self.repo, "new"),
+            ("team", self.example.replace("v3-store", "v3-other"), (), self.repo, "new"),
+            ("make", self.example.replace("make=codex", "make=claude"), (), self.repo, "new"),
+            ("mode", self.example.replace("mode=bypass", "mode=stock"), (), self.repo, "new"),
+            ("model", self.example, ("--set", "1 model=m2"), self.repo, "new"),
+            ("effort", self.example, ("--set", "1 effort=e2"), self.repo, "new"),
+            ("order", self.example, ("--set", "order v3-store v3-kit"), self.repo, "new"),
+            ("scope", self.example, ("--each-team",), self.repo, "new"),
+            ("repository", self.example, (), self.repo + "-other", "new"),
+            ("window mode", self.example, (), self.repo, "7741"),
+        ):
+            with self.subTest(field=label):
+                changed = table_value(self.table(text, *args, repo=repo, window=window))
+                self.assertNotEqual(check, changed.split("-")[0])
+        chosen = [table_value(self.table(self.example, window=w)).split("-")[0] for w in ("7741", "7742")]
+        self.assertNotEqual(*chosen)
+        with mock.patch.object(self.m, "_check_part", wraps=self.m._check_part) as capture:
+            self.assertEqual(self.m.new_teams_check(self.m.parse_new_teams(self.example), self.repo, "all",
+                                                   self.m.Target("new", None)), check)
+        fields = capture.call_args.args[0]
+        self.assertEqual(fields["kind"], "new teams")
+        self.assertNotEqual(self.m._check_part(dict(fields, kind="issued")), check)
+
+    def test_issued_value_never_fits(self):
+        issued = self.seat_file(["v3-kit.planner", "v3-store.planner"], project="p")
+        old = table_value(self.table(issued, command="table"))
+        new = table_value(self.table(self.base))
+        self.assertNotEqual(old, new)
+        self.stale("open-new", self.base, old)
+        self.stale("open", issued, new)
+
+    def test_no_key_no_folder(self):
+        def guard(real):
+            def checked(path, *args, **kwargs):
+                if str(path).endswith(".key"):
+                    raise AssertionError("key access")
+                return real(path, *args, **kwargs)
+            return checked
+
+        refuse = mock.Mock(side_effect=AssertionError("folder access"))
+        with contextlib.ExitStack() as stack:
+            for owner, attr in ((os, "listdir"), (os, "scandir"), (os, "walk"), (Path, "iterdir")):
+                stack.enter_context(mock.patch.object(owner, attr, refuse))
+            for name, real in (("builtins.open", open), ("io.open", io.open), ("os.open", os.open)):
+                stack.enter_context(mock.patch(name, guard(real)))
+            for attr in ("read_text", "read_bytes"):
+                stack.enter_context(mock.patch.object(Path, attr, guard(getattr(Path, attr))))
+            for window in ("new", "7741"):
+                value = table_value(self.table(self.example, window=window))
+                changed = self.example.replace("mode=bypass", "mode=stock")
+                self.refused(self.changed_selection, "open-new", changed, "--set", "window " + window,
+                             "--selection-check", value)
+            with self.assertRaisesRegex(AssertionError, "key access"):
+                Path("fixture.key").read_text()
+            with self.assertRaisesRegex(AssertionError, "folder access"):
+                os.listdir(self.temp)
+
+    def test_new_teams_take_no_session(self):
+        message = ("use window ID, where ID is the number of a listed iTerm window, "
+                   "or use window new, which needs no list")
+        for sid in (TestSessionTarget.session_id, "bad-id"):
+            for command in ("table-new", "open-new"):
+                self.refused(message, command, self.example, "--set", "window session " + sid)
+                self.refused("line 5: a new team row is TEAM SKILL, with no key path",
+                             command, self.base + "window session " + sid + "\n")
+        with self.assertRaises(SystemExit) as usage:
+            self.call("table-new", self.example, "--sessions")
+        self.assertEqual(usage.exception.code, 2)
+        self.writer.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+        self.m.iterm_process.assert_not_called()
+        issued = self.seat_file(["v3-kit.planner"], project="p")
+        plan = self.m.parse_seat_file(issued)
+        self.m.apply_line(plan, "window session " + TestSessionTarget.session_id)
+        self.assertEqual(plan.target, self.m.Target("session", None, TestSessionTarget.session_id))
+        self.m.read_iterm.side_effect = [TestSessionRead.fields(self, [TestSessionRead.pane(self)])]
+        table = self.table(issued, command="table", window="session " + TestSessionTarget.session_id)
+        self.assertIn("session ID " + TestSessionTarget.session_id, table)
+        self.assertRegex(table_value(table), r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+
+
 class TestLaunchReports(ItermSeatsCase):
     teams = ["a.planner@p", "b.planner@p", "c.planner@p", "d.planner@p"]
 
