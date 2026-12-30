@@ -9,6 +9,7 @@ from unittest.mock import patch
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine import operator_check_words as words
 from relay_engine import operator_terminal as terminal
+from relay_engine.tests import owner_home
 from relay_engine.tests.test_submit import PROJECT
 
 ADT = runpy.run_path(str(Path(__file__).parents[2] / 'adt'))
@@ -235,7 +236,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from relay_engine import owner_start, store_cli
+        from relay_engine import account_layout, approval_seal, owner_start, store_cli
 
         # adt_cli.main reports ordinary Exceptions as CLI failures.
         class ConfirmationReached(BaseException):
@@ -255,6 +256,17 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
         globals_adt = confirm_locally.__globals__
         with TemporaryDirectory() as directory, ExitStack() as patches:
             root = Path(directory).resolve() / 'selected'
+            homes = []
+            expected_homes = [str(root.parent)] if command[0] == 'engine' else []
+            real_ensure = account_layout.ensure_account_folder
+
+            def ensure_private(home):
+                homes.append(home)
+                self.assertEqual(home, str(root.parent), 'account home outside private base')
+                return real_ensure(home)
+
+            patches.enter_context(patch.object(account_layout, 'ensure_account_folder',
+                                              side_effect=ensure_private))
             patches.enter_context(patch.dict(globals_adt, {'prove': prove}))
             diagnostics = StringIO()
             patches.enter_context(redirect_stderr(diagnostics))
@@ -269,6 +281,7 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
                 confirmer_spy = patches.enter_context(patch.object(owner, name, wraps=original))
 
             if command[0] == 'engine':
+                patches.enter_context(owner_home.selected(root.parent))
                 patches.enter_context(patch.object(owner_start, '_production_root', return_value=root))
                 patches.enter_context(patch.object(owner_start, '_receipt_directory',
                                                   return_value=nullcontext()))
@@ -281,6 +294,9 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
                 groups = (ADT['_engine_owner_group'](),)
                 args = ('--initialize', '--project-name', 'fixture', '--project-id', PROJECT)
             else:
+                patches.enter_context(owner_home.selected(root.parent))
+                patches.enter_context(patch.object(approval_seal, 'production_root',
+                                                  return_value=root.parent / 'production-seal'))
                 layout = store_cli.store_layout
                 patches.enter_context(patch.object(store_cli, 'held_store', side_effect=lambda *_: nullcontext(None)))
                 patches.enter_context(patch.object(layout, 'read_store_id', return_value=store))
@@ -319,9 +335,13 @@ class OperatorTerminalPurposeTests(unittest.TestCase):
             except ConfirmationReached:
                 pass
             else:
+                # adt_cli.main hides the refusal of ensure_private, so name the wrong home here.
+                self.assertEqual(homes, expected_homes, 'account home outside private base')
                 self.fail(f'confirmation not reached, exit {status}: {diagnostics.getvalue()}')
+            self.assertEqual(homes, expected_homes)
             if command[0] == 'engine':
                 launch.assert_not_called()
+                self.assertEqual((root.parent / '.adt').lstat().st_mode, 0o40700)
         self.assertEqual(len(observed), 1)
         return observed[0], confirmer_spy.call_count
 

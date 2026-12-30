@@ -103,6 +103,13 @@ INVENTORY = {
     "adt-read-finding": "finding: F{handle} {severity} {status} check {check} {summary}",
     "adt-read-finding-unchecked": "finding: F{handle} {severity} {status} - {summary}",
     "adt-read-body-start": "",
+    "adt-findings-bundle": "bundle: {name} ({bundle_id})",
+    "adt-findings-boundary": "read through: #{handle} {stamp}",
+    "adt-findings-row": ("F{handle} {severity} {status} {state} raised #{raised_handle} "
+                         "{raised_in} by {raiser}, check {check}: {summary}"),
+    "adt-findings-change": ("  last change: {transition} #{handle} {relay} by {seat}, "
+                            "commit {commit}: {reason}"),
+    "adt-findings-complete": "complete: {total} findings, {holding} hold the merge before waivers",
     "adt-inbox-counts": ("{seat_address}: {total} relays TO it; "
                          "{answered} answered, {unanswered} unanswered, {imported} imported"),
     "adt-inbox-counts-range": ("{seat_address}: {total} relays TO it in this range; "
@@ -535,6 +542,11 @@ _VALIDATORS.update({
         ("adt-read-ref", "ordinal spelling"),
         ("adt-read-finding", "handle severity status check summary"),
         ("adt-read-finding-unchecked", "handle severity status summary"),
+        ("adt-findings-bundle", "name bundle_id"),
+        ("adt-findings-boundary", "handle stamp"),
+        ("adt-findings-row", "handle severity status state raised_handle raised_in raiser check summary"),
+        ("adt-findings-change", "transition handle relay seat commit reason"),
+        ("adt-findings-complete", "total holding"),
         ("adt-inbox-counts", "seat_address total answered unanswered imported"),
         ("adt-inbox-counts-range", "seat_address total answered unanswered imported"),
         ("adt-inbox-counts-more", "seat_address total answered unanswered imported shown lowest"),

@@ -54,6 +54,16 @@ Review completed work actively and independently before each merge.
 Confirm the exact head, the target revision and the combined result.
 Compare the changes with the approved scope and the acceptance criteria.
 Inspect the test records, the omissions, the required checks and every open finding, your own advisory findings included.
+For each bundle whose work is in the PR, run `adt findings <relay_id>` and compare the printed bundle name.
+For the bundle of the merge claim, use the relay ID of that claim.
+For each other bundle, use a relay ID that the Planner named, and compare the named bundles with the changes in the PR.
+The merge check covers only the bundle of the merge slip, so check the findings of each other bundle yourself.
+For each other bundle, also check that its implementation report exists and that its verification has the answer approve.
+Count a list only if it names the expected bundle and its last line starts with `complete:`.
+Only exit 0 or 3 is a result.
+A finding that the list marks as holding the merge counts as open here, also after a fix that nobody accepted yet.
+Run the command again directly before your verdict, and name the bundle, the totals and the `read through` number in it.
+A complete list grants nothing.
 Answer each open deferred request for this work that is assigned to you, under its original request and with its own evidence.
 Do not take over a request that is assigned to another reviewer.
 Give an explicit verdict for this head, target revision and combined result, and name the evidence.

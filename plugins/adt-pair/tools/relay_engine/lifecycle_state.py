@@ -1,11 +1,16 @@
 """Closed lifecycle observations, ordinary status values, and held discovery."""
 from collections.abc import Mapping
+from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from dataclasses import dataclass, field, replace
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 from shlex import quote
 import sqlite3
+import stat
 import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
@@ -14,7 +19,9 @@ from relay_engine import strings
 from relay_engine.lifecycle_lock import HolderRecord
 
 if TYPE_CHECKING:
-    from relay_engine.store_layout import ProjectRoute
+    from relay_engine.api_registry import FrozenApiRegistry
+    from relay_engine.api_client import ReadyFile
+    from relay_engine.store_layout import IncumbentRecord, ProjectRoute
 
 DownReason = Literal['ordinary', 'identity_unavailable', 'restore_blocked', 'unavailable']
 _CAUSES = ('store_job_open', 'catalogue_unopenable', 'catalogue_faulted', 'start_fault', 'ingest_fault')
@@ -616,7 +623,9 @@ def _locked_observation(root, path, identity_ok, identity_fault):
         return _unavailable(path=path, why='restore_blocked',
                             restore=RestoreAmbiguousObservation(error.job_ids),
                             line=(f'Restores of store {root} (jobs {", ".join(error.job_ids)}) '
-                                  'stopped while replacing the store. Run this command again.'))
+                                  'began to replace the store and did not finish. The engine cannot start. '
+                                  'Do not choose a backup. '
+                                  f'Leave {root} and every folder in {root}/recovery unchanged.'))
     except Exception as error:
         return _unavailable(
             path=path, why='restore_blocked', restore=RestoreCheckFailed(type(error).__name__),
@@ -627,9 +636,10 @@ def _locked_observation(root, path, identity_ok, identity_fault):
         return _unavailable(path=path, why='restore_blocked',
                             restore=RestoreUnfinished(unfinished.recovery_job_id, unfinished.backup),
                             line=(f'A restore of store {root} from {unfinished.backup} (job '
-                                  f'{unfinished.recovery_job_id}) stopped while replacing the store. '
-                                  f'Run adt store restore {quote(unfinished.backup)} --store-root '
-                                  f'{quote(root)} to finish it, then run this command again.'))
+                                  f'{unfinished.recovery_job_id}) began to replace the store and did not finish. '
+                                  'The engine cannot start. No adt command can finish it. '
+                                  f'Leave {root}, {root}/recovery/{unfinished.recovery_job_id} '
+                                  f'and {unfinished.backup} unchanged.'))
     clear = RestoreClear()
     if not identity_ok:
         return _unavailable(path=path, why='identity_unavailable', restore=clear,
@@ -743,3 +753,650 @@ def _observe_ready(ready, path, probe, deadline):
         line += f' The store is held: {", ".join(causes)}.'
     return _ordinary('running', line, pid=ready.pid, path=path, build=result.build_id,
                      store='held' if causes else 'serving', causes=causes, projects=projects)
+
+
+@dataclass(frozen=True, slots=True)
+class InstallIdentity:
+    layout: Literal['kit', 'plugin'] | None
+    launcher_path: str
+    launcher_target: str
+    interpreter: str
+    kit: str
+    build_id: str | None
+    schema_digest: str | None
+    monitor_sha256: str | None
+    monitor_paths: tuple[tuple[str, str | None], ...]
+    plugins: tuple[tuple[str | None, str | None], ...]
+    reason: str | None
+    registry: 'FrozenApiRegistry | None' = field(repr=False, compare=False)
+
+
+def _regular_bytes(path: Path, entry: os.stat_result) -> bytes:
+    if not stat.S_ISREG(entry.st_mode):
+        raise ValueError('not-regular')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not os.path.samestat(entry, os.fstat(fd)):
+            raise ValueError('file-changed')
+        chunks = []
+        while chunk := os.read(fd, 1024 * 1024):
+            chunks.append(chunk)
+        return b''.join(chunks)
+    finally:
+        os.close(fd)
+
+
+def launcher_state(home: Path, expected: bytes) -> str:
+    from relay_engine import account_layout
+
+    path = account_layout.launcher(home)
+    try:
+        entry = path.lstat()
+    except FileNotFoundError:
+        return 'missing'
+    except OSError:
+        return 'unreadable'
+    if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid():
+        return 'not-regular'
+    if not entry.st_mode & stat.S_IXUSR or not os.access(path, os.X_OK):
+        return 'not-executable'
+    try:
+        return 'ok' if _regular_bytes(path, entry) == expected else 'differs'
+    except (OSError, ValueError):
+        return 'unreadable'
+
+
+def plugin_tree_sha256(plugin_dir: Path) -> str | None:
+    """Hash the globally sorted inventory, independent of traversal order."""
+    pending = [plugin_dir / 'hooks', plugin_dir / 'tools']
+    files = []
+    try:
+        while pending:
+            directory = pending.pop()
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                return None
+            for path in directory.iterdir():
+                relative = path.relative_to(plugin_dir).as_posix().encode('utf-8')
+                if b'\n' in relative:
+                    return None
+                entry = path.lstat()
+                if stat.S_ISDIR(entry.st_mode):
+                    if path.name != '__pycache__':
+                        pending.append(path)
+                elif not stat.S_ISREG(entry.st_mode):
+                    return None
+                elif path.name != '__pycache__' and not path.name.endswith('.pyc'):
+                    digest = hashlib.sha256(_regular_bytes(path, entry)).hexdigest()
+                    files.append((relative, digest))
+    except (OSError, ValueError):
+        return None
+    result = hashlib.sha256()
+    for relative, digest in sorted(files):
+        result.update(digest.encode('ascii') + b' ' + relative + b'\n')
+    return result.hexdigest()
+
+
+def _plugin_manifest(folder: Path) -> Path | None:
+    for name in ('.claude-plugin', '.codex-plugin'):
+        path = folder / name / 'plugin.json'
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return path
+    return None
+
+
+def _install_layout(root: Path):
+    plugins = root / 'plugins'
+    try:
+        entry = plugins.lstat()
+    except FileNotFoundError:
+        manifest = _plugin_manifest(root)
+        return ('plugin', [(root, manifest)]) if manifest else (None, [])
+    if not stat.S_ISDIR(entry.st_mode):
+        return None, []
+    found = []
+    for folder in sorted(plugins.iterdir()):
+        mode = folder.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            raise ValueError('plugin-link')
+        if stat.S_ISDIR(mode):
+            manifest = _plugin_manifest(folder)
+            if manifest:
+                found.append((folder, manifest))
+    return 'kit', found
+
+
+def install_identity(tools_dir: Path, interpreter: str) -> InstallIdentity:
+    from relay_engine import account_layout, api_platform, api_schema, version
+
+    tools_dir = tools_dir.resolve()
+    try:
+        build = version.fingerprint(tools_dir)
+    except (version.FingerprintError, OSError):
+        build = None
+    # The pin can be unavailable while the registry still validates replies.
+    registry = None
+    try:
+        registry = api_platform.build_platform().registry
+        schema = api_schema.export_schema(registry, '3.0').digest
+    except Exception:
+        schema = None
+
+    reason = None
+    try:
+        layout, folders = _install_layout(tools_dir.parent)
+    except (OSError, ValueError):
+        layout, folders = None, []
+        reason = 'install-unreadable'
+    if layout is None and not reason:
+        reason = 'layout-unknown'
+    if build is None or schema is None:
+        reason = reason or 'install-unreadable'
+
+    monitors = [tools_dir / 'adapters/relay-monitor.py'] if layout == 'kit' else []
+    plugins = []
+    for folder, manifest in folders:
+        monitors.append(folder / 'tools/adapters/relay-monitor.py')
+        try:
+            data = json.loads(_regular_bytes(manifest, manifest.lstat()).decode('utf-8'))
+            name = data.get('name') if isinstance(data, dict) else None
+            if not isinstance(name, str) or not name:
+                name = None
+        except (ValueError, OSError):
+            name = None
+        digest = plugin_tree_sha256(folder)
+        if name is None or digest is None:
+            reason = reason or 'install-unreadable'
+        plugins.append((name, digest))
+
+    paths = []
+    for path in monitors:
+        try:
+            digest = hashlib.sha256(_regular_bytes(path, path.lstat())).hexdigest()
+        except (OSError, ValueError):
+            digest = None
+            reason = reason or 'install-unreadable'
+        paths.append((str(path), digest))
+    hashes = {digest for _, digest in paths}
+    monitor = None
+    if None not in hashes and len(hashes) == 1:
+        monitor = next(iter(hashes))
+    elif len(hashes) > 1:
+        reason = reason or 'monitor-copies-differ'
+    return InstallIdentity(
+        layout, str(account_layout.launcher(Path.home())), str((tools_dir / 'adt').resolve()),
+        interpreter, version.KIT_VERSION, build, schema, monitor,
+        tuple(paths), tuple(plugins), reason, registry)
+
+
+@dataclass(frozen=True, slots=True)
+class StoppedResult:
+    store_root: str
+    locator: str | None
+    reason: str | None
+    result: Literal['stopped', 'not-proven'] = 'not-proven'
+    exit: int = 4
+    checked_at: str | None = None
+    restore: RestoreUnfinished | RestoreAmbiguousObservation | None = field(default=None, repr=False)
+
+
+def _checked_at() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+
+def _locked_status(target) -> tuple[str, RestoreUnfinished | RestoreAmbiguousObservation | None]:
+    """Only ordinary down or a stopped store under the start lock proves absence."""
+    from relay_engine import store_cli, store_layout
+
+    try:
+        with store_cli.held_store(target.root, 'adt engine verify'):
+            observation = _locked_observation(target.root, target.ready_path, True, None)
+    except store_cli.StoreBusy:
+        return 'store-busy', None
+    except (store_layout.LayoutFault, OSError):
+        return 'identity-unavailable', None
+    restore = observation.restore_observation
+    if isinstance(restore, RestoreUnfinished):
+        return 'restore-unfinished', restore
+    if isinstance(restore, RestoreAmbiguousObservation):
+        return 'restore-ambiguous', restore
+    if not isinstance(restore, RestoreClear):
+        return 'restore-unchecked', None
+    if observation.state == 'stopped':
+        return 'stopped', None
+    if observation.state == 'down' and observation.down_reason == 'ordinary':
+        return 'down', None
+    return 'identity-unavailable', None
+
+
+def _locator_metadata(root):
+    from relay_engine import lifecycle_paths
+
+    with ExitStack() as stack:
+        directory = lifecycle_paths._open_directory(stack, root)
+        try:
+            data = lifecycle_paths._read_metadata(directory, lifecycle_paths._LIVE_LOCATOR, 8192)
+        except FileNotFoundError:
+            return None
+        if set(data) != {'arm', 'runtime', 'socket', 'ready', 'build', 'schema', 'instance'}:
+            raise ValueError('invalid live locator')
+        return data
+
+
+def observe_stopped(store_root: str) -> StoppedResult:
+    """Observe only metadata and the locked store. Never contact a service."""
+    from relay_engine import errors, lifecycle_paths
+
+    try:
+        root = lifecycle_paths.canonical_locator_root(store_root)
+    except (FileNotFoundError, NotADirectoryError):
+        return StoppedResult(store_root, None, 'no-store')
+    except (OSError, ValueError, RuntimeError):
+        return StoppedResult(store_root, None, 'identity-unavailable')
+    try:
+        if lifecycle_paths.read_held_locator(root) is not None:
+            return StoppedResult(root, None, 'held-present')
+    except (lifecycle_paths.HeldMetadataUnavailable, OSError, ValueError, RuntimeError):
+        return StoppedResult(root, None, 'held-invalid')
+    try:
+        target = lifecycle_paths.store_target(root)
+    except (lifecycle_paths.StoreUnreadable, errors.EngineError, OSError, ValueError):
+        return StoppedResult(root, None, 'identity-unavailable')
+    try:
+        if _locator_metadata(root) is not None:
+            return StoppedResult(root, 'ok', 'locator-present')
+    except (lifecycle_paths.HeldMetadataUnavailable, OSError, ValueError, RecursionError):
+        return StoppedResult(root, 'invalid', 'locator-invalid')
+    status, restore = _locked_status(target)
+    if status in ('down', 'stopped'):
+        return StoppedResult(root, 'missing', None, 'stopped', 0, _checked_at())
+    return StoppedResult(root, 'missing', status, restore=restore)
+
+
+@dataclass(frozen=True, slots=True)
+class _EngineIdentity:
+    pid: int | None = None
+    store_id: str | None = None
+    runtime_instance_id: str | None = None
+    build_id: str | None = None
+    schema_digest: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VerifyResult:
+    store_root: str
+    result: str
+    exit: int
+    reason: str | None
+    locator: str | None = None
+    publication: str | None = None
+    engine: _EngineIdentity = _EngineIdentity()
+    differs: tuple[str, ...] = ()
+    checked_at: str | None = None
+    restore: RestoreUnfinished | RestoreAmbiguousObservation | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _Publication:
+    root: str
+    directory: int
+    runtime: int
+    data: dict
+    arm: 'IncumbentRecord'
+    ready: 'ReadyFile'
+
+
+def _valid_member(registry, name, value):
+    from relay_engine import api_definitions, api_registry
+
+    checked = api_registry.validate_type(registry, api_definitions.TypeRef(name), value)
+    return not isinstance(checked, api_registry.ValidationFailure)
+
+
+def _read_ready(path, registry):
+    """Keep api_client.read_ready_file checks without exporting a local schema."""
+    from relay_engine import api_client
+
+    if not path:
+        raise api_client.LocalRefusal('endpoint_not_selected')
+    try:
+        target = Path(path).absolute()
+        parent = target.parent.stat()
+        entry = target.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+                or stat.S_IMODE(parent.st_mode) != 0o700
+                or not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid()
+                or entry.st_mode & 0o022):
+            raise api_client.LocalRefusal('ready_file_invalid')
+        with open(target, 'rb', opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW)) as stream:
+            if not os.path.samestat(entry, os.fstat(stream.fileno())):
+                raise api_client.LocalRefusal('ready_file_invalid')
+            data = json.loads(stream.read(16385))
+        if (type(data) is not dict
+                or not {'format', 'socket', 'store_id', 'build_id', 'schema_digest', 'pid'} <= set(data)
+                or data['format'] != 'adt-ready-v1' or type(data['socket']) is not str
+                or not Path(data['socket']).is_absolute()
+                or Path(data['socket']).resolve().parent != target.parent.resolve()
+                or not _valid_member(registry, 'OpaqueId', data['store_id'])
+                or not _valid_member(registry, 'Digest', data['build_id'])
+                or not _valid_member(registry, 'Digest', data['schema_digest'])
+                or type(data['pid']) is not int or data['pid'] < 1):
+            raise api_client.LocalRefusal('ready_file_invalid')
+        return api_client.ReadyFile(str(target), data['socket'], data['store_id'], data['build_id'],
+                                    data['schema_digest'], data['pid'])
+    except (OSError, ValueError, TypeError, KeyError):
+        raise api_client.LocalRefusal('ready_file_invalid') from None
+
+
+def _inode(info):
+    return [info.st_dev, info.st_ino]
+
+
+@contextmanager
+def _read_publication(root, registry):
+    """Retain the observed directories through the final publication check."""
+    from uuid import UUID
+    from relay_engine import lifecycle_paths, store_layout
+
+    with ExitStack() as stack:
+        directory = lifecycle_paths._open_directory(stack, root)
+        try:
+            data = lifecycle_paths._read_metadata(directory, lifecycle_paths._LIVE_LOCATOR, 8192)
+        except FileNotFoundError:
+            yield None
+            return
+        if set(data) != {'arm', 'runtime', 'socket', 'ready', 'build', 'schema', 'instance'}:
+            raise ValueError('invalid live locator')
+        arm = store_layout.IncumbentGuard._parse_record(store_layout._canonical_frame(data['arm']))
+        record = lifecycle_paths._read_metadata(directory, store_layout._INCUMBENT,
+                                                store_layout._INCUMBENT_LIMIT)
+        if record != data['arm'] or arm.phase != 'armed' or list(arm.root) != _inode(os.fstat(directory)):
+            raise ValueError('wrong live epoch')
+        lock = os.stat(arm.lock_name, dir_fd=directory, follow_symlinks=False)
+        if store_layout._owned_inode(lock) != arm.lock:
+            raise ValueError('wrong live lock')
+        owner = arm.owner
+        if UUID(owner.epoch).hex != data['instance']:
+            raise ValueError('wrong live instance')
+        runtime = lifecycle_paths._open_directory(stack, owner.runtime)
+        if _inode(os.fstat(runtime)) != data['runtime']:
+            raise ValueError('wrong live runtime')
+        ready_info = os.stat('ready.json', dir_fd=runtime, follow_symlinks=False)
+        sock_info = os.stat('api.sock', dir_fd=runtime, follow_symlinks=False)
+        if (_inode(ready_info) != data['ready'] or _inode(sock_info) != data['socket']
+                or not stat.S_ISSOCK(sock_info.st_mode) or sock_info.st_uid != os.geteuid()):
+            raise ValueError('wrong live publication')
+        ready = _read_ready(str(Path(owner.runtime) / 'ready.json'), registry)
+        if ((ready.store_id, ready.pid, ready.socket, ready.build_id, ready.schema_digest) !=
+                (arm.store, owner.pid, str(Path(owner.runtime) / 'api.sock'), data['build'], data['schema'])):
+            raise ValueError('wrong live endpoint')
+        yield _Publication(root, directory, runtime, data, arm, ready)
+
+
+def _recheck_publication(pub):
+    from relay_engine import lifecycle_paths, store_layout
+
+    data = pub.data
+    try:
+        return (lifecycle_paths._read_metadata(pub.directory, lifecycle_paths._LIVE_LOCATOR, 8192) == data
+                and lifecycle_paths._read_metadata(pub.directory, store_layout._INCUMBENT,
+                                                   store_layout._INCUMBENT_LIMIT) == data['arm']
+                and _inode(os.stat(pub.root, follow_symlinks=False)) == list(pub.arm.root)
+                and _inode(os.stat(pub.arm.owner.runtime, follow_symlinks=False)) == data['runtime']
+                and _inode(os.stat('ready.json', dir_fd=pub.runtime, follow_symlinks=False)) == data['ready']
+                and _inode(os.stat('api.sock', dir_fd=pub.runtime, follow_symlinks=False)) == data['socket'])
+    except (OSError, ValueError, RecursionError, lifecycle_paths.HeldMetadataUnavailable):
+        return False
+
+
+def _connect_once(pub, args, registry, deadline):
+    """Send only the caller's pins, after checking the owner on this socket."""
+    from secrets import randbelow
+    import socket
+    from relay_engine import api_definitions, api_wire, jcs, lifecycle_paths
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    request_id = str(1 + randbelow(api_definitions.MAX_UINT64))
+    request = jcs.jcs_encode({'request_id': request_id, 'op': 'protocol.connect', 'args': args})
+    owner = pub.arm.owner
+    decoder = api_wire.ApiFrameDecoder()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(remaining())
+        peer.connect(pub.ready.socket)
+        if (lifecycle_paths._peer_pid(peer) != owner.pid
+                or lifecycle_paths._native_identity(owner.pid) != (owner.birth, owner.boot)):
+            raise ValueError('wrong live peer')
+        peer.settimeout(remaining())
+        peer.sendall(len(request).to_bytes(4, 'big') + request)
+        while True:
+            peer.settimeout(remaining())
+            fragment = peer.recv(4096)
+            remaining()
+            if not fragment:
+                raise ValueError('missing reply')
+            frames = decoder.feed(fragment)
+            if frames:
+                break
+        if len(frames) != 1:
+            raise ValueError('invalid frame count')
+        decoder.finish()
+        reply = api_wire.strict_json_loads(frames[0])
+    if (type(reply) is not dict or reply.get('request_id') != request_id
+            or set(reply) not in ({'request_id', 'result'}, {'request_id', 'error'})):
+        raise ValueError('invalid reply')
+    key, name = ('result', 'ConnectResult') if 'result' in reply else ('error', 'ApiError')
+    if not _valid_member(registry, name, reply[key]):
+        raise ValueError('invalid reply member')
+    return reply
+
+
+def _connect_args(build, schema):
+    args = {'supported': {'min': '3.0', 'max': '3.0'}}
+    if build is not None:
+        args['required_build_id'] = build
+    if schema is not None:
+        args['required_schema_digest'] = schema
+    return args
+
+
+def _reply_matches(pub, answer, build, schema):
+    return (answer['protocol'] == '3.0' and answer['store_id'] == pub.arm.store
+            and answer['runtime_instance_id'] == pub.data['instance']
+            and (build is None or answer['build_id'] == build)
+            and (schema is None or answer['schema_digest'] == schema))
+
+
+def _confirmed_pin(cause, args):
+    field = cause['field']
+    return (args.get('required_' + field) == cause['required']
+            and cause['required'] != cause['actual'])
+
+
+def _second_schema(pub, install, build, deadline, after_connection):
+    """Only the original owner can add a schema to a confirmed build difference."""
+    schema = install.schema_digest
+    if schema is None:
+        return None
+    args = _connect_args(None, schema)
+    try:
+        reply = _connect_once(pub, args, install.registry, deadline)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    if after_connection:
+        after_connection(6)
+    if 'result' in reply:
+        return schema if _reply_matches(pub, reply['result'], build, schema) else None
+    cause = reply['error']['cause']
+    if cause['kind'] == 'runtime_not_ready':
+        return schema
+    if cause['kind'] == 'pin_mismatch' and _confirmed_pin(cause, args):
+        return cause['actual']
+    return None
+
+
+def _compare_engine(pub, install, deadline, after_connection):
+    """Return confirmed engine fields, differences, and the first reply fault."""
+    build, schema = install.build_id, install.schema_digest
+    args = _connect_args(build, schema)
+    engine = _EngineIdentity(pid=pub.arm.owner.pid)
+    try:
+        reply = _connect_once(pub, args, install.registry, deadline)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return engine, (), 'connection-unavailable'
+    if after_connection:
+        after_connection(5)
+    if 'result' in reply:
+        answer = reply['result']
+        if not _reply_matches(pub, answer, build, schema):
+            return engine, (), 'reply-inconsistent'
+        # Only a requested pin has proved equality. Keep an omitted pin unknown.
+        return (_EngineIdentity(engine.pid, answer['store_id'], answer['runtime_instance_id'],
+                                build, schema), (), None)
+    cause = reply['error']['cause']
+    if cause['kind'] == 'runtime_not_ready':
+        return replace(engine, build_id=build, schema_digest=schema), (), 'not-ready'
+    if cause['kind'] != 'pin_mismatch':
+        return engine, (), 'connection-refused'
+    if not _confirmed_pin(cause, args):
+        return engine, (), 'reply-inconsistent'
+    actual = cause['actual']
+    if cause['field'] == 'schema_digest':
+        return replace(engine, build_id=build, schema_digest=actual), ('schema_digest',), None
+    confirmed = _second_schema(pub, install, actual, deadline, after_connection)
+    differs = ('build_id',)
+    if confirmed is not None and confirmed != schema:
+        differs += ('schema_digest',)
+    return replace(engine, build_id=actual, schema_digest=confirmed), differs, None
+
+
+def _publication_state(pub, engine):
+    if not _recheck_publication(pub):
+        return 'changed'
+    if ((engine.build_id is not None and engine.build_id != pub.ready.build_id)
+            or (engine.schema_digest is not None and engine.schema_digest != pub.ready.schema_digest)):
+        return 'stale'
+    if engine.build_id is not None and engine.schema_digest is not None:
+        return 'ok'
+    return None
+
+
+def verify_live(store_root: str, install: InstallIdentity, *, deadline: float,
+                after_connection=None) -> VerifyResult:
+    """Verify the selected engine independently of the launcher decision."""
+    from relay_engine import api_client, errors, lifecycle_paths, store_layout
+
+    reason = install.reason
+    if install.registry is None or install.build_id is None or install.schema_digest is None:
+        reason = reason or 'install-unreadable'
+    try:
+        root = lifecycle_paths.canonical_locator_root(store_root)
+    except (FileNotFoundError, NotADirectoryError):
+        return VerifyResult(store_root, 'not-proven', 4, reason or 'no-store')
+    except (OSError, ValueError, RuntimeError):
+        return VerifyResult(store_root, 'not-proven', 4, reason or 'identity-unavailable')
+    if install.registry is None:
+        return VerifyResult(root, 'not-proven', 4, reason)
+    held = probe_held_diagnostic(root, deadline=deadline)
+    if held.kind not in ('absent', 'stale_safe'):
+        return VerifyResult(root, 'not-proven', 4, reason or 'held-unproven')
+
+    with ExitStack() as stack:
+        try:
+            pub = stack.enter_context(_read_publication(root, install.registry))
+        except (api_client.LocalRefusal, store_layout.LayoutFault, lifecycle_paths.HeldMetadataUnavailable,
+                OSError, ValueError, TypeError, RecursionError):
+            locator = 'invalid'
+        else:
+            locator = 'ok' if pub is not None else 'missing'
+        if locator != 'ok':
+            if held.kind == 'stale_safe':
+                return VerifyResult(root, 'not-proven', 4, reason or 'held-unproven', locator)
+            try:
+                target = lifecycle_paths.store_target(root)
+            except (lifecycle_paths.StoreUnreadable, errors.EngineError, OSError, ValueError):
+                status, restore = 'identity-unavailable', None
+            else:
+                status, restore = _locked_status(target)
+            if reason is None and status in ('stopped', 'down'):
+                return VerifyResult(root, 'not-running', 3, status, locator)
+            return VerifyResult(root, 'not-proven', 4, reason or status, locator,
+                                restore=restore if reason is None else None)
+
+        engine, differs, fault = _compare_engine(pub, install, deadline, after_connection)
+        publication = _publication_state(pub, engine)
+
+    if differs:
+        return VerifyResult(root, 'mismatch', 1, None, locator, publication, engine, differs)
+    if publication == 'changed':
+        fault = 'owner-changed'
+    elif publication == 'stale':
+        fault = 'publication-stale'
+    if reason or fault or publication != 'ok':
+        return VerifyResult(root, 'not-proven', 4, reason or fault or 'identity-unavailable',
+                            locator, publication, engine)
+    return VerifyResult(root, 'match', 0, None, locator, publication, engine, checked_at=_checked_at())
+
+
+@dataclass(frozen=True, slots=True)
+class _LauncherProcess:
+    pid: int
+    kind: str
+    target: str
+
+
+@dataclass(frozen=True, slots=True)
+class IdleResult:
+    result: Literal['idle', 'busy', 'not-proven'] = 'not-proven'
+    exit: int = 4
+    checked_at: str | None = None
+    processes: tuple[_LauncherProcess, ...] = ()
+
+
+def scan_idle(uid: int, *, list_processes) -> IdleResult:
+    """Inspect one account snapshot. Never include unrelated arguments in the result."""
+    from relay_engine import account_layout
+
+    if list_processes is None:
+        return IdleResult()
+    try:
+        listing = list_processes(uid)
+    except Exception:
+        return IdleResult()
+    if not isinstance(listing, bytes):
+        return IdleResult()
+
+    own_pid = os.getpid()
+    saw_self = False
+    matches = []
+    suffixes = ('/tools/adt', '/' + account_layout.LAUNCHER)
+    try:
+        for row in os.fsdecode(listing).split('\n'):
+            if not row:
+                continue
+            fields = row.split()
+            if not fields or not fields[0].isascii() or not fields[0].isdecimal():
+                return IdleResult()
+            pid = int(fields[0])
+            if pid == own_pid:
+                saw_self = True
+            for target, kind in zip(fields[1:], fields[2:]):
+                if target.endswith(suffixes) and kind in ('hook', 'act'):
+                    path = os.fsencode(target).decode('utf-8', errors='backslashreplace')
+                    matches.append(_LauncherProcess(pid, kind, path))
+                    break
+    except ValueError:
+        return IdleResult()
+
+    # Require the caller even when no launcher matched. This cannot prove completeness.
+    if not saw_self:
+        return IdleResult()
+    if matches:
+        return IdleResult('busy', 1, _checked_at(), tuple(matches))
+    return IdleResult('idle', 0, _checked_at())
