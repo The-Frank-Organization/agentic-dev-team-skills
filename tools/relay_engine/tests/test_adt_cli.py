@@ -164,7 +164,7 @@ class PrCommandTests(unittest.TestCase):
     head = 'a' * 40
 
     def invoke(self, *, route=None, gh='ok', head=None, slip=None, pr='21',
-               gh_environment=None, claim_outcome='claimed'):
+               gh_environment=None, claim_outcome='claimed', branch='topic', cross=False):
         from relay_engine import api_client
 
         source = Path(__file__).resolve().parents[2] / 'adt'
@@ -191,7 +191,7 @@ class PrCommandTests(unittest.TestCase):
             def close(client):
                 client.closed = True
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:  # The gh stub must run. TMPDIR can be noexec.
             root = Path(directory).resolve()
             with patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
                             clear=True):
@@ -200,8 +200,10 @@ class PrCommandTests(unittest.TestCase):
             bin_dir.mkdir()
             receipt = root / 'gh-receipt'
             if gh != 'absent':
-                payload = json.dumps({'headRefName': 'topic', 'baseRefName': 'v3',
-                                      'headRefOid': head or self.head})
+                reply = {'headRefName': branch, 'baseRefName': 'v3', 'headRefOid': head or self.head}
+                if cross is not ...:
+                    reply['isCrossRepository'] = cross
+                payload = json.dumps(reply)
                 result = {
                     'ok': ('', payload, 0),
                     'signed-out': ('not logged into any GitHub hosts', '', 4),
@@ -247,10 +249,11 @@ class PrCommandTests(unittest.TestCase):
                       patch.object(subprocess, 'run', side_effect=launch),
                       patch.object(api_client, 'read_ready_file', return_value=object()),
                       patch.object(api_client, 'read_key_file',
-                                   return_value=SimpleNamespace(key_id='key', key_secret='stub-secret')),
+                                   return_value=SimpleNamespace(key_id='key', key_secret='stub-secret')) as read_key,
                       patch.object(api_client.ApiClient, 'open', return_value=service),
                       redirect_stdout(out), redirect_stderr(err), self.assertRaises(SystemExit) as ended):
                     runpy.run_path(str(source), run_name='__main__')
+                self.read_key = read_key
             finally:
                 os.chdir(before)
             record = receipt.read_text().splitlines() if receipt.exists() else []
@@ -258,7 +261,8 @@ class PrCommandTests(unittest.TestCase):
 
     def check_refusal(self, result, line, *, launched=False):
         code, out, err, calls, launches, _, root = result
-        self.assertNotEqual(code, 0)
+        self.read_key.assert_not_called()
+        self.assertEqual(code, 1)
         self.assertFalse(out)
         self.assertIn(line, err)
         self.assertEqual(calls, [('checkout.route', {'git_common_dir': root + '/.git'})])
@@ -277,7 +281,7 @@ class PrCommandTests(unittest.TestCase):
 
     def test_exact_id_with_a_different_short_name_reaches_gh(self):
         code, out, err, calls, launches, record, root = self.invoke()
-        command = ['gh', 'pr', 'view', '21', '--json', 'headRefName,baseRefName,headRefOid']
+        command = ['gh', 'pr', 'view', '21', '--json', 'headRefName,baseRefName,headRefOid,isCrossRepository']
         self.assertEqual((code, err), (0, ''))
         self.assertIn('claimed', out)
         self.assertIn('claim-id', out)
@@ -287,8 +291,79 @@ class PrCommandTests(unittest.TestCase):
             ('checkout.route', {'git_common_dir': root + '/.git'}),
             ('session.resume', {'session_id': 'stub-session', 'key_id': 'key', 'key_secret': 'stub-secret'}),
             ('authority.pr-claim', {'pr': '21', 'repository_id': self.repository_id,
-                                    'head': self.head, 'head_branch': 'topic', 'target_branch': 'v3'}),
+                                    'head': self.head, 'head_branch': 'refs/heads/topic', 'target_branch': 'v3'}),
         ])
+
+    def assert_claim_branch(self, branch):
+        code, _, err, calls, *_ = self.invoke(branch=branch)
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual([op for op, args in calls],
+                         ['checkout.route', 'session.resume', 'authority.pr-claim'])
+        self.assertEqual(calls[-1][1]['head_branch'], 'refs/heads/' + branch)
+
+    def assert_local(self, code, remedy, **kwargs):
+        result = self.invoke(**kwargs)
+        self.check_refusal(result, code, launched=True)
+        self.assertEqual(json.loads(result[2]), {'local': code, 'remedy': remedy})
+
+    def test_full_ref_payload(self):
+        for branch in ('x', 'refs/x', 'refs/heads/x'):
+            with self.subTest(branch=branch):
+                self.assert_claim_branch(branch)
+
+    fork = ("The PR's source branch is in another repository, for example a fork. "
+            "ADT can claim a PR only when its source and target branches are in the same repository.")
+    invalid_head = "gh returned HEAD as the PR's source branch name. Check the PR's source branch, then try again."
+
+    def test_cross_repository_true_refused(self):
+        self.assert_local('pr-cross-repository', self.fork, cross=True)
+
+    def test_cross_repository_unconfirmed_refused(self):
+        for cross in (..., None, 'false', 0, 0.0, 1):
+            with self.subTest(cross=cross):
+                self.assert_local('pr-cross-repository',
+                                  "ADT could not confirm that the PR's source and target branches are in "
+                                  "the same repository. Check what gh pr view returns for isCrossRepository, "
+                                  "then try again.", cross=cross)
+
+    def test_cross_repository_false_passes(self):
+        code, _, err, calls, *_ = self.invoke(cross=False)
+        self.assertEqual((code, err, calls[-1][0]), (0, '', 'authority.pr-claim'))
+
+    def test_head_branch_head_refused(self):
+        self.assert_local('pr-head-branch-invalid', self.invalid_head, branch='HEAD')
+
+    def test_full_ref_length_boundary(self):
+        for size in (4085, 4086):
+            for wide in (0, 1):
+                with self.subTest(size=size, wide=wide):
+                    branch = 'é' * wide + 'a' * (size - wide)
+                    if size == 4085:
+                        self.assert_claim_branch(branch)
+                    else:
+                        self.assert_local('pr-head-branch-invalid',
+                                          "The PR's source branch name is longer than 4085 characters. Use a shorter branch name.",
+                                          branch=branch)
+        self.assert_local('gh-reply', 'gh returned an invalid PR reply.', branch='é' * 12 + 'a' * 4073)
+
+    def test_refusal_order(self):
+        other = 'b' * 40
+        with self.subTest(first='repository'):
+            self.assert_local('pr-cross-repository', self.fork, cross=True, head=other)
+        with self.subTest(first='oid'):
+            self.assert_local('pr-head-mismatch',
+                              f'PR head {other} differs from requested head {self.head}. '
+                              'The PR may belong to another repository.', head=other, branch='HEAD')
+        with self.subTest(first='branch'):
+            self.assert_local('pr-head-branch-invalid', self.invalid_head, branch='HEAD')
+
+    def test_malformed_reply_path_kept(self):
+        for mode, code in (('absent', 'gh-missing'), ('signed-out', 'gh-auth'), ('timeout', 'gh-timeout'),
+                           ('failed', 'gh-failed'), ('invalid', 'gh-reply'), ('missing-field', 'gh-reply')):
+            with self.subTest(mode=mode):
+                result = self.invoke(gh=mode, cross=True)
+                self.check_refusal(result, code, launched=True)
+                self.assertEqual(json.loads(result[2])['local'], code)
 
     def test_gh_clears_forced_color_and_tty(self):
         environment = {}
@@ -315,10 +390,27 @@ class PrCommandTests(unittest.TestCase):
 
     def test_nonclaimed_pr_outcome_exits_one(self):
         code, out, err, calls, launches, _, _ = self.invoke(claim_outcome='not-planner')
-        self.assertEqual((code, err), (1, ''))
-        self.assertIn('not-planner', out)
+        self.assertEqual(code, 1)
+        self.assertEqual(out, '{"outcome":"not-planner"}\n')
         self.assertEqual(calls[-1][0], 'authority.pr-claim')
         self.assertEqual(len(launches), 1)
+        remedy = (
+            "This seat cannot file the claim for this PR. If a pair team opened the bundle, "
+            "the Planner of that team files the claim. If not, the Planner of the pair team "
+            "that holds the PR's source branch files it, and the seat that holds the branch "
+            "needs a live implement slip for this bundle and repository. An open claim for the PR "
+            "can be filed again only by the seat that filed it, for the same bundle and the same "
+            "branch holder. Check the project, team, role and state of this seat, and any open "
+            "claim for this PR, before you try again."
+        )
+        self.assertEqual(err, '{"local":"pr-claim-not-planner","remedy":"' + remedy + '"}\n')
+
+    def test_other_claim_outcomes_have_no_planner_text(self):
+        for outcome in ('no-orchestrator', 'no-reviewer', 'reviewer-withheld',
+                        'head-branch-unbound', 'repository-unknown'):
+            with self.subTest(outcome=outcome):
+                code, _, err, _, _, _, _ = self.invoke(claim_outcome=outcome)
+                self.assertEqual((code, err), (1, ''))
 
     def test_request_slip_refusals_exit_one(self):
         for answer in ({'decision': 'deny', 'code': 'authority.denied', 'remedy': 'ask the operator'},
@@ -775,7 +867,8 @@ class AdtTests(unittest.TestCase):
                           'installed_serve_process', 'lifecycle_hooks', 'checkout_hooks'})
         self.assertEqual(
             ast.unparse(keywords['lifecycle_hooks']),
-            "{'prove': _default_terminal_prove, 'confirm_live': confirm_with_service, 'manager_start': _start_manager}",
+            "{'prove': _default_terminal_prove, 'confirm_live': confirm_with_service, 'manager_start': _start_manager, "
+            "'list_processes': _list_processes}",
         )
         mode = keywords['installed_serve_process']
         self.assertIsInstance(mode, ast.Constant)
@@ -1741,7 +1834,7 @@ class RunningEngineTests(unittest.TestCase):
                     if tier == 'flag':
                         env['ADT_READY_FILE'] = self.store.ready.path
                     with (self.subTest(command=args[:2], tier=tier), patch.dict(os.environ, env),
-                          patch.object(window_record, 'read', return_value=record if tier == 'window' else None)):
+                          patch.object(window_record, 'read_checked', return_value=record if tier == 'window' else window_record.Absent())):
                         self.command(*args, *flags)
                         self.assertEqual(reached, [other.ready.path])
                         lookup.assert_not_called()

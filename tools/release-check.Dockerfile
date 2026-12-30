@@ -6,9 +6,11 @@ FROM python:3.11-slim@sha256:db20d8506e2f15b6db39b40b6015ca46bae855dec6dd326d462
 
 # git: engine tests and the preflight read history; bash: test-adapter.sh;
 # zsh: test_relay_monitor's shell-inertness tests run hints in zsh (early run, 2026-11-04);
-# openssh-client: ssh-keygen for the owner-start and daemon-join signing tests (Batch 15 P7).
+# openssh-client: ssh-keygen for the owner-start and daemon-join signing tests (Batch 15 P7);
+# procps: /bin/ps for the tests that read the real process list. The build runs it once.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git bash zsh openssh-client \
+    && apt-get install -y --no-install-recommends git bash zsh openssh-client procps \
+    && /bin/ps -ww -U 0 -o pid=,args= \
     && rm -rf /var/lib/apt/lists/*
 
 # The runner passes the host's UID:GID with --user; the engine reads the home from the

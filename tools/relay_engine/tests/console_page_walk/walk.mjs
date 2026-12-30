@@ -653,7 +653,113 @@ async function unnamedReviewer(page, requests, available) {
   await waiverHistory(requests);
 }
 
+function checkFileNames(rows, labels) {
+  assert.equal(rows.length, labels.length);
+  rows.forEach((text, i) => {
+    const [number, label] = text.split(' · ');
+    assert.equal(number, 'File ' + (i + 1));
+    assert.equal(label, labels[i], 'File ' + (i + 1) + ' name: ' + label);
+  });
+}
+
+function expectedPartial(result) {
+  const messages = new Set();
+  for (const entry of result.missing) {
+    const { number, request_index, review_handle } = entry;
+    switch (entry.field) {
+      case 'claim_subject': messages.add('the approval subject'); break;
+      case 'claim_approver_address': messages.add('who filed this approval'); break;
+      case 'reviewer_address': messages.add('the reviewer name'); break;
+      case 'can_answer': messages.add('whether the reviewer can answer'); break;
+      case 'file_label': messages.add('the name of file ' + number); break;
+      case 'file_repository': messages.add('the repository of file ' + number); break;
+      case 'request_subject':
+        messages.add('the subject of request #' + result.requests[Number(request_index) - 1].handle);
+        break;
+      case 'objection_reviewer_address': messages.add('who filed objection #' + review_handle); break;
+      case 'objection_claim_approver_address': {
+        const objection = result.objections.find(row => row.review_handle === review_handle);
+        messages.add('who filed approval #' + objection.claim_handle);
+        break;
+      }
+      default: assert.fail('Unknown missing field ' + entry.field);
+    }
+  }
+  return messages.size ? ['v3 could not read part of this approval: ' + [...messages].join(', ') + '.'] : [];
+}
+
+// Only a disposable runner has the six exported scenarios. --validate rejects their names without those files.
+function renderContext(source, mode, missingCount, unreadable) {
+  return async (page, requests) => {
+    const file = new URL('./scenarios/waiver_' + source + '_' + mode + '.json', import.meta.url);
+    const data = JSON.parse(readFileSync(file, 'utf8'))['queue.context'][0].body.result;
+    assert.equal(data.files.length, 1170);
+    assert.equal(data.requests.length, 1170);
+    assert.equal(data.objections.length, 64);
+    assert.equal(data.missing.length, missingCount);
+    const unknown = new Set(data.missing.filter(row => row.field === 'file_label').map(row => row.number));
+    assert.equal(unknown.size, unreadable);
+    const labels = data.files.map((row, i) => {
+      assert.equal(row.number, String(i + 1));
+      assert.equal(row.label_state, 'shown');
+      assert.equal(row.label === null, unknown.has(row.number));
+      return unknown.has(row.number) ? 'name unavailable' : row.label;
+    });
+
+    await page.goto(launchUrl());
+    await queueReady(page, 1);
+    assert.equal(await queueRows(page).count(), 1);
+    await button(queueRows(page), 'Open: Approval 1').click();
+    await heading(page, 'Approval 1').waitFor();
+    assert.equal(await task4Finding(page, 'What this approval covers').count(), 1,
+      'C-1: the verification detail must identify the scope of this approval');
+    const area = verification(page);
+    await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+    const reads = contextRequests(requests);
+    assert.equal(reads.length, 1);
+    assert.deepEqual(reads[0].postDataJSON(), { item_id: data.item_id });
+    const files = area.locator('ul[aria-label="Files"] > li');
+    const first = await files.allTextContents();
+    assert.equal(first.length, 32);
+    await button(area, 'Show all 1170 files').click();
+    const rows = await files.allTextContents();
+    checkFileNames(rows, labels);
+    assert.deepEqual(rows.slice(0, 32), first);
+    assert.equal(contextRequests(requests).length, 1);
+    for (const [i, row] of data.files.entries()) {
+      const request = data.requests[Number(row.request_index) - 1];
+      const repo = row.repository === null ? '' : ' · ' + row.repository;
+      assert.equal(rows[i], 'File ' + row.number + ' · ' + labels[i] + repo +
+        ' · from #' + request.handle + ': ' + (request.subject ?? 'subject unavailable') +
+        ' · version ' + row.digest.slice(0, 12) + ' · ' + row.digest);
+    }
+
+    const by = address => address === null ? ' (approver unavailable)' : ' by ' + address;
+    const claim = data.claim;
+    const paragraphs = await area.locator('p').allTextContents();
+    assert.deepEqual(paragraphs.filter(line => line.startsWith('Approval #')),
+      ['Approval #' + claim.handle + by(claim.approver_address) + ': ' + (claim.subject ?? 'subject unavailable')]);
+    assert.deepEqual(paragraphs.filter(line => line.startsWith('v3 could not read part')), expectedPartial(data));
+    const objections = area.locator('ul[aria-label="Earlier objections on these exact files"] > li');
+    const texts = await objections.allTextContents();
+    assert.equal(texts.length, 64);
+    for (const [i, row] of data.objections.entries()) {
+      const who = row.reviewer_address === null ? ' (reviewer unavailable)' : ' by ' + row.reviewer_address;
+      assert.equal(texts[i], '#' + row.review_handle + ' ' + row.verdict + who +
+        ' on approval #' + row.claim_handle + by(row.claim_approver_address) + ', for files ' + row.files.join(', '));
+    }
+    assert.equal(contextRequests(requests).length, 1);
+    await waiverHistory(requests);
+  };
+}
+
 const waiverWalks = {
+  waiver_real_full: renderContext('real', 'full', 0, 0),
+  waiver_real_missing: renderContext('real', 'missing', 3642, 1170),
+  waiver_real_mixed: renderContext('real', 'mixed', 1202, 585),
+  waiver_synthetic_full: renderContext('synthetic', 'full', 0, 0),
+  waiver_synthetic_missing: renderContext('synthetic', 'missing', 3642, 1170),
+  waiver_synthetic_mixed: renderContext('synthetic', 'mixed', 1819, 585),
   async waiver_unnamed_available(page, requests) {
     await unnamedReviewer(page, requests, true);
   },
@@ -680,9 +786,9 @@ const waiverWalks = {
       'If you wait: this approval stays held until payments.reviewer answers or you waive it.');
     assert.equal(await task4Finding(page, 'Earlier objections on these exact files').count(), 0);
     await button(page, 'Read again').click();
-    await exactLine(page, '#503 must-revise by payments.reviewer503 on approval #403 by payments.planner, for files 1');
+    await exactLine(page, '#503 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1');
     assert.equal(contextRequests(requests).length, 2);
-    await checkRenderedLine(page, 'C-19 new objection', '#503 must-revise by payments.reviewer503 on approval #403 by payments.planner, for files 1', '#502 must-revise by payments.reviewer503 on approval #403 by payments.planner, for files 1');
+    await checkRenderedLine(page, 'C-19 new objection', '#503 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1', '#502 must-revise by payments503.reviewer on approval #403 by payments.planner, for files 1');
     await waiverHistory(requests);
   },
   async waiver_files(page, requests) {
@@ -715,27 +821,32 @@ const waiverWalks = {
     await checkRenderedLine(page, 'C-6 total versus shown', '70 objections. The newest 64 are listed.', '64 objections. The newest 64 are listed.');
     const objections = area.getByRole('list', { name: 'Earlier objections on these exact files', exact: true });
     assert.equal(await objections.getByRole('listitem').count(), 64);
-    await exactLine(page, '#500 must-revise by payments.reviewer500 on approval #400 by operator, for files 1, 2');
-    await exactLine(page, '#499 must-revise by payments.reviewer499 on approval #44 by payments.planner, for files 3, 4');
+    await exactLine(page, '#500 must-revise by payments500.reviewer on approval #400 by operator, for files 1, 2');
+    await exactLine(page, '#499 must-revise by payments499.reviewer on approval #44 by payments.planner, for files 3, 4');
     assert.equal(contextRequests(requests).length, 1);
     await waiverHistory(requests);
   },
   async waiver_partial(page, requests) {
     await waiverOpen(page);
+    const area = verification(page);
+    await area.getByText(/^Read at /).waitFor({ timeout: 60000 });
+    checkFileNames(await area.locator('ul[aria-label="Files"] > li').allTextContents(),
+      ['Guide.md', 'name withheld', 'name unavailable']);
+    await exactLine(page, 'One waiver covers all 3 files of this approval, including any not shown.');
     await exactLine(page, 'v3 could not read whether the reviewer can answer.');
     await exactLine(page, 'Approval #44 (approver unavailable): Check <approval> 1');
     const text = await verification(page).innerText();
     assert.doesNotMatch(text, /\b(null|None|system)\b|payments\.reviewer\b/);
     const partial = 'v3 could not read part of this approval: the reviewer name, whether the reviewer can answer, ' +
-      'who filed this approval, the subject of request #31, the repository of file 1, who filed objection #503, ' +
+      'who filed this approval, the subject of request #31, the repository of file 1, the name of file 3, who filed objection #503, ' +
       'who filed approval #402, who filed objection #501, who filed approval #401.';
     const warnings = await verification(page).locator('p').filter({ hasText: /^v3 could not read part/ }).allTextContents();
     rejectWrongFact('T1 split partial line', rows => assert.deepEqual(rows, [partial]), warnings,
       partial.split(', the subject').map((part, i) => i ? 'the subject' + part : part));
     for (const row of [
-      '#504 must-revise by payments.reviewer504 on approval #404 by payments.planner, for files 1',
+      '#504 must-revise by payments504.reviewer on approval #404 by payments.planner, for files 1',
       '#503 must-revise (reviewer unavailable) on approval #403 by payments.planner, for files 1',
-      '#502 must-revise by payments.reviewer502 on approval #402 (approver unavailable), for files 1',
+      '#502 must-revise by payments502.reviewer on approval #402 (approver unavailable), for files 1',
       '#501 must-revise (reviewer unavailable) on approval #401 (approver unavailable), for files 1',
     ]) await exactLine(page, row);
     await waiverControls(page, true, waiverWords.covered);
@@ -780,7 +891,7 @@ const waiverWalks = {
     await exactLine(page, a);
     assert.match(await verification(page).innerText(), /from #31: Check <source> 1/);
     assert.equal(await task4Finding(page, b).count(), 0);
-    await exactLine(page, '#510 must-revise by payments.reviewer510 on approval #410 by payments.planner, for files 1');
+    await exactLine(page, '#510 must-revise by payments510.reviewer on approval #410 by payments.planner, for files 1');
     await page.getByLabel('Why, optional').fill('Only A.');
     const result = page.waitForResponse(async r => r.url().includes('/api/read/queue.get?') &&
       (await r.json()).result.item.state === 'superseded');

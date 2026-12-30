@@ -121,6 +121,26 @@
   },
   {
     "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.test_interrupt_stops_reader_and_git.<script>",
+    "call": "exec /bin/sleep 30",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "Git stays alive until the interruption. The launcher ends by itself if cleanup fails.",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
+    "function": "HookFileTests.test_interrupt_stops_reader_and_git",
+    "call": "['/bin/sleep', '30']",
+    "value": 30.0,
+    "unit": "s",
+    "count": 1,
+    "reason": "An unrelated child must survive the group signal. The test ends it in finally.",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_hook_files.py",
     "function": "HookFileTests.test_replaced_clone_hooks_untouched.<script>",
     "call": "while [ ! -e DYNAMIC_VALUE ]; do /bin/sleep .02; done",
     "value": 0.02,
@@ -291,22 +311,22 @@
   },
   {
     "file": "tools/adapters/tests/test_relay_monitor.py",
-    "function": "hold_owner_lock.<script>",
-    "call": "time.sleep(60)",
-    "value": 60,
-    "unit": "s",
-    "count": 1,
-    "reason": "child scenario, held gate or simulated delay for owner review",
-    "class": "D"
-  },
-  {
-    "file": "tools/adapters/tests/test_relay_monitor.py",
     "function": "FollowProcessMixin.spawn",
     "call": "p.wait(timeout=10)",
     "value": 10,
     "unit": "s",
     "count": 1,
     "reason": "forced cleanup after the fixture ends",
+    "class": "D"
+  },
+  {
+    "file": "tools/adapters/tests/test_relay_monitor.py",
+    "function": "FollowProcessMixin.spawn_api_follower.<script>.unavailable",
+    "call": "time.sleep(max(0, deadline - time.monotonic()))",
+    "value": null,
+    "unit": "s",
+    "count": 1,
+    "reason": "T3 simulates an unavailable service until the caller's wait or resume deadline.",
     "class": "D"
   },
   {
@@ -1841,16 +1861,6 @@
   },
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
-    "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint.<script>",
-    "call": "time.sleep(4)",
-    "value": 4,
-    "unit": "s",
-    "count": 1,
-    "reason": "child scenario, held gate or simulated delay for owner review",
-    "class": "D"
-  },
-  {
-    "file": "tools/relay_engine/tests/test_api_service.py",
     "function": "ApiServiceTests.test_child_start_wait_accepts_delayed_endpoint",
     "call": "child.wait(timeout=5)",
     "value": 5,
@@ -1868,6 +1878,26 @@
     "count": 1,
     "reason": "child must stay alive beyond the observation window per 025137",
     "class": "D"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child",
+    "call": "self._wait_for_child_start(child, timeout=1)",
+    "value": 1,
+    "unit": "s",
+    "count": 1,
+    "reason": "expected expiry or nonblocking observation",
+    "class": "E"
+  },
+  {
+    "file": "tools/relay_engine/tests/test_api_service.py",
+    "function": "ApiServiceTests.test_child_start_wait_rejects_silent_child",
+    "call": "self.assertLess(elapsed, 6)",
+    "value": 6,
+    "unit": "s",
+    "count": 1,
+    "reason": "elapsed-time contract for owner review",
+    "class": "F"
   },
   {
     "file": "tools/relay_engine/tests/test_api_service.py",
@@ -3920,6 +3950,16 @@
     "class": "D"
   },
   {
+    "file": "tools/relay_engine/tests/test_store_rechain.py",
+    "function": "TestNewFolderPass.run_pass",
+    "call": "17",
+    "value": 17,
+    "unit": "ms",
+    "count": 1,
+    "reason": "fixture expectation, product input or cleanup",
+    "class": "D"
+  },
+  {
     "file": "tools/relay_engine/tests/test_submit.py",
     "function": "TestConcurrency.test_busy_store_answers_store_busy",
     "call": "sqlite3.connect(path, timeout=0.05)",
@@ -4408,6 +4448,16 @@
     "count": 1,
     "reason": "child scenario, held gate or simulated delay for owner review",
     "class": "D"
+  },
+  {
+    "file": "tools/release_check_tests/fixture_receipt.py",
+    "function": "_peek",
+    "call": "sock.settimeout(0)",
+    "value": 0,
+    "unit": "s",
+    "count": 1,
+    "reason": "nonblocking MSG_PEEK checks for early data without extending the exchange deadline",
+    "class": "E"
   },
   {
     "file": "tools/release_check_tests/test_operator_acts.py",

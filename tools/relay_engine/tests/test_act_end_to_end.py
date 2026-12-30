@@ -147,6 +147,7 @@ class InstalledActTests(unittest.TestCase):
         parent_env = dict(os.environ, HOME=str(self.home), TMPDIR=str(scratch_tmp),
                           XDG_RUNTIME_DIR=str(scratch_tmp))
         self.enterContext(patch.dict(os.environ, parent_env, clear=True))
+        self.enterContext(patch.object(tempfile, 'tempdir', str(scratch_tmp)))
         self.keys = {}
         admission = admitted_store_fixture(self.store, P, project_name='served', seed=self.seed)
         ticks = count(1_700_000_000_000)
@@ -487,3 +488,128 @@ class InstalledActTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         with self.act_diagnostics(result) as (message, _):
             self.assertFalse(self.act_trace.exists(), f'unmarked commit asked act\n{message}')
+
+
+class HookClaimTests(unittest.TestCase):
+    """Use the installed-hook fixture with an implement slip instead of a landing slip."""
+
+    def setUp(self):
+        # Restore the cached directory after the fixture removes its private TMPDIR.
+        self.enterContext(patch.object(tempfile, 'tempdir', None))
+        fixture = self.fixture = InstalledActTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.seed_landing_slip = self.seed_implementation
+        roles = ROLES + (('orchestrator-reviewer', 'root'),)
+        with patch.object(sys.modules[__name__], 'ROLES', roles):
+            fixture.setUp()
+
+    def seed_implementation(self, conn, project):
+        from relay_engine import slips
+        relay = '00000000-0003-7000-8000-000000000002'
+        if self._testMethodName == 'test_root_opened_bundle_reaches_claim':
+            from relay_engine import submit
+            conn.commit()
+            sender = submit.SeatRef('orchestrator-planner', 'fixture.orchestrator-planner',
+                                    'orchestrator-planner', 'root', project)
+            ctx = submit.SubmitContext(sender, None, lambda: 2, submit.TableDirectory(conn, project),
+                                       submission_key='open-work')
+            opening = submit.submit(conn, ctx, draft(to='pair.implementer', bundle='root-work'))
+            self.root_bundle, = conn.execute('SELECT bundle_id FROM relays WHERE id=?',
+                                             (opening.relay_id,)).fetchone()
+            bundle, handle = self.root_bundle, 2
+        else:
+            conn.execute(
+                "INSERT INTO bundles (id,project_id,team_instance_id,name,opened_by_special)"
+                " VALUES ('work-bundle',?,'pair','fixture-work','operator')", (project,)).close()
+            bundle, handle = 'work-bundle', 1
+        conn.execute(
+            "INSERT INTO relays (id,handle,project_id,bundle_id,kind,needs,subject,sender_special,"
+            " created_at,body_sha256,meta_sha256,body_bytes,header_bytes,repository_id)"
+            " VALUES (?,?,?,?,'IMPL','act','fixture work','operator',3,?,?,0,0,'repo')",
+            (relay, handle, project, bundle, '0' * 64, '0' * 64)).close()
+        conn.execute("INSERT INTO recipients (relay_id,seat_id,role) VALUES (?,'implementer','to')",
+                     (relay,)).close()
+        failure, binds, _ = slips._evidence(conn, relay, 'operator', 'implementer')
+        self.assertIsNone(failure)
+        conn.execute(
+            "INSERT INTO slips (id,handle,project_id,kind,seat_id,issuer_special,bundle_id,"
+            " repository_id,issued_in,binds,state,issued_at,revision)"
+            " VALUES ('work-slip',1,?,'implement','implementer','operator',?,"
+            " 'repo',?,?,'live',4,1)", (project, bundle, relay, json.dumps(binds))).close()
+
+    def rows(self, sql, args=()):
+        with closing(store_layout.open_ledger(self.fixture.store, P)) as conn:
+            with closing(conn.execute(sql, args)) as cursor:
+                return cursor.fetchall()
+
+    def pr(self, role, *args):
+        fixture = self.fixture
+        key = fixture.keys[P, role]
+        file = fixture.scratch / (role + '.key')
+        with file.open('x', encoding='ascii') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(f'adt-seat-key-v1 {key.key_id} {key.key_secret}\n')
+        with patch.dict(fixture.env, ADT_KEY_FILE=str(file), ADT_SESSION_ID=fixture.session_ids[P, role],
+                        ADT_READY_FILE=str(fixture.service.ready_path)):
+            return fixture.run_child(str(fixture.launcher), 'pr', *args, check=False)
+
+    def test_root_opened_bundle_reaches_claim(self):
+        fixture = self.fixture
+        self.assertEqual(fixture.installed_hooks(fixture.checkout), (True, True))
+        self.assertEqual(self.rows("SELECT team_instance_id,opened_by_seat_id FROM bundles WHERE id=?",
+                                   (self.root_bundle,)), [('root', 'orchestrator-planner')])
+        self.assertEqual(self.rows('SELECT branch FROM branch_bindings'), [])
+        session = fixture.session(P, 'implementer')
+        seat_record.write('codex', session, 'implementer', 'pair.implementer', P, home=fixture.home)
+        commit = fixture.commit(P, session)
+        self.assertEqual(commit.returncode, 0, commit.stderr)
+        self.assertEqual(self.rows('SELECT repository_id,branch,seat_id,bundle_id FROM branch_bindings'),
+                         [('repo', 'refs/heads/work', 'implementer', self.root_bundle)])
+        oid = fixture.run_child('git', 'rev-parse', 'HEAD').stdout.strip()
+        reply = dict(headRefName='work', headRefOid=oid, baseRefName='v3', isCrossRepository=False)
+        gh = fixture.scratch / 'bin' / 'gh'
+        gh.write_text('#!/bin/sh\n[ "$1 $2 $3 $4" = "pr view 26 --json" ] || exit 1\n'
+                      'echo ' + shlex.quote(json.dumps(reply)) + '\n', encoding='ascii')
+        claim = self.pr('planner', 'claim', '--repository', 'repo', '--pr', '26', '--head', oid)
+        with self.subTest(opener='root'):
+            self.assertEqual(claim.returncode, 0, (claim.stdout, claim.stderr))
+            self.assertEqual(json.loads(claim.stdout)['outcome'], 'claimed')
+            self.assertEqual(self.rows('SELECT bundle_id,claimer_seat_id,head FROM merge_claims'),
+                             [(self.root_bundle, 'planner', oid)])
+
+    def test_hook_binding_reaches_claim_review_and_slip(self):
+        fixture = self.fixture
+        self.assertEqual(fixture.installed_hooks(fixture.checkout), (True, True))
+        binding = 'SELECT repository_id,branch,seat_id,bundle_id FROM branch_bindings'
+        self.assertEqual(self.rows(binding), [])
+        session = fixture.session(P, 'implementer')
+        seat_record.write('codex', session, 'implementer', 'pair.implementer', P, home=fixture.home)
+        commit = fixture.commit(P, session)
+        self.assertEqual(commit.returncode, 0, commit.stderr)
+        self.assertEqual(self.rows(binding), [('repo', 'refs/heads/work', 'implementer', 'work-bundle')])
+        oid = fixture.run_child('git', 'rev-parse', 'HEAD').stdout.strip()
+        reply = dict(headRefName='work', headRefOid=oid, baseRefName='v3', isCrossRepository=False)
+        gh = fixture.scratch / 'bin' / 'gh'
+        gh.write_text('#!/bin/sh\n[ "$1 $2 $3 $4" = "pr view 26 --json" ] || exit 1\n'
+                      'echo ' + shlex.quote(json.dumps(reply)) + '\n', encoding='ascii')
+        claim = self.pr('planner', 'claim', '--repository', 'repo', '--pr', '26', '--head', oid)
+        if claim.returncode:
+            self.assertEqual(self.rows('SELECT id FROM merge_claims'), [])
+        self.assertEqual(claim.returncode, 0, (claim.stdout, claim.stderr))
+        result = json.loads(claim.stdout)
+        self.assertEqual(result['outcome'], 'claimed')
+        cid = result['claim_id']
+        self.assertEqual(self.rows(
+            'SELECT id,bundle_id,head,head_branch,repository_id,pr,target_branch FROM merge_claims'),
+            [(cid, 'work-bundle', oid, 'refs/heads/work', 'repo', 26, 'v3')])
+        self.assertEqual(self.rows(
+            "SELECT request_relay_id,reviewer_seat_id FROM verification_requests"
+            " WHERE claim_relay_id=? AND kind='merge'", (cid,)), [(cid, 'orchestrator-reviewer')])
+        request = self.pr('orchestrator-planner', 'request-slip', '--claim', cid)
+        self.assertEqual(request.returncode, 0, (request.stdout, request.stderr))
+        answer = json.loads(request.stdout)
+        self.assertEqual((answer['decision'], answer['code']), ('held', 'authority.verification-pending'))
+        self.assertEqual(self.rows(
+            "SELECT i.slip_id,s.issued_in,s.bundle_id FROM merge_intents i JOIN slips s ON s.id=i.slip_id"
+            " WHERE i.claim_id=? AND s.kind='merge' AND s.state='live'", (cid,)),
+            [(answer['slip_id'], cid, 'work-bundle')])

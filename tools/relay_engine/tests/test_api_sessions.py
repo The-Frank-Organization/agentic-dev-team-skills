@@ -71,17 +71,30 @@ class SessionValueTests(unittest.TestCase):
                 sessions._SessionJob(None, binding.project_id, 'session.resume', {}, binding))
 
     def test_session_types_are_frozen(self):
-        # Principals erratum 1 E3 names the exact supported-interpreter errors.
-        non_field_error = (dataclasses.FrozenInstanceError
-                           if sys.version_info >= (3, 14) else TypeError)
+        # Python patch releases can change how a frozen slotted class refuses a
+        # non-field. Measure assignment and deletion separately on this interpreter.
+        @dataclasses.dataclass(frozen=True, slots=True)
+        class Reference:
+            value: int
+
+        reference = Reference(1)
+        with self.assertRaises((TypeError, dataclasses.FrozenInstanceError)) as assign:
+            setattr(reference, 'extra', object())
+        with self.assertRaises((TypeError, dataclasses.FrozenInstanceError)) as delete:
+            delattr(reference, 'extra')
+        set_error = type(assign.exception)
+        delete_error = type(delete.exception)
+        for error in (set_error, delete_error):
+            self.assertTrue(error is TypeError or error is dataclasses.FrozenInstanceError, error)
+
         for instance in self.instances():
             fields = dataclasses.fields(instance)
             field = fields[0].name
             original = tuple(getattr(instance, item.name) for item in fields)
             attempts = ((lambda: setattr(instance, field, object()), dataclasses.FrozenInstanceError),
-                        (lambda: setattr(instance, 'extra', object()), non_field_error),
+                        (lambda: setattr(instance, 'extra', object()), set_error),
                         (lambda: delattr(instance, field), dataclasses.FrozenInstanceError),
-                        (lambda: delattr(instance, 'extra'), non_field_error))
+                        (lambda: delattr(instance, 'extra'), delete_error))
             with self.subTest(value_type=type(instance).__name__):
                 for index, (attempt, error) in enumerate(attempts):
                     with self.subTest(attempt=index):
@@ -626,10 +639,11 @@ class SessionTests(unittest.TestCase):
 
     def test_capabilities_are_exactly_the_handled_operations(self):
         names = ('delivery.acknowledge', 'delivery.claim', 'delivery.list', 'delivery.wait', 'project.settings.get',
-                 'project.settings.set', 'protocol.connect', 'protocol.schema', 'relay.inbox', 'relay.inbox-foreign',
+                 'project.settings.set', 'protocol.connect', 'protocol.schema', 'relay.findings',
+                 'relay.inbox', 'relay.inbox-foreign',
                  'relay.read', 'relay.submit', 'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top', 'session.doorbell-state', 'session.end',
                  'session.is-open', 'session.resume', 'session.sign-in')
-        queue = ('queue.allows', 'queue.answer', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
+        queue = ('queue.allows', 'queue.answer', 'queue.context', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
                  'queue.list', 'queue.open', 'queue.raise', 'queue.revoke', 'queue.withdraw')
         terminal = ('operator.terminal-act', 'operator.terminal-challenge')
         assembled = names + ('store.resolve-question', 'console.open-at', 'engine.status', 'engine.stop',

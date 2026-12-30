@@ -305,6 +305,10 @@ FINAL_GIT_STATUS_SHORT: <paste exact output or unavailable — reason>
 
 ## Audit-reconciliation checkpoint
 
+In a native v3 run, file no request for an audit round and wait for no reply.
+Keep the round visible to the Orchestrator Reviewer: put that seat in `CC` of each relay that disposes a part of the round.
+For the 2.9.7 relay engine only, use the request and the reply below.
+
 After appending an audit-disposing round to `RECONCILE.md`, file one request to exactly the Orchestrator Reviewer naming that round's section range in `RECONCILE_RANGE`, for example `R16-R17`.
 Use the request and reply envelopes below, with a new handoff id for each; the reply parents to the request.
 The request can parent to the last disposed audit return of the round; the round itself need not have a relay.

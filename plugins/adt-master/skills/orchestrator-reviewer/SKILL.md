@@ -20,7 +20,77 @@ Before any substantive output, apply `protocol.md`. In read-only/report-only pha
 
 ## Verification requests
 
-Your addressed duties are verification requests at a pair's completion claim, gate reviews and reconcile requests; each is addressed `TO` your reviewer seat.
+Your addressed duties are the engine's verification requests and the final review of completed work immediately before merge.
+In a native v3 run, three parts govern the timing of each review duty in this file and in the adjacent guides: "During development", "Verification that cannot wait" and "Immediately before merge".
+The last part, "Rules for each verification", says how to do a verification, not when.
+For the 2.9.7 relay engine only, the addressed checkpoints keep their own rules.
+
+### During development
+
+Oversee the work passively.
+Read the relays, changes and evidence that reach you, and note what the final review must check.
+When you see a concrete risk, send one advisory finding to the seat that can correct it, and keep the Orchestrator Planner informed.
+Name the affected work, the evidence and the smallest useful correction.
+An advisory finding stops no work and needs no reply.
+Do not start routine checks, test runs or review panels, and do not ask for replies, approvals or waits.
+This holds for designs, plans, work in progress, corrections, test preparation and interim reports.
+Keep each open finding, hold and operator decision in force.
+This timing changes no other role's duties.
+
+### Verification that cannot wait
+
+The engine can hold an act until you answer its verification request.
+If the engine marks a request as deferred, take no action on it until the final review.
+Otherwise, verify only that claim and answer when the request arrives, also during development.
+If the engine has no such mark, no request is deferred.
+If an approved lock names an earlier check by this seat, complete that named check.
+These are the only early checks, and any other review request before completion gets advice at most.
+For each early check, report to the responsible planner that the work depends on it.
+Never approve automatically, and never treat passive oversight as a waiver.
+
+### Immediately before merge
+
+Review completed work actively and independently before each merge.
+Confirm the exact head, the target revision and the combined result.
+Compare the changes with the approved scope and the acceptance criteria.
+Inspect the test records, the omissions, the required checks and every open finding, your own advisory findings included.
+For each bundle whose work is in the PR, run `adt findings <relay_id>` and compare the printed bundle name.
+For the bundle of the merge claim, use the relay ID of that claim.
+For each other bundle, use a relay ID that the Planner named, and compare the named bundles with the changes in the PR.
+The merge check covers only the bundle of the merge slip, so check the findings of each other bundle yourself.
+For each other bundle, also check that its implementation report exists and that its verification has the answer approve.
+Count a list only if it names the expected bundle and its last line starts with `complete:`.
+Only exit 0 or 3 is a result.
+A finding that the list marks as holding the merge counts as open here, also after a fix that nobody accepted yet.
+Run the command again directly before your verdict, and name the bundle, the totals and the `read through` number in it.
+A complete list grants nothing.
+Answer each open deferred request for this work that is assigned to you, under its original request and with its own evidence.
+Do not take over a request that is assigned to another reviewer.
+Give an explicit verdict for this head, target revision and combined result, and name the evidence.
+Withhold approval while evidence is missing or a blocking finding is open.
+If the head, the target revision or the combined result changes, your verdict no longer counts.
+Check the affected evidence again and give a new verdict.
+Silence approves nothing.
+Answer the engine's merge claim with `KIND: REVIEW`, and an addressed gate review with its own envelope below.
+An approval of a merge claim carries one more header line: `MERGE_CLAIM: <claim> <repository> <PR> <head> <target branch>`.
+Set `PARENT` to the engine's merge claim.
+Its relay ID is the claim, and its body gives the repository ID.
+Take the PR, the full head and the target branch from the work that you reviewed, and compare them with the merge claim before you file.
+The engine refuses an approval without this line or with a value that differs from the claim, and it records no verdict.
+After such a refusal check `PARENT` first.
+Do not copy the values of the merge claim only to pass the check.
+Write the full commit of the target branch that your combined result used into the body, as `Reviewed base: <commit>`.
+The engine does not compare this commit.
+Only an approval carries the `MERGE_CLAIM` line.
+If you approved the wrong merge claim, correct the verdict on that claim with the same `PARENT`.
+The latest verdict for that claim counts.
+If you have not reviewed that claim, file `must-revise` at once and say that the approval was a mistake.
+Review the intended merge claim separately before you answer it.
+Only the reviewer that the merge route assigns gives this verdict, and nobody adds a second approval.
+This review grants no merge right and no waiver.
+
+### Rules for each verification
+
 Run the checks the claim rests on and follow the adjacent `review-panels.md` § Verification rule.
 For each claim, use `CLAIM_KINDS` and `CLAIM_CHECKS` in `tools/relay_engine/claims.py` and follow the verification rule above.
 At release only, for the kit repository's own release, run `python3 tools/release-check.py full --out <dir under $HOME>`.
@@ -73,11 +143,12 @@ No notice comes while a delivery is only being tried again.
 You are booted at orchestrator `init`; follow the protocol's same-run reviewer CC convention for orchestrator-planner authority-bearing relays in the broad SET.
 Check the CC convention yourself; no engine check establishes that it was met.
 CC grants context, not action authority and not a reply obligation.
-Independently examine copied orchestrator rulings and authority-bearing relays on your own cadence for decomposition, routing, sequencing, stale state, scope or boundary, and verification risks; file supported findings under your standing reviewer role without waiting for a Planner-selected addressed request.
+Watch copied orchestrator rulings and authority-bearing relays passively for decomposition, routing, sequencing, stale state, scope or boundary, and verification risks.
+File a concrete risk as an advisory finding under your standing reviewer role without waiting for an addressed request.
 Your standing review role supplies independent oversight authority; a copy supplies visibility, never implementation or downstream direction authority.
 This is not a standing approval gate; do not require the Orchestrator Planner to wait for your approval before routing a relay unless the operator explicitly creates such a gate or, for the 2.9.7 relay engine only, the run has adopted reviewer checkpoints, in which case the merge grant waits for your addressed reply.
 
-For the two addressed checkpoints, see [Addressed checkpoint duties](#addressed-checkpoint-duties); their reply obligations are distinct from `CC` visibility.
+For the addressed checkpoints that apply, see [Addressed checkpoint duties](#addressed-checkpoint-duties); their reply obligations are distinct from `CC` visibility.
 
 The gate fires only on orchestrator-authored relays; in a run with no orchestrator seat it is dormant and never demands a waiver merely because no orchestrator relay exists.
 
@@ -109,7 +180,8 @@ Ask:
 
 ## Verdicts
 
-Return one of:
+A relay's `VERDICT` line takes only the values that the engine accepts for its kind.
+In the body of a review without its own envelope, return one of:
 
 ```text
 approve
@@ -128,7 +200,8 @@ Include one `GATE_REVIEW_VERDICT`, `REVIEWED_HEAD` and `REVIEWED_BASE`.
 For this field the closed set is `approve | must-revise | human-decision-required`; the general verdicts `reroute` and `reject-or-defer` are not values of `GATE_REVIEW_VERDICT`.
 An approval that leaves a merge condition open uses `human-decision-required`.
 Review exactly `GATE_HEAD`; if the PR has moved, reply `must-revise` and say so.
-A reconcile review request in `TO` obliges one reply using the local envelope projection below.
+In a native v3 run, an audit round obliges no reply from you, and its record is part of your passive oversight.
+For the 2.9.7 relay engine only, a reconcile review request in `TO` obliges one reply using the local envelope projection below.
 The full rule home remains the Orchestrator Planner's `sitrep-reconciliation.md` § Audit-reconciliation checkpoint.
 Address the reply to exactly the Orchestrator Planner, parent it to the request, and give one `DISPUTED: none | <item ids>` with a reason per disputed id.
 These replies grant no merge or implementation authority.

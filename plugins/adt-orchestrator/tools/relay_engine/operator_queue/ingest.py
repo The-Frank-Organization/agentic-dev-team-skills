@@ -373,10 +373,12 @@ def ingest_store_items(catalogue_conn, now_ms: int, *, limit: int = 100, below: 
             record_skip(conn, 'store_items', str(row_id), outcome, now_ms)
             continue
         texts, pins = outcome
-        if kind == 'project_held_5d':
+        project_report = kind == 'report_awaiting_confirmation' and project is not None
+        if kind == 'project_held_5d' or project_report:
             from relay_engine import store_layout
             name = store_layout.route(conn, project_id=project).name
-            texts['ring_text'] = texts['sentence'].replace('<project>', name)
+            # A report path can contain a literal <project> after the route slot.
+            texts['ring_text'] = texts['sentence'].replace('<project>', name, 1 if project_report else -1)
         request = records.RaiseRequest('notice', kind, project, texts, pins, subject,
                                        records._json(['store-item', str(row_id)]))
         before = records._one(conn, 'SELECT COUNT(*) FROM queue_items')[0]

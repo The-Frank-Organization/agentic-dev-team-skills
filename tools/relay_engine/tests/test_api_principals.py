@@ -2,7 +2,6 @@
 import ast
 import dataclasses
 import os
-import sys
 import tempfile
 import unittest
 
@@ -25,14 +24,6 @@ def principal_calls(path):
         elif isinstance(func, ast.Attribute) and func.attr in NAMES:
             found.append(func.attr)
     return found
-
-
-# Plan r2 erratum 1 section E2: a principal cannot be changed after construction; the error
-# type is not part of that contract.  A field is refused with FrozenInstanceError on every
-# supported Python; a name that is not a field is refused with TypeError before 3.14, from the
-# generated __setattr__ and __delattr__ of a slotted frozen dataclass, and FrozenInstanceError
-# from 3.14 (section E1, measured on the release image's 3.11.18 and on 3.14.6).
-NON_FIELD_ERROR = dataclasses.FrozenInstanceError if sys.version_info >= (3, 14) else TypeError
 
 
 def raised(action):
@@ -146,8 +137,20 @@ class TestServicePrincipal(unittest.TestCase):
 
 class TestShape(unittest.TestCase):
     def test_principals_are_frozen(self):
-        expected = [("set field", dataclasses.FrozenInstanceError), ("set extra", NON_FIELD_ERROR),
-                    ("delete field", dataclasses.FrozenInstanceError), ("delete extra", NON_FIELD_ERROR)]
+        # E2 requires immutable principals. The exception type is outside the contract.
+        # Use this interpreter's exact refusal for each operation on a non-field.
+        @dataclasses.dataclass(frozen=True, slots=True)
+        class Reference:
+            value: int
+
+        reference = Reference(1)
+        set_error = raised(lambda: setattr(reference, "extra", "x"))
+        delete_error = raised(lambda: delattr(reference, "extra"))
+        for error in (set_error, delete_error):
+            self.assertTrue(error is TypeError or error is dataclasses.FrozenInstanceError, error)
+
+        expected = [("set field", dataclasses.FrozenInstanceError), ("set extra", set_error),
+                    ("delete field", dataclasses.FrozenInstanceError), ("delete extra", delete_error)]
         cases = ((p.OperatorPrincipal("page"), "surface", "frank_panel", "page"),
                  (p.ServicePrincipal("console_queue"), "service", "engine_liveness", "console_queue"))
         for instance, field, value, constructed in cases:

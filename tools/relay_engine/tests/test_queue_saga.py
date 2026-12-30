@@ -8,8 +8,10 @@ import unittest
 from unittest import mock
 
 from relay_engine import api_writer, api_xproject, approval_seal, approvals, claims, header, merges, queries, store_layout, xproject
+from relay_engine import errors, submit
 from relay_engine.api_principals import OperatorPrincipal, ServicePrincipal
 from relay_engine.operator_queue import component, ingest, kinds, operations, records, saga
+from relay_engine.operator_queue import notifier
 from relay_engine.seal_types import SealUnusable
 from relay_engine.tests import records_seal, test_api_writer, test_api_xproject, test_records_slips
 from relay_engine.tests import test_apply_calls as authority_cases
@@ -1406,6 +1408,417 @@ class TestAuthoritySaga(unittest.TestCase):
             other = replace(self.job(item), kind='cross_project_permission')
             self.assertEqual(saga.apply_authority(engine.conn, other, self.f.clock).code, 'ValueError')
             apply.assert_not_called()
+
+    def test_waiver_replays_full_queue_result(self):
+        engine, claim, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        raw, = self.c.execute(
+            "SELECT result FROM queue_receipts WHERE operation='queue.answer'").fetchone()
+        stored = json.loads(raw)
+        stored['receipt'] = stored.pop('receipt_id')
+        self.assertEqual(first, dict(stored, replayed=False))
+        self.assertEqual(self.reconcile().confirmed, 1)
+        self.assertEqual(self.phase(item.item_id), ('resolved', 'confirmed', None))
+        self.assertEqual(engine.state(claim), 'waived')
+        before = self._waiver_records(engine)
+        replay = self._answer_waiver(item)
+        self.assertEqual(replay, dict(stored, replayed=True))
+        self.assertEqual(self._waiver_records(engine), before)
+        self.assertEqual(self.reconcile().visited, 0)
+        self.assertEqual(len(engine.outcomes()), 1)
+        self.assertEqual(engine.conn.execute('SELECT count(*) FROM waivers').fetchone(), (1,))
+        for table, where in (('queue_answers', '1'), ('queue_receipts', "operation='queue.answer'"),
+                             ('queue_events', "event_kind='applied'")):
+            self.assertEqual(self.c.execute(f'SELECT count(*) FROM {table} WHERE {where}').fetchone(), (1,))
+
+    def test_waiver_rejects_changed_reason(self):
+        engine, _, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        self.assertEqual(first['state'], 'applying')
+        before = self._waiver_records(engine)
+        changed = self._answer_waiver(item, text='A different reason')
+        self.assertIsInstance(changed, records.QueueRefusal)
+        self.assertEqual((changed.code, changed.cause_kind), ('E_API_CONFLICT', 'operation_key_reused'))
+        self.assertEqual(self._waiver_records(engine), before)
+
+    def test_waiver_revision_only_preflight(self):
+        engine, _, item = self._pending_waiver()
+        before = self._waiver_records(engine)
+        wrong = item.revision + 1
+        refusal = self._waiver_preflight(item, wrong, 'wrong-revision')
+        self.assertIsInstance(refusal, records.QueueRefusal)
+        self.assertEqual((refusal.code, refusal.cause_kind), ('E_QUEUE_STATE', 'revision_mismatch'))
+        self.assertEqual(refusal.payload, dict(current_revision=item.revision, current_state='pending'))
+        self.assertEqual(self._answer_waiver(item, revision=wrong, key='wrong-revision'), refusal)
+        self.assertEqual(self._waiver_records(engine), before)
+        self.assertIsInstance(self._waiver_preflight(item, item.revision, 'wrong-revision'),
+                              saga.ValidatedAnswer)
+
+    def test_waiver_nonpending_preflight(self):
+        engine, _, item = self._pending_waiver()
+        recorded = self._answer_waiver(item)
+        revision = item.revision + 1
+        self.assertEqual((recorded['state'], recorded['revision']), ('applying', revision))
+        before = self._waiver_records(engine)
+        old = self._waiver_preflight(item, item.revision, 'old')
+        self.assertEqual(old.cause_kind, 'revision_mismatch')
+        self.assertEqual(old.payload, dict(current_revision=revision, current_state='applying'))
+        self.assertEqual(self._answer_waiver(item, key='old'), old)
+        current = self._waiver_preflight(item, revision, 'current')
+        self.assertIsInstance(current, records.QueueRefusal)
+        self.assertEqual((current.code, current.cause_kind), ('E_QUEUE_STATE', 'item_not_pending'))
+        self.assertEqual(self._answer_waiver(item, revision=revision, key='current'), current)
+        self.assertEqual(self._waiver_records(engine), before)
+
+    def test_waiver_applying_through_transient(self):
+        engine, claim, item = self._pending_waiver()
+        first = self._answer_waiver(item)
+        path = self.c.execute('PRAGMA database_list').fetchone()[2]
+        observed = []
+        apply = saga.apply_authority
+
+        def at_entry(target, job, now_ms):
+            with closing(sqlite3.connect(path)) as reader:
+                observed.append(reader.execute(
+                    'SELECT state,revision,phase,answer_id FROM queue_items JOIN queue_answers USING(item_id)'
+                    ' WHERE item_id=?', (job.item_id,)).fetchone())
+            return apply(target, job, now_ms)
+
+        with mock.patch.object(saga, 'apply_authority', side_effect=at_entry), \
+                mock.patch.object(claims, 'apply_waiver', side_effect=sqlite3.OperationalError('busy')) as busy:
+            report = self.reconcile()
+        self.assertEqual(observed, [('applying', item.revision + 1, 'recorded', first['answer_id'])])
+        self.assertEqual(self.phase(item.item_id), ('applying', 'recorded', 'OperationalError'))
+        self.assertEqual(self.c.execute('SELECT revision FROM queue_items WHERE item_id=?',
+                                        (item.item_id,)).fetchone(), (item.revision + 1,))
+        self.assertEqual((report.visited, report.transient, report.confirmed), (1, 1, 0))
+        busy.assert_called_once()
+        self.assertEqual(engine.state(claim), 'pending')
+        self.assertEqual(engine.outcomes(), [])
+
+    def _pending_waiver(self):
+        engine = self.ledger(authority_cases.TestWaiverApply)
+        _, claim = engine.claim()
+        request, _ = engine.request(claim)
+        self.assertIsNotNone(request)
+        pins = dict(claim_relay_id=claim.relay_id, claim_kind='plan', expected_request_relay_id=request)
+        condition = dict(claim_relay_id=claim.relay_id, request_relay_id=request)
+        with self.c:
+            item = records.raise_item(self.c, ServicePrincipal('authority_service'),
+                records.RaiseRequest('verification_held', None, P, {'sentence': 'Review verification'},
+                                     pins, condition, 'raise-waiver'),
+                self.f.clock, enabled=kinds.ENABLED_TAGS)
+        self.assertIsInstance(item, records.RaiseResult)
+        self.assertEqual(item.state, 'pending')
+        return engine, claim, item
+
+    def _answer_waiver(self, item, *, revision=None, key='waiver', text='One reason'):
+        with self.c:
+            return saga.record_answer(self.c, self.page, item.item_id,
+                item.revision if revision is None else revision, dict(choice='waive', text=text),
+                key, self.f.clock, frank_conformed=False, top_seat_address=None)
+
+    def _waiver_preflight(self, item, revision, key):
+        args = saga.answer_request(item.item_id, revision, dict(choice='waive', text='One reason'))
+        return saga.answer_preflight(self.c, self.page, key, args, frank_conformed=False)
+
+    def _waiver_records(self, engine):
+        tables = ('queue_items', 'queue_answers', 'queue_receipts', 'queue_events')
+        return (self.c.total_changes, engine.conn.total_changes, engine.outcomes(),
+                tuple(self.c.execute(f'SELECT * FROM {table} ORDER BY rowid').fetchall()
+                      for table in tables))
+
+
+class TestUnfiledGoAheadNotice(unittest.TestCase):
+    ledger = TestAuthoritySaga.ledger
+    reconcile = TestAuthoritySaga.reconcile
+    job = TestAuthoritySaga.job
+    phase = TestAuthoritySaga.phase
+    go_ahead_fixture = TestAuthoritySaga.go_ahead_fixture
+    raise_go_ahead_fixture = TestAuthoritySaga.raise_go_ahead_fixture
+    answer_go_ahead_fixture = TestAuthoritySaga.answer_go_ahead_fixture
+
+    @contextmanager
+    def waiting(self, choice='go_ahead'):
+        try:
+            TestAuthoritySaga.setUp(self)
+            self.engine = self.ledger(authority_cases.TestMergeApply)
+            self.claim = self.engine.requested()
+            self.item = self.record(self.claim, self.engine.pr, choice)
+            self.saved = self.job(self.item)
+            self.keys = {self.engine.pr: self.saved.apply_key}
+            self.before = self.last_handle()
+            yield
+        finally:
+            self.doCleanups()
+
+    def record(self, claim, pr, choice):
+        pins = self.go_ahead_fixture(self.engine, claim)
+        pins['pr'] = pr
+        raised = self.raise_go_ahead_fixture(pins, 'raise-' + claim)
+        self.assertIsInstance(raised, records.RaiseResult)
+        answer = self.answer_go_ahead_fixture(raised, choice)
+        self.assertNotIsInstance(answer, records.QueueRefusal)
+        self.assertEqual(answer['state'], 'applying')
+        self.c.commit()
+        return raised.item_id
+
+    def last_handle(self):
+        return records._one(self.engine.conn, 'SELECT max(handle) FROM relays')[0]
+
+    def check_ledger(self, *prs):
+        subjects = records._rows(self.engine.conn,
+            'SELECT subject FROM relays WHERE handle>? ORDER BY handle', (self.before,))
+        self.assertEqual(subjects, [
+            (f'PR {pr}: the operator gave the go-ahead. Request the merge slip again',) for pr in prs])
+        project = self.engine.project
+        events = approvals.events_after(self.engine.conn, project, approval_seal.current_chain(project), -1)
+        self.assertEqual([e.payload['apply_key'] for e in events if e.kind == 'merge-go-ahead'],
+                         [self.keys[pr] for pr in prs])
+
+    def notices(self):
+        return [row[0] for row in records._rows(self.c,
+            "SELECT item_id FROM queue_items WHERE kind='notice' ORDER BY raised_position")]
+
+    def check_notice(self, notice, text, *, warning=True):
+        key = dict(project_id=P, item_id=self.item)
+        operation = self.saved.apply_key
+        if warning:
+            key['cause'] = 'notice_unfiled'
+            operation += ':notice_unfiled'
+        stored = kinds.condition_key('notice', 'answer_faulted', key)
+        row = records._one(self.c,
+            'SELECT i.subkind,i.project_id,i.condition_key,c.condition_key,i.texts '
+            'FROM queue_items i JOIN queue_conditions c USING(item_id) WHERE i.item_id=?', (notice,))
+        self.assertEqual(row[:4], ('answer_faulted', P, stored, stored))
+        self.assertEqual(json.loads(row[4]), {'sentence': text})
+        receipt, = records._one(self.c,
+            "SELECT result FROM queue_receipts WHERE operation='queue.raise' AND operation_key=?", (operation,))
+        self.assertEqual(json.loads(receipt)['item_id'], notice)
+        self.assertIn(notice, self.due())
+        self.assertEqual(self.due()[notice].text, text)
+
+    def condition(self, notice):
+        return records._one(self.c, 'SELECT i.state,c.closed_at_ms FROM queue_items i '
+            'JOIN queue_conditions c USING(item_id) WHERE i.item_id=?', (notice,))
+
+    def popup(self, notice):
+        return records._one(self.c,
+            'SELECT state,attempts,next_attempt_at_ms FROM queue_notifications WHERE item_id=?', (notice,))
+
+    def due(self, clock_offset=0):
+        return {n.item_id: n for n in notifier.due_notifications(self.c, self.f.clock + clock_offset, 100)}
+
+    def dismiss(self, notice):
+        result = operations.dismiss(self.c, self.page, notice, 1, 'dismiss-' + notice, self.f.clock)
+        self.assertNotIsInstance(result, records.QueueRefusal)
+        self.assertEqual(self.condition(notice), ('dismissed', None))
+
+    def unfiled(self):
+        fault = errors.error_for('E-SYSTEM-REVIEW-REFUSED', reason='fixture refusal')
+        return mock.patch.object(submit, 'file_system_notice', side_effect=fault)
+
+    def check_waiting(self):
+        self.assertEqual(self.phase(self.item), ('applying', 'recorded', 'notice_unfiled'))
+        self.assertEqual(self.job(self.item), self.saved)
+
+    def warn(self):
+        with self.unfiled() as filing:
+            self.assertEqual(self.reconcile(), saga.ReconcileReport(1, 0, 1))
+        filing.assert_called_once()
+        self.check_waiting()
+        self.check_ledger()
+        self.assertEqual(len(self.notices()), 1)
+        warning = self.notices()[0]
+        self.assertEqual(self.condition(warning), ('pending', None))
+        self.assertEqual(self.popup(warning), ('pending', 0, self.f.clock))
+        return warning
+
+    def delay(self, warning, dismissed=False):
+        notifier.notify_failed(self.c, self.due()[warning], 'KnownNotifierFailure', self.f.clock)
+        self.assertEqual(self.popup(warning), ('pending', 1, self.f.clock + 30000))
+        if dismissed:
+            self.dismiss(warning)
+        self.assertNotIn(warning, self.due())
+        self.assertIn(warning, self.due(30000))
+
+    def check_closed(self, warning, dismissed=False):
+        self.assertEqual(self.condition(warning), ('dismissed' if dismissed else 'cleared', self.f.clock))
+        self.assertEqual(self.popup(warning)[0], 'retired')
+        self.assertNotIn(warning, self.due(30000))
+
+    def test_unfiled_notice_warns_once(self):
+        for choice, words in (('go_ahead', 'go-ahead'), ('go_ahead_without_review', 'go-ahead without review')):
+            with self.waiting(choice):
+                warning = self.warn()
+                text = (f'Your {words} for PR {self.engine.pr} is not in effect yet. '
+                        'v3 will retry notifying the agent. No reply is needed. '
+                        'This notice closes on success or if the decision no longer applies.')
+                self.check_notice(warning, text)
+                for state in ('pending', 'dismissed'):
+                    if state == 'dismissed':
+                        self.dismiss(warning)
+                    with self.unfiled() as filing:
+                        self.assertEqual(self.reconcile(), saga.ReconcileReport(1, 0, 1))
+                    filing.assert_called_once()
+                    self.check_waiting()
+                    self.check_ledger()
+                    self.assertEqual(self.notices(), [warning])
+                    self.assertEqual(self.condition(warning), (state, None))
+
+    def test_unfiled_warning_does_not_hide_fault(self):
+        with self.waiting():
+            warning = self.warn()
+            text = (f'Your go-ahead for PR {self.engine.pr} is not in effect yet. '
+                    'v3 will retry notifying the agent. No reply is needed. '
+                    'This notice closes on success or if the decision no longer applies.')
+            self.check_notice(warning, text)
+            self.engine.conn.execute('BEGIN IMMEDIATE').close()
+            try:
+                self.assertEqual(self.reconcile().confirmed, 1)
+            finally:
+                self.engine.conn.rollback()
+            self.assertEqual(self.phase(self.item), ('faulted', 'faulted', 'ValueError'))
+            self.assertEqual(len(self.notices()), 2)
+            self.check_closed(warning)
+            fault = self.notices()[1]
+            self.check_notice(fault, kinds.ANSWER_FAULTED_TEXTS['merge_go_ahead'], warning=False)
+            self.assertEqual(self.condition(fault), ('pending', None))
+            self.assertEqual(self.popup(fault), ('pending', 0, self.f.clock))
+            self.check_ledger()
+
+    def test_busy_store_gives_no_warning(self):
+        with self.waiting():
+            busy = errors.error_for('E-STORE-BUSY')
+            with mock.patch.object(submit, 'file_system_notice', side_effect=busy) as filing:
+                self.assertEqual(self.reconcile(), saga.ReconcileReport(1, 0, 1))
+            filing.assert_called_once()
+            self.assertEqual(self.phase(self.item), ('applying', 'recorded', 'EngineError'))
+            self.assertEqual(self.notices(), [])
+            self.check_ledger()
+            self.assertEqual(self.reconcile().confirmed, 1)
+            self.check_ledger(self.engine.pr)
+
+    def test_unfiled_notice_recovers(self):
+        for dismissed in (False, True):
+            with self.waiting():
+                warning = self.warn()
+                self.delay(warning, dismissed)
+                self.assertEqual(self.reconcile().confirmed, 1)
+                self.assertEqual(self.phase(self.item), ('resolved', 'confirmed', None))
+                self.assertEqual(self.job(self.item), self.saved)
+                self.check_ledger(self.engine.pr)
+                self.assertEqual(self.notices(), [warning])
+                self.check_closed(warning, dismissed)
+
+    def test_unknown_commit_gives_one_notice(self):
+        with self.waiting():
+            def lose_result(project, fn):
+                self.assertEqual(fn(self.engine.conn).status, 'applied')
+                raise api_writer.TurnIndeterminate('stop_commit_unknown')
+
+            with mock.patch.object(self.port, 'callee_ledger', side_effect=lose_result):
+                self.assertEqual(self.reconcile(), saga.ReconcileReport(1, 0, 1))
+            self.assertEqual(self.phase(self.item), ('applying', 'recorded', 'stop_commit_unknown'))
+            self.check_ledger(self.engine.pr)
+            self.assertEqual(self.reconcile().confirmed, 1)
+            self.assertEqual(self.phase(self.item), ('resolved', 'confirmed', None))
+            self.check_ledger(self.engine.pr)
+            self.assertEqual(self.notices(), [])
+
+    def test_unfiled_notice_then_stale(self):
+        with self.waiting():
+            warning = self.warn()
+            self.delay(warning)
+            new = self.engine.merge_claim(head='b' * 40, target='main')
+            self.assertNotEqual(new, self.claim)
+            self.assertEqual(records._one(self.engine.conn,
+                'SELECT state,close_reason FROM merge_claims WHERE id=?', (self.claim,)), ('closed', 'head-moved'))
+            self.before = self.last_handle()
+            self.assertEqual(self.reconcile().confirmed, 1)
+            self.assertEqual(self.phase(self.item), ('superseded', 'confirmed', None))
+            outcome, = self.engine.outcomes()
+            self.assertEqual((outcome[0], outcome[1], outcome[3]), (self.saved.apply_key, 'stale', 'claim_closed'))
+            chain = approval_seal.current_chain(self.engine.project)
+            events = approvals.events_after(self.engine.conn, self.engine.project, chain, -1)
+            self.assertEqual([(f'{chain}:{e.number}', e.payload['apply_key'])
+                              for e in events if e.kind == 'apply-stale'], [(outcome[2], self.saved.apply_key)])
+            self.check_ledger()
+            self.assertEqual(self.notices(), [warning])
+            self.check_closed(warning)
+
+    def test_refused_warning_keeps_queue_going(self):
+        with self.waiting():
+            other_pr = self.engine.pr + 1
+            other = self.engine.merge_claim(pr=other_pr, target='main')
+            self.engine.assert_operator_pending(self.engine.request_merge(other))
+            self.f.clock += 1  # The pass orders jobs by their UUIDv7 item IDs.
+            second = self.record(other, other_pr, 'go_ahead')
+            self.assertLess(self.item, second)
+            self.keys[other_pr] = self.job(second).apply_key
+            self.before = self.last_handle()
+            file_notice = submit.file_system_notice
+
+            def refuse_first(*args, **kwargs):
+                if kwargs['subject'].startswith(f'PR {self.engine.pr}:'):
+                    raise errors.error_for('E-SYSTEM-REVIEW-REFUSED', reason='fixture refusal')
+                return file_notice(*args, **kwargs)
+
+            with mock.patch.object(submit, 'file_system_notice', side_effect=refuse_first):
+                with mock.patch.object(records, 'route_active', return_value=False) as inactive:
+                    try:
+                        report = self.reconcile()
+                    except RuntimeError as exc:
+                        if (type(exc) is not RuntimeError or
+                                str(exc) != 'stopped-answer notice refused: project_not_active'):
+                            raise
+                        raise AssertionError('a refused warning ended the queue pass') from exc
+                    self.assertEqual(report, saga.ReconcileReport(2, 1, 1))
+                self.check_waiting()
+                inactive.assert_called_once_with(self.c, P)
+                self.assertEqual(self.notices(), [])
+                self.assertEqual(self.phase(second), ('resolved', 'confirmed', None))
+                self.check_ledger(other_pr)
+                self.assertEqual(self.reconcile().transient, 1)
+                self.check_waiting()
+                self.assertEqual(len(self.notices()), 1)
+                warning = self.notices()[0]
+                self.assertEqual(self.condition(warning), ('pending', None))
+            self.assertEqual(self.reconcile().confirmed, 1)
+            self.assertEqual(self.phase(self.item), ('resolved', 'confirmed', None))
+            self.assertEqual(self.notices(), [warning])
+            self.check_closed(warning)
+            self.check_ledger(other_pr, self.engine.pr)
+
+    def test_final_result_retires_waiting_popup(self):
+        for result in (saga.ApplyResult('applied', 'receipt', None, None, None),
+                       saga.ApplyResult('stale', None, 'head_moved', None, None),
+                       saga.ApplyResult('refused', None, None, 'subject-unknown', None),
+                       saga.ApplyResult('faulted', None, None, 'ValueError', None)):
+            for dismissed in (False, True):
+                with self.waiting():
+                    warning = self.warn()
+                    with self.subTest(status=result.status, dismissed=dismissed):
+                        self.delay(warning, dismissed)
+                        other = records.raise_item(self.c, records.InternalWriter(),
+                            records.RaiseRequest('notice', 'answer_faulted', P,
+                                {'sentence': 'Other notice'}, {}, dict(project_id=P, item_id='other'), 'other'),
+                            self.f.clock, enabled=kinds.ENABLED_TAGS)
+                        self.assertIsInstance(other, records.RaiseResult)
+                        self.port.catalogue(lambda c: saga.confirm(c, self.item, result, self.f.clock))
+                        self.check_closed(warning, dismissed)
+                        due = self.due(30000)
+                        self.assertIn(other.item_id, due)
+                        if result.status == 'faulted':
+                            self.assertEqual(len(self.notices()), 3)
+                            self.assertIn(self.notices()[-1], due)
+        with self.waiting():
+            warning = self.warn()
+            notifier.notify_delivered(self.c, self.due()[warning], self.f.clock)
+            self.assertEqual(self.popup(warning), ('delivered', 0, None))
+            self.assertEqual(self.reconcile().confirmed, 1)
+            self.assertEqual(self.condition(warning), ('cleared', self.f.clock))
+            self.assertEqual(self.popup(warning), ('delivered', 0, None))
 
 
 class TestCrossProjectSaga(test_api_writer.ProjectWriterFixture):

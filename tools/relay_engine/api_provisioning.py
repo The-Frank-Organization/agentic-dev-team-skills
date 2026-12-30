@@ -32,9 +32,11 @@ def provisioning_definitions() -> d.DefinitionGraph:
     types += (
         d.TypeDef('SeatClaimRole', d.LiteralSet((
             'master-planner', 'domain-planner', 'orchestrator-planner', 'planner'))),
+        d.TypeDef('SeatClaimOnly', d.LiteralSet(('new_team',))),
         d.TypeDef('SeatClaimArgs', d.Record((
             d.FieldDef('role', ref('SeatClaimRole')), d.FieldDef('project', ref('OpaqueId')),
             d.FieldDef('team', ref('OpaqueId')), d.FieldDef('parent', ref('OpaqueId'), optional=True),
+            d.FieldDef('only', ref('SeatClaimOnly'), optional=True),
             d.FieldDef('key_id', ref('OpaqueId')),
         ))),
         record('SeatClaimResult', (('seat_address', 'OpaqueId'), ('key_path', 'Utf8'))),

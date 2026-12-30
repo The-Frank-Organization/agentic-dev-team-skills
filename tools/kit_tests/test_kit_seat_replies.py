@@ -87,7 +87,8 @@ XPROJECT_AFTER: dict[str, str | None] = {
 
 REPLY_ANCHORS: dict[str, tuple[str, str | None]] = {
     'pair-planner': (
-        '12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.',
+        '12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.\n'
+        '    If the PR contains work of more than one bundle, name each bundle with one relay ID of it in a relay to the Orchestrator Planner and the reviewer, before you file the merge claim.',
         OTHER_HEADING,
     ),
     'pair-implementer': (
@@ -128,11 +129,21 @@ INSTALLED_TIERS = {
 }
 
 
-GO_AHEAD_LINES: tuple[str, str, str, str] = (
-    'If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds until that go-ahead is revoked or its bundle closes.',
-    'A seat holds one live go-ahead per bundle and repository: a newer one replaces the earlier.',
-    "To stop a seat's work in a bundle, revoke its go-ahead there.",
+GO_AHEAD_LINES: tuple[str, ...] = (
+    "If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds.",
+    "A seat holds one live go-ahead per bundle and repository: a newer one replaces the earlier.",
+    "No command in this build revokes one go-ahead, for a seat or for the operator.",
+    "To stop a seat's work, send that seat a relay with `NEEDS: answer` that tells it to stop, and ask what stopped and which processes still run.",
+    "The answer is a statement of that seat and does not revoke the go-ahead, so the engine can still allow a commit.",
+    "A new session or a new key for the seat does not end the go-ahead.",
+    "Use a newer go-ahead only if the work continues.",
+    "If no answer comes, tell the Orchestrator Planner, or the operator in a standalone run.",
+    "The operator can stop the project, which holds the acts of all its seats.",
     "No page or command lists a seat's live go-aheads.",
+    "When an approval arrives, check that its `TO` or `CC` names the seat that can file a direct IMPL: the Orchestrator Planner, or `operator` in a standalone run.",
+    "If it does not, file the plan again with the same `PARENT` as before and `NEEDS: review`, and ask for a new approval that names the seat.",
+    "A second approval on the same request does not work, because the first one holds the lock.",
+    "Your report does not make that seat a member of the review.",
 )
 STEP_8_LAST: str = 'After approve, a correction that leaves bound items unchanged is an erratum with a delta review of the erratum alone, per the Plan contract section of `protocol.md`; a change to a bound item is a reissue.'
 
@@ -243,19 +254,50 @@ class TestSeatReplies(KitTreeCase):
                 self._assert_nudge_has_no_number(nudge.replace("after you count", f"{phrase}, after you count"))
 
     def test_live_go_ahead_line(self):
-        for copy, text in self._role_copies("pair-planner"):
-            with self.subTest(copy=copy):
-                lines = text.splitlines()
-                for line in GO_AHEAD_LINES:
-                    self.assertEqual(lines.count(line), 1)
-                at = lines.index(GO_AHEAD_LINES[0])
-                self.assertGreater(at, 0)
-                self.assertEqual(lines[at - 1 : at + 4], [STEP_8_LAST, *GO_AHEAD_LINES])
-                self.assertLess(at + 4, len(lines))
-                self.assertTrue(lines[at + 4].startswith("9. **Implementation dispatch**"))
+        def check_block(text):
+            lines = text.splitlines()
+            for line in GO_AHEAD_LINES:
+                self.assertEqual(lines.count(line), 1, line)
+            at = lines.index(GO_AHEAD_LINES[0])
+            end = at + len(GO_AHEAD_LINES)
+            self.assertGreater(at, 0)
+            self.assertEqual(lines[at - 1:end], [STEP_8_LAST, *GO_AHEAD_LINES])
+            self.assertLess(end, len(lines))
+            self.assertTrue(lines[end].startswith("9. **Implementation dispatch**"))
+
+        def check_lifetime(text):
+            for line in text.splitlines():
+                if "go-ahead" not in line.lower():
+                    continue
+                # Keep the explicit denials. Reject instructions to revoke and both expiry claims.
+                rest = line.lower().replace("no command in this build revokes one go-ahead", "")
+                rest = rest.replace("no command revokes one go-ahead", "")
+                rest = rest.replace("does not revoke the go-ahead", "")
+                self.assertNotRegex(rest, r"\brevok(?:e[ds]?|ing)\b|\bbundle closes?\b|\bclosed bundle\b")
+
+        for role in INSTALLED_TIERS:
+            for copy, text in self._role_copies(role):
+                if role == "pair-planner":
+                    check_block(text)
+                with self.subTest(role=role, copy=copy):
+                    check_lifetime(text)
+
         protocol = self.canonical_text("shared/protocol.md")
         for line in GO_AHEAD_LINES:
             self.assertNotIn(line, protocol)
+
+        changelog = self.canonical_text("CHANGELOG.md")
+        unreleased = changelog.split("\n## [Unreleased]\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request, no command revokes one go-ahead, and a newer go-ahead replaces the earlier one.", unreleased.splitlines())
+        self.assertIn("- The pair skills and the dispatch templates say that a plan approval names the seat that files a direct IMPL, and what to do if it does not.", unreleased.split("\n### Fixed\n", 1)[1].split("\n### ", 1)[0].splitlines())
+        check_lifetime(unreleased)
+        for old in (
+            "If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds until that go-ahead is revoked or its bundle closes.",
+            "To stop a seat's work in a bundle, revoke its go-ahead there.",
+            "- The pair Planner's plan-review step states the go-ahead rule: an approved plan's go-ahead stays usable after a later revision request until it is revoked or its bundle closes, and a newer go-ahead replaces the earlier one.",
+        ):
+            with self.assertRaises(AssertionError):
+                check_lifetime(old)
 
     def _assert_phrases(self, index, line):
         for phrase in XPROJECT_PHRASES.get(index, ()):

@@ -8,6 +8,7 @@ PARENT: optional, on any kind
 ANSWERS: repeatable, on any kind
 BUNDLE: optional, on any kind
 VERDICT: optional, on DESIGN-REVIEW, LIVE-VERIFY, MERGE-GATE, PLAN-REVIEW, REVIEW
+MERGE_CLAIM: optional, on REVIEW
 NEEDS: required, on any kind
 REPO: optional, on any kind
 SUBJECT: required, on any kind
@@ -94,8 +95,8 @@ E-AUTHORITY-CROSS-PROJECT-DENIED [command]
   remedy: ask the operator, or send it to a seat of your own project
   explanation: a relay to another project waits until the operator answers it, and a deny ends that relay only
 E-AUTHORITY-DESIGN-CHANGED [command]
-  cause: the working design differs from its bound approved bytes or cannot be read
-  remedy: re-request design review of the current copy, then ask the pair Planner for a fresh go
+  cause: a design bound to this go-ahead differs from its recorded version or cannot be checked
+  remedy: follow the reason: get a design review of the current copy, or leave out a citation that is no longer needed in a new plan chain, then ask the pair Planner for a fresh go
   explanation: a plan approval cannot substitute for the qualifying design decision
 E-AUTHORITY-FINDINGS-OPEN [command]
   cause: the bundle has an open blocking finding
@@ -154,8 +155,8 @@ E-AUTHORITY-OPERATOR-PENDING [command]
   remedy: wait for the operator's answer in the queue
   explanation: merges into the release branch, every merge during a restore hold, every merge of a pull request claimed before a restore, and every merge whose claim has no reviewer who can answer, need the operator
 E-AUTHORITY-PLAN-CHANGED [command]
-  cause: the working plan differs from its bound approved bytes or cannot be read
-  remedy: re-request review of the current plan, then ask the pair Planner for a fresh go
+  cause: a file bound to this go-ahead differs from its recorded version or cannot be checked
+  remedy: follow the reason: get the current plan reviewed again, or correct the citation in a new plan chain, then ask the pair Planner for a fresh go
   explanation: a later plain approve does not replace a decided plan lock
 E-AUTHORITY-PROJECT-STOPPED [command]
   cause: this project is stopped
@@ -393,6 +394,18 @@ E-KEY-MISMATCH [policy]
   cause: registration tag does not name the current seat occupancy
   remedy: re-register or run from the occupying session
   explanation: the registration tag must identify the current seat occupancy
+E-MERGE-CLAIM-MISMATCH [integrity]
+  cause: line {line}: MERGE_CLAIM differs from the claim of the PARENT in: {fields}
+  remedy: check PARENT first, then compare the reviewed work with the merge claim
+  explanation: the engine compares all five values with the parent claim, and it does not compare the target commit
+E-MERGE-CLAIM-PARENT [integrity]
+  cause: line {line}: PARENT is not a merge claim that a reviewer answers, so MERGE_CLAIM has no claim to match
+  remedy: name the merge claim as PARENT, or remove MERGE_CLAIM
+  explanation: MERGE_CLAIM belongs only to an approval of a merge claim
+E-MERGE-CLAIM-REQUIRED [integrity]
+  cause: line {line}: PARENT {value} is a merge claim, and this approval has no MERGE_CLAIM line
+  remedy: check that this is the right PARENT, then file a REVIEW with MERGE_CLAIM and the values of the work that you reviewed
+  explanation: an approval of a merge claim names the claim, repository, PR, head and target branch that it approves
 E-NO-ROOT [client]
   cause: no relay root at or above {directory}
   remedy: pass --root with the relay root's path

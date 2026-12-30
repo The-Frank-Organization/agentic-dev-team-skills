@@ -347,6 +347,19 @@ class LivenessTests(test_submit.Store):
         self.assertEqual(self.fixture.snapshot(), before)
 
 
+class OlderTableTests(unittest.TestCase):
+    def test_older_keeps_one_exact_winner(self):
+        for case, local_ms, foreign_ms, winner in (
+                ('older local', 100, 200, 'local'),
+                ('equal', 100, 100, 'local'),
+                ('older foreign', 200, 100, 'foreign')):
+            with self.subTest(case=case):
+                local = queries.DoorbellCondition(SEAT.seat_id, 1, 'local', 7, local_ms, SEAT.address)
+                foreign = queries.DoorbellCondition(SEAT.seat_id, 1, 'foreign', 0, foreign_ms, SEAT.address)
+                expected = local if winner == 'local' else foreign
+                self.assertEqual(engine_liveness_row._older([local], [foreign]), [expected])
+
+
 class SchedulingTests(unittest.TestCase):
     def test_liveness_runs_as_its_row(self):
         driver = test_supervision.SupervisorTests()

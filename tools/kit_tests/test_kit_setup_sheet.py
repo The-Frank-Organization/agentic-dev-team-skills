@@ -8,11 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import UUID
 
 from adapters import pre_tool_use
+from adapters.authority_hooks import Who
 from relay_engine import account_layout, account_paths, guardrail, lifecycle_paths, provisioning_files, store_layout
 
 CLAIM = "adt seat claim planner --project demo --team demo-team"
@@ -322,7 +322,9 @@ class TestSheetHook(unittest.TestCase):
         self.bases = lifecycle_paths.runtime_bases(platform=sys.platform, environ=env, home=str(self.home))
         store = account_layout.store_root(self.home)
         project, seat, key_id, other = (str(UUID(int=i)) for i in range(1, 5))
-        self.seated = SimpleNamespace(project_id=project, seat_id=seat)
+        self.seated = Who("seat", seat_id=seat)
+        self.absent = Who("none")
+        self.unreadable = Who("unanswerable")
         self.key = str(store_layout.key_path(store, project, seat, key_id))
         self.other_key = str(store_layout.key_path(store, project, other, key_id))
         self.boot = str(store_layout.boot_path(store, project, seat, key_id))
@@ -335,14 +337,13 @@ class TestSheetHook(unittest.TestCase):
         self.boot_lines = boot_commands(provisioning_files.boot_bytes(
             "adt-pair:pair-implementer", values["IMPLEMENTER"], self.key, values["R0"]))
 
-    def hook_row(self, tool, inputs, record):
-        folders, exceptions = pre_tool_use._key_folders(record, self.home)
+    def hook_row(self, tool, inputs, who):
         return guardrail.classify_tool(
             tool, inputs, (), home=str(self.home), cwd=self.cwd,
             protected_refs={"*": guardrail.table()["protected_refs"]},
             context=self.context, runtime_bases=self.bases,
-            refused_folders=folders, refused_folder_exceptions=exceptions,
-            key_handoff=(record is None),
+            refused_folders=pre_tool_use._refused_key_folders(), refused_folder_exceptions=(),
+            key_handoff=(who.kind == "none"),
         )
 
     def test_user_blocks_pinned(self):
@@ -398,7 +399,7 @@ class TestSheetHook(unittest.TestCase):
     def test_sheet_commands_pass_hook(self):
         for index, line in enumerate([*self.commands, *self.boot_lines, SIGN_IN.format(shlex.quote(self.key))]):
             with self.subTest(index=index, command=line):
-                row = self.hook_row("Bash", {"command": line}, None)
+                row = self.hook_row("Bash", {"command": line}, self.absent)
                 if line == CLAIM:
                     self.assertEqual(row.effect, "top-seat-init")
                     self.assertEqual(guardrail.table()["effects"][row.effect]["no_seat"], "pass")
@@ -406,18 +407,27 @@ class TestSheetHook(unittest.TestCase):
                     self.assertIsNone(row)
 
     def test_boot_read_passes_hook(self):
-        self.assertIsNone(self.hook_row("Read", {"file_path": self.boot}, None))
+        self.assertIsNone(self.hook_row("Read", {"file_path": self.boot}, self.absent))
 
     def test_key_controls(self):
         key = shlex.quote(self.key)
-        for tool, inputs, record in [
-            ("Bash", {"command": "cat " + key}, None),
-            ("Read", {"file_path": self.key}, None),
+        for tool, inputs in (("Bash", {"command": "adt connect --key " + key}),
+                             ("Read", {"file_path": self.boot})):
+            with self.subTest(tool=tool, kind=self.absent.kind):
+                self.assertIsNone(self.hook_row(tool, inputs, self.absent))
+            for who in (self.seated, self.unreadable):
+                with self.subTest(tool=tool, kind=who.kind):
+                    row = self.hook_row(tool, inputs, who)
+                    self.assertIsNotNone(row)
+                    self.assertEqual(row.effect, "key-file-read")
+        for tool, inputs, who in [
+            ("Bash", {"command": "cat " + key}, self.absent),
+            ("Read", {"file_path": self.key}, self.absent),
             ("Bash", {"command": "adt connect --switch --key " + shlex.quote(self.other_key)}, self.seated),
-            ("Bash", {"command": "export ADT_KEY_FILE=" + key}, None),
+            ("Bash", {"command": "export ADT_KEY_FILE=" + key}, self.absent),
         ]:
             with self.subTest(tool=tool, inputs=inputs):
-                row = self.hook_row(tool, inputs, record)
+                row = self.hook_row(tool, inputs, who)
                 self.assertIsNotNone(row)
                 self.assertEqual(row.effect, "key-file-read")
 

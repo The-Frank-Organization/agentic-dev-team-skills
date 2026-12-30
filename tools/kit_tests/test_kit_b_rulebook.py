@@ -42,6 +42,79 @@ class TestInstalledRulebook(KitTreeCase):
         for block, section in self.protocol_blocks(text):
             self.check_once(text, block, section)
 
+    def test_act_receipt_lines(self):
+        pair = [
+            'To record which slip allows a commit, run this command in the root of the worktree before the commit:',
+            '`adt act --effect commit --checkout "$PWD" --ref "$(git symbolic-ref HEAD)" --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`',
+            'In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.',
+            'Run it only on the branch for this work, because the first allow binds that branch to the bundle, as a commit does.',
+            'With `--receipt`, an allow that used a slip also prints `slip_id` and `revision`, and an allow without them used no slip.',
+            'Compare `slip_id` with the slip ID that the issuer of the IMPL relay gives you. If they differ, do not commit. Tell the issuer.',
+            "The output shows the engine's decision at that moment. The hook makes its own check at the commit.",
+            'The output is not signed, and it does not prove a later commit or merge.',
+        ]
+        merge = [
+            '    To see which merge slip an allow uses, run this command before the merge:',
+            '    `adt act --effect pr-merge --checkout "$PWD" --ref refs/heads/<head branch> --pr <number> --head <full head SHA> --target <target branch> --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`',
+            '    In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.',
+        ]
+        entry = '- `adt act --receipt` also prints `slip_id` and `revision` when an allow used a slip, so a seat can record which slip allowed a commit or merge.'
+
+        def check(text, effect):
+            if effect == 'commit':
+                anchor = 'Report any refusal, hold or incomplete check in the body.'
+                lines = pair
+                section = text.partition('## Implementation report\n')[2].partition('\n## ')[0]
+                self.assertEqual(sum(line.startswith('```') for line in section.splitlines()), 4)
+            else:
+                anchor = "    A seat's merge needs the engine's act check to allow it at the PR's head and target."
+                lines = merge
+                section = text.partition('10. **MERGE/LIVE-VERIFY**')[2].partition('\n11. ')[0]
+                self.assertEqual(section.count(anchor), 1, effect)
+                anchor = '\n'.join([
+                    anchor,
+                    "    If the merge rests on a reviewer's approval, compare its `Reviewed base` commit with the present commit of the target branch directly before the merge.",
+                    '    The engine checks the head and the target branch, but not this commit.',
+                    '    If the commits differ or the approval has no such line, stop the merge.',
+                    '    Ask the reviewer to check the affected evidence and give a new verdict on the same merge claim.',
+                    '    Before merging, verify the new approval and compare the target commit again.',
+                ])
+            expected = '\n'.join([anchor, *lines])
+            self.assertEqual(section.count(expected), 1, effect)
+            for line in lines:
+                self.assertEqual(text.splitlines().count(line), 1, line)
+            command = lines[1].strip().strip('`')
+            words = shlex.split(re.sub(r'<[^>]+>', 'value', command))
+            self.assertEqual(words[:4], ['adt', 'act', '--effect', effect])
+            options = ['--effect', '--checkout', '--ref', '--host', '--host-session', '--no-record', '--receipt']
+            if effect == 'pr-merge':
+                options.extend(['--pr', '--head', '--target'])
+            for option in options:
+                self.assertEqual(words.count(option), 1, option)
+                if option not in ('--no-record', '--receipt'):
+                    value = words[words.index(option) + 1]
+                    self.assertTrue(value and not value.startswith('--'))
+
+        for effect, role, lines in [('commit', 'pair-implementer', pair),
+                                    ('pr-merge', 'orchestrator-planner', merge)]:
+            source = f'skills/{role}/SKILL.md'
+            paths = [source]
+            if effect == 'commit':
+                paths.append('skills/variants/pair-implementer/SKILL.md')
+            paths.extend(f'plugins/{tier}/{source}' for tier in TIERS
+                         if effect == 'commit' or tier != 'adt-pair')
+            for path in paths:
+                text = self.canonical_text(path)
+                check(text, effect)
+                for missing in (lines[0] + '\n', '--receipt'):
+                    with self.assertRaises(AssertionError):
+                        check(text.replace(missing, '', 1), effect)
+
+        changelog = self.canonical_text('CHANGELOG.md')
+        unreleased = changelog.partition('## [Unreleased]\n')[2].partition('\n## ')[0]
+        added = unreleased.partition('### Added\n')[2].partition('\n### ')[0]
+        self.check_once(changelog, entry, added)
+
     def test_protocol_and_skills(self):
         protocols = [ROOT / "shared/protocol.md"]
         skills = [ROOT / "skills" / variant / "pair-implementer/SKILL.md" for variant in ("", "variants")]
@@ -185,7 +258,60 @@ def coverage_delta(rows):
     return expected - actual, actual - expected
 
 
+def protocol_target_line(path, number):
+    # Frozen census coordinates precede the H1 additions after lines 96 and 98.
+    if path != 'shared/protocol.md' or number <= 96:
+        return number
+    return number + (3 if number <= 98 else 15)
+
+
 class TestRulebook(KitTreeCase):
+    def test_protocol_target_boundaries(self):
+        for original, expected in ((96, 96), (97, 100), (98, 101), (99, 114)):
+            with self.subTest(original=original):
+                self.assertEqual(protocol_target_line('shared/protocol.md', original), expected)
+        self.assertEqual(protocol_target_line('skills/pair-implementer/SKILL.md', 105), 105)
+
+    def check_target(self, lines, target_line, expected, target):
+        self.assertTrue(1 <= target_line <= len(lines), target)
+        start = target_line - 1
+        self.assertIn(expected, '\n'.join(lines[start:start + len(expected.splitlines())]), target)
+
+    def test_protocol_target_controls(self):
+        protocol = 'shared/protocol.md'
+        other = 'skills/pair-implementer/SKILL.md'
+        rows = {}
+        counts = Counter()
+        for row in read_census():
+            if row['disposition'] not in ('kept', 'moved', 'rewritten'):
+                continue
+            path, location = row['target'].split(':', 1)
+            number, _, replacement = location.partition(' ')
+            if path == protocol:
+                counts[row['disposition']] += 1
+            if row['disposition'] != 'kept':
+                expected = replacement if row['disposition'] == 'rewritten' else row['sentence']
+                rows.setdefault((path, int(number)), expected)
+        self.assertEqual(counts, {'moved': 7, 'rewritten': 209, 'kept': 29})
+        for path, number, wrong in (
+            (protocol, 94, 97), (protocol, 97, 97),
+            (protocol, 98, 113), (protocol, 110, 113),
+            (other, 109, 124), (protocol, 209, 209),
+        ):
+            with self.subTest(path=path, number=number):
+                expected = rows[path, number]
+                lines = self.canonical_text(path).splitlines()
+                target = protocol_target_line(path, number)
+                self.check_target(lines, target, expected, path)
+                with self.assertRaises(AssertionError):
+                    self.check_target(lines, wrong, expected, path)
+                if number == 209:
+                    # The original first miss. Moving it one line must still fail.
+                    lines[target - 1], lines[target] = lines[target], lines[target - 1]
+                    self.check_target(lines, target + 1, expected, path)
+                    with self.assertRaises(AssertionError):
+                        self.check_target(lines, target, expected, path)
+
     def test_census_covers_every_sentence(self):
         self.assertEqual(coverage_delta(read_census()), (Counter(), Counter()))
 
@@ -251,14 +377,11 @@ class TestRulebook(KitTreeCase):
                     self.assertIn(expected, text)
                 else:
                     lines = text.splitlines()
-                    target_line = int(match[2])
-                    self.assertTrue(1 <= target_line <= len(lines), row['target'])
-                    start = target_line - 1
-                    self.assertIn(expected, '\n'.join(lines[start:start + len(expected.splitlines())]),
-                                  row['target'])
+                    target_line = protocol_target_line(match[1], int(match[2]))
+                    self.check_target(lines, target_line, expected, row['target'])
 
     def test_rulebook_size(self):
-        self.assertLess(len((ROOT / 'shared/protocol.md').read_bytes()), 15000)
+        self.assertLess(len((ROOT / 'shared/protocol.md').read_bytes()), 16000)  # R17 recovery text, including a separate cap on each installed copy.
 
     def test_rulebook_mechanics_headings_absent(self):
         headings = {line.lstrip('#').strip() for line in self.canonical_text('shared/protocol.md').splitlines() if line.startswith('#')}
@@ -408,10 +531,11 @@ class TestRulebook(KitTreeCase):
         self.assertIn('Ordinary CC is context and visibility: it grants no action authority, requires no reply or acknowledgment, and does not by itself interrupt addressed work.', protocol.splitlines())
         self.assertIn('A seat whose role gives it a standing duty toward copied relays still acts on that duty and files under it, not as a reply the copy asked for.', protocol.splitlines())
         self.assertIn('Evidence itself can establish a stop condition of the current dispatch; confirm it before applying that stop.', protocol.splitlines())
-        self.assertIn('Independently examine copied orchestrator rulings and authority-bearing relays on your own cadence for decomposition, routing, sequencing, stale state, scope or boundary, and verification risks; file supported findings under your standing reviewer role without waiting for a Planner-selected addressed request.', reviewer.splitlines())
+        self.assertIn("Watch copied orchestrator rulings and authority-bearing relays passively for decomposition, routing, sequencing, stale state, scope or boundary, and verification risks.", reviewer.splitlines())
+        self.assertIn("File a concrete risk as an advisory finding under your standing reviewer role without waiting for an addressed request.", reviewer.splitlines())
         self.assertNotIn('Use those copies as context for an addressed verification request; visibility alone does not assign review work.', reviewer)
         self.assertIn('This is not a standing approval gate; do not require the Orchestrator Planner to wait for your approval before routing a relay unless the operator explicitly creates such a gate or, for the 2.9.7 relay engine only, the run has adopted reviewer checkpoints, in which case the merge grant waits for your addressed reply.', reviewer.splitlines())
-        self.assertIn("Your addressed duties are verification requests at a pair's completion claim, gate reviews and reconcile requests; each is addressed `TO` your reviewer seat.", reviewer.splitlines())
+        self.assertIn("Your addressed duties are the engine's verification requests and the final review of completed work immediately before merge.", reviewer.splitlines())
         self.assertIn('Your standing review role supplies independent oversight authority; a copy supplies visibility, never implementation or downstream direction authority.', reviewer.splitlines())
         rows = {int(row['line']): row for row in read_census() if int(row['line']) in (56, 861, 862)}
         for number in (56, 861, 862):

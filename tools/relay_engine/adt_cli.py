@@ -14,7 +14,7 @@ import time
 import unicodedata
 import uuid
 
-from relay_engine import api_client, api_service, approval_seal, lifecycle_paths, serve_diagnostics, strings, store_join, store_layout, version
+from relay_engine import addresses, api_client, api_service, approval_seal, lifecycle_paths, serve_diagnostics, strings, store_join, store_layout, version
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,33 @@ def _decimal_arg(text):
     return text
 
 
+def _seat_address_arg(text: str) -> str:
+    message = 'expected the full address with its project, such as build.planner@shop'
+    try:
+        address = addresses.parse_address(text)
+    except addresses.AddressRefused:
+        raise argparse.ArgumentTypeError(message) from None
+    if address.special is not None or address.project is None:
+        raise argparse.ArgumentTypeError(message)
+    return text
+
+
+def _relay_id_arg(text: str) -> str:
+    # Relay IDs are opaque. Only reject complete handle spellings.
+    target, qualified, project = text.partition('@')
+    number = target.removeprefix('#')
+    if not (1 <= len(number) <= 18 and number.isascii() and number.isdecimal() and number[0] != '0'):
+        return text
+    if qualified:
+        if not target.startswith('#'):
+            return text
+        try:
+            addresses.validate_name('project', project)
+        except addresses.AddressRefused:
+            return text
+    raise argparse.ArgumentTypeError('expected the relay UUID from adt inbox, not a handle such as #42')
+
+
 def local_midnight_ms(text: str) -> int:
     if len(text) != 8 or not text.isascii() or not text.isdecimal():
         raise ValueError('expected YYYYMMDD')
@@ -59,6 +86,12 @@ def _status_command(args):
     from relay_engine.lifecycle_cli import run_status
 
     return run_status(args.store_root, as_json=args.json)
+
+
+def _verify_command(args):
+    from relay_engine.lifecycle_cli import CommandIO, run_verify
+
+    return run_verify(args.store_root, mode=args.mode, as_json=args.json, io=CommandIO(**args.lifecycle_hooks))
 
 
 def _lifecycle_command(args):
@@ -80,6 +113,13 @@ def _parser(groups):
     status.add_argument('--store-root', metavar='PATH')
     status.add_argument('--json', action='store_true')
     status.set_defaults(handler=_status_command)
+    verify = engine.add_parser('verify')
+    verify.add_argument('--store-root', metavar='PATH')
+    verify.add_argument('--json', action='store_true')
+    modes = verify.add_mutually_exclusive_group()
+    modes.add_argument('--idle', dest='mode', action='store_const', const='idle')
+    modes.add_argument('--stopped', dest='mode', action='store_const', const='stopped')
+    verify.set_defaults(handler=_verify_command, mode='normal')
     for act in ('start', 'stop'):
         command = engine.add_parser(act)
         command.add_argument('--store-root', metavar='PATH')
@@ -91,10 +131,16 @@ def _parser(groups):
     sign_out = commands.add_parser('sign-out')
     sign_out.add_argument('--operation-key')
     read = commands.add_parser('read')
-    read.add_argument('relay_id')
+    read.add_argument('relay_id', type=_relay_id_arg, metavar='RELAY_UUID',
+                      help='the relay UUID that adt inbox TEAM.ROLE@PROJECT lists, not a handle such as #42')
     read.add_argument('--source-project', metavar='P')
+    findings = commands.add_parser('findings', help='list all findings for the bundle of a relay')
+    findings.add_argument('relay_id', type=_relay_id_arg, metavar='RELAY_UUID',
+                          help='the relay UUID that adt inbox TEAM.ROLE@PROJECT lists, not a handle such as #42')
+    findings.add_argument('--json', action='store_true')
     inbox = commands.add_parser('inbox')
-    inbox.add_argument('seat_address')
+    inbox.add_argument('seat_address', type=_seat_address_arg, metavar='TEAM.ROLE@PROJECT',
+                       help='the seat address with its project')
     inbox.add_argument('--since', type=local_midnight_ms, metavar='YYYYMMDD')
     inbox.add_argument('--before-handle', type=_decimal_arg, metavar='N')
     inbox.add_argument('--limit', type=_decimal_arg, default='100', metavar='N')
@@ -105,7 +151,7 @@ def _parser(groups):
     inbox_foreign.add_argument('--before-seq', type=_decimal_arg, metavar='N')
     inbox_foreign.add_argument('--limit', type=_decimal_arg, default='100', metavar='N')
     inbox_foreign.add_argument('--json', action='store_true')
-    for command in (submit, sign_out, read, inbox_foreign):
+    for command in (submit, sign_out, read, findings, inbox_foreign):
         command.add_argument('--session-id')
         command.add_argument('--key')
         command.add_argument('--ready')
@@ -232,6 +278,68 @@ def read_command(args: argparse.Namespace, resolver: WindowResolver | None) -> i
     return 0
 
 
+def _check_findings(result):
+    # The wire checks individual fields. Check the complete list before either output format.
+    rows = result['rows']
+    if len(rows) != int(result['total']):
+        raise ValueError('inconsistent finding count')
+    previous = -1
+    holding = 0
+    for row in rows:
+        handle = int(row['handle'])
+        if handle <= previous:
+            raise ValueError('finding numbers out of order')
+        previous = handle
+        holds = row['severity'] == 'blocking' and row['status'] in ('open', 'fixed')
+        if row['holds'] != ('true' if holds else 'false'):
+            raise ValueError('inconsistent finding flag')
+        holding += holds
+    if holding != int(result['holding']):
+        raise ValueError('inconsistent holding count')
+
+
+def _print_findings(result):
+    strings.emit('stdout', 'adt-findings-bundle', name=printable(result['bundle_name']),
+                 bundle_id=printable(result['bundle_id']))
+    strings.emit('stdout', 'adt-findings-boundary', handle=printable(result['through_handle']),
+                 stamp=printable(result['through_at']))
+    for row in result['rows']:
+        visible = {key: printable('-' if value is None else value) for key, value in row.items()}
+        strings.emit('stdout', 'adt-findings-row', handle=visible['handle'], severity=visible['severity'],
+                     status=visible['status'], state='holds' if row['holds'] == 'true' else 'clear',
+                     raised_handle=visible['raised_handle'], raised_in=visible['raised_in'],
+                     raiser=visible['raiser'], check=visible['check'], summary=visible['summary'])
+        strings.emit('stdout', 'adt-findings-change', transition=visible['last_transition'],
+                     handle=visible['last_handle'], relay=visible['last_in'], seat=visible['last_seat'],
+                     commit=visible['commit'], reason=visible['reason'])
+    strings.emit('stdout', 'adt-findings-complete', total=printable(result['total']),
+                 holding=printable(result['holding']))
+
+
+def findings_command(args: argparse.Namespace, resolver: WindowResolver | None) -> int:
+    key_path, session_id, ready_path = _resolve(args, resolver)
+    key = api_client.read_key_file(key_path)
+    client = _open_read_endpoint(ready_path)
+    try:
+        resumed = client.call('session.resume', {
+            'key_id': key.key_id, 'key_secret': key.key_secret, 'session_id': session_id,
+        })
+        if isinstance(resumed, api_client.ApiErrorValue):
+            return _refusal(resumed)
+        result = client.call('relay.findings', {'relay_id': args.relay_id})
+    finally:
+        client.close()
+    if isinstance(result, api_client.ApiErrorValue):
+        return _refusal(result)
+
+    _check_findings(result)
+    if args.json:
+        strings.emit('stdout', 'command-result', result=strings.machine_result(result))
+    else:
+        _print_findings(result)
+    return 3 if result['holding'] != '0' else 0
+
+
 def _pr_number(value):
     digits = _decimal_arg(value).lstrip('0')
     if not digits or len(digits) > 19 or int(digits) >= 1 << 63:
@@ -280,12 +388,28 @@ def _pr_claim_args(args, client, *, resolve_checkout, run_gh):
     failure, reply = run_gh(args.pr, cwd=cwd)
     if failure is not None:
         return _pr_refusal(*failure)
+    cross_repository = reply.get('isCrossRepository')
+    if cross_repository is not False:
+        if cross_repository is True:
+            return _pr_refusal('pr-cross-repository',
+                               "The PR's source branch is in another repository, for example a fork. "
+                               "ADT can claim a PR only when its source and target branches are in the same repository.")
+        return _pr_refusal('pr-cross-repository',
+                           "ADT could not confirm that the PR's source and target branches are in the same repository. "
+                           "Check what gh pr view returns for isCrossRepository, then try again.")
     if reply['headRefOid'] != args.head:
         return _pr_refusal('pr-head-mismatch',
                            f'PR head {reply["headRefOid"]} differs from requested head {args.head}. '
                            'The PR may belong to another repository.')
+    if reply['headRefName'] == 'HEAD':
+        return _pr_refusal('pr-head-branch-invalid',
+                           "gh returned HEAD as the PR's source branch name. Check the PR's source branch, then try again.")
+    head_branch = 'refs/heads/' + reply['headRefName']
+    if len(head_branch) > 4096:
+        return _pr_refusal('pr-head-branch-invalid',
+                           "The PR's source branch name is longer than 4085 characters. Use a shorter branch name.")
     return {'repository_id': args.repository, 'pr': args.pr, 'head': args.head,
-            'head_branch': reply['headRefName'], 'target_branch': reply['baseRefName']}
+            'head_branch': head_branch, 'target_branch': reply['baseRefName']}
 
 
 def _pr_command(args, *, resolve_checkout, run_gh, resolver):
@@ -312,6 +436,15 @@ def _pr_command(args, *, resolve_checkout, run_gh, resolver):
     status = _refusal(result)
     if status:
         return status
+    if operation == 'authority.pr-claim' and result.get('outcome') == 'not-planner':
+        return _pr_refusal('pr-claim-not-planner',
+                           "This seat cannot file the claim for this PR. If a pair team opened the bundle, "
+                           "the Planner of that team files the claim. If not, the Planner of the pair team "
+                           "that holds the PR's source branch files it, and the seat that holds the branch "
+                           "needs a live implement slip for this bundle and repository. An open claim for the PR "
+                           "can be filed again only by the seat that filed it, for the same bundle and the same "
+                           "branch holder. Check the project, team, role and state of this seat, and any open "
+                           "claim for this PR, before you try again.")
     return 0 if result.get('outcome') == 'claimed' or result.get('decision') in {'allow', 'held'} else 1
 
 
@@ -487,7 +620,7 @@ def main(argv: Sequence[str], *, groups: Sequence[CommandGroup] = (),
         return int(error.code)
     except Exception as error:
         return _unexpected_error(error)
-    if getattr(args, 'handler', None) is _lifecycle_command:
+    if getattr(args, 'handler', None) in (_lifecycle_command, _verify_command):
         args.lifecycle_hooks = {} if lifecycle_hooks is None else lifecycle_hooks
     if getattr(args, 'handler', None) is _status_command:
         # Status translates only its approved local refusals, not observer defects.
@@ -561,6 +694,8 @@ def _dispatch(args, resolver, queue_notifier, stop_report, installed_serve_proce
                 service.stop()
         if args.command == 'read':
             return read_command(args, resolver)
+        if args.command == 'findings':
+            return findings_command(args, resolver)
         if args.command == 'inbox':
             return inbox_command(args, resolver)
         if args.command == 'inbox-foreign':

@@ -162,9 +162,16 @@ In a host with a persistent shell, such as an existing interactive Codex shell, 
 
 Codex input sent to an existing interactive shell by `write_stdin` does not run `PreToolUse` again.
 Installed Git hooks still check a marked caller's new commits and pushes to a protected branch there when Git invokes them, but that input path does not guard a `gh` or API pull-request landing.
-After a kit update, Codex does not run the changed plugin hooks until they are re-approved in `/hooks`.
+After a kit update, an approved and enabled plugin hook stays active in Codex, but its content no longer matches the approval.
+The active `PreToolUse` hook then fails until it is approved again in `/hooks`.
 The Git hooks still run during that gap.
-Codex lets the tool call through when a host hook fails to start, times out, or fails without returning the blocking exit and reason.
+In Codex 0.173.0 or later, if the active `PreToolUse` hook does not start, times out or gives no usable answer, Codex refuses the tool call, because the kit sets `onFailure` to `block`.
+The agent then sees only `PreToolUse hook failed. This hook is configured to block continuation on failure.`
+This text does not name the plugin, the cause or the state of earlier jobs.
+A refusal by a kit rule is different: it names a reason code.
+Before a new attempt, keep the records of earlier jobs and ask the operator for the error line of this hook run, without commands, credentials, private paths or session IDs.
+Codex before 0.173.0 does not have this rule, so do not rely on the refusal there.
+A hook that was never approved or is disabled is not active and does no check, but another hook can still refuse the call.
 The hook's in-script fault handling covers exceptions only once the script starts.
 
 A session started from inside the other assistant (a Claude Code session started in a Codex session's terminal, or the reverse), whether it is an agent's helper or a signed-in agent, cannot make a commit or `git push` to a protected branch while either session is an agent's; start agents from a plain terminal.
@@ -244,12 +251,15 @@ The follower takes its seat and endpoint only from the connected record for that
 It does not take a seat from a filing, a submit receipt, shell text, a relay root, or environment overrides.
 Until the window is connected, the follower delivers nothing and status and SessionStart say `not connected — ask for your seat name and key`.
 If a host cannot start a monitor, use the operator's hand-off pointer to read the exact relay.
+An idle Codex seat whose doorbell stops notices nothing until its next turn.
+The operator's pointer block stays the fallback.
 
 The note under `${TMPDIR:-/tmp}/adt-relay-monitor/<session>.json` records follower readiness and diagnostics.
 The follower uses a separate lifetime window lock and the service's delivery state, rather than an INDEX cursor in the note.
 At turn end, Codex Stop resumes the connected window from its private record, claims addressed relays from the service, and acknowledges them only after writing the Stop output.
 Stop never reads INDEX or uses `ADT_SEAT`, `ADT_RELAY_ROOT`, or `ADT_RELAY_ANCHOR` to choose a seat.
-On the fork, a connected window without a doorbell gets a conditional re-arm instruction once per absence episode.
+On the fork, Stop prints no re-arm instruction.
+To check the doorbell, run `adt connect --doorbell`.
 Set `ADT_CODEX_FORK=0` for a stock host to suppress the Stop output.
 Operator scan independently reads the requested local INDEX for operator notifications.
 It cannot connect a window.

@@ -227,13 +227,31 @@
               "repository": null,
               "digest": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
               "request_index": "1"
+            },
+            {
+              "number": "2",
+              "lock_ref": "19",
+              "label": null,
+              "label_state": "withheld",
+              "repository": "payments-repo",
+              "digest": "2222222222222222222222222222222222222222222222222222222222222222",
+              "request_index": "1"
+            },
+            {
+              "number": "3",
+              "lock_ref": "20",
+              "label": null,
+              "label_state": "shown",
+              "repository": "payments-repo",
+              "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "request_index": "1"
             }
           ],
           "objections_total": "4",
           "objections": [
             {
               "review_handle": "504",
-              "reviewer_address": "payments.reviewer504",
+              "reviewer_address": "payments504.reviewer",
               "verdict": "must-revise",
               "claim_handle": "404",
               "claim_approver_address": "payments.planner",
@@ -253,7 +271,7 @@
             },
             {
               "review_handle": "502",
-              "reviewer_address": "payments.reviewer502",
+              "reviewer_address": "payments502.reviewer",
               "verdict": "must-revise",
               "claim_handle": "402",
               "claim_approver_address": null,
@@ -300,6 +318,12 @@
             {
               "field": "file_repository",
               "number": "1",
+              "request_index": null,
+              "review_handle": null
+            },
+            {
+              "field": "file_label",
+              "number": "3",
               "request_index": null,
               "review_handle": null
             },

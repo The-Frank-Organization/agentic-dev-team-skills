@@ -15,11 +15,12 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from adapters import hook_files, seat_record
+from tools.adapters.tests import act_replies
 from tools.adapters.tests.account_fixture import disposable_account, use_account
-from relay_engine import account_layout, account_paths, api_client, errors, lifecycle_paths, slips, strings
+from relay_engine import account_layout, api_client, errors, lifecycle_paths, slips, strings
 
 
 TOOLS = Path(__file__).resolve().parents[2]
@@ -149,6 +150,7 @@ class Fixture(unittest.TestCase):
             yield
 
     def reply(self, rc, row):
+        act_replies.check_reply(rc, row)
         self.env.update(ACT_REPLY=json.dumps([rc, row]), CLAIM_ACT_EXIT=str(rc),
                         CLAIM_ACT_ROW="" if row is None else json.dumps(row))
         self.trace.unlink(missing_ok=True)
@@ -223,7 +225,7 @@ class PushPolicyTests(unittest.TestCase):
                                        "fixture.implementer" if mark == "seat" else None)
                     row = mod.guardrail.Match("protected-push", ref=ref, flags=flags)
                     with (patch.object(mod.auth, "_marking_and_record", return_value=(who, None)),
-                          patch.object(mod, "_key_folders", return_value=((), ())),
+                          patch.object(mod, "_refused_key_folders", return_value=()),
                           patch.object(mod.guardrail, "table", return_value=table),
                           patch.object(mod.guardrail, "classify_tool", return_value=row),
                           patch.object(mod, "_ask", return_value=mod.auth.ActResult(3, NONE)) as lookup):
@@ -248,6 +250,170 @@ class PushPolicyTests(unittest.TestCase):
 
 
 class HostTests(Fixture):
+    STAND_IN_LIMIT_S = 4.0
+
+    def test_search_pattern_reaches_no_act_call(self):
+        search = "rg -n 'pr claim|gh pr merge' protocol.md | head -20"
+        for host, tool, key in (("codex", "exec_command", "cmd"), ("claude-code", "Bash", "command")):
+            self.record(host)
+            for text in (search, "sh -c 'gh pr merge 7'"):
+                with self.subTest(host=host, text=text):
+                    self.reply(0, ALLOW)
+                    result = self.fixture_hook(host=host, tool=tool, inputs={key: text},
+                                               fields={} if host == "claude-code" else None)
+                    self.assertEqual(self.calls(), [])
+                    if text == search:
+                        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                    else:
+                        self.assert_refusal(result, "authority.merge-head-unpinned")
+
+    def fixture_hook(self, command=PUSH, *, drop=None, prelude="", **kwargs):
+        env = self.env if kwargs.get("env") is None else kwargs["env"]
+        self.assertEqual(env.get("HOME"), str(self.home))
+        launcher = account_layout.launcher(self.home)
+        record = self.scratch / "stand-in.json"
+        record.unlink(missing_ok=True)
+        # Install the probe only in this hook child. A fresh record home changes the launcher.
+        script = self.wrapped(prelude + f"""
+import atexit as _px13_atexit
+import json as _px13_json
+import shutil as _px13_shutil
+from adapters import authority_hooks as _px13_auth
+from relay_engine import guardrail as _px13_guardrail
+
+_px13_run = _px13_auth._run
+_px13_classify = _px13_guardrail.classify_tool
+_px13_rows = []
+_px13_match = None
+
+def _px13_observe(*_px13_args, **_px13_kwargs):
+    global _px13_match
+    _px13_match = _px13_classify(*_px13_args, **_px13_kwargs)
+    return _px13_match
+
+def _px13_call(_px13_argv, _px13_deadline, _px13_limit, **_px13_kwargs):
+    _px13_env = _px13_kwargs.get("environ")
+    _px13_label = "other"
+    _px13_fixture = False
+    if _px13_argv[:2] == [{str(launcher)!r}, "act"]:
+        _px13_label = "act"
+        _px13_fixture = "--no-record" in _px13_argv
+    elif (_px13_argv[:3] == ["gh", "pr", "view"] and _px13_env is not None
+          and "PATH" in _px13_env
+          and _px13_shutil.which("gh", path=_px13_env["PATH"]) == {str(self.bin / "gh")!r}):
+        _px13_label = "gh"
+        _px13_fixture = True
+    elif _px13_argv[:2] == ["git", "rev-parse"]:
+        _px13_label = "git rev-parse hooks" if _px13_argv[-1] == "hooks" else "git rev-parse"
+    elif _px13_argv[:2] == ["git", "config"]:
+        _px13_label = "git config file" if "--file" in _px13_argv else "git config push"
+
+    _px13_out = max(_px13_limit, {self.STAND_IN_LIMIT_S!r}) if _px13_fixture else _px13_limit
+    _px13_margin = _px13_kwargs.get("margin", _px13_auth.PROBE_MARGIN_S)
+    _px13_budget = _px13_deadline.share(_px13_out, _px13_margin)
+    if _px13_fixture and _px13_label == {drop!r}:
+        _px13_child = _px13_auth.Child(None, problem="deadline")
+    else:
+        _px13_child = _px13_run(_px13_argv, _px13_deadline, _px13_out, **_px13_kwargs)
+    _px13_rows.append({{
+        "label": _px13_label, "in": _px13_limit, "out": _px13_out, "budget": _px13_budget,
+        "status": _px13_child.status, "problem": _px13_child.problem,
+        "empty": not _px13_child.stdout, "left": _px13_deadline.left(),
+    }})
+    return _px13_child
+
+@_px13_atexit.register
+def _px13_save():
+    _px13_result = "none" if _px13_match is None else [_px13_match.effect, sorted(_px13_match.flags)]
+    _px13_constants = [_px13_auth.PRETOOLUSE_DEADLINE_S, _px13_auth.PROBE_MAX_S,
+                       _px13_auth.TARGET_READ_MAX_S, _px13_auth.ACT_MAX_S]
+    with open({str(record)!r}, "w") as _px13_file:
+        _px13_json.dump(dict(match=_px13_result, rows=_px13_rows, constants=_px13_constants), _px13_file)
+
+_px13_auth._run = _px13_call
+_px13_guardrail.classify_tool = _px13_observe
+""")
+        return self.hook(command, script=script, **kwargs)
+
+    def stand_in_rows(self):
+        return json.loads((self.scratch / "stand-in.json").read_text())["rows"]
+
+    def assert_call_names(self, expected, *, seated):
+        calls = self.calls()
+        actual = [call[0] for call in calls]
+        if actual != expected:
+            record = self.scratch / "stand-in.json"
+            if record.exists():
+                data = json.loads(record.read_text())
+                rows = [", ".join(f"{key}={value}" for key, value in row.items()) for row in data["rows"]]
+                details = f"match={data['match']} rows={rows}"
+            else:
+                details = "hook record absent"
+            sizes = [p.stat().st_size if p.exists() else "absent" for p in (self.trace, self.claim_trace)]
+            self.fail(f"expected={expected} actual={actual} seat={'seated' if seated else 'unseated'} "
+                      f"run={self.__class__.__module__} {details} trace sizes={sizes}")
+        return calls
+
+    def test_missing_stand_in_call_is_named(self):
+        self.env["CLAIM_ACT_SHELL"] = "1"
+        claim = "adt seat claim planner --project proj --team team"
+        for command, seated, drop, expected, remaining in (
+            (MERGE, False, "act", ["gh", "act"], ["gh"]),
+            (MERGE, True, "gh", ["gh", "act"], ["act"]),
+            (PUSH, False, "act", ["act"], []),
+            (claim, False, "act", ["act"], []),
+        ):
+            with self.subTest(command=command, seated=seated, drop=drop), self.fresh_record_home():
+                if seated:
+                    self.record()
+                    self.reply(0, ALLOW)
+                else:
+                    self.reply(3, NONE)
+                result = self.fixture_hook(command, drop=drop)
+                with self.assertRaises(AssertionError) as failure:
+                    self.assert_call_names(expected, seated=seated)
+                message = str(failure.exception)
+                self.assertIn("seat=seated" if seated else "seat=unseated", message)
+                self.assertIn(self.__class__.__module__, message)
+                self.assertIn(f"label={drop}", message)
+                self.assertIn("deadline", message)
+                self.assertNotIn(str(self.scratch), message)
+                self.assertNotIn("--effect", message)
+                self.assertNotIn("fixture/project", message)
+                calls = self.assert_call_names(remaining, seated=seated)
+                if seated:
+                    self.assertNotIn("--target", calls[0][1])
+                self.assert_pass(result)
+
+    def test_stand_in_limit_is_scoped(self):
+        self.env["CLAIM_ACT_SHELL"] = "1"
+        for seated in (False, True):
+            if seated:
+                self.record()
+                self.reply(0, ALLOW)
+            else:
+                self.reply(3, NONE)
+            result = self.fixture_hook(MERGE)
+            gh, act = self.assert_call_names(["gh", "act"], seated=seated)
+            self.assert_pass(result)
+            rows = self.stand_in_rows()
+            git = [row for row in rows if row["label"].startswith("git ")]
+            self.assertTrue(git)
+            for row in git:
+                self.assertEqual(row["in"], row["out"])
+            target, = [row for row in rows if row["label"] == "gh"]
+            self.assertEqual((target["in"], target["out"]), (3.0, 4.0))
+            probe, = [row for row in rows if row["label"] == "act"]
+            if seated:
+                self.assertEqual(probe["in"], probe["out"])
+            else:
+                ms = int(act[1][act[1].index("--deadline-ms") + 1])
+                self.assertIn(ms, range(1, 1001))
+                self.assertEqual(probe["in"], ms / 1000)
+                self.assertEqual(probe["out"], 4.0)
+            record = json.loads((self.scratch / "stand-in.json").read_text())
+            self.assertEqual(record["constants"], [12.0, 1.0, 3.0, 10.0])
+
     def test_host_inputs(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
         self.record("claude-code")
@@ -262,13 +428,14 @@ class HostTests(Fixture):
         ):
             with self.subTest(name=name):
                 self.reply(3, NONE)
-                result = self.hook(fields=fields, env={**self.env, **extra})
+                result = self.fixture_hook(fields=fields, env={**self.env, **extra})
+                calls = self.assert_call_names([] if code else ["act"], seated=code == PROTECTED)
                 if code:
                     self.assert_refusal(result, code)
-                    self.assertEqual(self.calls(), [])
+                    self.assertEqual(calls, [])
                 else:
                     self.assert_pass(result)
-                    kind, args, git = self.calls()[0]
+                    kind, args, git = calls[0]
                     self.assertEqual((kind, args[args.index("--host") + 1], git), ("act", "codex", []))
 
     def test_host_auto_unresolved_is_unanswerable(self):
@@ -312,7 +479,7 @@ class HostTests(Fixture):
     def test_protected_push_policy_with_parser_and_stub_lookup(self):
         # These are hook inputs, never executed Git commands.
         self.env["CLAIM_ACT_SHELL"] = "1"
-        entry = self.wrapped(
+        prelude = (
             "from relay_engine import guardrail\n"
             "original = guardrail.table\n"
             "guardrail.table = lambda: {**original(), 'protected_refs': ['fixture-locked']}\n"
@@ -328,12 +495,13 @@ class HostTests(Fixture):
                 with self.subTest(seated=seated, dest=dest):
                     # This fixture has no configured remote or pre-push hook.
                     self.reply(3, NONE)
-                    result = self.hook(f"git push fixture-remote {dest}", script=entry)
+                    result = self.fixture_hook(f"git push fixture-remote {dest}", prelude=prelude)
+                    names = ["act"] if index < 3 and not seated else []
+                    calls = self.assert_call_names(names, seated=seated)
                     if index < 3 and seated:
                         self.assert_refusal(result, PROTECTED, expected=protected_push_lines("fixture.implementer"))
                     else:
                         self.assert_pass(result)
-                    calls = self.calls()
                     if index < 3 and not seated:
                         self.assertEqual([call[0] for call in calls], ["act"])
                         self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
@@ -361,13 +529,14 @@ class HostTests(Fixture):
                         if seated:
                             self.record()
                         self.reply(3, NONE)
-                        result = self.hook("git push fixture-remote topic",
-                                           env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        result = self.fixture_hook("git push fixture-remote topic",
+                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        names = ["act"] if guarded and not seated else []
+                        calls = self.assert_call_names(names, seated=seated)
                         if guarded and seated:
                             self.assert_refusal(result, PROTECTED, expected=protected_push_lines("fixture.implementer"))
                         else:
                             self.assert_pass(result)
-                        calls = self.calls()
                         if guarded and not seated:
                             self.assertEqual([call[0] for call in calls], ["act"])
                             args = calls[0][1]
@@ -376,9 +545,11 @@ class HostTests(Fixture):
                         else:
                             self.assertEqual(calls, [])
                         self.reply(3, NONE)
-                        self.assert_pass(self.hook("git push fixture-remote topic:topic",
-                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"}))
-                        self.assertEqual(self.calls(), [])
+                        result = self.fixture_hook("git push fixture-remote topic:topic",
+                                                   env={**self.env, "CLAIM_ACT_SHELL": "1"})
+                        calls = self.assert_call_names([], seated=seated)
+                        self.assertEqual(calls, [])
+                        self.assert_pass(result)
             finally:
                 if key:
                     self.run_child(["git", "config", "--unset", key]).check_returncode()
@@ -478,36 +649,41 @@ class HostTests(Fixture):
 
     def test_protected_source_only_ref_reaches_lookup_when_definite(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
-        self.assert_pass(self.hook("git push fixture-remote main"))
-        calls = self.calls()
+        result = self.fixture_hook("git push fixture-remote main")
+        calls = self.assert_call_names(["act"], seated=False)
+        self.assert_pass(result)
         self.assertEqual([call[0] for call in calls], ["act"])
         args = calls[0][1]
         self.assertIn("--no-record", args)
         self.assertEqual(args[args.index("--ref") + 1], "main")
 
     def test_seat_claim_split(self):
-        # The one-second no-record probe must not depend on a cold Python start.
+        # Exercise the shell lookup without changing the production probe deadline.
         self.env["CLAIM_ACT_SHELL"] = "1"
         for tail in ("", " --parent parent"):
             claim = "adt seat claim planner --project proj --team team" + tail
             self.reply(3, NONE)
-            self.assert_pass(self.hook(claim))
-            self.assertEqual(len(self.calls()), 1)
-            self.assertIn("lookup", self.calls()[0][1])
+            result = self.fixture_hook(claim)
+            calls = self.assert_call_names(["act"], seated=False)
+            self.assert_pass(result)
+            self.assertEqual(len(calls), 1)
+            self.assertIn("lookup", calls[0][1])
             self.reply(6, FOUND)
-            self.assert_refusal(self.hook(claim), "authority.operator-only")
-            self.assertEqual(len(self.calls()), 1)
+            result = self.fixture_hook(claim)
+            calls = self.assert_call_names(["act"], seated=False)
+            self.assert_refusal(result, "authority.operator-only")
+            self.assertEqual(len(calls), 1)
             for address in ("fixture.implementer", "fixture.orchestrator-planner"):
                 with self.fresh_record_home():
                     self.record(address=address)
                     self.reply(3, NONE)
-                    self.assert_refusal(self.hook(claim), "authority.operator-only")
+                    self.assert_refusal(self.fixture_hook(claim), "authority.operator-only")
                     self.assertEqual(self.calls(), [])
         for seated in (False, True):
             if seated:
                 self.record(address="fixture.orchestrator-planner")
             for command in ("relay team open", "relay team open-next", "adt engine stop --instruction R1"):
-                self.assert_refusal(self.hook(command), "authority.operator-only")
+                self.assert_refusal(self.fixture_hook(command), "authority.operator-only")
             self.assertEqual(self.calls(), [])
 
     def test_python_form_operator_only_refused(self):
@@ -616,18 +792,20 @@ class HostTests(Fixture):
                 self.record()
             self.reply(0, ALLOW) if seated else self.reply(3, NONE)
             env = {**self.env, "GIT_FIXTURE_FLAG": "removed"}
-            self.assert_pass(self.hook(MERGE, env=env))
-            gh, act = self.calls()
+            result = self.fixture_hook(MERGE, env=env)
+            gh, act = self.assert_call_names(["gh", "act"], seated=seated)
+            self.assert_pass(result)
             self.assertEqual(gh, ["gh", ["pr", "view", "41", "--repo", "fixture/project", "--json", "baseRefName"], []])
             self.assertEqual(act[2], [])
             for field, value in (("--target", "release/前"), ("--ref", "fixture/project"), ("--pr", "41")):
                 self.assertEqual(act[1][act[1].index(field) + 1], value)
             self.assertIn("--seat" if seated else "--no-record", act[1])
         self.reply(0, ALLOW)
-        self.assert_pass(self.hook(tool="mcp__github__merge_pull_request",
-                                    inputs={"owner": "fixture", "repo": "project", "pullNumber": 41,
-                                            "expectedHeadSha": "b" * 40, "base": "untrusted-base"}))
-        gh, act = self.calls()
+        result = self.fixture_hook(tool="mcp__github__merge_pull_request",
+                                   inputs={"owner": "fixture", "repo": "project", "pullNumber": 41,
+                                           "expectedHeadSha": "b" * 40, "base": "untrusted-base"})
+        gh, act = self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_pass(result)
         self.assertEqual(gh[0], "gh")
         self.assertEqual(act[1][act[1].index("--target") + 1], "release/前")
         self.assertEqual(act[1][act[1].index("--head") + 1], "b" * 40)
@@ -716,12 +894,12 @@ class HostTests(Fixture):
         for rc, row in ((3, NONE), (4, None), (6, FOUND)):
             with self.subTest(rc=rc):
                 self.reply(rc, row)
-                result = self.hook()
+                result = self.fixture_hook()
+                calls = self.assert_call_names(["act"], seated=False)
                 if rc == 6:
                     self.assert_refusal(result, PROTECTED)
                 else:
                     self.assert_pass(result)
-                calls = self.calls()
                 self.assertEqual([call[0] for call in calls], ["act"])
                 self.assertIn("--no-record", calls[0][1])
                 self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
@@ -731,14 +909,20 @@ class HostTests(Fixture):
             row = {**HELD, "outcome": outcome, "code": code}
             with self.subTest(code=code):
                 self.reply(status, row)
-                self.assert_refusal(self.hook(MERGE), code, expected=[
+                result = self.fixture_hook(MERGE)
+                self.assert_call_names(["gh", "act"], seated=True)
+                self.assert_refusal(result, code, expected=[
                     f"refused: this session ended ({code})", "next: connect again; ask your planner if you cannot"])
         reason, remedy = slips.unavailable_words("no-service")
         self.reply(4, {"outcome": "unavailable", "code": "no-service"})
-        self.assert_refusal(self.hook(MERGE), "no-service", expected=[
+        result = self.fixture_hook(MERGE)
+        self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_refusal(result, "no-service", expected=[
             f"refused: {reason} (no-service)", f"next: {remedy}; ask operator if you cannot"])
         self.reply(0, None)
-        self.assert_refusal(self.hook(MERGE), "fault")
+        result = self.fixture_hook(MERGE)
+        self.assert_call_names(["gh", "act"], seated=True)
+        self.assert_refusal(result, "fault")
         self.assert_refusal(self.hook(script=self.wrapped(
             "from relay_engine import guardrail\n"
             "def explode(*a, **k): raise RuntimeError('fixture exception')\n"
@@ -750,17 +934,19 @@ class HostTests(Fixture):
                         (4, {"outcome": "unavailable", "code": "connect-refused"})):
             with self.subTest(rc=rc, row=row):
                 self.reply(rc, row)
-                self.assert_pass(self.hook(MERGE))
+                result = self.fixture_hook(MERGE)
                 self.assert_no_record_merge_calls()
+                self.assert_pass(result)
         for rc, row in ((2, HELD), (4, {"outcome": "unavailable", "code": "seat-found-unavailable"}),
                         (4, {"outcome": "unavailable", "code": "unanswerable"})):
             with self.subTest(rc=rc, row=row):
                 self.reply(rc, row)
-                self.assert_refusal(self.hook(MERGE), row["code"])
+                result = self.fixture_hook(MERGE)
                 self.assert_no_record_merge_calls()
+                self.assert_refusal(result, row["code"])
 
     def assert_no_record_merge_calls(self):
-        calls = self.calls()
+        calls = self.assert_call_names(["gh", "act"], seated=False)
         self.assertEqual([call[0] for call in calls], ["gh", "act"])
         self.assertIn("--no-record", calls[1][1])
         self.assertEqual(calls[1][1][:2], ["--effect", "pr-merge"])
@@ -768,11 +954,15 @@ class HostTests(Fixture):
     def test_ended_session_without_record_is_not_current_pretooluse(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
         self.reply(2, HELD)
-        self.assert_refusal(self.hook(), HELD["code"], expected=[
+        result = self.fixture_hook()
+        calls = self.assert_call_names(["act"], seated=False)
+        self.assert_refusal(result, HELD["code"], expected=[
             f"refused: this session ended ({HELD['code']})", "next: connect again; ask your planner if you cannot"])
-        self.assertEqual(self.calls()[0][1][:2], ["--effect", "lookup"])
+        self.assertEqual(calls[0][1][:2], ["--effect", "lookup"])
         self.reply(3, NONE)
-        self.assert_pass(self.hook())
+        result = self.fixture_hook()
+        self.assert_call_names(["act"], seated=False)
+        self.assert_pass(result)
 
     def test_merge_row_refusals(self):
         self.env["CLAIM_ACT_SHELL"] = "1"
@@ -782,7 +972,8 @@ class HostTests(Fixture):
                     f"next: {strings.render(stem + '-remedy')}; ask operator if you cannot"]
 
         def assert_effect(effect):
-            calls = self.calls()
+            names = ["act"] if effect == "lookup" else ["gh", "act"]
+            calls = self.assert_call_names(names, seated=False)
             self.assertEqual([args[1][:2] for args in calls if args[0] == "act"], [["--effect", effect]])
             if effect == "lookup":
                 self.assertEqual(len(calls), 1, calls)
@@ -797,21 +988,22 @@ class HostTests(Fixture):
                                       (4, unavailable, unavailable["code"])):
                 with self.subTest(record=False, command=command, outcome=reply["outcome"]):
                     self.reply(rc, reply)
-                    outcome = self.hook(command)
+                    outcome = self.fixture_hook(command)
                     assert_effect("lookup")
                     if result is None:
                         self.assert_pass(outcome)
                     else:
                         self.assert_refusal(outcome, result, expected=expected(result) if reply is FOUND else None)
         self.reply(3, NONE)
-        self.assert_pass(self.hook(MERGE))
+        outcome = self.fixture_hook(MERGE)
         assert_effect("pr-merge")
+        self.assert_pass(outcome)
 
         self.record()
         for command, code in variants:
             with self.subTest(record=True, command=command):
                 self.reply(0, ALLOW)
-                outcome = self.hook(command)
+                outcome = self.fixture_hook(command)
                 self.assertEqual(self.calls(), [])
                 self.assert_refusal(outcome, code, expected=expected(code))
 
@@ -924,14 +1116,14 @@ class KeyFolderTests(Fixture):
     def key_path(self, seat):
         return self.store_key(seat).with_name("d1234567-89ab-4def-8123-456789abcdef.key")
 
-    def claude_hook(self, command=None, *, tool="Bash", **inputs):
+    def claude_hook(self, command=None, *, tool="Bash", env=None, **inputs):
         if command is not None:
             inputs = {"command": command, "description": "Run setup step"}
         fields = {"transcript_path": str(self.scratch / "session.jsonl"),
                   "permission_mode": "default", "hook_event_name": "PreToolUse",
                   "tool_use_id": "toolu_fixture"}
         return self.hook(tool=tool, inputs=inputs, fields=fields, script=self.account_entry(),
-                         env={**self.env, "CLAUDE_CODE_SESSION_ID": SESSION})
+                         env={**(env or self.env), "CLAUDE_CODE_SESSION_ID": SESSION})
 
     def assert_assignment_refused(self, key):
         for command in (
@@ -942,49 +1134,247 @@ class KeyFolderTests(Fixture):
             f'export ADT_KEY_FILE="{key}"',
         ):
             with self.subTest(command=command):
-                self.assert_refusal(self.claude_hook(command), self.code)
+                self.check_command(command, self.code)
 
     def test_assignment_key_refused_unseated(self):
         self.assert_assignment_refused(self.key_path(self.seat))
 
     def test_assignment_key_refused_seated(self):
-        self.key_record(host="claude-code")
+        self.seated_records()
         for seat in (self.seat, self.other):
             self.assert_assignment_refused(self.key_path(seat))
 
-    def test_assignment_controls_pass(self):
+    hosts = ("claude-code", "codex")
+
+    def seated_records(self, **kwargs):
+        for host in self.hosts:
+            self.key_record(host=host, **kwargs)
+
+    def check_result(self, result, code):
+        if code is None:
+            self.assert_pass(result)
+        else:
+            self.assert_refusal(result, code)
+
+    def check_command(self, command, code=None, *, env=None):
+        # Submit event text only. The hook never runs the command.
+        for host in self.hosts:
+            with self.subTest(host=host, command=command):
+                if host == "claude-code":
+                    result = self.claude_hook(command, env=env)
+                else:
+                    result = self.hook(tool="exec_command", inputs={"cmd": command},
+                                       script=self.account_entry(), env=env)
+                self.check_result(result, code)
+
+    def check_read(self, path, code=None, *, env=None):
+        with self.subTest(tool="Read", path=path):
+            self.check_result(self.claude_hook(tool="Read", file_path=str(path), env=env), code)
+        self.check_command(f'cat "{path}"', code, env=env)
+
+    def check_handoff(self, code=None):
+        key = self.key_path(self.seat)
+        self.check_command(f'adt connect --key "{key}"', code)
+        self.check_read(key.with_suffix(".boot"), code)
+        self.assertEqual(self.calls(), [])
+
+    def replacement_key(self):
+        return self.key_path(self.seat).with_name("e1234567-89ab-4def-8123-456789abcdef.key")
+
+    def test_r1_own_old_key_refused_with_record(self):
+        self.seated_records()
+        self.check_read(self.key_path(self.seat), self.code)
+
+    def test_r2_replacement_key_refused_with_record(self):
+        self.seated_records()
+        self.check_read(self.replacement_key(), self.code)
+
+    def test_r3_other_seat_key_refused(self):
+        self.seated_records()
+        self.check_read(self.key_path(self.other), self.code)
+
+    def test_r4_no_record_replacement_key(self):
+        key = self.replacement_key()
+        self.check_read(key, self.code)
+        self.check_command(f'adt connect --key "{key}"')
+
+    def test_c3_unreadable_record_hook_outcome(self):
+        self.seated_records()
+        for host in self.hosts:
+            seat_record.record_path(host, SESSION, home=self.home).write_bytes(b"{")
+        self.check_handoff("unanswerable")
+
+    def test_c3_absent_record_passes(self):
+        self.check_handoff()
+
+    def test_c3_readable_record_refused(self):
+        self.seated_records()
+        self.check_handoff(self.code)
+
+    def test_seated_own_reconnect_refused(self):
+        self.seated_records()
+        key = self.key_path(self.seat)
+        self.check_command(f'adt connect --key "{key}"', self.code)
+        self.check_command(f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{key}"', self.code)
+
+    def test_seated_own_boot_read_refused(self):
+        self.seated_records()
+        self.check_read(self.key_path(self.seat).with_suffix(".boot"), self.code)
+
+    def test_seated_folder_ls_and_boot_write_refused(self):
+        self.seated_records()
+        key = self.key_path(self.seat)
+        self.check_command(f'ls "{key.parent}"', self.code)
+        self.check_patch_target("Update File", key.with_suffix(".boot"), self.code)
+        with self.subTest(tool="Write"):
+            self.assert_refusal(self.claude_hook(tool="Write", file_path=str(key.with_suffix(".boot")),
+                                                 content="x"), self.code)
+
+    @staticmethod
+    def patch_inputs(text):
+        # Synthetic events only. Neither the patch nor the shell command runs.
+        return (("apply_patch", {"command": text}),
+                ("exec_command", {"cmd": "apply_patch <<'EOF'\n" + text + "EOF\n"}))
+
+    def check_patch_target(self, operation, target, code):
+        body = {"Add File": "+new\n", "Update File": "@@\n-old\n+new\n", "Delete File": ""}[operation]
+        text = f"*** Begin Patch\n*** {operation}: {target}\n{body}*** End Patch\n"
+        for tool, inputs in self.patch_inputs(text):
+            with self.subTest(tool=tool, operation=operation):
+                self.check_result(self.hook(tool=tool, inputs=inputs, script=self.account_entry()), code)
+        self.assertEqual(self.calls(), [])
+
+    def test_codex_apply_patch_key_targets_refused(self):
         key = self.key_path(self.seat)
         for seated in (False, True):
             if seated:
-                self.key_record(host="claude-code")
+                self.key_record()
             with self.subTest(seated=seated):
-                for command in ('FOO=bar adt submit d', 'K=/tmp/x; cat "$K"',
-                                'ADT_SESSION_ID=x adt submit d', f'adt connect --key "{key}"'):
-                    with self.subTest(command=command):
-                        self.assert_pass(self.claude_hook(command))
-                self.assert_pass(self.claude_hook(tool="Read", file_path=str(key.with_suffix(".boot"))))
+                self.check_patch_target("Add File", self.key_path(self.other), self.code)
+                self.check_patch_target("Update File", key.with_suffix(".boot"), self.code)
+                self.check_patch_target("Delete File", key, self.code)
+
+    def test_codex_apply_patch_project_target_passes(self):
+        for seated in (False, True):
+            if seated:
+                self.key_record()
+            with self.subTest(seated=seated):
+                for operation in ("Add File", "Update File", "Delete File"):
+                    self.check_patch_target(operation, "src/app.py", None)
+
+    def test_apply_patch_first_resolve_fault(self):
+        from adapters import pre_tool_use
+        from relay_engine import guardrail
+
+        text = "*** Begin Patch\n*** Delete File: src/app.py\n*** End Patch\n"
+        for seated in (False, True):
+            if seated:
+                self.key_record()
+            for tool, inputs in self.patch_inputs(text):
+                payload = {"session_id": SESSION, "cwd": str(self.repo),
+                           "tool_name": tool, "tool_input": inputs}
+                for fails in (False, True):
+                    resolve = Mock(side_effect=OSError("fixture") if fails else os.path.normpath)
+                    context = guardrail.ClassifierContext(None, (), (), (), {}, resolve, account_layout.LAUNCHER)
+                    with (self.subTest(seated=seated, tool=tool, fails=fails),
+                          patch.object(pre_tool_use, "_classifier_context", return_value=context)):
+                        result = pre_tool_use.run_pre_tool_use("codex", payload, self.env)
+                        if fails:
+                            resolve.assert_called_once_with(str(self.repo / "src/app.py"))
+                            self.assertEqual(result, pre_tool_use._unavailable("fault"))
+                            self.assertEqual(result[0], 2)
+                        else:
+                            resolve.assert_called_with(str(self.repo / "src/app.py"))
+                            self.assertEqual(result, (0, ""))
+        self.assertEqual(self.calls(), [])
+
+    def test_seated_redirected_connect_refused(self):
+        self.seated_records()
+        self.check_command(f'adt connect --key "{self.key_path(self.seat)}" 2>&1', self.code)
+
+    def test_restored_earlier_bytes_refused(self):
+        self.seated_records()
+        for host in self.hosts:
+            with seat_record.transaction(host, SESSION, home=self.home) as tx:
+                tx.write(self.other, "other.implementer", self.project)
+                tx.restore()
+            self.assertEqual(seat_record.read(host, SESSION, home=self.home).seat_id, self.seat)
+        self.check_handoff(self.code)
+
+    def test_restored_absence_hands_off(self):
+        for host in self.hosts:
+            with seat_record.transaction(host, SESSION, home=self.home) as tx:
+                tx.write(self.seat, "fixture.implementer", self.project)
+                tx.restore()
+            self.assertIsNone(seat_record.read(host, SESSION, home=self.home))
+        self.check_handoff()
+
+    def test_provisional_record_refused(self):
+        for host in self.hosts:
+            with seat_record.transaction(host, SESSION, home=self.home) as tx:
+                tx.write(self.seat, "fixture.implementer", self.project)
+        self.check_handoff(self.code)
+
+    def test_sign_in_chat_without_window_refused(self):
+        # Only the chat record exists in this disposable account.
+        self.seated_records()
+        self.check_handoff(self.code)
+
+    def test_older_alpha_record_refused(self):
+        self.seated_records()
+        for host in self.hosts:
+            path = seat_record.record_path(host, SESSION, home=self.home)
+            path.write_text(json.dumps(dict(host=host, host_session_id=SESSION, seat_id=self.seat,
+                                            seat_address="fixture.implementer", project_id=self.project,
+                                            written_at_ms=1)))
+        self.check_handoff(self.code)
+
+    def test_restart_explicit_reconnect_refused(self):
+        # A new hook process sees only the record retained across the restart.
+        self.seated_records()
+        self.check_command(f'adt connect --key "{self.key_path(self.seat)}"', self.code)
+        self.assertEqual(self.calls(), [])
+
+    def test_keyless_commands_unaffected(self):
+        for seated in (False, True):
+            if seated:
+                self.seated_records()
+            with self.subTest(seated=seated):
+                self.check_command("adt connect --list")
+                self.check_command("adt sign-in")
+        self.assertEqual(self.calls(), [])
+
+    def assignment_controls(self):
+        for command in ('FOO=bar adt submit d', 'K=/tmp/x; cat "$K"', 'ADT_SESSION_ID=x adt submit d'):
+            self.check_command(command)
+
+    def test_assignment_controls_pass_unseated(self):
+        self.assignment_controls()
+        self.check_handoff()
+
+    def test_assignment_controls_seated(self):
+        self.seated_records()
+        self.assignment_controls()
+        self.check_handoff(self.code)
 
     def test_sheet_connect_passes(self):
-        self.assert_pass(self.claude_hook(f'adt connect --key "{self.key_path(self.seat)}"'))
+        self.check_command(f'adt connect --key "{self.key_path(self.seat)}"')
         self.assertEqual(self.calls(), [])
 
     def test_boot_line_connect_passes(self):
         from relay_engine.provisioning_files import boot_bytes
 
         boot = boot_bytes("pair-implementer", "fixture.implementer", str(self.key_path(self.seat)), "r0")
-        self.assert_pass(self.claude_hook(boot.decode().splitlines()[2]))
+        self.check_command(boot.decode().splitlines()[2])
 
     def test_readme_sign_in_passes(self):
-        self.assert_pass(self.claude_hook(
-            f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{self.key_path(self.seat)}"'))
+        self.check_command(f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{self.key_path(self.seat)}"')
 
     def test_boot_read_passes(self):
         boot = str(self.key_path(self.seat).with_suffix(".boot"))
-        for reader in ("Read", "cat", "head", "tail", "head -n 1", "tail -n 2"):
-            with self.subTest(reader=reader):
-                result = (self.claude_hook(tool="Read", file_path=boot) if reader == "Read"
-                          else self.claude_hook(f'{reader} "{boot}"'))
-                self.assert_pass(result)
+        self.check_read(boot)
+        for reader in ("head", "tail", "head -n 1", "tail -n 2"):
+            self.check_command(f'{reader} "{boot}"')
 
     def test_unseated_controls(self):
         key, other = self.key_path(self.seat), self.key_path(self.other)
@@ -999,38 +1389,47 @@ class KeyFolderTests(Fixture):
             f'export ADT_KEY_FILE="{key}"', f'cp "{boot}" x',
         ):
             with self.subTest(command=command):
-                self.assert_refusal(self.claude_hook(command), self.code)
+                self.check_command(command, self.code)
         self.assert_refusal(self.claude_hook(tool="Read", file_path=str(key)), self.code)
         self.assert_refusal(self.claude_hook(tool="Write", file_path=str(boot), content="x"), self.code)
 
-    def test_seated_answers_unchanged(self):
-        self.key_record(host="claude-code")
-        own, other = self.key_path(self.seat), self.key_path(self.other)
-        self.assert_pass(self.claude_hook(f'adt connect --key "{own}"'))
-        self.assert_pass(self.claude_hook(tool="Read", file_path=str(own.with_suffix(".boot"))))
+    def test_seated_other_seat_refused(self):
+        self.seated_records()
+        other = self.key_path(self.other)
         for command in (
             f'adt connect --key "{other}"', f'adt connect --switch --key "{other}"',
             f'adt sign-in --host claude-code --host-session-id {SESSION} --key "{other}"',
         ):
             with self.subTest(command=command):
-                self.assert_refusal(self.claude_hook(command), self.code)
-        self.assert_refusal(self.claude_hook(tool="Read", file_path=str(other.with_suffix(".boot"))), self.code)
+                self.check_command(command, self.code)
+        self.check_read(other.with_suffix(".boot"), self.code)
 
-    def test_own_key_uses_account_home_with_nested_store(self):
+    def test_refused_key_folders_only(self):
         from adapters import pre_tool_use
 
-        self.key_record()
-        record = seat_record.read("codex", SESSION, home=self.home)
         store = account_layout.store_root(self.home)
-        own = store / "projects" / self.project / "keys" / self.seat
-        with patch.object(account_paths, "store_root", return_value=store):
-            refused, exceptions = pre_tool_use._key_folders(record, self.home)
-            self.assertIn(str(store / "operator"), refused)
-            self.assertEqual(exceptions, (str(own),))
-            self.assertEqual(pre_tool_use._key_folders(record, store.parent), (refused, ()))
+        folders = pre_tool_use._refused_key_folders()
+        self.assertIn(str(store / "operator"), folders)
+        self.assertIn(str(store / "projects" / "*" / "keys"), folders)
+        payload = {"session_id": SESSION, "tool_name": "exec_command", "tool_input": {"cmd": "pwd"}}
+        for kind in ("none", "seat", "unanswerable"):
+            if kind == "seat":
+                self.key_record()
+            elif kind == "unanswerable":
+                seat_record.record_path("codex", SESSION, home=self.home).write_bytes(b"{")
+            with (self.subTest(kind=kind),
+                  patch.object(pre_tool_use, "_classifier_context", return_value=None),
+                  patch.object(pre_tool_use.guardrail, "classify_tool", return_value=None) as classify):
+                self.assertEqual(pre_tool_use.run_pre_tool_use("codex", payload, self.env), (0, ""))
+                classify.assert_called_once()
+                inputs = classify.call_args.kwargs
+                self.assertEqual(inputs["refused_folders"], folders)
+                self.assertEqual(inputs["refused_folder_exceptions"], ())
+                self.assertIs(inputs["key_handoff"], kind == "none")
 
     def test_key_folders_supplied(self):
-        self.key_record()
+        """C2 replaces the former own-folder Read pass with a refusal."""
+        self.seated_records()
         entry = self.account_entry()
         seal = ("Library/Application Support/adt-approval-seal" if sys.platform == "darwin"
                 else ".local/share/adt-approval-seal")
@@ -1040,7 +1439,8 @@ class KeyFolderTests(Fixture):
                 self.assert_refusal(self.read_key(path, entry), self.code)
             with self.subTest(path=path, tool="Bash"):
                 self.assert_refusal(self.hook("cat " + shlex.quote(str(path)), script=entry), self.code)
-        self.assert_pass(self.read_key(self.store_key(self.seat), entry))
+        self.assert_refusal(self.read_key(self.store_key(self.seat), entry), self.code)
+        self.check_read(self.store_key(self.seat), self.code)
         self.assertEqual(self.calls(), [])
 
     def test_key_folders_without_record(self):
@@ -1053,14 +1453,17 @@ class KeyFolderTests(Fixture):
     def test_key_folders_ignore_home(self):
         alternate = self.scratch / "substitute-home"
         alternate.mkdir()
-        self.key_record(home=alternate)
+        self.seated_records(home=alternate)
         env = {**self.env, "HOME": str(alternate)}
         entry = self.account_entry()
         production = self.store_key(self.seat)
         with self.subTest(root="account"):
             self.assert_refusal(self.read_key(production, entry, env=env), self.code)
+            self.check_read(production, self.code, env=env)
         with self.subTest(root="substitute"):
-            self.assert_pass(self.read_key(alternate / production.relative_to(self.home), entry, env=env))
+            substitute = alternate / production.relative_to(self.home)
+            self.assert_pass(self.read_key(substitute, entry, env=env))
+            self.check_read(substitute, env=env)
         self.assertEqual(self.calls(), [])
 
     def test_key_exception_ids_checked(self):
@@ -1079,9 +1482,236 @@ class KeyFolderTests(Fixture):
                 if role == "seat" and value == "..":
                     path = self.store_key(self.other)
                 with self.subTest(role=role, value=value):
-                    self.key_record(project=project, seat=seat)
+                    self.seated_records(project=project, seat=seat)
                     self.assert_refusal(self.read_key(path, entry), self.code)
+                    self.check_read(path, self.code)
         self.assertEqual(self.calls(), [])
+
+
+class ReturningChatPassTests(KeyFolderTests):
+    """Exercise the hook without executing the text supplied by either host."""
+
+    tools = {"codex": ("exec_command", "cmd"), "claude-code": ("Bash", "command")}
+
+    @contextlib.contextmanager
+    def account(self, name="account", *, seated=True):
+        home = self.scratch / name
+        home.mkdir(exist_ok=True)
+        with disposable_account(home), patch.multiple(
+                self, home=home, env={**self.env, "HOME": str(home), "PYTHONPATH": os.environ["PYTHONPATH"]}):
+            if seated:
+                self.seated_records()
+            yield self.key_path(self.seat)
+
+    def environment(self, host):
+        if host == "codex":
+            return dict(self.env, CODEX_SESSION_ID=SESSION, CODEX_THREAD_ID=SESSION)
+        return dict(self.env, CLAUDE_CODE_SESSION_ID=SESSION)
+
+    def decision(self, host, tool, inputs, env, enabled, *, expect_pass=False):
+        from adapters import pre_tool_use as policy
+
+        payload = dict(session_id=SESSION, tool_name=tool, tool_input=inputs, cwd=str(self.repo))
+        home = Path(env["HOME"])
+        flags = {name: name == enabled for name in self.hosts}
+        with patch.object(policy, "RETURNING_CHAT_PASS", flags, create=True):
+            with patch.object(seat_record, "read", wraps=seat_record.read) as read:
+                result = policy.run_pre_tool_use(host, payload, env)
+                read.assert_called_once_with(host, SESSION, home=home)
+            if hasattr(policy, "_returning_chat_pass"):
+                who, record = policy.auth._marking_and_record(host, payload, home=home)
+                self.assertIs(policy._returning_chat_pass(host, tool, inputs, payload, env, home, who, record),
+                              expect_pass)
+        return result
+
+    def ordinary(self, host, command=None, *, tool=None, inputs=None, env=None, enabled=None, code=None):
+        default, field = self.tools[host]
+        tool = tool or default
+        inputs = inputs if inputs is not None else {field: command}
+        env = self.environment(host) if env is None else env
+        with self.subTest(host=host, tool=tool, inputs=inputs):
+            baseline = self.decision(host, tool, inputs, env, None)
+            self.assertEqual(self.decision(host, tool, inputs, env, enabled or host), baseline)
+            if code:
+                self.assertEqual(baseline[0], 2)
+                self.assertIn(f"({code})", baseline[1])
+            elif baseline == (0, ""):
+                print("ReturningChatPassTests ordinary pass:", self._testMethodName, host, tool, inputs)
+
+    def positive(self, command):
+        for host in self.hosts:
+            with self.subTest(host=host):
+                tool, field = self.tools[host]
+                env = self.environment(host)
+                inputs = {field: command}
+                audit = self.scratch / (host + ".opens")
+                folder = str(account_layout.store_root(self.home) / "projects") + "/"
+                script = self.wrapped(
+                    "from adapters import pre_tool_use as policy\n"
+                    f"policy.RETURNING_CHAT_PASS = {{{host!r}: True}}\n"
+                    "def observe(event, args):\n"
+                    "    if event == 'open' and isinstance(args[0], (str, bytes)):\n"
+                    "        path = os.fsdecode(args[0])\n"
+                    f"        if path.startswith({folder!r}) and '/keys/' in path:\n"
+                    f"            with open({str(audit)!r}, 'a') as out: print(path, file=out)\n"
+                    "sys.addaudithook(observe)\n")
+                result = self.hook(tool=tool, inputs=inputs, host=host, env=env, script=script)
+                self.assertFalse(audit.exists())
+                decision = self.decision(host, tool, inputs, env, host, expect_pass=True)
+                self.assert_pass(result)
+                self.assertEqual(decision, (0, ""))
+
+    def test_shipped_values_off(self):
+        from adapters import pre_tool_use
+
+        with self.subTest(item="helper"):
+            self.assertTrue(hasattr(pre_tool_use, "_returning_chat_pass"))
+        self.assertEqual(getattr(pre_tool_use, "RETURNING_CHAT_PASS", None),
+                         {"claude-code": False, "codex": False})
+
+    def test_default_off_returning_chat(self):
+        with self.account() as key:
+            for host in self.hosts:
+                tool, field = self.tools[host]
+                self.assert_refusal(self.hook(tool=tool, host=host, env=self.environment(host),
+                                              inputs={field: f"adt connect --key {key}"}), self.code)
+
+    def test_pass_bare_canonical(self):
+        with self.account() as key:
+            self.assertNotIn(" ", str(key))
+            self.positive(f"adt connect --key {key}")
+
+    def test_pass_single_quoted(self):
+        with self.account() as key:
+            self.positive(f"adt connect --key '{key}'")
+
+    def test_pass_tabs_and_trailing_space(self):
+        with self.account() as key:
+            self.positive(f"adt\tconnect\t--key\t{key} \t")
+
+    def test_pass_home_with_space_quoted(self):
+        with self.account("home space") as key:
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}")
+            self.positive(f"adt connect --key '{key}'")
+
+    def test_non_regular_key_guard_only(self):
+        with self.account() as key:
+            key.parent.mkdir(parents=True, exist_ok=True)
+            key.symlink_to(self.scratch / "absent")
+            self.positive(f"adt connect --key {key}")
+
+    def test_home_limits(self):
+        for char in ("'", "=", "~", "#", "!"):
+            with self.account("home" + char) as key:
+                for spelling in dict.fromkeys((str(key), f"'{key}'", shlex.quote(str(key)))):
+                    for host in self.hosts:
+                        self.ordinary(host, "adt connect --key " + spelling)
+
+    def test_substitute_home(self):
+        with self.account() as key:
+            alternate = self.scratch / "alternate"
+            alternate.mkdir()
+            self.seated_records(home=alternate)
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}", env=dict(self.environment(host), HOME=str(alternate)),
+                              code=self.code)
+
+    def test_record_ids_noncanonical(self):
+        with self.account() as key:
+            for field, value in (("project", self.project), ("seat", self.seat)):
+                for invalid in (value.upper(), "bad-id"):
+                    self.seated_records(**{field: invalid})
+                    for host in self.hosts:
+                        self.ordinary(host, "adt connect --key " + str(key).replace(value, invalid))
+
+    def test_unreadable_record(self):
+        with self.account() as key:
+            for host in self.hosts:
+                seat_record.record_path(host, SESSION, home=self.home).write_bytes(b"{")
+                self.ordinary(host, f"adt connect --key {key}", code="unanswerable")
+
+    def test_absent_record_fresh_handoff(self):
+        with self.account(seated=False) as key:
+            for host in self.hosts:
+                self.ordinary(host, f"adt connect --key {key}")
+                tool, field = self.tools[host]
+                self.assert_pass(self.hook(tool=tool, inputs={field: f"adt connect --key {key}"},
+                                           host=host, env=self.environment(host)))
+
+    def test_command_shape(self):
+        with self.account() as key:
+            cmd = f"adt connect --key {key}"
+            for item in ("\n" + cmd, cmd + "\n", cmd + "; true", cmd + " && true", cmd + " | cat",
+                         cmd + " > log", cmd + "$(true)", cmd + "`true`", "X=y " + cmd,
+                         cmd + " --switch", cmd + " --json", f'adt connect --key "{key}"', " " + cmd,
+                         f"adt sign-in --key {key}", "env " + cmd):
+                for host in self.hosts:
+                    self.ordinary(host, item)
+
+    def test_tool_and_field(self):
+        with self.account() as key:
+            cmd = f"adt connect --key {key}"
+            for host in self.hosts:
+                tool, _ = self.tools[host]
+                other, wrong = self.tools[next(name for name in self.hosts if name != host)]
+                self.ordinary(host, tool=tool, inputs={wrong: cmd})
+                self.ordinary(host, tool=other, inputs={wrong: cmd})
+                self.ordinary(host, tool="Read", inputs={"file_path": str(key)}, code=self.code)
+
+    def test_path_shape(self):
+        with self.account() as key:
+            alias = self.scratch / "alias"
+            alias.symlink_to(key.parent)
+            for path in (os.path.relpath(key, self.repo), f"{key.parent}/../{self.seat}/{key.name}",
+                         f"{key.parent}//{key.name}", alias / key.name, self.key_path(self.other),
+                         str(key).replace(self.project, self.other), key.with_name("bad.key"),
+                         key.with_name(key.stem.upper() + ".key")):
+                for host in self.hosts:
+                    self.ordinary(host, f"adt connect --key {path}")
+
+    def test_identity_codex(self):
+        with self.account() as key:
+            for name, value in (("CODEX_SESSION_ID", None), ("CODEX_SESSION_ID", THREAD),
+                                ("CODEX_THREAD_ID", None), ("CODEX_THREAD_ID", THREAD),
+                                ("ADT_HOST", "claude-code")):
+                env = self.environment("codex")
+                if value is None:
+                    env.pop(name)
+                else:
+                    env[name] = value
+                self.ordinary("codex", f"adt connect --key {key}", env=env, code=self.code)
+
+    def test_identity_claude_explicit_host(self):
+        with self.account() as key:
+            for env in (self.env, dict(self.env, CLAUDE_CODE_SESSION_ID=THREAD)):
+                self.ordinary("claude-code", f"adt connect --key {key}", env=env, code=self.code)
+
+    def test_identity_auto_host_control(self):
+        with self.account() as key:
+            self.assert_refusal(self.hook(f"adt connect --key {key}", fields={"prompt_id": "test"}),
+                                "unanswerable")
+
+    def test_other_host_off(self):
+        with self.account() as key:
+            for host, other in (self.hosts, self.hosts[::-1]):
+                self.ordinary(host, f"adt connect --key {key}", enabled=other, code=self.code)
+
+    def test_seated_reads_unchanged(self):
+        with self.account() as key:
+            for host in self.hosts:
+                for path in (key, key.with_suffix(".boot")):
+                    self.ordinary(host, tool="Read", inputs={"file_path": str(path)}, code=self.code)
+                    self.ordinary(host, tool="Grep", inputs={"path": str(path), "pattern": "."}, code=self.code)
+                    for verb in ("cat", "head", "tail"):
+                        self.ordinary(host, f"{verb} {path}", code=self.code)
+                self.ordinary(host, f"adt sign-in --key {key}", code=self.code)
+
+    def test_doorbell_inbox_read_classification(self):
+        with self.account():
+            for host in self.hosts:
+                for command in ("adt connect --doorbell", "adt inbox fixture.implementer", f"adt read {self.other}"):
+                    self.ordinary(host, command)
 
 
 class CodexSubagentSeatTests(Fixture):

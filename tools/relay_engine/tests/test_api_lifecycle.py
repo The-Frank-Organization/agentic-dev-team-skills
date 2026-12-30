@@ -7,10 +7,39 @@ from unittest.mock import Mock, patch
 from relay_engine import api_platform, api_protocol, api_terminal, api_wire, operator_terminal, store_layout
 from relay_engine.api_principals import OperatorPrincipal
 from relay_engine import api_writer, lifecycle_state
+from relay_engine.tests import test_api_writer
 
 P = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 STOP = ('stopped', 'already_stopped', 'not_recorded', 'not_known')
 START = ('started', 'not_stopped', 'started_not_served', 'still_stopped', 'not_known')
+
+
+class FencedStartTests(test_api_writer.ProjectWriterFixture):
+    join_writer = test_api_writer.JoinTests.join_writer
+    wait_join = test_api_writer.JoinTests.wait_join
+
+    def test_fenced_start_answers_started(self):
+        from relay_engine.api_lifecycle import LifecycleService
+
+        writer = self.join_writer(join=Mock())
+        self.wait_join(writer.join_project(P), 'served')
+        owner = writer.hold_for_job(P, 'J')
+        self.assertEqual(writer.request_project_stop(P, self.principal), 'stopped')
+        self.assertEqual(owner.relinquish(exit_proven=True), 'relinquished')
+        lifecycle = LifecycleService(writer, None)
+        acts = api_terminal.TerminalActs()
+        acts.register_ports((lifecycle,))
+        start, _ = acts.handler('project_start')
+        with patch.object(writer, '_before_project_join') as publish:
+            result = start(OperatorPrincipal('terminal'), {'project_id': P})
+        publish.assert_called_once_with(writer)
+        self.assertEqual(result, {'result': 'started'})
+        self.assertFalse(self.stops(writer))
+        self.wait_join(writer.join_project(P), 'held', kind='other', cause='new_folder')
+        status = api_platform._engine_status({}, None, SimpleNamespace(lifecycle=lifecycle))
+        project, = status['projects']
+        self.assertEqual(project['state'], 'held')
+        self.assertEqual(project['hold'], {'kind': 'other', 'cause': 'new_folder'})
 
 
 class LifecycleOperationsTests(unittest.TestCase):

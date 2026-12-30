@@ -36,6 +36,74 @@ CHILD_START_S = 60
 WATCHDOG_CHILD_TIMEOUT_S = 60
 
 
+@contextmanager
+def _custody_start(cls):
+    """Pass the shared lock only to this constructor's child."""
+    import pwd
+    from types import SimpleNamespace
+
+    if 'ADT_TEST_CUSTODY' not in os.environ:
+        yield
+        return
+    location = json.loads(os.environ['ADT_TEST_CUSTODY'])
+    home = Path(os.environ['HOME'])
+    fixture = home.parent
+    if (str(home) != os.environ['HOME'] or home.name != 'home'
+            or fixture.parent != Path('/tmp').resolve() or not fixture.name.startswith('as-')
+            or home == Path(pwd.getpwuid(os.getuid()).pw_dir)):
+        raise ValueError('expected the short test home')
+    namespace = cls.__init__.__globals__
+    previous = namespace['subprocess']
+
+    @contextmanager
+    def _custody_file(location):
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(location['path'], flags)
+        try:
+            st = os.fstat(fd)
+            if ((st.st_dev, st.st_ino) != (location['dev'], location['ino'])
+                    or st.st_mode != stat.S_IFREG | 0o600
+                    or st.st_nlink != 1 or st.st_uid != os.getuid()):
+                raise ValueError('custody file changed')
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _custody_write(fd, location, **fields):
+        line = dict(fields, run=location['run'], row=location['row'])
+        data = json.dumps(line, sort_keys=True).encode() + b'\n'
+        if len(data) > 4096 or os.write(fd, data) != len(data):
+            raise ValueError('incomplete custody record')
+
+    def record_wait(child):
+        with _custody_file(location) as fd:
+            _custody_write(fd, location, kind='wait', pid=child.pid, exit=child.returncode)
+
+    def start(*args, **kwargs):
+        with _custody_file(location) as fd:
+            if os.fstat(fd).st_size:
+                raise ValueError('custody file already used')
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _custody_write(fd, location, kind='start', fixture=str(fixture))
+            kwargs['pass_fds'] = (*kwargs.get('pass_fds', ()), fd)
+            # Close our copy after spawn. An explicit unlock would release
+            # the child's lock on the same open file description.
+            child = previous.Popen(*args, **kwargs)
+            child._record_retirement = record_wait
+            return child
+
+    module = SimpleNamespace(Popen=start, DEVNULL=previous.DEVNULL)
+    with patch.dict(namespace, subprocess=module):
+        yield
+
+
+def _custody_wait(custody, retired):
+    if not retired or 'ADT_TEST_CUSTODY' not in os.environ:
+        return
+    child = custody._process
+    child._record_retirement(child)
+
+
 @dataclass(frozen=True)
 class AdmissionFixture:
     idle: store_layout.IncumbentRecord
@@ -1402,15 +1470,19 @@ class ApiServiceTests(QuietStderrTestCase):
         custody = None
         try:
             os.set_blocking(reader, False)
-            custody = cls(command, 'fixture', gate, reader, self.service.is_stopping, 'real-ack')
+            with _custody_start(cls):
+                custody = cls(command, 'fixture', gate, reader, self.service.is_stopping, 'real-ack')
             yield custody
         finally:
             os.close(reader)
             gate.retire()
-            if custody is not None and not custody.retire(time.monotonic() + CHILD_START_S):
-                custody._process.kill()
-                custody._process.wait(timeout=2)
-                self.fail('acknowledgement test custodian did not retire')
+            if custody is not None:
+                retired = custody.retire(time.monotonic() + CHILD_START_S)
+                _custody_wait(custody, retired)
+                if not retired:
+                    custody._process.kill()
+                    custody._process.wait(timeout=2)
+                    self.fail('acknowledgement test custodian did not retire')
 
     def _run_notify_with_custody(self, custody, notify_pass, diagnostics):
         from types import SimpleNamespace
@@ -1554,7 +1626,8 @@ class ApiServiceTests(QuietStderrTestCase):
             command = [sys.executable, str(adt), '--private-notifier-custodian', '']
             with patch.dict(cls.__init__.__globals__, subprocess=SimpleNamespace(
                     Popen=launch, DEVNULL=subprocess.DEVNULL)):
-                custody = cls(command, 'fixture', gate, reader, lambda: False, 'real-custodian')
+                with _custody_start(cls):
+                    custody = cls(command, 'fixture', gate, reader, lambda: False, 'real-custodian')
             deadline = custody.spawned_at + self.m.NOTIFIER_ACK_WINDOW_S
             sock = custody._channel.socket
             expected = {'epoch': 'real-custodian', 'kind': 'ready', 'gate': custody._read_identity}
@@ -1589,10 +1662,13 @@ class ApiServiceTests(QuietStderrTestCase):
             try:
                 os.close(reader)
                 gate.retire()
-                if custody is not None and not custody.retire(time.monotonic() + 2):
-                    custody._process.kill()
-                    custody._process.wait(timeout=2)
-                    self.fail('custodian did not retire cleanly')
+                if custody is not None:
+                    retired = custody.retire(time.monotonic() + 2)
+                    _custody_wait(custody, retired)
+                    if not retired:
+                        custody._process.kill()
+                        custody._process.wait(timeout=2)
+                        self.fail('custodian did not retire cleanly')
             except Exception as exc:
                 if original is None:
                     raise
@@ -4049,15 +4125,26 @@ threading.Thread(target=deliver_signal, daemon=True).start()
                     child.kill()
                     child.communicate(timeout=3)
 
-    def _wait_for_child_start(self, child):
-        self.assertTrue(select.select([child.stdout], [], [], CHILD_START_S)[0],
-                        'missing child startup marker')
+    def _wait_for_child_start(self, child, *, timeout=CHILD_START_S):
+        self.assertTrue(select.select([child.stdout], [], [], timeout)[0], 'missing child startup marker')
 
     def test_child_start_wait_accepts_delayed_endpoint(self):
-        script = "import time; time.sleep(4); print('endpoint', flush=True)"
-        with subprocess.Popen([sys.executable, '-c', script], stdout=subprocess.PIPE) as child:
+        script = "import sys; sys.stdin.readline(); print('endpoint', flush=True)"
+        with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as child:
             try:
-                self._wait_for_child_start(child)
+                real_select = select.select
+
+                def release_and_wait(readers, writers, errors, timeout):
+                    self.assertEqual(timeout, CHILD_START_S)
+                    child.stdin.write(b'go\n')
+                    child.stdin.flush()
+                    return real_select(readers, writers, errors, timeout)
+
+                wait = Mock(side_effect=release_and_wait)
+                with patch.object(sys.modules[__name__], 'select', Mock(select=wait)):
+                    self._wait_for_child_start(child)
+                wait.assert_called_once_with([child.stdout], [], [], CHILD_START_S)
                 self.assertEqual(child.stdout.readline(), b'endpoint\n')
             finally:
                 if child.poll() is None:
@@ -4071,10 +4158,10 @@ threading.Thread(target=deliver_signal, daemon=True).start()
             try:
                 started = time.monotonic()
                 with self.assertRaisesRegex(AssertionError, 'missing child startup marker'):
-                    self._wait_for_child_start(child)
+                    self._wait_for_child_start(child, timeout=1)
                 elapsed = time.monotonic() - started
-                self.assertGreaterEqual(elapsed, CHILD_START_S - 0.1)
-                self.assertLess(elapsed, CHILD_START_S + 5)
+                self.assertGreaterEqual(elapsed, 0.9)
+                self.assertLess(elapsed, 6)
                 self.assertIsNone(child.poll())
             finally:
                 if child.poll() is None:
@@ -4840,14 +4927,26 @@ service.serve_forever()
         if not any(directory.iterdir()):
             directory.rmdir()
 
-    def _make_legacy_neighbour(self, other_root):
-        endpoint = Path(daemon.socket_path(str(other_root), override=''))
+    def _legacy_base(self) -> Path:
+        return self.base / 'le'
+
+    def _make_legacy_neighbour(self, other_root, private_base) -> tuple[Path, tuple[int, int]]:
+        legacy = Path('/tmp/relay-engine')
+        default = Path(daemon.socket_path(str(other_root), override=''))
+        endpoint = private_base / default.relative_to(legacy)
+        self.assertTrue(endpoint.resolve().is_relative_to(self.base), 'endpoint outside private base')
+        self.assertFalse(endpoint.is_relative_to(legacy))
+        self.assertFalse(endpoint.resolve().is_relative_to(legacy.resolve()))
         child = """import os
 import sys
 from pathlib import Path
 from relay_engine import daemon
-endpoint = Path(daemon.socket_path(sys.argv[1], override=''))
-endpoint.parent.parent.mkdir(mode=0o700, exist_ok=True)
+default = Path(daemon.socket_path(sys.argv[1], override=''))
+endpoint, private_base = map(Path, sys.argv[2:])
+if (endpoint != private_base / default.parent.name / 's'
+        or not endpoint.resolve().is_relative_to(private_base.resolve())):
+    raise AssertionError('invalid private neighbour endpoint')
+private_base.mkdir(mode=0o700)
 try:
     endpoint.parent.mkdir(mode=0o700)
 except FileExistsError:
@@ -4861,7 +4960,7 @@ with daemon.prepare_socket(str(endpoint)):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2]),
                    PYTHONDONTWRITEBYTECODE='1')
         env.pop('RELAY_SOCKET', None)
-        cmd = [sys.executable, '-c', child, str(other_root)]
+        cmd = [sys.executable, '-c', child, str(other_root), str(endpoint), str(private_base)]
         try:
             completed = subprocess.run(cmd, env=env, capture_output=True, timeout=60)
             status = completed.returncode
@@ -4884,6 +4983,7 @@ with daemon.prepare_socket(str(endpoint)):
         self.assertTrue(stat.S_ISDIR(info.st_mode))
         self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (os.geteuid(), 0o700))
         self.assertTrue(stat.S_ISSOCK(endpoint.lstat().st_mode))
+        return endpoint, identity
 
     def test_no_2_9_7_paths_touched(self):
         self._assert_no_2_9_7_paths(neighbour=False)
@@ -4893,9 +4993,17 @@ with daemon.prepare_socket(str(endpoint)):
 
     def _assert_no_2_9_7_paths(self, *, neighbour):
         legacy = Path('/tmp/relay-engine')
-        bases = (legacy, Path(os.path.realpath(legacy)))
+        private_base = self._legacy_base()
+        bases = (legacy, legacy.resolve(), private_base, private_base.resolve())
         real_mkdir = os.mkdir
         real_bind = socket.socket.bind
+        real_socket_path = daemon.socket_path
+
+        def socket_path(canonical_root, override=None):
+            result = real_socket_path(canonical_root, override=override)
+            if override or not Path(result).is_relative_to(legacy):
+                return result
+            return str(private_base / Path(result).relative_to(legacy))
 
         def deny_legacy(path):
             if not isinstance(path, (str, bytes, os.PathLike)):
@@ -4917,13 +5025,15 @@ with daemon.prepare_socket(str(endpoint)):
             deny_legacy(address)
             return real_bind(sock, address)
 
-        real_start = self.service.start
+        def metadata(path):
+            info = path.lstat()
+            return info.st_dev, info.st_ino, info.st_mode
 
-        def start():
-            if neighbour:
-                with tempfile.TemporaryDirectory() as root:
-                    self._make_legacy_neighbour(Path(root).resolve())
-            return real_start()
+        if neighbour:
+            other_root = self.base / 'other'
+            other_root.mkdir(mode=0o700)
+            endpoint, identity = self._make_legacy_neighbour(other_root, private_base)
+            before = metadata(endpoint), metadata(endpoint.parent)
 
         class Environment(dict):
             def get(self, key, default=None):
@@ -4935,16 +5045,28 @@ with daemon.prepare_socket(str(endpoint)):
                     raise AssertionError('legacy endpoint read')
                 return super().__getitem__(key)
         with (patch.object(os, 'environ', Environment(os.environ)),
-              patch.object(self.service, 'start', start),
+              patch.object(daemon, 'socket_path', socket_path),
               patch.object(os, 'mkdir', mkdir),
               patch.object(socket.socket, 'bind', bind)):
+            private_own = Path(daemon.socket_path(self.service.store_root, override='')).parent
+            self.assertEqual(private_own.parent, private_base)
+            if neighbour:
+                self.assertEqual(daemon.socket_path(str(other_root), override=''), str(endpoint))
+                self.assertNotEqual(private_own.name, endpoint.parent.name)
             self.start()
             runtime = self.service.runtime_dir
             self.service.stop()
+        if neighbour:
+            self.assertTrue(os.path.lexists(endpoint), 'neighbour socket missing')
+            self.assertEqual((metadata(endpoint), metadata(endpoint.parent)), before)
+            self._remove_owned_legacy_socket(endpoint.parent, identity)
+            self.assertFalse(os.path.lexists(endpoint.parent))
         self.assertFalse((self.root / '.engine').exists())
         own_directory = Path(daemon.socket_path(self.service.store_root, override='')).parent
         self.assertFalse(os.path.lexists(own_directory),
                          f'legacy socket directory remains: {own_directory}')
+        self.assertFalse(os.path.lexists(private_own),
+                         f'private legacy socket directory remains: {private_own}')
         self.assertFalse(os.path.lexists(runtime), f'store runtime directory remains: {runtime}')
         parent = self.home / '.adt'
         if sys.platform == 'darwin' and os.path.lexists(parent):
@@ -5062,6 +5184,113 @@ print('stopped', flush=True)
             result = conn.call('relay.submit', self.submit_args())
             self.assertIn('result', result, result)
         self.assertEqual(set(self.rows('SELECT sender_seat_id FROM relays')), {('planner',), ('implementer',)})
+        completed, connections, positive = [], [], []
+        self._check_context_connection_independence(completed, connections, positive)
+        self.assertEqual(completed, ['full', 'missing', 'mixed', 'over-limit'])
+        self.assertEqual(len(set(connections)), 4)
+        self.assertEqual(positive, ['page'])
+        self.assertEqual(set(self.rows('SELECT sender_seat_id FROM relays')), {('planner',), ('implementer',)})
+
+    def _pending_context_item(self, queue):
+        from relay_engine.api_principals import ServicePrincipal
+        from relay_engine.operator_queue import records
+        from relay_engine.submit import new_uuid7
+
+        claim = new_uuid7(next(self.tick))
+        request = new_uuid7(next(self.tick))
+        self.assertEqual(self.rows('SELECT 1 FROM verification_requests WHERE claim_relay_id=? '
+                                   'OR request_relay_id=?', (claim, request)), [])
+        pins = dict(claim_relay_id=claim, claim_kind='plan', expected_request_relay_id=request)
+        key = dict(claim_relay_id=claim, request_relay_id=request)
+        raise_request = records.RaiseRequest(
+            'verification_held', None, P, {'sentence': 'Check the plan'}, pins, key, 'raise-context-' + claim)
+        actor = ServicePrincipal('authority_service')
+        now = next(self.tick)
+        item = queue.port.catalogue(lambda db: records.raise_item(
+            db, actor, raise_request, now, enabled=queue.enabled))
+        self.assertIsInstance(item, records.RaiseResult)
+        self.assertFalse(item.replayed)
+        self.assertEqual((item.state, item.revision), ('pending', 1))
+        row = queue.port.read_catalogue(lambda db: db.execute(
+            'SELECT kind, state, project_id, pins FROM queue_items WHERE item_id=?',
+            (item.item_id,)).fetchone())
+        self.assertIsNotNone(row)
+        self.assertEqual(tuple(row[:3]), ('verification_held', 'pending', P))
+        self.assertEqual(json.loads(row[3]), pins)
+        return {'item_id': item.item_id}, pins
+
+    def _check_context_connection_independence(self, completed, connections, positive):
+        from relay_engine import api_wire, claims
+        from relay_engine.api_principals import OperatorPrincipal
+        from relay_engine.operator_queue import component, saga
+
+        # This service has no bridge to schedule the queue pass.
+        queue = self.service.operation_ports['queue.context']
+        recorded = queue.port.read_catalogue(lambda db: db.execute(
+            "SELECT item_id FROM queue_answers WHERE phase='recorded'").fetchall())
+        self.assertEqual(recorded, [])
+        self.assertEqual(saga.reconcile_pass(queue.port, queue.runtime, queue.clock),
+                         saga.ReconcileReport(0, 0, 0))
+        self.assertTrue(queue.runtime.ready)
+        args, pins = self._pending_context_item(queue)
+        schema = self.service.runtime.schemas['3.0']
+        entries, reads, lookups = [], [], []
+        decode = component.args_from_wire
+        read = claims.waiver_context
+        lookup = claims._read_waiver_context
+
+        def observe_entry(operation, values):
+            if operation == 'queue.context':
+                entries.append(dict(values))
+            return decode(operation, values)
+
+        def observe_read(db, project, values):
+            reads.append((project, dict(values)))
+            return read(db, project, values)
+
+        def observe_lookup(db, project, values):
+            result = lookup(db, project, values)
+            lookups.append((project, dict(values), result))
+            return result
+
+        with (patch.object(component, 'args_from_wire', observe_entry),
+              patch.object(claims, 'waiver_context', observe_read),
+              patch.object(claims, '_read_waiver_context', observe_lookup)):
+            # All four unbound requests have the same shape. No fixture data crosses this socket.
+            for mode in ('full', 'missing', 'mixed', 'over-limit'):
+                with self.subTest(mode=mode), closing(self.connect()) as conn:
+                    self.assertEqual(conn.connected['result']['protocol'], schema.protocol)
+                    self.assertEqual(conn.connected['result']['schema_digest'], schema.digest)
+                    start, before, prior = len(entries), len(reads), len(lookups)
+                    answer = conn.call('queue.context', args)
+                    completed.append(mode)
+                    connections.append(conn)
+                    self.assertEqual(len(entries) - start, 0)
+                    self.assertEqual(len(reads) - before, 0)
+                    self.assertEqual(len(lookups) - prior, 0)
+                    self.assertEqual(answer, {
+                        'request_id': '2',
+                        'error': {'code': 'E_API_AUTH', 'class': 'auth',
+                                  'cause': {'kind': 'not_signed_in'}, 'remedy': 'sign_in_first'},
+                    })
+
+            # Use the page callback as a positive control for the same three observers.
+            state = p.ConnectionState('connected', None, schema.protocol, schema.digest)
+            request = api_wire.ApiRequest('1', 'queue.context', args)
+            start, before, prior = len(entries), len(reads), len(lookups)
+            outcome = self.service._page_dispatch(state, request, principal=OperatorPrincipal('page'))
+            positive.append('page')
+            self.assertEqual(len(entries) - start, 1)
+            self.assertEqual(len(reads) - before, 1)
+            self.assertEqual(len(lookups) - prior, 1)
+            self.assertEqual(entries[start:], [args])
+            self.assertEqual(reads[before:], [(P, pins)])
+            self.assertEqual(lookups[prior:], [(P, pins, claims.ContextChanged())])
+            self.assertEqual(outcome.response, {
+                'request_id': '1',
+                'error': {'code': 'E_QUEUE_STATE', 'class': 'conflict',
+                          'cause': {'kind': 'context_changed'}, 'remedy': 'refresh_item'},
+            })
 
     def test_closed_connection_keeps_session_open(self):
         self.start()
@@ -5976,6 +6205,7 @@ class EngineServeSealSetupTests(unittest.TestCase):
 
     def test_production_records_render_across_restart_and_refuse_old_ledger(self):
         import sqlite3
+        from relay_engine import account_layout, account_paths
         from relay_engine import api_service, approval_seal, approvals, authority, merges, owner_start
         from relay_engine import seal_wiring, slips
         from relay_engine.tests import records_seal, records_support, test_merges
@@ -5986,9 +6216,24 @@ class EngineServeSealSetupTests(unittest.TestCase):
         root, seal_root = base / 'store', base / 'seal'
         self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
         self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
+        home = base / 'home'
+        home.mkdir(mode=0o700)
+        self.enterContext(patch.object(account_paths, 'account_home', return_value=str(home)))
+        real_ensure = account_layout.ensure_account_folder
+
+        def ensure_private(destination):
+            self.assertEqual(destination, str(home), 'account home outside private base')
+            return real_ensure(destination)
+
+        ensure = self.enterContext(patch.object(account_layout, 'ensure_account_folder',
+                                                side_effect=ensure_private))
         selection = owner_start.StartSelection.checked(
             str(root), str(uuid4()), P, project_name='production-fixture', initialize=True)
         frame = owner_start.production_birth(selection, lambda *_: None)
+        ensure.assert_called_once_with(str(home))
+        account = (home / '.adt').lstat()
+        self.assertTrue(stat.S_ISDIR(account.st_mode))
+        self.assertEqual((account.st_uid, stat.S_IMODE(account.st_mode)), (os.geteuid(), 0o700))
         receipt = store_layout._decode_idle_receipt(frame)
         ledger = store_layout.ledger_path(root, P)
         # Use the Authority fixtures for seats, repositories and draft context.

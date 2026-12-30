@@ -1,14 +1,19 @@
 """PR P document routing and start-time snapshot behavior."""
 from contextlib import closing
+from dataclasses import asdict, replace
+from hashlib import file_digest
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from relay_engine import api_operator_bridge, api_service, lifecycle_paths, store_layout, version
+from relay_engine import api_operator_bridge, api_service, api_wire, jcs, lifecycle_paths, store_layout, version
+from relay_engine.api_principals import OperatorPrincipal
 from relay_engine.tests import test_api_service as fixture
 
 
@@ -45,7 +50,207 @@ class DocumentFixture:
                 return response.status, dict(response.getheaders()), response.read()
 
 
+    def start_context(self, item_id):
+        self.start_page()
+        self.bridge = self.service._bridge
+        server = self.bridge._server
+        session, token = server.create_session(server.launch_page._page_secret.value)
+        self.headers = {'Origin': self.origin, 'Content-Type': 'application/json',
+                        'Sec-Fetch-Site': 'same-origin', 'Cookie': f'{server.cookie_name}={session}',
+                        'X-ADT-CSRF': token}
+        self.args = {'item_id': item_id}
+        self.dispatch = self.enterContext(patch.object(self.bridge, '_dispatch', wraps=self.bridge._dispatch))
+        self.answer = self.enterContext(patch.object(api_operator_bridge, 'page_answer',
+                                                     wraps=api_operator_bridge.page_answer))
+
+    def context_request(self, *, method='POST', headers=None, body=None):
+        self.dispatch.reset_mock()
+        self.answer.reset_mock()
+        self.before = self.bridge.status()
+        if method == 'GET':
+            path = '/api/read/queue.context?item_id=' + self.args['item_id']
+        else:
+            path = '/api/op/queue.context'
+            if body is None:
+                body = jcs.jcs_encode(self.args)
+        with closing(HTTPConnection(urlsplit(self.origin).netloc, timeout=60)) as client:
+            client.request(method, path, body, self.headers if headers is None else headers)
+            with client.getresponse() as response:
+                return response.status, response.read()
+
+    def check_refused(self, reason, **options):
+        self.check_refusal(self.context_request(**options), reason)
+
+    def check_refusal(self, reply, reason):
+        status, body = reply
+        self.assertEqual(status, 403)
+        self.assertEqual(body, b'{"error":"refused"}')
+        expected = dict(self.before)
+        expected[reason] = expected.get(reason, 0) + 1
+        self.assertEqual(self.bridge.status(), expected)
+        self.dispatch.assert_not_called()
+        self.answer.assert_not_called()
+
+    def check_answer(self, body):
+        self.assertEqual(self.bridge.status(), self.before)
+        self.dispatch.assert_called_once_with(self.bridge._page_state(),
+                                              api_wire.ApiRequest('1', 'queue.context', self.args),
+                                              principal=OperatorPrincipal('page'))
+        self.answer.assert_called_once()
+        envelope, = self.answer.call_args.args
+        self.assertEqual(envelope['request_id'], '1')
+        self.assertTrue(body == jcs.jcs_encode(envelope))
+        return envelope
+
+
+def context_page(case):
+    """Give a read or operation test its own disposable page and an absent item."""
+    from relay_engine.operator_queue import saga
+    from relay_engine.submit import new_uuid7
+
+    page = OperatorBridgeDocumentsTests()
+    case.addCleanup(page.doCleanups)
+    page.setUp()
+    page.start_context(new_uuid7(1000))
+    queue = page.service.operation_ports['queue.context']
+    case.assertEqual(saga.reconcile_pass(queue.port, queue.runtime, queue.clock),
+                     saga.ReconcileReport(0, 0, 0))
+    case.assertTrue(queue.runtime.ready)
+    return page
+
+
 class OperatorBridgeDocumentsTests(DocumentFixture, unittest.TestCase):
+    def _read_context_case(self, seed, path, hidden, project, read):
+        from relay_engine.tests import test_queue_component as queue
+
+        self.assertEqual(project, queue.P)
+        fields = dict(relays='subject', edges='target_path', repositories='name', seats=None)
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, isolation_level=None)) as db:
+            db.execute('PRAGMA foreign_keys=ON')
+            seed.check(self, db)
+            if hidden:
+                db.execute('SAVEPOINT simulate')
+            try:
+                for table, ids in hidden.items():
+                    queue.RegistryTests._project_missing(self, db, table, fields[table], ids)
+                context = read(db)
+            finally:
+                if hidden:
+                    db.execute('ROLLBACK TO simulate')
+                    db.execute('RELEASE simulate')
+                self.assertFalse(db.in_transaction)
+                self.assertEqual(db.execute("SELECT name FROM sqlite_temp_master WHERE type='view'").fetchall(), [])
+            seed.check(self, db)
+        return context
+
+    def _over_limit(self, context, item, observed):
+        from relay_engine.operator_queue import component
+
+        # Only this probe exceeds the subject schema limit. Size it before the handler's guard.
+        empty = replace(context, claim=replace(context.claim, subject=''))
+        sample = dict(item_id=item.item_id, item_revision=item.revision, observed_at_ms=observed,
+                      project=dict(project_id=fixture.P, name='p'), **asdict(empty))
+        wire = component.result_to_wire('queue.context', sample)
+        subject = 'a' * (8388562 - len(jcs.jcs_encode(wire)))
+        wire['claim']['subject'] = subject
+        self.assertEqual(len(jcs.jcs_encode(wire)), 8388562)
+        return replace(context, claim=replace(context.claim, subject=subject))
+
+    def _check_context_case(self, mode, seed, path, port, item, observed, completed):
+        from relay_engine.tests import test_queue_component as queue
+
+        hidden = {}
+        if mode == 'missing':
+            hidden = dict(relays={seed.claim, *(row[2] for row in seed.files)},
+                          edges={row[4] for row in seed.files}, repositories={seed.repository},
+                          seats=set(seed.seats))
+        elif mode == 'mixed':
+            hidden = dict(relays={row[2] for row in seed.files[::2]},
+                          edges={row[4] for row in seed.files[1::2]}, seats={seed.seats[65]})
+        errors = []
+
+        def read_ledger(project, read):
+            try:
+                context = self._read_context_case(seed, path, hidden, project, read)
+                if mode == 'over-limit':
+                    return self._over_limit(context, item, observed)
+                return context
+            except Exception as exc:
+                errors.append(exc)
+                raise
+
+        with patch.object(port, 'read_ledger', side_effect=read_ledger) as reader:
+            try:
+                status, body = self.context_request()
+                completed.append(mode)
+            finally:
+                # Surface a fixture failure directly, even if dispatch mapped it to handler_fault.
+                if errors:
+                    raise errors[0]
+        reader.assert_called_once()
+        if mode == 'over-limit':
+            self.assertEqual(status, 503)
+            envelope = self.check_answer(body)
+            self.assertEqual(envelope, {
+                'request_id': '1',
+                'error': {'code': 'E_API_UNAVAILABLE', 'class': 'unavailable',
+                          'cause': {'kind': 'runtime_not_ready'}, 'remedy': 'restore_expected_runtime'},
+            })
+            frame = api_wire.encode_api_response(envelope, self.service.registry, 'queue.context', None)
+            self.assertEqual(int.from_bytes(frame[:4], 'big'), len(body))
+            self.assertEqual(frame[4:], body)
+            self.assertEqual(json.loads(frame[4:]), envelope)
+            return
+
+        self.assertEqual(status, 200)
+        envelope = self.check_answer(body)
+        self.assertEqual(set(envelope), {'request_id', 'result'})
+        result = envelope['result']
+        self.assertEqual(result['item_id'], item.item_id)
+        self.assertEqual(result['item_revision'], str(item.revision))
+        self.assertEqual(result['observed_at_ms'], str(observed))
+        self.assertEqual(len(result['missing']), {'full': 0, 'missing': 3642, 'mixed': 1202}[mode])
+        queue.RegistryTests._expect_large(self, result, seed, hidden)
+        self.assertLessEqual(len(jcs.jcs_encode(result)), 6178473)
+
+    def test_context_page_sizes(self):
+        from relay_engine.operator_queue import component, saga
+        from relay_engine.tests import test_queue_component as queue, test_queue_records
+
+        seed, path = queue.RegistryTests._large_context(self)
+        catalogue = test_queue_records.TestQueueRecords()
+        self.addCleanup(catalogue.doCleanups)
+        catalogue.setUp()
+        item = queue.RegistryTests._raise_context_item(self, catalogue.conn, seed.claim, seed.request)
+        self.assertFalse(catalogue.conn.in_transaction)
+        port = test_queue_records.FileJobPort(catalogue.root)
+        observed = 2000
+        service = component.QueueService(port, saga.QueueRuntime(), lambda: observed)
+        self.assertEqual(saga.reconcile_pass(port, service.runtime, service.clock), saga.ReconcileReport(0, 0, 0))
+        self.assertTrue(service.runtime.ready)
+
+        def ledger_digest():
+            with path.open('rb') as stream:
+                return file_digest(stream, 'sha256').digest()
+
+        before = ledger_digest()
+        snapshot = list(catalogue.conn.iterdump())
+        self.start_context(item.item_id)
+        ports = self.service.operation_ports
+        original = ports['queue.context']
+        completed = []
+        try:
+            ports['queue.context'] = service
+            for mode in ('full', 'missing', 'mixed', 'over-limit'):
+                with self.subTest(mode=mode):
+                    self._check_context_case(mode, seed, path, port, item, observed, completed)
+                    self.assertEqual(ledger_digest(), before)
+                    self.assertEqual(list(catalogue.conn.iterdump()), snapshot)
+        finally:
+            ports['queue.context'] = original
+        self.assertIs(ports['queue.context'], original)
+        self.assertEqual(completed, ['full', 'missing', 'mixed', 'over-limit'])
+
     def test_page_documents_served(self):
         self.start_page()
         for path, (filename, content_type) in DOCUMENTS.items():

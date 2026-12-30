@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from relay_engine import api_keys, api_protocol, api_relay_reads, api_relay_reads_service
+from relay_engine import api_sessions, api_submit, store_steps
 from relay_engine import api_client, api_platform, api_registry, api_service, api_wire
 from relay_engine import jcs, queries, store_layout
 from relay_engine.api_relay_reads_service import RelayReadsService
@@ -144,6 +146,254 @@ class RelayReadTests(unittest.TestCase):
                      " VALUES (?,?,?,'pair',1,'operator')", (name, PROJECT, name)).close()
         conn.execute("INSERT INTO seats (id,team_instance_id,role,state)"
                      " VALUES (?,?,'planner','vacant')", (name + '-planner', name)).close()
+
+    def require_findings(self):
+        # On the baseline each new test must identify the missing operation.
+        self.assertIn('relay.findings', [op.name for op in api_relay_reads.reads_definitions().operations])
+
+    def finding_state(self):
+        # Include every ledger table, even empty tables and delivery state.
+        def snapshot(conn):
+            tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            return {name: sorted(conn.execute('SELECT * FROM "' + name + '"').fetchall(), key=repr)
+                    for name, in tables}
+        return self.observe(snapshot)
+
+    def findings(self, client, rid):
+        before = self.finding_state()
+        result = client.call('relay.findings', {'relay_id': rid})
+        self.assertTrue(self.finding_state() == before, 'relay.findings changed the ledger')
+        return result
+
+    def finding_pair(self):
+        pair = self.review_pair()
+        reply = self.reply(pair)
+        return pair['planner'], reply
+
+    def expected_findings(self, reply):
+        sender = 'platform.implementer@project'
+        rid, handle = reply['relay_id'], reply['handle']
+        bundle, = self.observe(lambda conn: conn.execute(
+            'SELECT bundle_id FROM relays WHERE id=?', (rid,)).fetchone())
+        raised = dict(raised_in=rid, raised_handle=handle, raiser=sender, last_transition='raised',
+                      last_in=rid, last_handle=handle, last_seat=sender, status='open',
+                      commit=None, reason=None)
+        return dict(bundle_id=bundle, bundle_name='b1', through_handle=handle,
+                    through_at=reply['created_at'], total='2', holding='1', rows=[
+                        dict(raised, handle='1', severity='blocking', holds='true', summary='a', check='2'),
+                        dict(raised, handle='2', severity='advisory', holds='false', summary='b', check=None)])
+
+    def test_findings_reader_not_recipient(self):
+        self.require_findings()
+
+        seed = seed_service_store
+
+        def provision(root, keys, tick):
+            seed(root, keys, tick)
+            with (closing(store_layout.open_ledger(root, PROJECT)) as conn, conn,
+                  closing(store_layout.open_catalogue(root)) as catalogue, catalogue):
+                conn.execute('BEGIN IMMEDIATE').close()
+                for team in ('observer', 'copy'):
+                    self.add_team(conn, team)
+                    conn.execute("INSERT INTO seats (id,team_instance_id,role,state)"
+                                 " VALUES (?,?,'reviewer','vacant')", (team, team)).close()
+                    kid, secret = api_keys.issue_occupant_key(conn, team, next(tick))
+                    keys[team] = dict(key_id=kid, key_secret=secret)
+                    store_layout.add_key_route(catalogue, kid, PROJECT, next(tick))
+
+        with patch(__name__ + '.seed_service_store', side_effect=provision):
+            pair = self.review_pair()
+        readers = [self.sign_in(team) for team in ('observer', 'copy')]
+        reply = self.submit(pair['implementer'], draft(kind='REVIEW', to='platform.planner',
+            cc='copy.reviewer', parent='#' + pair['request']['handle'], verdict='must-revise',
+            refs=pair['refs'], findings=('blocking 2 a', 'advisory b')), 'reply')
+        rid = reply['relay_id']
+        self.write(lambda conn: conn.execute(
+            "UPDATE team_instances SET closed_at=? WHERE id='team'", (next(self.clock),)).close())
+        self.assertEqual(self.observe(lambda conn: conn.execute(
+            "SELECT seat_id, role FROM recipients WHERE seat_id IN ('observer','copy')"
+        ).fetchall()), [('copy', 'cc')])
+        self.assertIsNotNone(self.observe(lambda conn: conn.execute(
+            "SELECT closed_at FROM team_instances WHERE id='team'").fetchone()[0]))
+        expected = self.expected_findings(reply)
+        for reader in readers:
+            self.assertEqual(self.findings(reader, rid), expected)
+
+    def test_findings_change_nothing(self):
+        self.require_findings()
+        reader, reply = self.finding_pair()
+        rid = reply['relay_id']
+        self.assertEqual(self.markers(rid, 'planner')[0], (None,))
+        self.clock = itertools.count(1_800_000_000_000)
+        self.assertEqual(self.findings(reader, rid), self.expected_findings(reply))
+        self.assertEqual(self.markers(rid, 'planner')[0], (None,))
+        self.refuse(self.findings(reader, 'absent'), 'E_API_NOT_FOUND', 'relay_unknown')
+        self.refuse(self.findings(self.client(), rid), 'E_API_AUTH', 'not_signed_in')
+        self.write(lambda conn: conn.execute(
+            'DELETE FROM finding_events WHERE finding_id=(SELECT id FROM findings WHERE handle=1)').close())
+        self.refuse(self.findings(reader, rid), 'E_API_INTERNAL', 'handler_fault')
+        self.assertEqual(self.markers(rid, 'planner')[0], (None,))
+
+    def test_findings_empty_is_complete(self):
+        self.require_findings()
+        self.start()
+        reader, relay = self.simple()
+        rid = relay['relay_id']
+        bundle, = self.observe(lambda conn: conn.execute(
+            'SELECT bundle_id FROM relays WHERE id=?', (rid,)).fetchone())
+        self.assertIsNotNone(bundle)
+        self.assertEqual(self.findings(reader, rid), dict(
+            bundle_id=bundle, bundle_name='b1', through_handle=relay['handle'],
+            through_at=relay['created_at'], total='0', holding='0', rows=[]))
+
+    def test_findings_refusals(self):
+        self.require_findings()
+        reader, reply = self.finding_pair()
+        rid = reply['relay_id']
+        self.refuse(self.findings(reader, 'absent'), 'E_API_NOT_FOUND', 'relay_unknown')
+        self.refuse(self.findings(self.client(), rid), 'E_API_AUTH', 'not_signed_in')
+        empty, = self.observe(lambda conn: conn.execute(
+            'SELECT id FROM relays ORDER BY handle LIMIT 1').fetchone())
+        self.write(lambda conn: conn.execute(
+            'UPDATE relays SET bundle_id=NULL WHERE id=?', (empty,)).close())
+        self.assertEqual(self.findings(reader, empty), api_client.ApiErrorValue(
+            'E_API_ADMISSION', 'admission', dict(kind='command', engine_code='E-AUTHORITY-NO-BUNDLE'),
+            'check_command'))
+        self.write(lambda conn: conn.execute(
+            "UPDATE finding_events SET reason='invalid' WHERE transition='raised'").close())
+        self.refuse(self.findings(reader, rid), 'E_API_INTERNAL', 'handler_fault')
+        for cause in ('session_not_current', 'key_replaced', 'seat_stood_down'):
+            with self.subTest(cause=cause):
+                self.root = self.base / cause
+                self.start()
+                client, relay = self.simple()
+                if cause == 'session_not_current':
+                    self.sign_in('implementer', suffix='newer')
+                elif cause == 'key_replaced':
+                    def replace(conn):
+                        with conn:
+                            conn.execute('BEGIN IMMEDIATE').close()
+                            replace_on_connection(conn, 'implementer', next(self.clock))
+                    self.write(replace)
+                else:
+                    self.write(lambda conn: conn.execute(
+                        "UPDATE seats SET state='stood-down' WHERE id='implementer'").close())
+                with patch.object(queries, 'bundle_findings', wraps=queries.bundle_findings) as query:
+                    self.refuse(self.findings(client, relay['relay_id']), 'E_API_AUTH', cause)
+                    query.assert_not_called()
+
+    def test_findings_stopped_after_resume(self):
+        self.require_findings()
+        self.start()
+        _, relay = self.simple()
+        sid, = self.observe(lambda conn: conn.execute(
+            "SELECT id FROM seat_sessions WHERE seat_id='implementer' AND ended_at IS NULL").fetchone())
+        resumed = self.client()
+        self.success(resumed.call('session.resume', dict(self.keys['implementer'], session_id=sid)))
+        binding = self.observe(lambda conn: api_sessions.current_binding(conn, sid))
+        writer = self.service.writer
+        self.assertEqual(writer.request_project_stop(PROJECT, 'operator'), 'stopped')
+        with writer._changed:
+            self.assertTrue(writer._changed.wait_for(
+                lambda: PROJECT not in writer._served and PROJECT not in writer._pending_project_stop
+                and PROJECT not in writer._closing_projects, TEST_PROGRESS_S))
+        entered = []
+        read = writer.read_declared
+
+        def trace(declared, callback):
+            def record(conns):
+                conn = conns[PROJECT]
+                entered.append((declared, conn.in_transaction, api_sessions.current_binding(conn, sid)))
+                return callback(conns)
+            return read(declared, record)
+
+        with (patch.object(writer, 'read_declared', side_effect=trace),
+              patch.object(queries, 'bundle_findings', wraps=queries.bundle_findings) as query):
+            result = resumed.call('relay.findings', {'relay_id': relay['relay_id']})
+        self.assertEqual(entered, [(store_steps.Declared(None, {PROJECT: 'read'}), True, binding)])
+        self.refuse(result, 'E_API_UNAVAILABLE', 'runtime_not_ready')
+        query.assert_not_called()
+
+    def too_large(self, refusal):
+        self.assertEqual(refusal, api_client.ApiErrorValue(
+            'E_API_UNAVAILABLE', 'unavailable', {'kind': 'findings_too_large'}, 'ask_top_seat'))
+
+    def test_findings_row_limit(self):
+        self.require_findings()
+        pair = self.review_pair()
+        reader, reply = pair['planner'], self.reply(pair)
+        rid = reply['relay_id']
+        change = self.submit(pair['implementer'], draft(
+            to='platform.planner', parent=rid, resolves=('F1 withdrawn obsolete',)), 'withdraw')
+        # Exercise both 200-character fields at four UTF-8 bytes per character.
+        large = '\U0001f34e' * 200
+
+        def fill(conn, count, text):
+            with conn:
+                conn.execute('BEGIN IMMEDIATE').close()
+                conn.execute('DELETE FROM finding_events').close()
+                conn.execute('DELETE FROM findings').close()
+                conn.executemany(
+                    'INSERT INTO findings (id,handle,project_id,bundle_id,raised_in,raiser_seat_id,'
+                    'severity,check_edge_id,summary,status,reason,resolved_in)'
+                    " SELECT ?,?,project_id,bundle_id,id,sender_seat_id,'blocking',"
+                    " (SELECT id FROM edges WHERE from_relay_id=relays.id AND kind='ref' AND ordinal=2),"
+                    " ?,'withdrawn',?,? FROM relays WHERE id=?",
+                    [(str(n), n, text, text, change['relay_id'], rid) for n in range(1, count + 1)]).close()
+                conn.execute("INSERT INTO finding_events (finding_id,relay_id,transition,from_status,"
+                             "to_status,at) SELECT id,raised_in,'raised','open','open',? FROM findings",
+                             (int(reply['created_at']),)).close()
+                conn.execute("INSERT INTO finding_events (finding_id,relay_id,transition,from_status,"
+                             "to_status,reason,at) SELECT id,resolved_in,'withdrawn','open','withdrawn',"
+                             "reason,? FROM findings", (int(change['created_at']),)).close()
+
+        self.write(lambda conn: fill(conn, 2048, large))
+        complete = self.success(self.findings(reader, rid))
+        self.assertEqual((complete['total'], complete['holding']), ('2048', '0'))
+        self.assertEqual([r['handle'] for r in complete['rows']], [str(i) for i in range(1, 2049)])
+        self.assertTrue(all((r['summary'], r['reason'], r['check'], r['holds']) ==
+                            (large, large, '2', 'false') for r in complete['rows']))
+        self.write(lambda conn: fill(conn, 2049, 'x'))
+        # Observe the service answer before the transport validates or encodes it.
+        sid, = self.observe(lambda conn: conn.execute(
+            "SELECT id FROM seat_sessions WHERE seat_id='planner' AND ended_at IS NULL").fetchone())
+        binding = self.observe(lambda conn: api_sessions.current_binding(conn, sid))
+        service = RelayReadsService(api_submit.ServiceContext(
+            self.service.writer, lambda: next(self.clock), str(self.root)))
+        statements = []
+        query = queries.bundle_findings
+
+        def observe_sql(conn, project, relay):
+            conn.set_trace_callback(statements.append)
+            try:
+                return query(conn, project, relay)
+            finally:
+                conn.set_trace_callback(None)
+
+        before = self.finding_state()
+        with patch.object(queries, 'bundle_findings', side_effect=observe_sql):
+            result = service.findings({'relay_id': rid}, binding)
+        self.assertTrue(self.finding_state() == before)
+        self.assertEqual(result, api_protocol.ComponentRefusal('E_API_UNAVAILABLE', 'findings_too_large'))
+        self.assertTrue(any('count(' in s.lower() for s in statements))
+        self.assertFalse(any('finding_events' in s.lower() for s in statements))
+        self.too_large(self.findings(reader, rid))
+
+    def test_findings_frame_limit(self):
+        self.require_findings()
+        reader, reply = self.finding_pair()
+        rid = reply['relay_id']
+        expected = self.expected_findings(reply)
+        envelope = {'request_id': MAX_REQUEST, 'result': expected}
+        registry = api_platform.build_platform().registry
+        frame = api_wire.encode_api_response(envelope, registry, 'relay.findings', None)
+        size = len(jcs.jcs_encode(envelope))
+        self.assertEqual(len(frame), size + 4)
+        self.assertLess(size, api_wire.MAX_API_FRAME)
+        with patch.object(api_relay_reads_service, 'MAX_API_FRAME', size):
+            self.assertEqual(self.findings(reader, rid), expected)
+        with patch.object(api_relay_reads_service, 'MAX_API_FRAME', size - 1):
+            self.too_large(self.findings(reader, rid))
 
     def test_read_to_reader_opens_once(self):
         self.start()

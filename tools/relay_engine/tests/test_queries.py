@@ -653,6 +653,222 @@ class TestFindings(GitStore):
                                  parent=parent or "#%d" % request.handle, to=to,
                                  refs=refs_, findings=findings), sender=sender)
 
+    def _bundle_fixture(self, start, findings, events, name="loop"):
+        """Check the fixture independently before calling the query under test."""
+        bundle, = self.conn.execute(
+            "SELECT b.id FROM bundles b JOIN relays r ON r.bundle_id = b.id"
+            " WHERE r.id = ? AND r.project_id = ? AND b.project_id = ? AND b.name = ?",
+            (start.relay_id, PROJECT, PROJECT, name)).fetchone()
+        counts = self.conn.execute(
+            "SELECT count(DISTINCT f.id), count(e.id) FROM findings f"
+            " LEFT JOIN finding_events e ON e.finding_id = f.id"
+            " WHERE f.project_id = ? AND f.bundle_id = ?", (PROJECT, bundle)).fetchone()
+        self.assertEqual(counts, (findings, events))
+        return bundle
+
+    def _fix(self, review, *fixes):
+        return self.submit(draft(kind="REVIEW-FOLD", parent=review.relay_id, fixes=fixes),
+                           sender=IMPL)
+
+    def _resolve(self, review, *resolves):
+        return self.submit(draft(parent=review.relay_id, to=IMPL.address, resolves=resolves))
+
+    def test_bundle_findings_all_roots(self):
+        check = "file:" + self.directory_file(b"failed\n")
+        roots = []
+        expected = []
+        for offset in (0, 9, 18):
+            items = tuple(f"blocking 1 item {i}" for i in range(offset + 1, offset + 10))
+            review = self.review_with(items, refs_=(check,))
+            parent = self.relay(review.relay_id)["parent_id"]
+            self.assertIsNone(self.relay(parent)["parent_id"])
+            roots.append(parent)
+            expected.extend((i, f"item {i}", review.relay_id, review.handle)
+                            for i in range(offset + 1, offset + 10))
+        self.assertEqual(len(set(roots)), 3)
+        self._resolve(review, "F2 withdrawn duplicate", "F19 withdrawn obsolete")
+        # The same system review request used by merges._grant, with no findings of its own.
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            claim = submit.file_system_review_request(
+                self.conn, self.ctx(), bundle="loop", to=OTHER.address, subject="Verify merge claim",
+                body_lines=("PR: 17",), restore_authorizer=None)
+        bundle = self._bundle_fixture(claim, 27, 29)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM findings WHERE raised_in = ?",
+                                          (claim.relay_id,)).fetchone(), (0,))
+        first = None
+        for start in [*roots, claim.relay_id]:
+            result = queries.bundle_findings(self.conn, PROJECT, start)
+            self.assertEqual((result.bundle_id, result.bundle_name, result.total, result.holding),
+                             (bundle, "loop", 27, 25))
+            self.assertEqual((result.through_handle, result.through_at),
+                             (claim.handle, claim.created_at_ms))
+            self.assertEqual([(r.handle, r.summary, r.raised_in, r.raised_handle) for r in result.rows],
+                             expected)
+            for row in result.rows:
+                self.assertEqual((row.severity, row.check, row.raiser),
+                                 ("blocking", 1, "v3-engine.planner@p"))
+                self.assertEqual((row.status, row.holds),
+                                 ("withdrawn", False) if row.handle in (2, 19) else ("open", True))
+            if first is None:
+                first = result
+            self.assertEqual(result, first)
+
+    def test_bundle_findings_two_changes_one_relay(self):
+        review = self.review_with(("advisory one",))
+        change = self.submit(draft(kind="REVIEW-FOLD", parent=review.relay_id, to=IMPL.address,
+                                   fixes=("F1 " + "c" * 40,), resolves=("F1 withdrawn obsolete",)))
+        self._bundle_fixture(review, 1, 3)
+        earlier, later = self.conn.execute(
+            "SELECT id, at, transition FROM finding_events WHERE relay_id = ? ORDER BY id",
+            (change.relay_id,)).fetchall()
+        self.assertLess(earlier[0], later[0])
+        self.assertEqual(earlier[1], later[1])
+        self.assertEqual((earlier[2], later[2]), ("fixes", "withdrawn"))
+        row, = queries.bundle_findings(self.conn, PROJECT, review.relay_id).rows
+        self.assertEqual((row.status, row.last_transition, row.last_in, row.last_handle,
+                          row.commit, row.reason),
+                         ("withdrawn", "withdrawn", change.relay_id, change.handle, None, "obsolete"))
+
+    def test_bundle_findings_old_reason_gone(self):
+        review = self.review_with(("advisory stale fields",))
+        self._fix(review, "F1 " + "a" * 40)
+        self._resolve(review, "F1 fix-refused still broken")
+        self._bundle_fixture(review, 1, 3)
+        fields = "SELECT fixed_commit, reason FROM findings WHERE handle = 1"
+        self.assertEqual(self.conn.execute(fields).fetchone(), ("a" * 40, "still broken"))
+        refused, = queries.bundle_findings(self.conn, PROJECT, review.relay_id).rows
+        self.assertEqual((refused.status, refused.last_transition, refused.commit, refused.reason),
+                         ("open", "fix-refused", None, "still broken"))
+        self._fix(review, "F1 " + "b" * 40)
+        self.assertEqual(self.conn.execute(fields).fetchone(), ("b" * 40, "still broken"))
+        fixed, = queries.bundle_findings(self.conn, PROJECT, review.relay_id).rows
+        self.assertEqual((fixed.status, fixed.last_transition, fixed.commit, fixed.reason),
+                         ("fixed", "fixes", "b" * 40, None))
+
+    def test_bundle_findings_other_bundle_left_out(self):
+        review = self.review_with(("advisory wanted",))
+        other = self.submit(draft(kind="REVIEW", needs="review", bundle="elsewhere"), sender=IMPL)
+        end = self.submit(draft(kind="REVIEW", parent=other.relay_id, to=IMPL.address,
+                                verdict="must-revise", findings=("advisory other bundle",)))
+        with self.conn:
+            self.conn.execute("INSERT INTO bundles (id, project_id, name, opened_by_seat_id)"
+                              " VALUES ('q-loop', ?, 'loop', ?)", (PROJECT_Q, FOREIGN.seat_id))
+            _seed_addressed(self.conn, "q-review", 99, FOREIGN.seat_id, project=PROJECT_Q,
+                            created=end.created_at_ms + 100)
+            self.conn.execute("UPDATE relays SET bundle_id = 'q-loop', kind = 'REVIEW',"
+                              " verdict = 'must-revise' WHERE id = 'q-review'")
+            self.conn.execute(
+                "INSERT INTO findings (id, handle, project_id, bundle_id, raised_in, raiser_seat_id,"
+                " severity, summary, status) VALUES ('q-f1', 1, ?, 'q-loop', 'q-review', ?,"
+                " 'advisory', 'other project', 'open')", (PROJECT_Q, FOREIGN.seat_id))
+            self.conn.execute(
+                "INSERT INTO finding_events (finding_id, relay_id, transition, from_status, to_status, at)"
+                " VALUES ('q-f1', 'q-review', 'raised', 'open', 'open', ?)", (end.created_at_ms + 100,))
+        bundle = self._bundle_fixture(review, 1, 1)
+        self.assertNotEqual(self._bundle_fixture(end, 1, 1, "elsewhere"), bundle)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM findings WHERE handle = 1").fetchone(),
+                         (2,))
+        result = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+        self.assertEqual((result.bundle_id, result.total, result.holding), (bundle, 1, 0))
+        self.assertEqual([(r.handle, r.summary) for r in result.rows], [(1, "wanted")])
+        self.assertEqual((result.through_handle, result.through_at), (end.handle, end.created_at_ms))
+
+    def test_bundle_findings_change_from_other_root(self):
+        review = self.review_with(("blocking 1 fault",), refs_=("file:" + self.directory_file(b"x"),))
+        other = self.submit(draft(bundle="repair", to=IMPL.address))
+        fixed = self._fix(other, "F1 " + "d" * 40)
+        bundle = self._bundle_fixture(review, 1, 2)
+        self.assertNotEqual(self._bundle_fixture(fixed, 0, 0, "repair"), bundle)
+        row, = queries.bundle_findings(self.conn, PROJECT, review.relay_id).rows
+        self.assertEqual((row.status, row.holds, row.last_transition, row.last_in, row.last_handle,
+                          row.last_seat, row.commit, row.reason),
+                         ("fixed", True, "fixes", fixed.relay_id, fixed.handle,
+                          "v3-engine.implementer@p", "d" * 40, None))
+        accepted = self._resolve(other, "F1 fix-accepted verified")
+        self._bundle_fixture(accepted, 0, 0, "repair")
+        row, = queries.bundle_findings(self.conn, PROJECT, review.relay_id).rows
+        self.assertEqual((row.status, row.holds, row.last_transition, row.last_in, row.last_handle,
+                          row.last_seat, row.commit, row.reason),
+                         ("fix-accepted", False, "fix-accepted", accepted.relay_id, accepted.handle,
+                          "v3-engine.planner@p", None, "verified"))
+
+    def test_bundle_findings_states(self):
+        review = self.review_with(("blocking 1 first", "advisory second",
+                                   "blocking 1 third", "advisory fourth"),
+                                  refs_=("file:" + self.directory_file(b"failed\n"),))
+        self._bundle_fixture(review, 4, 4)
+
+        def check(expected):
+            result = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+            self.assertEqual([(r.handle, r.status, r.holds) for r in result.rows], expected)
+            self.assertEqual((result.total, result.holding), (4, sum(holds for _, _, holds in expected)))
+
+        check([(1, "open", True), (2, "open", False), (3, "open", True), (4, "open", False)])
+        self._fix(review, "F1 " + "a" * 40, "F2 " + "b" * 40)
+        check([(1, "fixed", True), (2, "fixed", False), (3, "open", True), (4, "open", False)])
+        self._resolve(review, "F1 fix-refused retry", "F2 fix-refused retry",
+                      "F3 withdrawn duplicate", "F4 withdrawn obsolete")
+        check([(1, "open", True), (2, "open", False), (3, "withdrawn", False), (4, "withdrawn", False)])
+        self._fix(review, "F1 " + "c" * 40, "F2 " + "d" * 40)
+        self._resolve(review, "F1 fix-accepted verified", "F2 fix-accepted verified")
+        check([(1, "fix-accepted", False), (2, "fix-accepted", False),
+               (3, "withdrawn", False), (4, "withdrawn", False)])
+
+    def test_bundle_findings_match_merge_rule(self):
+        review = self.review_with(("blocking 1 first", "advisory second", "blocking 1 third"),
+                                  refs_=("file:" + self.directory_file(b"failed\n"),))
+        bundle = self._bundle_fixture(review, 3, 3)
+
+        def check(expected):
+            result = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+            holding = [row.handle for row in result.rows if row.holds]
+            self.assertEqual(holding, expected)
+            self.assertEqual(result.holding, len(expected))
+            self.assertEqual(holding, [r.handle for r in queries.blocking_findings(self.conn, bundle)])
+
+        check([1, 3])
+        self._fix(review, "F1 " + "a" * 40)
+        check([1, 3])
+        self._resolve(review, "F1 fix-refused incomplete")
+        check([1, 3])
+        self._resolve(review, "F3 withdrawn duplicate")
+        check([1])
+        self._fix(review, "F1 " + "b" * 40)
+        check([1])
+        self._resolve(review, "F1 fix-accepted verified")
+        check([])
+
+    def test_bundle_findings_later_blocker(self):
+        review = self.review_with(("advisory first",))
+        self._bundle_fixture(review, 1, 1)
+        before = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+        later = self.review_with(("blocking 1 second",), refs_=("file:" + self.directory_file(b"x"),))
+        after = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+        self.assertEqual((before.through_handle, before.through_at, before.total, before.holding),
+                         (review.handle, review.created_at_ms, 1, 0))
+        self.assertGreater(after.through_handle, before.through_handle)
+        self.assertEqual((after.through_handle, after.through_at, after.total, after.holding),
+                         (later.handle, later.created_at_ms, 2, 1))
+        self.assertEqual([(row.handle, row.holds) for row in after.rows], [(1, False), (2, True)])
+
+    def test_bundle_findings_lost_event(self):
+        for count, name in ((2, "pair"), (1, "single")):
+            root = self.submit(draft(kind="REVIEW", needs="review", bundle=name), sender=IMPL)
+            findings = ("advisory first", "advisory second")[:count]
+            review = self.submit(draft(kind="REVIEW", parent=root.relay_id, to=IMPL.address,
+                                       verdict="must-revise", findings=findings))
+            self._bundle_fixture(review, count, count, name)
+            intact = queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+            self.assertEqual([row.check for row in intact.rows], [None] * count)
+            with self.conn:
+                self.conn.execute("DELETE FROM finding_events WHERE finding_id ="
+                                  " (SELECT id FROM findings WHERE raised_in = ? ORDER BY handle LIMIT 1)",
+                                  (review.relay_id,))
+            self._bundle_fixture(review, count, count - 1, name)
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "event"):
+                queries.bundle_findings(self.conn, PROJECT, review.relay_id)
+
     def test_blocking_findings_states(self):
         check = self.directory_file(b"FAILED\n")
         review = self.review_with(("blocking 1 a", "blocking 1 b", "blocking 1 c", "blocking 1 d",
@@ -1157,6 +1373,29 @@ class TestRecords(Store):
                 first.close()
 
 
+def _seed_addressed(conn, rid, handle, sender, *, project=PROJECT, parent=None,
+                    created=None, imported=False):
+    """Seed a relay without submit's implicit answered_by update on a reply."""
+    sha = "a" * 64
+    conn.execute(
+        "INSERT INTO relays (id, handle, project_id, kind, needs, subject, sender_seat_id,"
+        " sender_special, created_at, body_sha256, meta_sha256, body_bytes, header_bytes,"
+        " parent_id, submission_key, draft_sha256)"
+        " VALUES (?, ?, ?, 'SITREP', 'none', 'subject', ?, ?, ?, ?, ?, 0, 10, ?, ?, ?)",
+        (rid, handle, project, sender, None if sender else "system",
+         handle if created is None else created, sha, sha, parent,
+         None if imported else rid, None if imported else sha))
+
+
+def _check_addressed(case, page, expected):
+    case.assertEqual([(r.relay_id, r.state) for r in page.rows], expected)
+    states = [state for _, state in expected]
+    case.assertEqual((page.total, page.answered, page.unanswered, page.imported),
+                     (len(states), states.count("answered"), states.count("unanswered"),
+                      states.count("imported")))
+    case.assertFalse(page.truncated)
+
+
 class TestAddressedTo(Store):
     def _import(self, conn=None, *, sender=PLANNER, to=IMPL, parent=None):
         from relay_engine import imports
@@ -1182,6 +1421,56 @@ class TestAddressedTo(Store):
                 seen.append((action, table, column))
             return sqlite3.SQLITE_OK
         return authorize
+
+    def test_addressed_parent_set_oracle(self):
+        seat = IMPL.seat_id
+        # Parent rows in handle order, with the independently expected state.
+        # None means the row is outside the TO window.
+        parents = [
+            ("old", None),
+            ("duplicate", "answered"),
+            ("outside-reply", "answered"),
+            ("other-sender", "unanswered"),
+            ("cc", None),
+            ("other-project", "unanswered"),
+            ("explicit", "answered"),
+            ("imported", "imported"),
+            ("system", "unanswered"),
+            ("plain", "unanswered"),
+        ]
+        for handle, (rid, _) in enumerate(parents, 1):
+            _seed_addressed(self.conn, rid, handle, None if rid == "system" else PLANNER.seat_id,
+                            created=100 + handle, imported=rid in ("imported", "system"))
+            self.conn.execute("INSERT INTO recipients (relay_id, seat_id, role) VALUES (?, ?, ?)",
+                              (rid, seat, "cc" if rid == "cc" else "to"))
+
+        # The reply with handle 21 precedes since_ms and exceeds before_handle.
+        children = [
+            ("one", "duplicate", seat),
+            ("two", "duplicate", seat),
+            ("late", "outside-reply", seat),
+            ("unrelated", "old", seat),
+            ("other", "other-sender", OTHER.seat_id),
+            ("copy", "cc", seat),
+            ("parentless", None, seat),
+            ("marker", None, seat),
+        ]
+        for handle, (rid, parent, sender) in enumerate(children, 19):
+            _seed_addressed(self.conn, rid, handle, sender, parent=parent,
+                            created=99 if rid == "late" else 100 + handle, imported=True)
+        # The parent foreign key references just the relay ID.
+        _seed_addressed(self.conn, "foreign", 1, seat, project=PROJECT_Q,
+                        parent="other-project", imported=True)
+        self.conn.execute("UPDATE recipients SET answered_by='marker' WHERE relay_id='explicit'")
+        self.conn.commit()
+        marks = dict(self.conn.execute("SELECT relay_id, answered_by FROM recipients WHERE seat_id=?",
+                                       (seat,)))
+        self.assertEqual(marks, {rid: "marker" if rid == "explicit" else None for rid, _ in parents})
+        page = queries.addressed_to(self.conn, PROJECT, seat, limit=20, since_ms=102,
+                                    before_handle=20)
+        expected = [(rid, state) for rid, state in reversed(parents) if state is not None]
+        _check_addressed(self, page, expected)
+        retain_query_evidence("addressed-parents", {"markers": marks, "page": asdict(page)})
 
     def test_addressed_lists_to_only(self):
         try:
@@ -3122,6 +3411,102 @@ class TestQueryCost(unittest.TestCase):
             call()
             best = min(best, time.perf_counter() - start)
         return best * 1000
+
+    def test_addressed_count_linear(self):
+        class CountProbe:
+            """Count only the aggregate, including retrieval of its single row."""
+            def __init__(self, conn):
+                self.conn = conn
+                self.steps = []
+
+            @property
+            def in_transaction(self):
+                return self.conn.in_transaction
+
+            def execute(self, sql, parameters=()):
+                if not sql.startswith("SELECT count("):
+                    return self.conn.execute(sql, parameters)
+
+                def fetch():
+                    self.row = self.conn.execute(sql, parameters).fetchone()
+
+                self.steps.append(vm_steps(self.conn, fetch))
+                return self
+
+            def fetchone(self):
+                return self.row
+
+        steps = {}
+        for size in (200, 400):
+            conn, _ = self.store(0)
+            expected = []
+            for handle in range(1, size + 1):
+                rid = f"parent-{handle}"
+                _seed_addressed(conn, rid, handle, "s")
+                conn.execute("INSERT INTO recipients (relay_id, seat_id, role) VALUES (?, 's2', 'to')",
+                             (rid,))
+                if handle % 2 == 0:
+                    _seed_addressed(conn, f"reply-{handle}", size + handle, "s2",
+                                    parent=rid, imported=True)
+                expected.append((rid, "answered" if handle % 2 == 0 else "unanswered"))
+            conn.commit()
+            self.assertEqual(conn.execute("SELECT count(*) FROM recipients WHERE answered_by IS NULL")
+                             .fetchone(), (size,))
+            probe = CountProbe(conn)
+            page = queries.addressed_to(probe, PROJECT, "s2", limit=size)
+            _check_addressed(self, page, expected[::-1])
+            self.assertEqual(len(probe.steps), 1)
+            steps[size] = probe.steps[0]
+            self.assertGreater(steps[size], 0)
+        retain_query_evidence("addressed-count-steps", steps)
+        self.assertLess(steps[400], 3 * steps[200], steps)
+
+    def _bundle_store(self, count):
+        # Keep a fixed target and scale the unrelated relays, findings and events together.
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("PRAGMA foreign_keys = ON")
+        schema.init_v3(conn)
+        submit_tests.platform_rows(conn)
+        with conn:
+            conn.executemany("INSERT INTO bundles (id, project_id, name, opened_by_seat_id)"
+                             " VALUES (?, ?, ?, ?)",
+                             [(b, PROJECT, b, PLANNER.seat_id) for b in ("target", "other")])
+            sha = "a" * 64
+            conn.executemany(
+                "INSERT INTO relays (id, handle, project_id, bundle_id, kind, verdict, needs, subject,"
+                " sender_seat_id, created_at, body_sha256, meta_sha256, body_bytes, header_bytes)"
+                " VALUES (?, ?, ?, ?, 'REVIEW', 'must-revise', 'none', 'review', ?, ?, ?, ?, 0, 10)",
+                ((f"r{i}", i, PROJECT, "target" if i <= 3 else "other", PLANNER.seat_id, i, sha, sha)
+                 for i in range(1, count + 1)))
+            conn.execute(
+                "INSERT INTO findings (id, handle, project_id, bundle_id, raised_in, raiser_seat_id,"
+                " severity, summary, status)"
+                " SELECT 'f' || handle, handle, project_id, bundle_id, id, sender_seat_id,"
+                " 'advisory', 'note', 'open' FROM relays WHERE handle <= 3 OR handle % 10 = 0")
+            conn.execute(
+                "INSERT INTO finding_events (finding_id, relay_id, transition, from_status, to_status, at)"
+                " SELECT id, raised_in, 'raised', 'open', 'open', handle FROM findings")
+        self.assertEqual(conn.execute("SELECT count(*) FROM relays").fetchone(), (count,))
+        self.assertEqual(conn.execute(
+            "SELECT f.bundle_id, count(DISTINCT f.id), count(e.id) FROM findings f"
+            " LEFT JOIN finding_events e ON e.finding_id = f.id GROUP BY f.bundle_id ORDER BY 1"
+        ).fetchall(), [("other", count // 10, count // 10), ("target", 3, 3)])
+        return conn
+
+    def test_bundle_findings_cost_flat(self):
+        steps = {}
+        for count in (1206, 50000):
+            conn = self._bundle_store(count)
+            results = []
+            steps[count] = vm_steps(conn, lambda: results.append(
+                queries.bundle_findings(conn, PROJECT, "r1")))
+            result, = results
+            self.assertEqual((result.bundle_id, result.total, result.through_handle), ("target", 3, count))
+            self.assertEqual([row.handle for row in result.rows], [1, 2, 3])
+            self.assertGreater(steps[count], 0)
+        retain_query_evidence("bundle-findings-steps", steps)
+        self.assertLess(steps[50000], 2 * steps[1206], steps)
 
     def test_query_cost_flat(self):
         record = {}

@@ -168,6 +168,8 @@ class SlipStore(ClaimStore):
     No real TableDirectory, authenticated key rotation, session replacement,
     provider state, or Platform lifecycle admission is built by this fixture.
     """
+    repository = 'repo-1'
+
     def setUp(self):
         super().setUp()
         for tid, project, name, level in [('tm', PROJECT, 'v3-master', 'master'),
@@ -273,7 +275,9 @@ class SlipStore(ClaimStore):
         self.verify(dc)
         return go, dc
 
-    def act(self, seat=IMPL, repo='repo-1', branch='work', digest=None, kind='commit', path=None):
+    def act(self, seat=IMPL, repo=None, branch='work', digest=None, kind='commit', path=None):
+        repo = self.repository if repo is None else repo
+
         def read(file, algorithm='sha256'):
             try:
                 data = Path(file).read_bytes()
@@ -890,6 +894,149 @@ class TestQueries(SlipStore):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class TestBoundFileReason(SlipStore):
+    approved_text = (
+        "{cause}. The approved file must be readable and unchanged here, or its current copy needs "
+        "a new review and a fresh go")
+    cited_text = (
+        "{cause}. A relay in the chain of this go-ahead cites this file. If the work still needs "
+        "it, ask the pair Planner for a new plan chain that cites the current file. If not, ask "
+        "for a chain without it. Then get its reviews and a fresh go")
+    design_text = (
+        "{cause}. A relay in the chain of this go-ahead cites this design. If the work still needs "
+        "it, its current copy needs a design review that approves it. If not, ask the pair Planner "
+        "for a new plan chain without it. Then get its reviews and a fresh go")
+    differs = "{artifact} differs from the version recorded for this go-ahead"
+    unreadable = "{artifact} is missing or cannot be read as a regular file"
+    no_checkout = "this check found no single usable checkout for {artifact}"
+
+    def check_reason(self, code, artifact, cause, template, **options):
+        answer = self.code(code, **options)
+        self.assertEqual(answer.outcome, 'held')
+        expected = template.format(cause=cause.format(artifact=artifact))
+        self.assertEqual(answer.reason, expected)
+        return answer
+
+    def test_changed_plan_asks_for_its_review(self):
+        self.build()
+        original = self.plan.read_bytes()
+        self.plan.write_bytes(b'new plan')
+        self.check_reason('plan-changed', self.plan, self.differs, self.approved_text)
+        self.plan.write_bytes(original)
+        self.design.write_bytes(b'new design')
+        self.check_reason('design-changed', self.design, self.differs, self.approved_text)
+
+    def test_stale_ancestor_asks_for_a_new_chain(self):
+        path = self.plan.with_name('early.md')
+        path.write_bytes(b'draft')
+        ancestor = self.submit(draft(kind='SITREP', to=IMPL.address, cc=ORCH.address, refs=('file:' + str(path),)))
+        path.write_bytes(b'new draft')
+        _, _, issued = self.build(prefix=ancestor.relay_id)
+        self.assertEqual(self.digest_artifacts(issued)[str(path)], sha(b'draft'))
+        self.check_reason('plan-changed', path, self.differs, self.cited_text)
+        path.write_bytes(b'draft')
+        answer = self.act()
+        self.assertEqual((answer.outcome, answer.slip_id), ('allow', self.issued(issued)))
+
+    def test_pinned_file_is_only_cited(self):
+        _, approval, _ = self.build(design=False, issue=False)
+        path = self.plan.with_name('pin.md')
+        path.write_bytes(b'first')
+        request = self.ask('plan', approval, path)
+        pin = self.submit(draft(kind='REVIEW', verdict='approve', parent=request.relay_id,
+                                to=PLANNER.address, cc=self.issuers, refs=('file:' + str(path),)), IMPL)
+        path.write_bytes(b'second')
+        later = self.submit(draft(parent=pin.relay_id, to=IMPL.address, refs=('file:' + str(path),)))
+        self.assertEqual(self.digest_artifacts(self.issue(later))[str(path)], sha(b'first'))
+        self.check_reason('plan-changed', path, self.differs, self.cited_text)
+
+    def test_waived_design_asks_for_a_design_review(self):
+        _, approval, _ = self.build(design=False, issue=False)
+        request = self.ask('design', approval, self.design)
+        refusal = self.answer(request, 'must-revise', self.design, kind='design',
+                              cc=self.issuers + ', operator')
+        operator = submit.SeatRef('operator', 'operator', 'operator', None, PROJECT)
+        issued = self.issue(refusal, operator)
+        self.assertIn('objected:' + str(self.design), self.binds(issued)['waived'])
+        self.design.write_bytes(b'revised')
+        answer = self.check_reason('design-changed', self.design, self.differs, self.design_text)
+        self.assertEqual(errors.authority_remedy(answer.code),
+                         'follow the reason: get a design review of the current copy, or leave out a citation '
+                         'that is no longer needed in a new plan chain, then ask the pair Planner for a fresh go')
+
+    def test_unreadable_file_is_not_called_changed(self):
+        path = self.plan.with_name('cited.md')
+        path.write_bytes(b'notes')
+        _, approval, _ = self.build(issue=False)
+        self.issue(approval, refs=('file:' + str(path),))
+        original = self.plan.read_bytes()
+        self.plan.unlink()
+        self.check_reason('plan-changed', self.plan, self.unreadable, self.approved_text)
+        self.plan.write_bytes(original)
+        path.unlink()
+        self.check_reason('plan-changed', path, self.unreadable, self.cited_text)
+        path.mkdir()
+        self.check_reason('plan-changed', path, self.unreadable, self.cited_text)
+
+    def test_missing_record_reads_nothing(self):
+        read = mock.Mock()
+        fault = slips._bound_file_fault(self.conn, str(self.plan), 'path', None,
+                                         slips.Effect('commit', 'repo-1'), read)
+        self.assertEqual(fault, (f'{self.plan} has no recorded version, so this check cannot confirm it', None))
+        read.assert_not_called()
+
+    def test_checkout_ambiguity_is_named(self):
+        clean_git_environment(self)
+        repo = Repo({'plan.md': 'git plan\n'})
+        self.addCleanup(repo.close)
+        self.directory.checkouts['bivpak'] = repo.path
+        other = Repo({'plan.md': 'other plan\n'})
+        self.addCleanup(other.close)
+        self.directory.checkouts['other'] = other.path
+        for index, folder in enumerate((other.path, self.temp.name)):
+            self.conn.execute("INSERT INTO repository_checkouts "
+                              "(repository_id, path, last_seen_at, checkout_id, route_created_at) "
+                              "VALUES ('repo-2', ?, 1, ?, 1)", (str(folder), f'ambiguous-{index}'))
+        self.conn.commit()
+        for name, key in (('other', 'repo-2'), ('bivpak', 'repo-1')):
+            claim = self.approved('plan', refs=(f'{name}@main:plan.md',), bundle=name)
+            self.verify(claim)
+            self.issued(self.issue(claim, ORCH))
+            self.check_reason('plan-changed', key + ':plan.md', self.no_checkout,
+                              self.approved_text, branch=name)
+
+    def test_unchanged_files_still_allow(self):
+        clean_git_environment(self)
+        repo = Repo({'notes.md': 'git notes\n'})
+        self.addCleanup(repo.close)
+        self.directory.checkouts['bivpak'] = repo.path
+        path = self.plan.with_name('notes.md')
+        path.write_bytes(b'unchanged')
+        _, approval, _ = self.build(issue=False)
+        issued = self.issue(approval, refs=('file:' + str(path), 'bivpak@main:notes.md'))
+        self.assertEqual(set(self.digest_artifacts(issued)), {str(path), 'repo-1:notes.md'})
+        answer = self.act(path=str(repo.path))
+        self.assertEqual((answer.outcome, answer.slip_id, answer.revision), ('allow', self.issued(issued), 1))
+
+    def test_new_chain_clears_the_hold(self):
+        path = self.plan.with_name('draft.md')
+        path.write_bytes(b'early')
+        refs = ('file:' + str(path),)
+        old = self.go(bundle='old', refs=refs)
+        self.build(bundle='old', delegation=False, prefix=old.relay_id)
+        path.write_bytes(b'current')
+        self.code('plan-changed')
+        ids = set()
+        for bundle, citations in (('omit', ()), ('current', refs)):
+            go = self.go(bundle=bundle, refs=citations)
+            _, _, issued = self.build(bundle=bundle, delegation=False, prefix=go.relay_id)
+            self.assertEqual(str(path) in self.digest_artifacts(issued), bool(citations))
+            answer = self.act(branch=bundle)
+            self.assertEqual((answer.outcome, answer.slip_id), ('allow', self.issued(issued)))
+            ids.add(answer.slip_id)
+        self.assertEqual(len(ids), 2)
 
 
 class TestErratum3(SlipStore):
@@ -3257,3 +3404,170 @@ class TestNoBundleAdmission(unittest.TestCase):
                         self.assertEqual(counts(), before)
                 finally:
                     fixture.doCleanups()
+
+
+class TestWaiverContextSlips(SlipStore):
+    """Keep a real slip on A while B independently claims the same bytes."""
+
+    def pair(self):
+        _, first, issued = self.build(design=False, verified=False)
+        slip_id = self.issued(issued)
+        claims.assign_reviewer(self.conn, SECOND.team_instance_id, REVIEWER.seat_id,
+                               submit.OPERATOR_SEAT_ID, self.clock, surface='page')
+        refs = ('file:' + str(self.plan),)
+        request = self.submit(draft(kind='PLAN', needs='review', to=SECOND.address,
+                                    refs=refs, bundle='sibling'))
+        second = self.submit(draft(kind='PLAN-REVIEW', verdict='approve',
+                                   parent=request.relay_id, refs=refs), SECOND)
+        self.assertEqual(self.request(second)[1], REVIEWER.seat_id)
+        return first, second, slip_id
+
+    def pins(self, claim):
+        return dict(claim_relay_id=claim.relay_id, claim_kind='plan',
+                    expected_request_relay_id=self.request(claim)[0])
+
+    def context(self, claim):
+        return claims.waiver_context(self.conn, PROJECT, self.pins(claim))
+
+    def waive(self, claim):
+        return claims.waive(self.conn, claim.relay_id, 'plan', submit.OPERATOR_SEAT_ID,
+                            'waive first', self.clock, surface='page')
+
+    def allowed(self, slip_id):
+        answer = self.act()
+        self.assertEqual((answer.outcome, answer.slip_id), ('allow', slip_id))
+
+    def blocked(self, slip_id, review):
+        answer = self.code('verification-objected')
+        self.assertEqual((answer.outcome, answer.slip_id), ('held', slip_id))
+        self.assertIn(review.relay_id, answer.reason)
+
+    def test_sibling_between_read_and_waive(self):
+        self.assertTrue(callable(getattr(claims, 'waiver_context', None)))
+        first, second, slip_id = self.pair()
+        before = self.context(first)
+        self.assertFalse(before.objections)
+        review = self.verify(second, 'must-revise')
+        self.assertGreater(review.handle, before.observed_handle)
+        self.blocked(slip_id, review)
+        waiver = self.waive(first)
+        self.assertLessEqual(review.handle, waiver.after_handle)
+        self.assertFalse(self.context(first).objections)
+        self.assertEqual(self.state(second), 'objected')
+        self.allowed(slip_id)
+
+    def test_sibling_after_waive(self):
+        self.assertTrue(callable(getattr(claims, 'waiver_context', None)))
+        first, second, slip_id = self.pair()
+        before = self.context(first)
+        waiver = self.waive(first)
+        self.assertGreaterEqual(waiver.after_handle, before.observed_handle)
+        self.allowed(slip_id)
+        review = self.verify(second, 'must-revise')
+        self.assertGreater(review.handle, waiver.after_handle)
+        self.assertEqual([r.review_handle for r in self.context(first).objections], [review.handle])
+        self.blocked(slip_id, review)
+
+    def test_waived_approval_after_waive(self):
+        self.assertTrue(callable(getattr(claims, 'waiver_context', None)))
+        first, _, slip_id = self.pair()
+        self.assertEqual(self.context(first).state, 'pending')
+        waiver = self.waive(first)
+        review = self.verify(first, 'must-revise')
+        self.assertGreater(review.handle, waiver.after_handle)
+        after = self.context(first)
+        self.assertEqual(after.state, 'waived')
+        self.assertFalse(after.objections)
+        self.allowed(slip_id)
+
+    def catalogue_fixture(self):
+        from relay_engine import store_layout
+        from relay_engine.api_principals import ServicePrincipal
+        from relay_engine.operator_queue import component, saga
+        from relay_engine.tests.test_queue_records import FileJobPort
+
+        root = self.plan.parent / 'store'
+        self.catalogue = store_layout.open_catalogue(root)
+        self.addCleanup(self.catalogue.close)
+        self.catalogue.execute('INSERT INTO project_routes(project_id,name,state,created_at)'
+                               " VALUES(?, 'p', 'active', 0)", (PROJECT,))
+        self.catalogue.commit()
+        runtime = saga.QueueRuntime()
+        runtime.ready = True
+        self.queue = component.QueueService(FileJobPort(root), runtime, lambda: self.clock)
+        self.principal = ServicePrincipal('authority_service')
+
+    def poll(self):
+        from relay_engine import raisers
+
+        with raisers.bind_queue(self.queue, self.principal):
+            raisers.poll(self.conn, PROJECT, self.clock)
+
+    def retained(self, item_id):
+        item, = self.catalogue.execute('SELECT * FROM queue_items WHERE item_id=?',
+                                       (item_id,)).fetchall()
+        history = self.catalogue.execute('SELECT * FROM queue_events WHERE item_id=?'
+                                         ' ORDER BY position', (item_id,)).fetchall()
+        self.assertTrue(history)
+        return item, history
+
+    def two_claims(self, first, second, first_state, second_state):
+        contexts = []
+        for claim, seat, state in ((first, IMPL, first_state), (second, SECOND, second_state)):
+            context = self.context(claim)
+            contexts.append(context)
+            self.assertEqual(self.state(claim), state)
+            self.assertEqual(context.state, state)
+            self.assertEqual((context.claim.handle, context.claim.approver_address),
+                             (claim.handle, seat.address))
+            lock, = claims.claim_locks(self.conn, claim.relay_id)
+            for relay, actual in ((lock.request_relay_id, context.requests[0].handle),
+                                  (self.request(claim)[0], context.review_request.handle)):
+                self.assertEqual(self.conn.execute('SELECT handle FROM relays WHERE id=?',
+                                                   (relay,)).fetchone(), (actual,))
+            self.assertEqual((context.files[0].label, context.files[0].digest),
+                             (self.plan.name, hashlib.sha256(self.plan.read_bytes()).hexdigest()))
+        a, b = contexts
+        self.assertNotEqual(a.claim.handle, b.claim.handle)
+        self.assertNotEqual(a.claim.approver_address, b.claim.approver_address)
+        self.assertNotEqual(a.requests[0].handle, b.requests[0].handle)
+        self.assertNotEqual(a.review_request.handle, b.review_request.handle)
+        return b
+
+    def keep_item(self, objected):
+        first, second, slip_id = self.pair()
+        self.catalogue_fixture()
+        self.poll()
+        pins = self.pins(second)
+        item, = [row for row in self.queue.open_condition_items(self.principal, PROJECT)
+                 if row.kind == 'verification_held' and row.pins == pins]
+        self.assertEqual(item.pins, pins)
+        state = 'objected' if objected else 'pending'
+        if objected:
+            review = self.verify(second, 'must-revise')
+            self.blocked(slip_id, review)
+            self.poll()  # Settle B's own transition before comparing its retained history.
+        old = self.two_claims(first, second, 'pending', state)
+        if objected:
+            self.assertEqual([r.review_handle for r in old.objections], [review.handle])
+        before = self.retained(item.item_id)
+        waiver = self.waive(first)
+        self.poll()
+        self.assertEqual(self.pins(second), pins)
+        self.assertEqual(self.retained(item.item_id), before)
+        after = self.two_claims(first, second, 'waived', state)
+        self.assertFalse(after.objections)
+        self.allowed(slip_id)
+        return second, slip_id, waiver
+
+    def test_pending_sibling_item_and_history(self):
+        self.assertTrue(callable(getattr(claims, 'waiver_context', None)))
+        self.keep_item(False)
+
+    def test_objected_sibling_item_and_history(self):
+        self.assertTrue(callable(getattr(claims, 'waiver_context', None)))
+        second, slip_id, waiver = self.keep_item(True)
+        newer = self.verify(second, 'must-revise')
+        self.assertGreater(newer.handle, waiver.after_handle)
+        self.assertEqual([r.review_handle for r in self.context(second).objections], [newer.handle])
+        self.blocked(slip_id, newer)

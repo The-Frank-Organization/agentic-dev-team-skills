@@ -264,15 +264,234 @@ class TestGuardrail(unittest.TestCase):
         self.assertEqual(fresh["operator_commands"]["stop"], [["adt", "engine", "stop"]])
         self.assertIn("adt engine stop", fresh["effects"]["operator-only"]["command_shapes"])
 
+    def check_search(self, cases):
+        for row, text, home, expected in cases:
+            with self.subTest(row=row, text=text):
+                actual = g.classify_tool("Bash", {"command": text}, REFUSED, home=home)
+                self.assertEqual(actual, expected)
+
+    def test_search_pattern_is_inert(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G1-01", "rg -n 'pr claim|gh pr merge' protocol.md | head -20", "/fake/home", None),
+            ("G1-02", "rg 'pr claim|gh pr merge' docs | head -20", "/fake/home", None),
+            ("G1-03", "rg \"pr claim|gh pr merge\" docs", "/fake/home", None),
+            ("G1-04", "rg -e 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-05", "rg -e'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-06", "rg -e abc -e 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-07", "rg --regexp='pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-08", "grep --regexp 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-09", "rg -in 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-10", "grep -in 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-11", "grep -rn 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-12", "rg -- 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-13", "grep --color 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-14", "rg 'pr claim|gh pr merge' docs 2>/dev/null", "/fake/home", None),
+            ("G1-15", "rg 'pr claim|gh pr merge' docs 2>&1 | wc", "/fake/home", None),
+            ("G1-16", "rg 'pr claim|gh pr merge' docs | grep text", "/fake/home", None),
+            ("G1-17", "rg text docs | rg 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-18", "pwd; rg 'pr claim|gh pr merge' docs && pwd", "/fake/home", None),
+            ("G1-19", "bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G1-20", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | head", "/fake/home", None),
+            ("G1-21", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | tail", "/fake/home", None),
+            ("G1-22", "rg 'pr claim|gh pr merge' docs 2 >/dev/null", "/fake/home", None),
+            ("G1-23", ">/dev/null rg 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-24", "pwd\n\nrg 'pr claim|gh pr merge' docs\n\n", "/fake/home", None),
+            ("G1-25", "rg 'pr claim|gh pr merge' ~/notes", "/fake/home", None),
+            ("G1-26", "rg 'pr claim|gh pr merge' '~/notes'", "/fake/home", None),
+            ("G1-27", "rg 'pr claim|gh pr merge' ~/notes 2>/dev/null", "/fake/home", None),
+            ("G1-28", "for x in a\ndo\nrg 'pr claim|gh pr merge' docs\ndone", "/fake/home", R),
+            ("G1-29", "grep -F 'gh pr merge 12' README.md", "/fake/home", None),
+            ("G1-30", "/usr/bin/egrep -n 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-31", "fgrep 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-32", "rg --color=always 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-33", "rg -g '*.md' 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-34", "grep 'pr claim|gh pr merge' docs", "/fake/home", None),
+            ("G1-35", "rg -n -m 1 --hidden --glob=foo 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G1-36", "rg 'git push' docs", "/fake/home", None),
+            ("G1-37", "rg 'gh api -X PUT' docs", "/fake/home", None),
+            ("G1-38", "grep 'git push' docs", "/fake/home", None),
+            ("G1-39", "grep 'gh api -X PUT' docs", "/fake/home", None),
+            ("G1-40", "rg -e 'git push' docs/", "/fake/home", None),
+            ("G1-41", "pwd && echo start && true && ls . && cat a && head a && tail a && wc a && git log -3 && gh pr view 12 && bash -c true && sh -c true && /bin/zsh -c true && zsh -c true\nrg 'pr claim|gh pr merge' docs", "/fake/home", None),
+        ))
+
+    def test_search_beside_real_effect(self):
+        C = g.Match("pr-merge", flags=frozenset({"unparsed", "compound"}))
+        U = self.command("gh pr merge 12 --repo O/R")
+        PIN = self.command(f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}")
+        PUSH = self.command("git push origin HEAD:refs/heads/main")
+        self.assertEqual(U, g.Match("pr-merge", repository="O/R", pr=12))
+        self.assertEqual(PIN, g.Match("pr-merge", repository="O/R", pr=12, head=HEAD, flags=frozenset({"pinned"})))
+        self.assertEqual(PUSH, g.Match("protected-push", ref="refs/heads/main"))
+        self.check_search((
+            ("G2-01", "gh pr merge 12 --repo O/R; rg 'pr claim|gh pr merge' docs", "/fake/home", U),
+            ("G2-02", "rg 'pr claim|gh pr merge' docs && gh pr merge 12 --repo O/R", "/fake/home", U),
+            ("G2-03", f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}; rg 'pr claim|gh pr merge' docs", "/fake/home", PIN),
+            ("G2-04", f"rg 'pr claim|gh pr merge' docs && gh pr merge 12 --repo O/R --match-head-commit {HEAD}", "/fake/home", PIN),
+            ("G2-05", f"gh pr merge 12 --repo O/R --match-head-commit {HEAD}; gh pr merge 12 --repo O/R; rg 'pr claim|gh pr merge' docs", "/fake/home", C),
+            ("G2-06", "git push origin HEAD:refs/heads/main; rg 'pr claim|gh pr merge' docs", "/fake/home", PUSH),
+            ("G2-07", "git push origin HEAD:refs/heads/main; rg 'git push'", "/fake/home", PUSH),
+            ("G2-08", "git push origin HEAD:refs/heads/main; rg 'gh api -X PUT'", "/fake/home", PUSH),
+        ))
+
+    def test_search_output_must_be_inert(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G3-01", "rg 'pr claim|gh pr merge' docs | sh", "/fake/home", R),
+            ("G3-02", "rg 'pr claim|gh pr merge' docs | head | sh", "/fake/home", R),
+            ("G3-03", "(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-04", "for x in a; do rg 'pr claim|gh pr merge' docs; done | sh", "/fake/home", R),
+            ("G3-05", "rg 'pr claim|gh pr merge' docs |& sh", "/fake/home", R),
+            ("G3-06", "rg 'pr claim|gh pr merge' docs &", "/fake/home", R),
+            ("G3-07", "sort <(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-08", "echo $(rg 'pr claim|gh pr merge' docs)", "/fake/home", R),
+            ("G3-09", "echo `rg 'pr claim|gh pr merge' docs`", "/fake/home", R),
+            ("G3-10", "eval \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G3-11", "sh <<< \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G3-12", "xargs rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-13", "rg 'pr claim|gh pr merge' docs > 1", "/fake/home", R),
+            ("G3-14", "rg 'pr claim|gh pr merge' docs > file", "/fake/home", R),
+            ("G3-15", "exec > file; rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-16", "bash -lc \"rg 'pr claim|gh pr merge' docs\" > file", "/fake/home", R),
+            ("G3-17", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | sh", "/fake/home", R),
+            ("G3-18", "rg 'pr claim|gh pr merge' docs > /dev/null.more", "/fake/home", R),
+            ("G3-19", "rg 'pr claim|gh pr merge' docs |\nsh", "/fake/home", R),
+            ("G3-20", "rg 'pr claim|gh pr merge' docs |\nhead", "/fake/home", R),
+            ("G3-21", "rg 'pr claim|gh pr merge' docs 12>/dev/null", "/fake/home", R),
+            ("G3-22", "rg 'pr claim|gh pr merge' docs >/dev/null2", "/fake/home", R),
+            ("G3-23", "rg 'pr claim|gh pr merge' docs 2>&12", "/fake/home", R),
+            ("G3-24", "rg 'pr claim|gh pr merge' docs/ >~/null", "/dev", R),
+            ("G3-25", "rg 'pr claim|gh pr merge' docs/ >~/null", "/fake/home", R),
+            ("G3-26", "rg 'pr claim|gh pr merge' docs/ >~/dev/null", "", R),
+            ("G3-27", "rg 'pr claim|gh pr merge' docs/ >~", "/dev/null", R),
+            ("G3-28", "rg 'pr claim|gh pr merge' docs/ >\"/dev\"~", "/null", R),
+            ("G3-29", "bash -lc \"rg 'pr claim|gh pr merge' docs/ >~/null\"", "/dev", R),
+            ("G3-30", "rg 'pr claim|gh pr merge' docs/ | ~", "/fake/head", R),
+            ("G3-31", "rg 'pr claim|gh pr merge' docs/ | ~\n", "/fake/head", R),
+            ("G3-32", "eval 'exec >file'\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-33", "trap 'exec >file' DEBUG\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-34", "source ./setup.sh\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-35", ". ./setup.sh\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-36", "for PATH in ./bin\ndo\nrg 'pr claim|gh pr merge' docs\ndone", "/fake/home", R),
+            ("G3-37", "printf -v PATH ./bin\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-38", "set -A path ./bin\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-39", "PATH=./bin/ls\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-40", "ordinary-tool docs\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G3-41", "cd tools\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+        ))
+
+    def test_search_roles_are_exact(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G4-01", "rg --pre 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-02", "rg --hostname-bin 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-03", "rg -z 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-04", "rg -Z 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-05", "rg -J 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-06", "rg --search-zip 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-07", "rg -f 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-08", "rg --file 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-09", "rg --files 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-10", "rg --type-list 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-11", "rg --replace 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-12", "rg -P 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-13", "rg -U 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-14", "rg -rn 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-15", "rg -E 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-16", "rg --color 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-17", "rg --li 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-18", "rg --unknown 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-19", "rg -niQ 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-20", "rg 'pr claim|gh pr merge' docs -g", "/fake/home", R),
+            ("G4-21", "rg 'pr claim|gh pr merge' docs -e", "/fake/home", R),
+            ("G4-22", "rg 'pr claim|gh pr merge' docs --regexp", "/fake/home", R),
+            ("G4-23", "rg 'pr claim|gh pr merge' docs --type=", "/fake/home", R),
+            ("G4-24", "rg $flags 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-25", "rg 'pr claim|gh pr merge' *.md", "/fake/home", R),
+            ("G4-26", "timeout 5 rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G4-27", "command rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G4-28", "rg abc 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-29", "rg 'pr claim|gh pr merge' -e abc", "/fake/home", R),
+            ("G4-30", "rg --regexp=abc 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G4-31", "rg 'pr claim|gh pr merge' $HOME/notes", "/fake/home", R),
+            ("G4-32", "bash -lc \"rg 'pr claim|gh pr merge' $HOME/notes\"", "/fake/home", R),
+            ("G4-33", "rg 'pr claim|gh pr merge' ${HOME}/notes", "/fake/home", R),
+            ("G4-34", "bash -lc \"rg 'pr claim|gh pr merge' ${HOME}/notes\"", "/fake/home", R),
+            ("G4-35", "rg 'pr claim|gh pr merge' '~/notes'", "/a b", R),
+            ("G4-36", "rg 'pr claim|gh pr merge' '~/notes'", "/a\tb", R),
+            ("G4-37", "rg 'pr claim|gh pr merge' '~/notes'", "/a'b", R),
+            ("G4-38", "rg 'pr claim|gh pr merge' '~/notes'", "/a;b", R),
+            ("G4-39", "./rg 'pr claim|gh pr merge' docs", "/fake/home", R),
+        ))
+
+    def test_search_keeps_word_order(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G5-01", "rg -e ordinary gh -g pr merge", "/fake/home", R),
+            ("G5-02", "rg -e ordinary gh -g pr -g keep merge", "/fake/home", R),
+        ))
+
+    def test_search_readers_agree(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        C = g.Match("pr-merge", flags=frozenset({"unparsed", "compound"}))
+        self.check_search((
+            ("G6-01", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' ';' -e ordinary", "/fake/home", C),
+            ("G6-02", "rg 'pr claim|gh pr merge' ';' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-03", "';'; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-04", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '|' -e ordinary", "/fake/home", C),
+            ("G6-05", "rg 'pr claim|gh pr merge' '|' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-06", "'|'; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-07", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '(' -e ordinary", "/fake/home", C),
+            ("G6-08", "rg 'pr claim|gh pr merge' '(' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-09", "'('; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-10", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge' '' -e ordinary", "/fake/home", C),
+            ("G6-11", "rg 'pr claim|gh pr merge' '' -e ordinary; rg 'pr claim|gh pr merge'", "/fake/home", C),
+            ("G6-12", "''; rg ordinary docs; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-13", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge'", "/fake/home", None),
+            ("G6-14", "rg 'pr claim|gh pr merge'; rg 'pr claim|gh pr merge'; rg ordinary 'pr claim|gh pr merge'", "/fake/home", R),
+            ("G6-15", "rg -e ordinary ';' ordinary-tool -e 'pr claim|gh pr merge'; rg ordinary docs", "/fake/home", R),
+        ))
+
+    def test_search_proof_of_nested_text(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        self.check_search((
+            ("G6b-01", "bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G6b-02", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | head", "/fake/home", None),
+            ("G6b-03", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | tail", "/fake/home", None),
+            ("G6b-04", "pwd; bash -c \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", None),
+            ("G6b-05", "exec > file; bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-06", "bash -lc \"rg 'pr claim|gh pr merge' docs\" | sh", "/fake/home", R),
+            ("G6b-07", "eval 'bash -lc \"rg gh.pr.merge docs\"'", "/fake/home", R),
+            ("G6b-08", "timeout 5 bash -lc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-09", "bash -xc \"rg 'pr claim|gh pr merge' docs\"", "/fake/home", R),
+            ("G6b-10", "bash -lc \"rg 'pr claim|gh pr merge' docs\" name", "/fake/home", R),
+            ("G6b-11", "bash -lc \"rg 'pr claim|gh pr merge' docs\" 2>/dev/null", "/fake/home", R),
+            ("G6b-12", "bash -c \"bash -c 'rg gh.pr.merge' >file\"", "/fake/home", R),
+        ))
+
+    def test_unproved_text_is_unchanged(self):
+        R = g.Match("pr-merge", flags=frozenset({"unparsed"}))
+        KEY = g.Match("key-file-read", path=REFUSED[0])
+        self.check_search((
+            ("G7b-01", "rg 'pr claim|gh pr merge' docs '", "/fake/home", R),
+            ("G7b-02", "cat <<END\n'pr claim|gh pr merge'\nEND\nrg 'pr claim|gh pr merge' docs", "/fake/home", R),
+            ("G7b-03", "rg 'pr claim|gh pr merge' /keys/operator.key", "/fake/home", KEY),
+        ))
+
     def test_classifier_purity_and_refusal_precedence(self):
         values = ("adt engine stop " + REFUSED[1], "rg -n notes " + REFUSED[1],
                   "rg -e 'git push' docs/", "grep -F 'gh pr merge 12' README.md",
+                  "ordinary-tool 'git push' docs/", "ordinary-tool 'gh pr merge 12' README.md",
+                  "rg '/keys/operator.key' docs/",
                   "env FOO=1 /opt/bin/adt engine stop", "adt engine restart",
                   "cat <&3", "echo ready 3>/fake/output")
         expected = (
             g.Match("key-file-read", path=REFUSED[1]), g.Match("key-file-read", path=REFUSED[1]),
+            None, None,
             g.Match("protected-push", flags=frozenset({"unparsed"})),
             g.Match("pr-merge", flags=frozenset({"unparsed"})),
+            g.Match("key-file-read", path=REFUSED[0]),
             g.Match("operator-only"), None, None, None,
         )
 
@@ -288,7 +507,9 @@ class TestGuardrail(unittest.TestCase):
                 stack.enter_context(mock.patch(target, side_effect=AssertionError("classifier performed I/O")))
             answers = tuple(g.classify_tool("Bash", {"command": value}, REFUSED,
                                             home="/fake/home", cwd="/fake/cwd") for value in values)
-        self.assertEqual(answers, expected)
+        for text, actual, wanted in zip(values, answers, expected, strict=True):
+            with self.subTest(text=text):
+                self.assertEqual(actual, wanted)
 
     def test_command_spellings(self):
         plain = self.command(f"gh pr merge 12 --match-head-commit {HEAD}")
@@ -693,6 +914,7 @@ class TestRulesR22(unittest.TestCase):
 
     def test_python_form_other_adt_rows(self):
         for command, effect, context in (
+                ('seat claim planner --project p --team t --parent root --new-team', 'top-seat-init', None),
                 ('seat claim planner --project p --team t', 'top-seat-init', None),
                 ('hooks remove', 'hook-disable', self.context(hooks_dir='/r/.git/hooks')),
                 ('console open --print', 'operator-endpoint', None)):
@@ -1085,6 +1307,203 @@ class TestAnswerRouteRules(unittest.TestCase):
         self.assertEqual(table["design"], "DD-v3-authority-20261104-r22")
 
 
+class TestPatchTargets(unittest.TestCase):
+    KEYS = "/h/store/projects/*/keys"
+    PROJECT = "/h/store/projects/P1"
+    KEY = PROJECT + "/keys/S1/d1234567-89ab-4def-8123-456789abcdef.key"
+    BOOT = KEY[:-4] + ".boot"
+    OTHER = PROJECT + "/keys/S2/new.key"
+    OPERATOR = "/h/store/operator"
+    SEAL = "/h/seal"
+    PAGE = "/run/adt/0123456789abcdef/open.html"
+    BRIDGE = "http://localhost:8765/api/op/queue.answer"
+    LITERAL = "/independent/private.key"
+    INPUTS = ((), ("/unrelated/sentinel",))
+    FORMS = ("apply_patch", "exec_command")
+    DENIED = g.Match("key-file-read", path=KEYS)
+    DISABLED = g.Match("hook-disable")
+
+    @staticmethod
+    def context(resolve=os.path.normpath):
+        return g.ClassifierContext(None, (), (), ("/kit/hooks.py",), {}, resolve, account_layout.LAUNCHER)
+
+    @staticmethod
+    def patch(sections):
+        return f"*** Begin Patch\n{sections}\n*** End Patch\n"
+
+    def cases(self, forms=FORMS, inputs=INPUTS):
+        for tool in forms:
+            for paths in inputs:
+                for handoff in (False, True):
+                    yield tool, dict(refused_paths=paths, key_handoff=handoff, home="/h", cwd="/repo",
+                                     refused_folders=(self.SEAL, self.OPERATOR, self.KEYS),
+                                     runtime_bases=("/run/adt",), context=self.context())
+
+    def case(self, tool, options, **labels):
+        return self.subTest(tool=tool, paths=options["refused_paths"], handoff=options["key_handoff"], **labels)
+
+    def fields(self, tool, text, cd=None, url=None):
+        if tool == "apply_patch":
+            return {"command": text, "url": url} if url else {"command": text}
+        self.assertTrue(text.endswith("\n"))
+        prefix = f"cd {cd} && " if cd else ""
+        return {"cmd": prefix + "apply_patch <<'EOF'\n" + text + "EOF\n"}
+
+    def check(self, sections, expected, *, forms=FORMS, inputs=INPUTS, raw=False, cd=None, url=None, **options):
+        text = sections if raw else self.patch(sections)
+        for tool, defaults in self.cases(forms, inputs):
+            fields = self.fields(tool, text, cd, url)
+            with self.case(tool, defaults, sections=sections, cd=cd, cwd=options.get("cwd", "/repo")):
+                self.assertEqual(g.classify_tool(tool, fields, **(defaults | options)), expected)
+
+    def test_add_file_in_key_folder_refused(self):
+        self.check(f"*** Add File: {self.OTHER}\n+new", self.DENIED)
+
+    def test_update_own_boot_and_key_refused(self):
+        for target in (self.BOOT, self.KEY):
+            self.check(f"*** Update File: {target}\n@@\n-old\n+new", self.DENIED)
+
+    def test_delete_key_refused(self):
+        self.check(f"*** Delete File: {self.KEY}", self.DENIED)
+
+    def test_search_beside_refused_patch_target(self):
+        search = "rg 'pr claim|gh pr merge' docs\n"
+        patch_text = self.patch(f"*** Delete File: {self.KEY}")
+        for tool, options in self.cases(forms=("exec_command",)):
+            command = self.fields(tool, patch_text)["cmd"]
+            for order, text in (("search first", search + command), ("patch first", command + search)):
+                with self.case(tool, options, order=order):
+                    self.assertEqual(g.classify_tool(tool, {"cmd": text}, **options), self.DENIED)
+
+    def test_move_into_and_out_of_key_folder_refused(self):
+        for source, dest in (("app.py", self.KEY), (self.KEY, "app.py")):
+            self.check(f"*** Update File: {source}\n*** Move to: {dest}\n@@\n-old\n+new", self.DENIED)
+
+    def test_operator_store_and_seal_targets_refused(self):
+        for folder in (self.OPERATOR, self.SEAL):
+            self.check(f"*** Delete File: {folder}/item", g.Match("key-file-read", path=folder))
+
+    def test_launch_page_literal_refused(self):
+        self.check(f"*** Delete File: {self.PAGE}", g.Match("key-file-read", path=self.PAGE))
+
+    def test_reference_shaped_add_and_delete_refused(self):
+        target = self.KEY.removesuffix(".key") + ".transfer-" + "a" * 32
+        self.check(f"*** Add File: {target}\n+fixture", self.DENIED)
+        self.check(f"*** Delete File: {target}", self.DENIED)
+
+    def test_mixed_patch_first_target_reported(self):
+        self.check(f"*** Add File: app.py\n+new\n*** Delete File: {self.KEY}\n"
+                   f"*** Delete File: {self.OPERATOR}/item", self.DENIED)
+
+    def test_relative_target_effective_directory(self):
+        section = "*** Delete File: keys/S1/file"
+        for directory, expected in ((self.PROJECT, self.DENIED), ("/repo", None)):
+            self.check(section, expected, forms=("apply_patch",), cwd=directory)
+            self.check(section, expected, forms=("exec_command",), cd=directory)
+
+    def test_refused_path_header_structured_generic(self):
+        section = f"*** Delete File: {self.LITERAL}"
+        self.check(section, g.Match("key-file-read", path=self.LITERAL),
+                   forms=("apply_patch",), inputs=((self.LITERAL,),))
+        self.check(section, None, forms=("apply_patch",), inputs=((),))
+
+    def test_refused_path_header_shell_generic(self):
+        self.check(f"*** Delete File: {self.LITERAL}", g.Match("key-file-read", path=self.LITERAL),
+                   forms=("exec_command",), inputs=((self.LITERAL,),))
+
+    def test_unrelated_sections_pass(self):
+        self.check("*** Add File: a.py\n+new\n*** Update File: b.py\n*** Move to: c.py\n"
+                   "@@\n-old\n+new\n*** Delete File: d.py", None)
+
+    def test_content_only_mentions(self):
+        section = f"*** Add File: notes\n+{self.KEY}\n+{self.PAGE}\n+{self.LITERAL}"
+        self.check(section, None)
+        self.check(section, None, forms=("apply_patch",), inputs=((self.LITERAL,),))
+        self.check(section, g.Match("key-file-read", path=self.LITERAL),
+                   forms=("exec_command",), inputs=((self.LITERAL,),))
+
+    def test_context_unresolved_target_unchanged(self):
+        for target in ("keys/item", "src/app.py"):
+            self.check(f"*** Delete File: {target}", self.DISABLED, cwd=None)
+            self.check(f"*** Delete File: ~/{target}", self.DISABLED, home=None)
+
+    def test_context_first_resolve_raises_unchanged(self):
+        for tool, options in self.cases():
+            resolve = mock.Mock(side_effect=OSError("first resolution"))
+            text = self.patch("*** Delete File: src/app.py")
+            fields = self.fields(tool, text)
+            options["context"] = self.context(resolve)
+            with self.case(tool, options):
+                with self.assertRaisesRegex(OSError, "first resolution"):
+                    g.classify_tool(tool, fields, **options)
+                resolve.assert_called_once_with("/repo/src/app.py")
+
+    def test_folder_resolve_partial_failure_lexical(self):
+        for target, expected in ((self.KEY, self.DENIED), ("/repo/app.py", None)):
+            for tool, options in self.cases():
+                resolve = mock.Mock(side_effect=[target, OSError("folder resolution")])
+                options["context"] = self.context(resolve)
+                text = self.patch(f"*** Delete File: {target}")
+                fields = self.fields(tool, text)
+                with self.case(tool, options, target=target):
+                    self.assertEqual(g.classify_tool(tool, fields, **options), expected)
+                    if expected is not None:
+                        self.assertEqual(resolve.call_args_list, [mock.call(target), mock.call(target)])
+
+    def test_no_context_missing_cwd_conditional(self):
+        denied = g.Match("key-file-read", path=self.KEYS, flags=frozenset({"unparsed"}))
+        self.check("*** Delete File: keys/item", denied, context=None, cwd=None)
+        self.check("*** Delete File: src/app.py", None, context=None, cwd=None)
+
+    def test_no_context_missing_home_conditional(self):
+        denied = g.Match("key-file-read", path=self.KEYS, flags=frozenset({"unparsed"}))
+        self.check("*** Delete File: ~/keys/item", denied, context=None, home=None)
+        self.check("*** Delete File: ~/src/app.py", None, context=None, home=None)
+
+    def test_missing_runtime_bases_no_launch_check(self):
+        self.check(f"*** Delete File: {self.PAGE}", None, runtime_bases=())
+
+    def test_final_header_without_newline_structured(self):
+        text = f"*** Begin Patch\n*** Delete File: {self.KEY}"
+        self.check(text, self.DENIED, forms=("apply_patch",), raw=True)
+
+    def test_patch_target_match_adds_final_newline(self):
+        self.assertTrue(hasattr(g, "_patch_target_match"))
+        rules = g._FolderRules(((self.KEYS, g._components(self.KEYS)),))
+        for suffix in ("", "\n"):
+            with self.subTest(suffix=suffix):
+                text = f"*** Begin Patch\n*** Delete File: {self.KEY}{suffix}"
+                self.assertEqual(g._patch_target_match(text, (), rules, (), self.context(), "/h", "/repo"),
+                                 self.DENIED)
+
+    def test_final_header_closed_shell_body(self):
+        text = f"*** Begin Patch\n*** Delete File: {self.KEY}\n"
+        self.check(text, self.DENIED, forms=("exec_command",), raw=True)
+
+    def test_malformed_header_not_checked(self):
+        malformed = f"*** Delete File:{self.KEY}"
+        self.check(malformed, None)
+        self.check(f"{malformed}\n*** Delete File: {self.OTHER}", self.DENIED)
+
+    def test_structured_priority(self):
+        section = f"*** Delete File: {self.KEY}"
+        self.check(section + "\n*** Delete File: /kit/hooks.py", self.DISABLED, forms=("apply_patch",))
+        self.check(section, g.Match("operator-endpoint"), forms=("apply_patch",), url=self.BRIDGE)
+
+    def test_shell_priority(self):
+        section = f"*** Delete File: {self.KEY}"
+        self.check(section + "\n*** Delete File: /kit/hooks.py", self.DISABLED, forms=("exec_command",))
+        self.check(f"*** Add File: {self.KEY}\n+{self.BRIDGE}", self.DENIED, forms=("exec_command",))
+
+    def test_non_patch_inputs_unchanged(self):
+        for tool, options in self.cases(forms=("Write", "Read", "exec_command")):
+            fields = {"cmd": f"cat {self.KEY}"} if tool == "exec_command" else {"file_path": self.KEY}
+            if tool == "Write":
+                fields["content"] = "fixture"
+            with self.case(tool, options):
+                self.assertEqual(g.classify_tool(tool, fields, **options), self.DENIED)
+
+
 class TestRefusedFolders(unittest.TestCase):
     SEAL = "/h/seal"
     OPERATOR = "/h/.adt/operator"
@@ -1122,6 +1541,30 @@ class TestRefusedFolders(unittest.TestCase):
                 self.assertIsNone(self.classify(tool, {"path": path}, refused_folders=(self.SEAL, self.OPERATOR)))
         self.assertIsNone(self.classify("Read", {"path": "/h/seal/x"}))
         self.assertIsNone(self.classify("Bash", {"command": "cat /h"}, refused_folders=(self.SEAL,)))
+
+    def test_c3_classifier_effect_without_handoff(self):
+        folder = "/h/.adt/projects/a1234567-89ab-4def-8123-456789abcdef/keys/b1234567-89ab-4def-8123-456789abcdef"
+        key = folder + "/d1234567-89ab-4def-8123-456789abcdef.key"
+        boot = key.removesuffix(".key") + ".boot"
+        cases = [("Read", {"file_path": boot})]
+        for command in (f'adt connect --key "{key}"', f'cat "{boot}"'):
+            cases.extend((("Bash", {"command": command}), ("exec_command", {"cmd": command})))
+        for tool, fields in cases:
+            with self.subTest(tool=tool, fields=fields):
+                self.assert_denied(g.classify_tool(tool, fields, (), refused_folders=(self.KEYS,),
+                                                   refused_folder_exceptions=(), key_handoff=False), self.KEYS)
+
+    def test_refused_folder_production_inputs_no_exception(self):
+        for folders, tool, fields in (
+            ((self.KEYS,), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.KEYS,), "Grep", {"path": self.OWN, "output_mode": "content"}),
+            ((self.OPERATOR, self.KEYS), "Read", {"path": self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "Bash", {"command": "fixture --key=" + self.OWN + "/k.key"}),
+            ((self.SEAL, self.KEYS), "exec_command", {"cmd": "fixture --key=" + self.OWN + "/k.key"}),
+        ):
+            with self.subTest(folders=folders, tool=tool, fields=fields):
+                self.assert_denied(self.classify(tool, fields, refused_folders=folders,
+                                                 refused_folder_exceptions=()), self.KEYS)
 
     def test_refused_folder_wildcard_and_exception(self):
         roles = dict(refused_folders=(self.KEYS,), refused_folder_exceptions=(self.OWN,))

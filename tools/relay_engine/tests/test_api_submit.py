@@ -631,6 +631,94 @@ class SubmitServiceTests(unittest.TestCase):
             self.assertEqual(self.rows('SELECT id FROM slips WHERE issued_in=?',
                                        (result['relay_id'],)), [])
 
+    def prepare_merge_repository(self):
+        from relay_engine.tests.test_merges import MERGE_REPOSITORY
+        self.enterContext(approval_seal.install(self.approval_service))
+        with closing(store_layout.open_ledger(self.root, P)) as conn, conn:
+            conn.execute("INSERT INTO repositories VALUES (?, ?, 'merge-repo')",
+                         (MERGE_REPOSITORY, P)).close()
+            conn.execute("INSERT INTO bundles (id,project_id,team_instance_id,name,opened_by_special)"
+                         " VALUES ('bundle', ?, 'team', 'merge-work', 'operator')", (P,)).close()
+            conn.execute("INSERT INTO branch_bindings VALUES (?, 'work', 'implementer', 'bundle', 1)",
+                         (MERGE_REPOSITORY,)).close()
+
+    def request_merge_review(self, pr):
+        from relay_engine.tests.test_merges import MERGE_REPOSITORY
+        args = dict(repository_id=MERGE_REPOSITORY, pr=str(pr), head='a' * 40,
+                    head_branch='work', target_branch='v3')
+        state = self.states['planner']
+        request = api_wire.ApiRequest(str(state.last_request_id + 1), 'authority.pr-claim', args)
+        reply = p.dispatch_api(state, request, self.runtime, self.registry, self.ports)
+        self.states['planner'] = reply.state
+        self.assertIn('result', reply.response, reply.response)
+        self.assertEqual(reply.response['result']['outcome'], 'claimed')
+        return reply.response['result']['claim_id']
+
+    def merge_snapshot(self, exclude=()):
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            tables = conn.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall()
+            return {name: conn.execute(f'SELECT * FROM "{name}"').fetchall()
+                    for name, in tables if name not in exclude}
+
+    def assert_merge_refusal(self, claim, kind, line, code):
+        from relay_engine import claims
+        data = draft(kind=kind, to='platform.planner', parent=claim, verdict='approve', merge_claim=line)
+        before = self.merge_snapshot(('refusals', 'sqlite_sequence'))
+        rows = 'SELECT seat_id,code,line,draft_sha256 FROM refusals ORDER BY id'
+        prior = self.rows(rows)
+        response = self.call(data, claim, 'reviewer').response
+        self.assertIn('error', response, response)
+        self.assertEqual(response['error'], p.api_error(self.registry, 'integrity', engine_code=code))
+        self.assertEqual(response['error']['cause'], {'kind': 'integrity', 'engine_code': code})
+        self.assertEqual(self.rows(rows), prior + [
+            ('reviewer', code, 5 if line else 3, hashlib.sha256(data).hexdigest())])
+        self.assertEqual(self.merge_snapshot(('refusals', 'sqlite_sequence')), before)
+        self.assertEqual(self.rows("SELECT answered_by FROM recipients WHERE relay_id=? AND seat_id='reviewer'",
+                                   (claim,)), [(None,)])
+        with closing(store_layout.open_ledger(self.root, P)) as conn:
+            self.assertEqual(claims.verification_state(conn, claim), 'pending')
+
+    def test_merge_ruling_public_refusal(self):
+        from relay_engine.tests.test_merges import MERGE_DIFFERENCES, merge_line
+        self.prepare_merge_repository()
+        for pr, (fields, changes) in enumerate(MERGE_DIFFERENCES, 31):
+            with self.subTest(fields=fields):
+                claim = self.request_merge_review(pr)
+                line = merge_line(**({'claim': claim, 'pr': pr} | changes))
+                self.assert_merge_refusal(claim, 'REVIEW', line, 'E-MERGE-CLAIM-MISMATCH')
+
+    def test_merge_ruling_requires_the_line(self):
+        self.prepare_merge_repository()
+        for pr, kind in enumerate(('REVIEW', 'DESIGN-REVIEW', 'PLAN-REVIEW'), 31):
+            with self.subTest(kind=kind):
+                claim = self.request_merge_review(pr)
+                self.assert_merge_refusal(claim, kind, None, 'E-MERGE-CLAIM-REQUIRED')
+
+    def historical_approval(self):
+        self.prepare_merge_repository()
+        claim = self.request_merge_review(24)
+        data = draft(kind='REVIEW', to='platform.planner', parent=claim, verdict='approve')
+        args = (data, 'historic', 'reviewer')
+        # Bypass just the new check once so the real service stores the old keyed receipt.
+        with patch.object(submit, '_require_merge_ruling', create=True):
+            receipt = self.admitted(self.call(*args))
+        self.assertEqual(self.rows('SELECT reply_relay_id,verdict FROM verification_answers'
+                                   ' WHERE claim_relay_id=?', (claim,)), [(receipt['relay_id'], 'approve')])
+        return args, receipt, self.merge_snapshot()
+
+    def test_merge_ruling_replay_before_the_rule(self):
+        args, receipt, before = self.historical_approval()
+        self.assertEqual(self.admitted(self.call(*args)), receipt)
+        self.assertEqual(self.merge_snapshot(), before)
+
+    def test_merge_ruling_replay_survives_classification_error(self):
+        args, receipt, before = self.historical_approval()
+        failure = errors.error_for('E-HEADER-UNKNOWN-KEY', line=5, key='MERGE_CLAIM')
+        with patch.object(api_submit.header, 'parse', side_effect=failure) as parse:
+            self.assertEqual(self.admitted(self.call(*args)), receipt)
+        parse.assert_called_once_with(args[0])
+        self.assertEqual(self.merge_snapshot(), before)
+
     def implementation_report(self, parent=None, **kwargs):
         values = dict(kind='IMPL', needs='review', to='platform.planner', bundle='report-without-parent')
         values.update(kwargs)
@@ -1339,9 +1427,10 @@ class SubmitServiceTests(unittest.TestCase):
         platform = ('store.resolve-question', 'engine.status', 'engine.stop', 'engine.project-stop', 'engine.project-start',
                     'console.open-at', 'delivery.acknowledge', 'delivery.claim', 'delivery.list',
                     'delivery.wait', 'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema',
-                    'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit', 'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top',
+                    'relay.findings', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
+                    'seat.claim', 'seat.identify', 'seat.issue', 'seat.replace', 'seat.replace-top',
                     'session.doorbell-state', 'session.end', 'session.is-open', 'session.resume', 'session.sign-in')
-        queue = ('queue.allows', 'queue.answer', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
+        queue = ('queue.allows', 'queue.answer', 'queue.context', 'queue.dismiss', 'queue.dismiss-all', 'queue.get',
                  'queue.list', 'queue.open', 'queue.raise', 'queue.revoke', 'queue.withdraw')
         terminal = ('operator.terminal-act', 'operator.terminal-challenge')
         owners = dict.fromkeys(platform, 'platform') | dict.fromkeys(queue, 'console')
@@ -1367,6 +1456,7 @@ class SubmitServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(api_compose.CompositionError, '^duplicate_operation$'):
             api_compose.compose_components(tuple(clash if c.owner == 'act' else c for c in components))
         self.assertIs(self.ports['relay.submit'], self.ports['session.sign-in'])
+        self.assertIs(self.ports['relay.findings'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.inbox'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.inbox-foreign'], self.ports['relay.submit'])
         self.assertIs(self.ports['relay.read'], self.ports['relay.submit'])

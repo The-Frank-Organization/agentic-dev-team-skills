@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from relay_engine import adt_cli, strings, supervision
-from relay_engine.tests import test_supervision
+from relay_engine.tests import owner_home, test_supervision
 
 BORN = '.adt-store-incumbent.json'
 BORN_MEMBERS = ('machine.sqlite3', 'projects')
@@ -437,7 +437,7 @@ class OwnerBirthTests(unittest.TestCase):
     """Neither owner birth binds a sink; each births its store and leaves no record file."""
 
     def births(self):
-        from relay_engine import approval_seal, owner_start, store_layout
+        from relay_engine import account_layout, approval_seal, owner_start, store_layout
         from relay_engine.tests import test_owner_start
 
         def isolated():
@@ -450,10 +450,21 @@ class OwnerBirthTests(unittest.TestCase):
             root, seal_root = base / 'store', base / 'seal'
             self.enterContext(patch.object(store_layout, 'production_root', return_value=root))
             self.enterContext(patch.object(approval_seal, 'production_root', return_value=seal_root))
+            real_ensure = account_layout.ensure_account_folder
+
+            def ensure_private(home):
+                self.assertEqual(home, str(base), 'account home outside private base')
+                return real_ensure(home)
+
+            self.enterContext(owner_home.selected(base))
+            ensure = self.enterContext(patch.object(account_layout, 'ensure_account_folder',
+                                                    side_effect=ensure_private))
             selection = owner_start.StartSelection.checked(
                 str(root), test_owner_start.STORE, test_owner_start.PROJECT,
                 project_name='sink-fixture', initialize=True)
             owner_start.production_birth(selection, lambda *_: None)
+            ensure.assert_called_once_with(str(base))
+            self.assertEqual((base / '.adt').lstat().st_mode, 0o40700)
             return root
 
         return {'isolated birth': isolated, 'production birth': production}

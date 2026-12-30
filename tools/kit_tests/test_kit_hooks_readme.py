@@ -122,6 +122,20 @@ class TestHooksReadme(KitTreeCase):
             with self.subTest(sentence=sentence):
                 self.assertTrue(sentence in install, f"missing Install line: {sentence}")
 
+    def test_reconnect_in_install_and_upgrade(self):
+        text = self.canonical_text("README.md")
+        install = _section(text, "## Install").splitlines()
+        anchor = "After clearing, branching, or forking a host session, connect again with `adt connect --key PATH`."
+        reconnect = "If you are not sure whether the chat already ran a connect command, follow Reconnect in the role skill's `protocol.md` instead."
+        resume = "- A resumed Codex session starts no doorbell by itself, so in its first turn run `adt connect --doorbell` and do what it prints."
+        for line in (anchor, reconnect, resume):
+            with self.subTest(line=line):
+                self.assertEqual(text.splitlines().count(line), 1)
+        self.assertIn(anchor, install)
+        start = install.index(anchor)
+        self.assertEqual(install[start:start + 2], [anchor, reconnect])
+        self.assertIn(resume, _section(text, "## Upgrade").splitlines())
+
     def test_registration_hooks(self):
         def check(text, *, adapter):
             self.assertNotIn("registering a checkout does not install", text)
@@ -163,6 +177,33 @@ class TestHooksReadme(KitTreeCase):
         ):
             with self.subTest(sentence=sentence):
                 self.assertTrue(sentence in upgrade, f"missing Upgrade line: {sentence}")
+
+        pause = "Finish or pause the work of all Codex seats before you upgrade."
+        stop = "Before you upgrade, stop the engine"
+        install = "Install the upgrade."
+        consequence = ("  In Codex 0.173.0 or later, an active `PreToolUse` hook with changed content "
+                       "blocks tool calls until you approve it again.")
+
+        def check_pause(lines):
+            self.assertEqual(lines.count(pause), 1, "pause before upgrade")
+            self.assertEqual(lines.count(install), 1, "install step")
+            index = lines.index(pause)
+            self.assertLess(index, lines.index(install), "pause before upgrade")
+            self.assertTrue(lines[index + 1].startswith(stop), "pause before engine stop")
+
+        lines = upgrade.splitlines()
+        with self.subTest(position="pause"):
+            check_pause(lines)
+            moved = lines.copy()
+            moved.remove(pause)
+            moved.insert(moved.index(install) + 1, pause)
+            with self.assertRaisesRegex(AssertionError, "pause before upgrade"):
+                check_pause(moved)
+        with self.subTest(position="consequence"):
+            self.assertEqual(lines.count(CODEX_APPROVAL), 1, "approval bullet")
+            self.assertEqual(lines.count(consequence), 1, "consequence after approval")
+            self.assertEqual(lines.index(consequence), lines.index(CODEX_APPROVAL) + 1,
+                             "consequence after approval")
 
     def test_upgrade_distinguishes_refusal_before_removal(self):
         upgrade = _section(self.canonical_text("README.md"), "## Upgrade")

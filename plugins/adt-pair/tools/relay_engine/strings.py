@@ -103,6 +103,13 @@ INVENTORY = {
     "adt-read-finding": "finding: F{handle} {severity} {status} check {check} {summary}",
     "adt-read-finding-unchecked": "finding: F{handle} {severity} {status} - {summary}",
     "adt-read-body-start": "",
+    "adt-findings-bundle": "bundle: {name} ({bundle_id})",
+    "adt-findings-boundary": "read through: #{handle} {stamp}",
+    "adt-findings-row": ("F{handle} {severity} {status} {state} raised #{raised_handle} "
+                         "{raised_in} by {raiser}, check {check}: {summary}"),
+    "adt-findings-change": ("  last change: {transition} #{handle} {relay} by {seat}, "
+                            "commit {commit}: {reason}"),
+    "adt-findings-complete": "complete: {total} findings, {holding} hold the merge before waivers",
     "adt-inbox-counts": ("{seat_address}: {total} relays TO it; "
                          "{answered} answered, {unanswered} unanswered, {imported} imported"),
     "adt-inbox-counts-range": ("{seat_address}: {total} relays TO it in this range; "
@@ -187,8 +194,29 @@ INVENTORY.update({
     "authority-lineage-long": "relay {relay}: the relay chain is longer than the 256 relays checked",
     "authority-objected": "relay {relay}: {artifact} was answered other than approve in review {review} of request {request}; an earlier approval does not stand in for it",
     "authority-blocked": "relay {relay}: review {review} of request {request} was answered other than approve and names no path; a later approval of the plan or design must follow it",
-    "authority-artifact": "the working copy changed or cannot be read: {artifact}; re-request review of the current copy, then issue a fresh go",
+    "authority-file-differs": (
+        "{artifact} differs from the version recorded for this go-ahead"),
+    "authority-file-unreadable": (
+        "{artifact} is missing or cannot be read as a regular file"),
+    "authority-file-no-record": (
+        "{artifact} has no recorded version, so this check cannot confirm it"),
+    "authority-file-no-checkout": (
+        "this check found no single usable checkout for {artifact}"),
+    "authority-file-approved": (
+        "{cause}. The approved file must be readable and unchanged here, or its current copy needs "
+        "a new review and a fresh go"),
+    "authority-file-cited": (
+        "{cause}. A relay in the chain of this go-ahead cites this file. If the work still needs "
+        "it, ask the pair Planner for a new plan chain that cites the current file. If not, ask "
+        "for a chain without it. Then get its reviews and a fresh go"),
+    "authority-file-cited-design": (
+        "{cause}. A relay in the chain of this go-ahead cites this design. If the work still needs "
+        "it, its current copy needs a design review that approves it. If not, ask the pair Planner "
+        "for a new plan chain without it. Then get its reviews and a fresh go"),
     "authority-verification": "the {kind} verification is {state}: see {relay}",
+    "authority-report-unclear": ("the implementer of this branch has several branches in this bundle, and the newest report "
+                                 "that may concern it does not name head {head} as its only commit. First file an implementation "
+                                 "report with REF: {repository}@{head}:<path>, naming a file in that commit. Then its recorded reviewer verifies it"),
     "authority-no-reviewer": "the verification of {relay} is pending with no reviewer; the operator can waive it from the queue's held-verification item",
     "authority-claim-lock": "locked bytes for {artifact}: sha256 {digest}",
     "authority-no-merge": "no slip allows a ref write through the API; land the change through its pull request",
@@ -285,6 +313,7 @@ _CODE_VALUES = {
     "E-BUNDLE-LIVENESS-RESERVED",
     "E-PARENT-NOT-MEMBER",
     "E-PARENT-WRONG-KIND", "E-PARENT-NOT-GRANT",
+    "E-MERGE-CLAIM-REQUIRED", "E-MERGE-CLAIM-MISMATCH", "E-MERGE-CLAIM-PARENT",
     "E-ANSWERS-UNKNOWN",
     "E-ANSWERS-NOT-ADDRESSED",
     "E-ANSWERS-UNOPENED",
@@ -513,6 +542,11 @@ _VALIDATORS.update({
         ("adt-read-ref", "ordinal spelling"),
         ("adt-read-finding", "handle severity status check summary"),
         ("adt-read-finding-unchecked", "handle severity status summary"),
+        ("adt-findings-bundle", "name bundle_id"),
+        ("adt-findings-boundary", "handle stamp"),
+        ("adt-findings-row", "handle severity status state raised_handle raised_in raiser check summary"),
+        ("adt-findings-change", "transition handle relay seat commit reason"),
+        ("adt-findings-complete", "total holding"),
         ("adt-inbox-counts", "seat_address total answered unanswered imported"),
         ("adt-inbox-counts-range", "seat_address total answered unanswered imported"),
         ("adt-inbox-counts-more", "seat_address total answered unanswered imported shown lowest"),

@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -32,11 +33,36 @@ THREAD = "stable-thread"
 WINDOW = "cx-" + THREAD
 IDENTITY = {"seat_id": "seat-b", "seat_address": "lane-b.implementer", "project_id": "project-b"}
 SIGNED = {"session_id": "session-b", "generation": 2, "seat_id": "seat-b", "project_id": "project-b"}
+WINDOW_MISMATCH = ("adt connect: this window's record names a different project or seat than this key. "
+                   "This command did not connect. Tell the operator.\n")
+RETIRED = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "credential_rejected"}, "sign_in_first")
 D1 = "adt connect: this Codex gives no session id (CODEX_SESSION_ID); connect is not possible from it"
-CONNECT_LINE = ("connected as lane-b.implementer in project-b: 0 deliverable now; "
-                "doorbell starts with the host's monitor")
-NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool; relays reach you "
-              "at your turn end and when the operator pastes a pointer")
+NO_MONITOR = ("doorbell: unavailable — this host has no monitor tool. Check with adt inbox "
+              "lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. "
+              "PROJECT is the project name in your boot file or in your first message, not the project ID. "
+              "The operator may also paste a pointer.")
+CLAUDE_HINT = ('If your role skill is not loaded, load it now. It starts the doorbell. '
+               'Until you see "relay-monitor: armed for lane-b.implementer" with your own address, '
+               'check with adt inbox and read each relay with adt read <relay_id>.')
+
+
+def codex_success(count="0 deliverable now", *, root=Path(__file__).resolve().parents[3]):
+    return (
+        f"connected as lane-b.implementer in project-b: {count}; doorbell not confirmed\n"
+        "To start the doorbell, call the monitor tool with action list. Only if no watch runs "
+        f"relay-monitor.py follow --host codex --session {THREAD}, call the monitor tool with action start, "
+        f'command {shlex.quote(sys.executable)} "{root}/tools/adapters/relay-monitor.py" '
+        f'follow --host codex --session {THREAD} --plugin-root "{root}", '
+        'and description "Relay arrivals for the seat bound to this session".\n'
+        'Until you see "relay-monitor: armed for lane-b.implementer" with your own address, '
+        'check with adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. '
+        'PROJECT is the project name in your boot file or in your first message, not the project ID.\n'
+        'If the monitor tool is absent, make no call against it. No doorbell starts in this chat. '
+        'Check with adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. '
+        'Do not run adt connect again.\n'
+    )
+
+
 W3_PLAIN = {
     ("ended", "done"): "adt connect: this window's record could not be written; that session was ended and this window's seat record is as it was; run adt connect again",
     ("not_established", "done"): "adt connect: this window's record could not be written; ending that session failed or got no answer, so it may still be signed in; this window's seat record is as it was; run adt connect again",
@@ -64,6 +90,8 @@ class ConnectTests(unittest.TestCase):
         self.env = {"CODEX_THREAD_ID": THREAD, "CODEX_SESSION_ID": HOST_SESSION,
                     "CLAUDE_CODE_SESSION_ID": "inherited-do-not-use", "ADT_READY_FILE": self.ready}
         self.trace = []
+        self.key_reads = []
+        self.key_files = None
 
     def module(self):
         name = "adapters.connect"
@@ -389,8 +417,11 @@ class ConnectTests(unittest.TestCase):
             return Client()
 
         def read_key(path):
+            self.key_reads.append(Path(path))
             if key_error is not None:
                 raise key_error
+            if self.key_files is not None:
+                return self.key_files[Path(path)]
             if Path(path).name == "key-a":
                 if first_key_error is not None:
                     raise first_key_error
@@ -416,6 +447,50 @@ class ConnectTests(unittest.TestCase):
             rc = module.run_connect(args, self.env if environ is None else environ,
                                     open_client=open_client, home=self.home, clock=clock)
         return rc, out.getvalue(), err.getvalue()
+
+    def test_claude_success_counts_and_no_monitor_exception(self):
+        module = self.module()
+        identity = module.window.Window("claude-code", "cc-test", 1, "start", None, "host-record")
+        env = dict(self.env, ADT_HOST="claude-code", CLAUDE_CODE_SESSION_ID="cc-session")
+        for page, count, flag in (
+            ({"rows": [], "more": "0"}, "0 deliverable now", False),
+            ({"rows": [{}], "more": "2", "foreign_more": "true"}, "at least 3 deliverable now", False),
+            (api_client.EndpointUnavailable("unknown"), "deliverable now unknown", False),
+            ({"rows": [], "more": "0"}, "0 deliverable now", True),
+        ):
+            with self.subTest(count=count, flag=flag), patch.object(module.window, "window_identity", return_value=identity):
+                rc, out, err = self.run_connect(environ=env, deliverable=page, without_monitor_tool=flag)
+                self.assertEqual((rc, err), (0, ""))
+                self.assertNotIn(str(self.key), out)
+                status = "unavailable" if flag else "not confirmed"
+                first = f"connected as lane-b.implementer in project-b: {count}; doorbell {status}"
+                self.assertEqual(out, first + "\n" + (NO_MONITOR if flag else CLAUDE_HINT) + "\n")
+
+    def test_codex_success_uses_installed_root_thread_and_interpreter(self):
+        module = self.module()
+        for name in ("adt-master", "adt-orchestrator", "adt-pair"):
+            root = self.home / "plugin copies" / name
+            for route in ({}, {"PLUGIN_ROOT": "/ignored", "CLAUDE_PLUGIN_ROOT": "/ignored"}):
+                with (
+                    self.subTest(plugin=name, route=route),
+                    patch.object(module, "__file__", str(root / "tools/adapters/connect.py")),
+                    patch.object(sys, "executable", "/a user's/python"),
+                ):
+                    env = dict(self.env, **route, source="unknown-source-text")
+                    rc, out, err = self.run_connect(environ=env)
+                    self.assertEqual((rc, err), (0, ""))
+                    self.assertNotIn(str(self.key), out)
+                    self.assertNotIn("unknown-source-text", out)
+                    self.assertEqual(out, codex_success(root=root))
+                    self.assertLess(out.index("action list"), out.index("action start"))
+                    self.assertNotIn(root.as_posix(), out.partition("action start")[0])
+
+    def test_codex_success_without_monitor_has_no_start_or_key(self):
+        rc, out, err = self.run_connect(without_monitor_tool=True)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertNotIn(str(self.key), out)
+        self.assertEqual(out, "connected as lane-b.implementer in project-b: 0 deliverable now; "
+                              "doorbell unavailable\n" + NO_MONITOR + "\n")
 
     def assert_no_monitor_connected(self, result):
         rc, out, err = result
@@ -525,8 +600,7 @@ class ConnectTests(unittest.TestCase):
             ({"relay_id": "held", "sender": "operator", "subject": "Held", "reoffer": "false"}, True),
         ]
         for flag, expected in (
-            (False, "connected as lane-b.implementer in project-b: 2 deliverable now; "
-                    "doorbell starts with the host's monitor\n"),
+            (False, codex_success("2 deliverable now")),
             (True, "connected as lane-b.implementer in project-b: 2 deliverable now; "
                    "doorbell unavailable\n" + NO_MONITOR + "\n"),
         ):
@@ -561,16 +635,14 @@ class ConnectTests(unittest.TestCase):
     def test_connect_count_says_at_least_when_foreign_more(self):
         row = {"relay_id": "local", "sender": "operator", "subject": "Local", "reoffer": "false"}
         out = self._count_line({"rows": [row], "more": "2", "foreign_more": "true"})
-        self.assertEqual(out, "connected as lane-b.implementer in project-b: at least 3 deliverable now; "
-                              "doorbell starts with the host's monitor\n")
+        self.assertEqual(out, codex_success("at least 3 deliverable now"))
 
     def test_connect_count_keeps_todays_cell_without_foreign_more(self):
         row = {"relay_id": "local", "sender": "operator", "subject": "Local", "reoffer": "false"}
         for extra in ({"foreign_more": "false"}, {}):
             with self.subTest(extra=extra):
                 out = self._count_line({"rows": [row], "more": "2", **extra})
-                self.assertEqual(out, "connected as lane-b.implementer in project-b: 3 deliverable now; "
-                                      "doorbell starts with the host's monitor\n")
+                self.assertEqual(out, codex_success("3 deliverable now"))
 
     def test_count_refusal_fault_skip_and_closed_report_leave_success(self):
         from relay_engine.api_protocol import api_error
@@ -598,9 +670,9 @@ class ConnectTests(unittest.TestCase):
                         deliverable={"refused": refused, "fault": unavailable}.get(reason),
                     )
                     line = "connected as lane-b.implementer in project-b: deliverable now unknown; "
-                    suffix = ("doorbell unavailable\n" + NO_MONITOR if flag
-                              else "doorbell starts with the host's monitor")
-                    self.assertEqual((rc, out, err), (0, line + suffix + "\n", ""))
+                    expected = (line + "doorbell unavailable\n" + NO_MONITOR + "\n" if flag
+                                else codex_success("deliverable now unknown"))
+                    self.assertEqual((rc, out, err), (0, expected, ""))
                     self.assertEqual(self.record().seat_id, IDENTITY["seat_id"])
                     self.assertEqual(window_record.read(WINDOW, home=self.home).session_id,
                                      SIGNED["session_id"])
@@ -808,7 +880,7 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(window_record.read(WINDOW, home=self.home), old)
 
     def assert_connect_committed(self, result):
-        self.assertEqual(result, (0, CONNECT_LINE + "\n", ""))
+        self.assertEqual(result, (0, codex_success(), ""))
         self.assertEqual(self.record().seat_id, "seat-b")
         connected = window_record.read(WINDOW, home=self.home)
         self.assertEqual((connected.connected, connected.seat_id, connected.session_id), (True, "seat-b", "session-b"))
@@ -903,14 +975,121 @@ class ConnectTests(unittest.TestCase):
             window_record.write(old, home=self.home)
         return old
 
+    def seed_window(self, window, old, *, seated):
+        module = self.module()
+        with module.store_lock.held(module.store_lock.WINDOWS, home=self.home, deadline=None):
+            window_record.write(old, home=self.home)
+        seat_record.write(HOST, HOST_SESSION, seated["seat_id"], seated["seat_address"],
+                          seated["project_id"], home=self.home)
+        self.trace.clear()
+        self.key_reads.clear()
+        return self.record_bytes(window)
+
+    def record_bytes(self, window):
+        return (seat_record.record_path(HOST, HOST_SESSION, home=self.home).read_bytes(),
+                window_record._path(window, home=self.home).read_bytes())
+
+    def prior_window(self, *, project=None, seat=None, same_path=False, connected=True):
+        old = self.first_window()
+        identity = dict(IDENTITY, project_id=project or IDENTITY["project_id"], seat_id=seat or IDENTITY["seat_id"])
+        old = replace(old, **identity, connected=connected, key_path=str(self.key) if same_path else old.key_path)
+        return self.seed_window(WINDOW, old, seated=identity)
+
+    def assert_plain_reconnect(self, result):
+        rc, _, err = result
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.key_reads, [self.key])
+        self.assertEqual([event[0] for event in self.trace],
+                         ["open", "identify", "sign-in", "delivery.list", "replay"])
+        window = window_record.read(WINDOW, home=self.home)
+        self.assertEqual((window.session_id, window.key_path), (SIGNED["session_id"], str(self.key)))
+        self.assertEqual(self.record().seat_id, IDENTITY["seat_id"])
+
+    def assert_window_mismatch(self, before):
+        result = self.run_connect()
+        self.assertEqual(result, (1, "", WINDOW_MISMATCH))
+        self.assertEqual(self.key_reads, [self.key])
+        self.assertEqual([event[0] for event in self.trace], ["open", "identify"])
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_unreadable_window_stops_before_client_and_preserves_records(self):
+        before = self.prior_window(seat="seat-a")
+        path = window_record._path(WINDOW, home=self.home)
+        self.assertTrue(window_record.read(WINDOW, home=self.home).connected)
+        real_open = window_record.os.open
+
+        def deny_window_read(file, flags, *args, **kwargs):
+            if file == path:
+                raise PermissionError("fixture: unreadable window")
+            return real_open(file, flags, *args, **kwargs)
+
+        with patch.object(window_record.os, "open", side_effect=deny_window_read):
+            result = self.run_connect()
+        self.assertEqual(result, (1, "", "adt connect: this command could not read the window record. "
+                                         "It did not connect. Tell the operator.\n"))
+        self.assertEqual(self.trace, [])
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_absent_window_allows_plain_connect(self):
+        self.assertFalse(window_record._path(WINDOW, home=self.home).exists())
+        result = self.run_connect()
+        self.assert_connect_committed(result)
+        self.assert_plain_reconnect(result)
+
+    def test_valid_window_allows_plain_reconnect(self):
+        self.prior_window(same_path=True)
+        self.assertTrue(window_record.read(WINDOW, home=self.home).connected)
+        result = self.run_connect()
+        self.assert_connect_committed(result)
+        self.assert_plain_reconnect(result)
+
+    def test_same_seat_old_window_path_connects(self):
+        for switch in (False, True):
+            with self.subTest(switch=switch):
+                self.prior_window()
+                self.assert_plain_reconnect(self.run_connect(switch=switch))
+
+    def test_same_window_retired_key(self):
+        before = self.prior_window()
+        retired = self.home / "key-a"
+        self.assertNotEqual(self.run_connect(key=str(retired), identified=RETIRED)[0], 0)
+        self.assertEqual(self.key_reads, [retired])
+        self.assertEqual([event[0] for event in self.trace], ["open", "identify"])
+        self.assertEqual(self.trace[1][2], "id-a")
+        self.assertEqual(self.record_bytes(WINDOW), before)
+
+    def test_other_project_same_seat(self):
+        with self.subTest(switch=False):
+            self.assert_window_mismatch(self.prior_window(project="project-a"))
+        with self.subTest(switch=True):
+            self.prior_window(project="project-a")
+            rc, _, err = self.run_connect(switch=True)
+            self.assertEqual((rc, err), (0, ""))
+            self.assertEqual(self.key_reads, [self.key, self.home / "key-a"])
+            self.assertEqual([event[0] for event in self.trace], [
+                "open", "identify", "open", "session.resume", "session.end", "sign-in", "delivery.list", "replay",
+            ])
+            self.assertEqual(self.trace[3][1]["key_id"], "id-a")
+            self.assertEqual(self.record().project_id, IDENTITY["project_id"])
+
+    def test_other_seat_same_project(self):
+        self.assert_window_mismatch(self.prior_window(seat="seat-a"))
+
+    def test_same_path_same_seat(self):
+        self.prior_window(same_path=True)
+        self.assert_plain_reconnect(self.run_connect())
+
+    def test_disconnected_window_other_path(self):
+        self.prior_window(connected=False)
+        self.assert_plain_reconnect(self.run_connect())
+
     def test_connect_refused_locally_writes_nothing(self):
         old = self.first_window()
         rc, out, err = self.run_connect()
         self.assertEqual((rc, out), (1, ""))
-        self.assertEqual(err, "adt connect: this window is signed in as first.implementer; "
-                              "to sign in as the seat of this key here, run the same command with --switch, "
-                              "which ends first.implementer's session in this window\n")
-        self.assertEqual(self.trace, [])
+        self.assertEqual(err, WINDOW_MISMATCH)
+        self.assertEqual([row[0] for row in self.trace], ["open", "identify"])
+        self.assertEqual(self.key_reads, [self.key])
         self.assertIsNone(self.record())
         self.assertEqual(window_record.read(WINDOW, home=self.home), old)
 
@@ -1128,7 +1307,8 @@ class ConnectTests(unittest.TestCase):
         old = self.first_window()
         rc, out, err = self.run_connect(key=old.key_path)
         self.assertEqual((rc, out), (1, ""))
-        self.assertIn("this window is signed in as first.implementer", err)
+        self.assertEqual(err, WINDOW_MISMATCH)
+        self.assertEqual(self.key_reads, [Path(old.key_path)])
         self.assertEqual([row[0] for row in self.trace], ["open", "identify"])
         self.assertIsNone(self.record())
         self.assertEqual(window_record.read(WINDOW, home=self.home), old)
@@ -1136,7 +1316,7 @@ class ConnectTests(unittest.TestCase):
     def test_switch_without_connected_record_is_plain_connect(self):
         rc, out, err = self.run_connect(switch=True)
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(out.splitlines(), [CONNECT_LINE])
+        self.assertEqual(out, codex_success())
         self.assertEqual([row[0] for row in self.trace], ["open", "identify", "sign-in", "delivery.list", "replay"])
 
     def test_switch_spares_a_current_first_seat(self):
@@ -1397,9 +1577,12 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(window_record.read(WINDOW, home=self.home), previous)
         self.assertEqual(self.record().seat_id, "seat-b")
 
+        before = self.record_bytes(WINDOW)
         self.trace.clear()
-        self.assertEqual(self.run_connect()[0], 1)
-        self.assertEqual(self.trace, [])
+        self.key_reads.clear()
+        self.assert_window_mismatch(before)
+        self.assertEqual(self.trace[1][2], "id-b")
+        self.trace.clear()
         not_current = api_client.ApiErrorValue(
             "E_API_AUTH", "auth", {"kind": "session_not_current"}, "sign_in_first",
         )
@@ -1622,7 +1805,7 @@ class ConnectTests(unittest.TestCase):
             wire = api_error(registry, "session_not_current")
             refusal = api_client.ApiErrorValue(wire["code"], wire["class"], wire["cause"], wire["remedy"])
             reason = "session-not-current"
-            line = "relay: session not current; run adt connect --key PATH again"
+            line = "relay: session not current. Follow the reconnect section of your role instructions."
         else:
             # This delivery-specific arm is supplied by the stand-in on this base.
             refusal = api_client.ApiErrorValue("E_API_AUTH", "auth", {"kind": "session_replaced"}, "retry")
@@ -1652,7 +1835,7 @@ class ConnectTests(unittest.TestCase):
                     self.assertEqual(args["session_id"], current)
                     inner.bound = current
                     trace.append((op, inner.bound))
-                    return {}
+                    return {**SIGNED, "session_id": inner.bound, "generation": generation}
                 if op == "session.doorbell-state":
                     trace.append((op, inner.bound, args["state"], args.get("reason")))
                     return {}
@@ -1697,27 +1880,42 @@ class ConnectTests(unittest.TestCase):
                                                     home=self.home, clock=clock), 0)
 
         local_window = monitor.window.Window(HOST, WINDOW, None, None, THREAD, "thread")
+        with patch.object(monitor, "note_dir", return_value=self.home):
+            store = monitor.NoteStore(HOST_SESSION)
+        idle = []
+
+        def stop_after_refusal(_delay):
+            idle.append(store.load())
+            monitor._STOP_SIGNAL.append(signal.SIGTERM)
+
         with (
             patch.object(api_client, "read_key_file", return_value=api_client.SeatKey("id-b", "fixture")),
             patch.object(api_client, "read_ready_file", return_value=ready),
+            patch.object(api_client, "read_ready_record", return_value=(ready, "1" * 64)),
             patch.object(api_client.ApiClient, "open", side_effect=open_client),
             patch.object(module.pending_ends, "drain_share"),
             patch.object(follower_pending_ends, "ReplayWorker", Worker),
             patch.object(monitor, "follow_window", return_value=local_window),
-            patch.object(monitor, "NoteStore"),
-            patch.object(monitor, "WindowLock"),
+            patch.object(monitor, "NoteStore", return_value=store),
+            patch.object(monitor, "_STOP_SIGNAL", []),
+            patch.object(monitor, "_follow_wait", stop_after_refusal),
+            patch.object(monitor, "WindowLock") as window_lock,
             patch.object(monitor, "process_start_time", return_value="fixture-start"),
             patch.object(monitor, "leader_record", return_value={"pid": 1, "start_time": "fixture-start",
                                                                    "instance": "old-doorbell"}),
             patch.object(monitor, "FdSink"),
             patch.object(monitor.Path, "home", return_value=self.home),
         ):
+            window_lock.return_value.holder_instance.return_value = "old-doorbell"
             connect(THREAD, HOST_SESSION)
             before = window_record.read(WINDOW, home=self.home)
             with tempfile.TemporaryFile(mode="w+") as output, redirect_stdout(output):
                 self.assertEqual(monitor._follow(argparse.Namespace(host=HOST), HOST_SESSION), 0)
                 output.seek(0)
-                self.assertEqual(output.read().splitlines(), [line])
+                self.assertEqual(output.read().splitlines(), [line, "relay-monitor: stopped: terminated"])
+            self.assertEqual(len(idle), 1)
+            self.assertEqual(idle[0]["leader"]["instance"], "old-doorbell")
+            self.assertEqual(idle[0]["exit"]["reason"], reason)
         self.assertEqual(window_record.read(WINDOW, home=self.home), before)
         self.assertEqual(current, "signed-2")
         if not hand_sign_in:
@@ -1942,7 +2140,7 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         })()
         rc, out, err = self.run_connect(clock=clock)
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(out.splitlines(), [CONNECT_LINE])
+        self.assertEqual(out, codex_success())
         self.assertEqual(window_record.read(WINDOW, home=self.home).session_id, "session-b")
 
     def test_window_write_refusal_restores_even_after_service_budget_expires(self):
@@ -2169,14 +2367,14 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
         record = self.trace[2][1]
         self.assertEqual((record.seat_id, record.seat_address, record.project_id),
                          (IDENTITY["seat_id"], IDENTITY["seat_address"], IDENTITY["project_id"]))
-        self.assertEqual(out.splitlines(), [CONNECT_LINE])
+        self.assertEqual(out, codex_success())
 
     def test_connect_fills_host_identity(self):
         rc, out, err = self.run_connect()
         self.assertEqual((rc, err), (0, ""))
         item = window_record.read(WINDOW, home=self.home)
         self.assertEqual((item.host, item.host_session_id), (HOST, HOST_SESSION))
-        self.assertEqual(out.splitlines(), [CONNECT_LINE])
+        self.assertEqual(out, codex_success())
 
     def test_connect_codex_fills_codex_session_id(self):
         self.assertNotEqual(HOST_SESSION, THREAD)
@@ -2191,3 +2389,544 @@ connect.run_connect(argparse.Namespace(key=str(home/'key'), switch=False),
                          (HOST_SESSION, "session-b", "seat-b", 2))
         self.assertTrue(item.connected)
         self.assertIsNone(window_record.read("cx-" + HOST_SESSION, home=self.home))
+
+
+class ReturningChatConnectTests(unittest.TestCase):
+    project = "a1234567-89ab-4def-8123-456789abcdef"
+    seat = "b1234567-89ab-4def-8123-456789abcdef"
+    other = "c1234567-89ab-4def-8123-456789abcdef"
+
+    def setUp(self):
+        from relay_engine import account_paths
+
+        case = self.case = ConnectTests()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.home = case.home.resolve()
+        self.env = dict(case.env, HOME=str(case.home), CODEX_THREAD_ID=HOST_SESSION)
+        self.window = "cx-" + HOST_SESSION
+        self.identity = dict(IDENTITY, seat_id=self.seat, project_id=self.project)
+        self.signed = dict(SIGNED, seat_id=self.seat, project_id=self.project)
+        keys = account_paths.store_root() / "projects" / self.project / "keys"
+        self.current = keys / self.seat / "d1234567-89ab-4def-8123-456789abcdef.key"
+        self.retired = keys / self.seat / "e1234567-89ab-4def-8123-456789abcdef.key"
+        self.foreign = keys / self.other / self.current.name
+        for path in (self.current, self.retired, self.foreign):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(mode=0o600)
+        case.key_files = {path: api_client.SeatKey(path.stem, "fixture") for path in
+                          (self.current, self.retired, self.foreign)}
+
+    def seed(self, *, other=False):
+        previous = self.foreign if other else self.retired
+        window = window_record.WindowRecord(
+            self.window, HOST, HOST_SESSION, self.other if other else self.seat,
+            "first.implementer" if other else self.identity["seat_address"], self.project,
+            str(previous), "session-a", 1, self.case.ready, True, 1)
+        return self.case.seed_window(self.window, window, seated=self.identity)
+
+    def guard(self, path, *, enabled=True, allow=True):
+        from adapters import pre_tool_use
+
+        command = "adt connect --key " + shlex.quote(str(path))
+        payload = dict(tool_name="exec_command", tool_input={"cmd": command}, session_id=HOST_SESSION,
+                       cwd=str(self.case.home))
+        override = patch.dict(pre_tool_use.RETURNING_CHAT_PASS, codex=True) if enabled else nullcontext()
+        with override:
+            answer = pre_tool_use.run_pre_tool_use(HOST, payload, self.env)
+        self.assertEqual((self.case.key_reads, self.case.trace), ([], []))
+        if not allow:
+            self.assertEqual(answer[0], 2)
+            self.assertIn("(authority.key-file-read)", answer[1])
+            return None
+        self.assertEqual(answer, (0, ""))
+        *prefix, key = shlex.split(command)
+        self.assertEqual(prefix, ["adt", "connect", "--key"])
+        return key
+
+    def connect(self, path):
+        key = self.guard(path)
+        identity = RETIRED if path == self.retired else self.identity
+        result = self.case.run_connect(key=key, environ=self.env, identified=identity, signed=self.signed)
+        self.assertEqual(self.case.key_reads, [path])
+        return result
+
+    def test_returning_chat_after_replace(self):
+        self.seed()
+        rc, _, err = self.connect(self.current)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual([row[0] for row in self.case.trace],
+                         ["open", "identify", "sign-in", "delivery.list", "replay"])
+        self.assertEqual(self.case.trace[1][2], self.current.stem)
+        window = window_record.read(self.window, home=self.case.home)
+        self.assertEqual((window.project_id, window.seat_id, window.key_path),
+                         (self.project, self.seat, str(self.current)))
+
+    def test_returning_chat_retired_key(self):
+        before = self.seed()
+        self.assertNotEqual(self.connect(self.retired)[0], 0)
+        self.assertEqual([row[0] for row in self.case.trace], ["open", "identify"])
+        self.assertEqual(self.case.trace[1][2], self.retired.stem)
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_mismatched_window_seated_s_window_t(self):
+        before = self.seed(other=True)
+        self.assertEqual(self.connect(self.current), (1, "", WINDOW_MISMATCH))
+        self.assertEqual([row[0] for row in self.case.trace], ["open", "identify"])
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_seated_other_seat_key_denied(self):
+        before = self.seed()
+        self.guard(self.foreign, allow=False)
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+    def test_default_off_joined(self):
+        before = self.seed()
+        self.guard(self.current, enabled=False, allow=False)
+        self.assertEqual(self.case.record_bytes(self.window), before)
+
+
+NOT_CONNECTED_LINE = ("doorbell: this window is not connected. This command does not connect. "
+                      "Follow the reconnect section of your role instructions.")
+UNKNOWN_LINE = ("doorbell: unknown — this window's record cannot be checked. Use the seat address from your "
+                "boot relay or role instructions with adt inbox, and read each relay with adt read <relay_id>. "
+                "If you know no seat address, follow the reconnect section of your role instructions.")
+RECONNECT = ". Follow the reconnect section of your role instructions."
+
+
+@contextmanager
+def local_observation(monitor, record, *, refuse_reads=False):
+    """Start after fixture construction. Detect attempts even when a caller catches the fault."""
+    import builtins
+    from contextlib import ExitStack
+    import fcntl
+    import os
+    import socket
+    from adapters import connect
+    from relay_engine import account_layout
+
+    paths = (account_layout.account_folder(Path.home()), Path(os.environ["TMPDIR"]) / "adt-relay-monitor")
+
+    def snapshot():
+        result = {}
+        for root in paths:
+            for path in [root, *root.rglob("*")]:
+                if path.exists():
+                    info = path.lstat()
+                    result[path] = (info.st_dev, info.st_ino, info.st_mode,
+                                    path.read_bytes() if path.is_file() else None)
+        return result
+
+    before = snapshot()
+    attempts = []
+    forbidden = {record.key_path, record.ready_path}
+
+    def reject(label):
+        def deny(*args, **kwargs):
+            attempts.append(label)
+            raise AssertionError(label)
+        return deny
+
+    def checked(opener):
+        def opened(path, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("flags" if opener is raw else "mode", "r")
+            if opener is raw:
+                writing = mode & (os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_RDWR | os.O_APPEND)
+            else:
+                writing = any(c in mode for c in "wax+")
+            if writing or str(path) in forbidden or (refuse_reads and str(path).startswith(tuple(map(str, paths)))):
+                reject("open")()
+            return opener(path, *args, **kwargs)
+        return opened
+
+    raw = os.open
+    with ExitStack() as stack:
+        for module in (builtins, io, os):
+            stack.enter_context(patch.object(module, "open", checked(module.open)))
+        for module, names in (
+            (os, "chmod fchmod mkdir makedirs rename replace unlink remove rmdir link symlink truncate ftruncate"),
+            (fcntl, "flock lockf"), (socket.socket, "connect connect_ex"),
+            (api_client, "read_key_file read_ready_file read_ready_record"), (api_client.ApiClient, "open call"),
+            (connect, "acknowledge_delivery"), (monitor, "status_line note_dir"),
+            (monitor.WindowLock, "acquire"),
+        ):
+            for name in names.split():
+                stack.enter_context(patch.object(module, name, reject(name)))
+        if refuse_reads:
+            for module, name in ((connect.window, "window_identity"), (window_record, "read_checked"),
+                                 (monitor.doorbell_note, "read_note")):
+                stack.enter_context(patch.object(module, name, reject(name)))
+        yield
+    if attempts or snapshot() != before:
+        raise AssertionError(("unexpected doorbell access", attempts))
+
+
+def doorbell_command(monitor, record, now=12000, flags=("--doorbell",)):
+    import os
+    from adapters import connect
+    from relay_engine import adt_cli
+
+    out, err = io.StringIO(), io.StringIO()
+    env = {"ADT_HOST": record.host}
+    if record.host == "codex":
+        env.update(CODEX_THREAD_ID=THREAD, CODEX_SESSION_ID=HOST_SESSION)
+        resolve = nullcontext()
+    else:
+        env.update(CLAUDE_CODE_SESSION_ID=HOST_SESSION)
+        win = connect.window.Window("claude-code", record.window_key, None, None, None, "host-record")
+        resolve = patch.object(connect.window, "window_identity", return_value=win)
+    with (patch.dict(os.environ, env), resolve, patch.object(connect.time, "time_ns", return_value=now * 1_000_000),
+          redirect_stdout(out), redirect_stderr(err), local_observation(monitor, record, refuse_reads=len(flags) > 1)):
+        if record.host == "claude-code":
+            os.environ.pop("CODEX_THREAD_ID", None)
+        rc = adt_cli.main(["connect", *flags], groups=(connect.CONNECT_GROUP,))
+    if len(flags) == 1 and rc != 2 and (rc != 0 or err.getvalue()):
+        raise AssertionError((rc, err.getvalue()))
+    return rc, out.getvalue().splitlines(), err.getvalue()
+
+
+@contextmanager
+def doorbell_home():
+    import os
+    from .test_relay_monitor import load_script
+
+    with tempfile.TemporaryDirectory() as scratch:
+        base = Path(scratch).resolve()
+        home = base / "home"
+        home.mkdir()
+        with disposable_account(home), patch.dict(os.environ, TMPDIR=str(base)):
+            yield load_script()
+
+
+def absent_record():
+    return window_record.WindowRecord(WINDOW, HOST, HOST_SESSION, "seat", "lane-b.implementer", "project",
+                                      str(Path.home() / "private-key"), "A", 1,
+                                      str(Path.home() / "private-ready"), True, 1000)
+
+
+def doorbell_route_lines(route):
+    """Kit imports this function alone. Each route dispatches the actual connect command."""
+    from .test_relay_monitor import DoorbellOwner
+
+    with doorbell_home() as monitor:
+        if route == "not_connected":
+            return doorbell_command(monitor, absent_record())[1]
+        owner = DoorbellOwner(monitor)
+        if route == "unknown_record":
+            owner.write(replace(owner.a, host_session_id="departed", connected=False))
+        elif route == "local_off":
+            owner.run()
+        elif route in ("engine_off", "unknown_off"):
+            owner.run("refuse-first")
+            if route == "unknown_off":
+                owner.store.update(lambda note: note["exit"].update(reason="future-reason"))
+        else:
+            raise ValueError(route)
+        return owner.lines()
+
+
+PROJECT_HELP = (
+    "PROJECT is the project name in your boot file or in your first message, not the project ID."
+)
+W1 = (
+    "doorbell: no active follower confirmed in this window"
+)
+W2 = (
+    "Notices for this chat are not confirmed. Do not start a monitor now. If this was your first "
+    "check, wait 30 seconds, run adt connect --doorbell a second time and do what it prints. If "
+    "this was your second check, tell the operator. Until an arrival line appears here, check with "
+    "adt inbox lane-b.implementer@PROJECT and read each relay with adt read <relay_id>. PROJECT is "
+    "the project name in your boot file or in your first message, not the project ID."
+)
+W3 = (
+    "doorbell: not confirmed — the state of this window's follower cannot be read"
+)
+W4 = (
+    "Call the monitor tool with action list. If it lists a running watch of relay-monitor.py follow "
+    "--host codex --session stable-thread, the monitor runs. If it does not, or if the call fails, "
+    "do not start a monitor now. If this was your first check, wait 30 seconds, run adt connect "
+    "--doorbell a second time and do what it prints. If this was your second check, tell the "
+    "operator and check with adt inbox lane-b.implementer@PROJECT. PROJECT is the project name in "
+    "your boot file or in your first message, not the project ID."
+)
+W5 = (
+    "If the list call fails, or if the list shows a watch that already runs this follower, start "
+    "nothing, tell the operator and check with adt inbox lane-b.implementer@PROJECT. Otherwise "
+    "start one monitor only. After the start, wait 20 seconds and run adt connect --doorbell to "
+    "confirm. After this confirmation start nothing and do not run adt connect again now, whatever "
+    "it prints. If it says armed and the monitor tool lists this watch, the monitor runs. In every "
+    "other case tell the operator. The line \"relay-monitor: armed for lane-b.implementer\" does not "
+    "appear again in the same session. Until an arrival line appears here, check with adt inbox "
+    "lane-b.implementer@PROJECT when you begin each task and read each relay with adt read "
+    "<relay_id>. PROJECT is the project name in your boot file or in your first message, not the "
+    "project ID."
+)
+W6 = (
+    "This line is only for a chat without the monitor tool. Make no call against that tool and "
+    "start nothing. Tell the operator. Check with adt inbox lane-b.implementer@PROJECT and read "
+    "each relay with adt read <relay_id>. PROJECT is the project name in your boot file or in your "
+    "first message, not the project ID. Do not run adt connect again now. The next lines are only "
+    "for a chat with the monitor tool."
+)
+ARMED = "doorbell: armed for lane-b.implementer (a follower reported in the last 10 s)"
+START = codex_success().splitlines()[1]
+
+
+def recovery_cases(host):
+    from .test_relay_monitor import DoorbellOwner, HolderCases
+
+    data = HolderCases()
+    live = data.live
+    other = dict(live, start_id=data.other)
+    timed = dict(instance="a", pid=123, start_time=data.spaced)
+    start = [W6, START, W5] if host == "codex" else [CLAUDE_HINT]
+    heard = [ARMED, W6, W4] if host == "codex" else [ARMED]
+    absent = [W1, *start]
+    uncertain = [W3, W2]
+    cases = [
+        ("missing-stamp", None, {}, absent),
+        ("zero bytes", b"", {}, absent),
+        ("whitespace", b"  \n", {}, uncertain),
+        ("unreadable", "unreadable", {}, uncertain),
+        ("bad object", b'{"instance":', {}, uncertain),
+        ("spaces", timed, {}, uncertain),
+        ("leading zero", dict(live, start_id=data.padded), {}, uncertain),
+        ("other instant", other, {}, absent),
+        ("old", b"a", {}, heard),
+        ("lost leader", b"a", dict(leader=None), uncertain),
+        ("permission", live, dict(probe="eperm"), heard),
+        ("permission reused", other, dict(probe="eperm"), absent),
+        ("unknown pid", live, dict(probe="unknown"), uncertain),
+        ("unknown with time", dict(timed, start_time=data.when), dict(probe="unknown"), heard),
+        ("not started", live, dict(note="missing", probe="dead"), ["doorbell: not started in this window", *start]),
+        ("live without note", live, dict(note="missing"), uncertain),
+        ("unknown", live, dict(note="bad"), [UNKNOWN_LINE]),
+        ("not connected", live, dict(connected=False), [NOT_CONNECTED_LINE]),
+        ("starting", live, dict(leader=None, recent=False), ["doorbell: not heard for 11 s", W2]),
+        ("not heard", live, dict(recent=False), ["doorbell: not heard for 11 s", W2]),
+        ("live local", live, dict(exit_reason="terminated"), ["doorbell: not heard for 1 s", W2]),
+        ("armed", live, {}, heard),
+        ("local", live, dict(exit_reason="transport-failed", probe="dead"), ["doorbell: off (transport-failed)", *start]),
+        ("engine", live, dict(exit_reason="replaced"), ["doorbell: off (replaced)" + RECONNECT]),
+    ]
+    for stamp in (dict(live, pid=2**100), dict(live, start_id="broken")):
+        for recent in (False, True):
+            cases.append((f"{stamp} recent={recent}", stamp, dict(recent=recent), uncertain))
+    with doorbell_home() as monitor:
+        owner = DoorbellOwner(monitor, host)
+        for label, stamp, settings, expected in cases:
+            probe = settings.pop("probe", "alive")
+            note = settings.pop("note", "valid")
+            owner.write(replace(owner.a, connected=settings.pop("connected", True)))
+            data.write(owner, stamp, **settings)
+            if note == "missing":
+                owner.store.path.unlink()
+            elif note == "bad":
+                owner.store.path.write_bytes(b"invalid")
+            with data.process(probe):
+                actual = owner.lines()
+            yield label, actual, expected
+
+
+class DoorbellCommandTests(unittest.TestCase):
+    def test_doorbell_lines(self):
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    self.assertEqual(lines, expected)
+
+    def test_only_absent_states_print_a_start(self):
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    start = START if host == "codex" else CLAUDE_HINT
+                    self.assertEqual(lines.count(start), int(start in expected), lines)
+                    if host == "codex":
+                        self.assertEqual(sum(line.count("action start") for line in lines), int(start in expected))
+
+    def test_recovery_sequence_ends(self):
+        printed = {label: lines for label, lines, _ in recovery_cases("codex")}
+
+        def read(sequence, watches, tool):
+            calls = []
+            answers = iter(watches)
+            started = False
+            for number, label in enumerate(sequence, 1):
+                lines = printed[label]
+                calls.append("check")
+                if started:
+                    self.assertIn("After this confirmation start nothing", instructions)
+                    self.assertIn("In every other case tell the operator.", instructions)
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", instructions)
+                    return calls
+                self.assertGreaterEqual(len(lines), 2, lines)
+                if not tool:
+                    self.assertEqual(lines[1], W6)
+                    self.assertIn("Tell the operator.", lines[1])
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", lines[1])
+                    return calls
+                if lines[0] == ARMED or START in lines:
+                    self.assertEqual(lines[1], W6)
+                    self.assertIn("action list", lines[2])
+                    calls.append("list")
+                    watch = next(answers)
+                    if START in lines:
+                        instructions = lines[3]
+                        self.assertEqual(instructions, W5)
+                        if watch in ("failed", "listed"):
+                            self.assertIn("start nothing, tell the operator and check with adt inbox", instructions)
+                            return calls
+                        self.assertIn("Otherwise start one monitor only.", instructions)
+                        self.assertIn("wait 20 seconds and run adt connect --doorbell to confirm", instructions)
+                        started = True
+                        calls.append("start")
+                        continue
+                    self.assertEqual(lines[2], W4)
+                    if watch == "listed":
+                        return calls
+                else:
+                    self.assertEqual(lines[1], W2)
+                guidance = lines[-1]
+                if number == 1:
+                    self.assertIn("wait 30 seconds, run adt connect --doorbell a second time", guidance)
+                else:
+                    self.assertIn("second check, tell the operator", guidance)
+                    self.assertIn("adt inbox lane-b.implementer@PROJECT", guidance)
+                    return calls
+            self.fail(f"no end for {calls}")
+
+        for sequence, watches, expected in (
+            ("armed armed", "empty empty", "check list check list"),
+            ("armed local missing-stamp", "empty empty", "check list check list start check"),
+            ("whitespace local missing-stamp", "empty", "check check list start check"),
+            ("whitespace whitespace", "", "check check"),
+            ("local missing-stamp", "empty", "check list start check"),
+            ("local whitespace", "empty", "check list start check"),
+            ("local", "listed", "check list"),
+            ("local", "failed", "check list"),
+            ("armed armed", "failed failed", "check list check list"),
+            ("armed", "absent", "check"),
+            ("local", "absent", "check"),
+        ):
+            with self.subTest(sequence=sequence, watches=watches):
+                calls = read(sequence.split(), watches.split(), watches != "absent")
+                self.assertEqual(calls, expected.split())
+                self.assertLessEqual(calls.count("check"), 3)
+                self.assertLessEqual(calls.count("start"), 1)
+
+    def test_inbox_commands_carry_a_project(self):
+        import re
+        from relay_engine import adt_cli
+
+        parser = adt_cli._parser(())
+
+        def commands(line):
+            return re.findall(r"\badt inbox (?!and\b)([\w.@-]*\w)", line)
+
+        def check(lines, count, helps):
+            addresses = [arg for line in lines for arg in commands(line)]
+            self.assertEqual(len(addresses), count, lines)
+            for address in addresses:
+                self.assertEqual(address, "lane-b.implementer@PROJECT")
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                    parser.parse_args(["inbox", address])
+                self.assertEqual(refused.exception.code, 2)
+                valid = address.replace("@PROJECT", "@shop")
+                self.assertEqual(parser.parse_args(["inbox", valid]).seat_address, valid)
+            self.assertEqual(sum(line.count(PROJECT_HELP) for line in lines), helps, lines)
+
+        for without in (False, True):
+            with self.subTest(without_monitor_tool=without):
+                fixture = ConnectTests()
+                self.addCleanup(fixture.doCleanups)
+                fixture.setUp()
+                rc, out, err = fixture.run_connect(without_monitor_tool=without)
+                self.assertEqual((rc, err), (0, ""))
+                lines = out.splitlines()
+                check(lines, 1 if without else 2, 1)
+                self.assertEqual([len(commands(line)) for line in lines], [0, 1] if without else [0, 0, 1, 1])
+                self.assertIn("adt read <relay_id>. " + PROJECT_HELP, lines[1 if without else 2])
+        for host in ("codex", "claude-code"):
+            for label, lines, expected in recovery_cases(host):
+                with self.subTest(host=host, case=label):
+                    counts = [len(commands(line)) for line in expected]
+                    check(lines, sum(counts), sum(bool(n) for n in counts))
+                    self.assertEqual(len(lines), len(expected))
+                    for line, n in zip(lines, counts):
+                        self.assertEqual(len(commands(line)), n)
+                        self.assertEqual(line.count(PROJECT_HELP), int(bool(n)))
+
+    def test_absent_window(self):
+        with doorbell_home() as monitor:
+            code, lines, error = doorbell_command(monitor, absent_record())
+            if code == 2:
+                self.assertIn("usage:", error)
+                self.assertEqual(lines, [])
+                self.fail("parent parser status 2 lacks not-connected output")
+            self.assertEqual((code, lines, error), (0, [NOT_CONNECTED_LINE], ""))
+
+    def test_refused_before_read(self):
+        with doorbell_home() as monitor:
+            record = absent_record()
+            for extra in (("--switch",), ("--without-monitor-tool",), ("--key", record.key_path), ("--list",)):
+                for args in (("--doorbell", *extra), (*extra, "--doorbell")):
+                    code, lines, error = doorbell_command(monitor, record, flags=args)
+                    self.assertEqual(lines, [])
+                    if extra[0] in ("--list", "--key"):
+                        self.assertEqual(code, 2)
+                        self.assertIn("not allowed with argument", error)
+                    else:
+                        self.assertEqual((code, error.strip()), (1, f"adt connect: {extra[0]} requires --key"))
+
+    def test_kit_routes(self):
+        for route, expected in (
+            ("not_connected", [NOT_CONNECTED_LINE]), ("unknown_record", [UNKNOWN_LINE]),
+            ("engine_off", ["doorbell: off (replaced)" + RECONNECT]),
+            ("unknown_off", ["doorbell: off (future-reason)" + RECONNECT]),
+            ("local_off", ["doorbell: off (terminated)", W6, START, W5]),
+        ):
+            self.assertEqual(doorbell_route_lines(route), expected, route)
+
+    def test_both_hosts(self):
+        from .test_relay_monitor import DoorbellOwner
+        for host, hints in (("codex", [W6, START, W5]), ("claude-code", [CLAUDE_HINT])):
+            with doorbell_home() as monitor:
+                owner = DoorbellOwner(monitor, host)
+                self.assertEqual(owner.lines(), ["doorbell: not started in this window", *hints])
+                owner.write(replace(owner.a, connected=False))
+                self.assertEqual(owner.lines(), [NOT_CONNECTED_LINE])
+                for change in (dict(host_session_id="foreign"),
+                               dict(host="codex" if host != "codex" else "claude-code")):
+                    owner.write(replace(owner.a, connected=False, **change))
+                    self.assertEqual(owner.lines(), [UNKNOWN_LINE])
+                owner.write(owner.a)
+
+                def live():
+                    self.assertEqual(owner.lines(21000), [ARMED, W6, W4] if host == "codex" else [ARMED])
+                    self.assertEqual(owner.lines(21001), ["doorbell: not heard for 10 s", W2])
+
+                owner.run(observe=live)
+                self.assertEqual(owner.lines(), ["doorbell: off (terminated)", *hints])
+                owner.run("refuse-first")
+                self.assertEqual(owner.lines(), ["doorbell: off (replaced)" + RECONNECT])
+                owner.store.update(lambda n: n["exit"].update(reason="future"))
+                self.assertEqual(owner.lines(), ["doorbell: off (future)" + RECONNECT])
+                owner.store.path.write_bytes(b"invalid")
+                self.assertEqual(owner.lines(), [UNKNOWN_LINE])
+
+    def test_access_traps_detect_caught_attempts(self):
+        import fcntl
+        import os
+        import socket
+        with doorbell_home() as monitor:
+            record = absent_record()
+            with self.assertRaisesRegex(AssertionError, "unexpected doorbell access"):
+                with local_observation(monitor, record):
+                    for op, args in ((open, (record.key_path,)), (os.open, (record.ready_path, os.O_RDONLY)),
+                                     (io.open, ("absent", "wb")), (os.chmod, ()), (os.mkdir, ()), (os.replace, ()),
+                                     (os.unlink, ()), (fcntl.flock, ()), (socket.socket.connect, ()),
+                                     (api_client.ApiClient.open, ()), (api_client.read_key_file, ()),
+                                     (monitor.status_line, ()), (api_client.ApiClient.call, ("delivery.claim",)),
+                                     (api_client.ApiClient.call, ("delivery.acknowledge",))):
+                        with self.assertRaises(AssertionError):
+                            op(*args)

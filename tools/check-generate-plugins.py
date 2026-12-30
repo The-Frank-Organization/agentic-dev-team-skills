@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import datetime
 import io
@@ -252,6 +253,7 @@ LOCKED_ENGINE_SET = (
     "relay_engine/store_evidence.py",
     "relay_engine/store_import.py",
     "relay_engine/store_migrate.py",
+    "relay_engine/store_rechain.py",
     "relay_engine/store_bind.py",
     "relay_engine/store_items.py",
     "relay_engine/store_join.py",
@@ -853,6 +855,31 @@ def check_r1_harness_copies() -> None:
         for skill in skills - ROLE_SKILLS:
             installed = PLUGINS_ROOT / plugin / "skills" / skill / "harness-codex.md"
             expect(not installed.exists(), f"R1 {plugin}/{skill} unexpectedly carries harness-codex.md")
+
+
+def check_protocol_copy_sizes() -> None:
+    # R17 adds recovery instructions. The 16,000-byte limit includes each banner.
+    paths = {
+        PLUGINS_ROOT / plugin / "skills" / role / "protocol.md"
+        for plugin, skills in PLUGINS.items() for role in skills & ROLE_SKILLS
+    }
+
+    def check(sizes: dict[Path, int]) -> None:
+        expect(len(paths) == 14 and sizes.keys() == paths, "incomplete protocol copy set")
+        for path, size in sizes.items():
+            expect(size < 16000, f"{path} has {size} bytes, expected fewer than 16000")
+
+    sizes = {path: len(path.read_bytes()) for path in paths if path.is_file()}
+    check(sizes)
+    sample = min(paths)
+    for label, mutation in (("oversize", {**sizes, sample: 16000}),
+                            ("missing", {p: n for p, n in sizes.items() if p != sample}),
+                            ("empty", {})):
+        try:
+            check(mutation)
+        except AssertionError:
+            continue
+        raise AssertionError(f"protocol size check accepted {label} fixture")
 
 
 def check_r3_protocol_content() -> None:
@@ -1599,9 +1626,20 @@ def run_check(name: str, check: Callable[[], object]) -> tuple[bool, object | No
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--claude-only", action="store_true", help="run only Claude validation")
+    selection.add_argument("--without-claude", action="store_true", help="skip Claude validation")
+    args = parser.parse_args()
+
     if not GENERATOR.is_file():
         print("FAIL generator present: generate-plugins.py not found")
         return 1
+
+    claude = ("per-plugin Claude validation", check_claude_plugin_validation)
+    if args.claude_only:
+        passed, _ = run_check(*claude)
+        return int(not passed)
 
     failures = 0
     for name, check in (
@@ -1620,6 +1658,7 @@ def main() -> int:
         ("variant derivation", check_variant_derivation),
         ("R1 harness copies", check_r1_harness_copies),
         ("R3 protocol content", check_r3_protocol_content),
+        ("protocol copy sizes", check_protocol_copy_sizes),
         ("R4 README content", check_r4_readme_content),
         ("R5 pdc forward pointer", check_r5_pdc_pointer),
         ("locked engine roster", check_locked_engine_roster),
@@ -1638,7 +1677,9 @@ def main() -> int:
         install_metadata_passed, _ = run_check("cold-install metadata refusal", check_install_metadata_refusal)
         cold_install_passed, installations = run_check("cold install", lambda: check_cold_install(scratch_base))
         no_banner_passed, _ = run_check("no banner in comment-free formats", check_no_json_banner)
-        validator_passed, _ = run_check("per-plugin Claude validation", check_claude_plugin_validation)
+        validator_passed = True
+        if not args.without_claude:
+            validator_passed, _ = run_check(*claude)
         if not no_banner_passed:
             failures += 1
         if not validator_passed:

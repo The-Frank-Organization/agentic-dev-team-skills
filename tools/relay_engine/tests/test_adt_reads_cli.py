@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from relay_engine import adt_cli, api_client, api_keys, api_service, header, strings
 from relay_engine.tests import test_api_relay_read as fixtures
@@ -33,6 +33,277 @@ def timezone(name):
             yield
     finally:
         time.tzset()
+
+
+class ArgumentFormTests(unittest.TestCase):
+    RELAY = '0192f3a4-5b6c-7d8e-9f01-23456789abcd'
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, COLUMNS='200', NO_COLOR='1'))
+        for name in ('FORCE_COLOR', 'ADT_READY_FILE', 'ADT_KEY_FILE', 'ADT_SESSION_ID'):
+            os.environ.pop(name, None)
+        self.resolver = Mock(return_value=adt_cli.WindowSession('key', 'session', 'ready'))
+        self.key = self.enterContext(patch.object(api_client, 'read_key_file',
+                                                  return_value=api_client.SeatKey('id', 'secret')))
+        self.client = self.enterContext(patch.object(adt_cli, '_open_read_endpoint')).return_value
+
+    def command(self, *args):
+        with io.TextIOWrapper(io.BytesIO(), encoding='utf-8', write_through=True) as out, io.StringIO() as err:
+            with redirect_stdout(out), redirect_stderr(err):
+                status = adt_cli.main(args, resolver=self.resolver)
+            return status, out.buffer.getvalue(), err.getvalue()
+
+    def assert_usage(self, args, message):
+        with patch.object(adt_cli, '_resolve') as resolve, \
+                patch.object(adt_cli.lifecycle_paths, 'running_ready_path') as ready, \
+                patch.object(adt_cli, '_open_read_endpoint') as endpoint:
+            blocked = (self.resolver, resolve, ready, self.key, endpoint)
+            for method in blocked:
+                method.reset_mock()
+                method.side_effect = AssertionError('usage must precede resolution and access')
+            status, out, err = self.command(*args)
+            for method in blocked:
+                method.assert_not_called()
+        self.assertEqual((status, out), (2, b''), err)
+        self.assertIn('usage: adt ' + args[0], err)
+        self.assertIn(message, err)
+
+    def test_inbox_needs_project(self):
+        for address in ('team.planner', 'operator', 'team.pair-planner@project', 'team.planner@',
+                        'team.planner@@project', 'Team.planner@project', ' team.planner@project', ''):
+            for options in ((), ('--json',), ('--ready', 'ready'), ('--json', '--ready', 'ready')):
+                with self.subTest(address=address, options=options):
+                    self.assert_usage(('inbox', address, *options),
+                                      'argument TEAM.ROLE@PROJECT: expected the full address with its project, '
+                                      'such as build.planner@shop')
+
+    def test_read_refuses_handle_forms(self):
+        for handle in ('#42', '42', '#42@project', '9' * 18, '#' + '9' * 18):
+            for options in ((), ('--source-project', 'project'), ('--key', 'key')):
+                with self.subTest(handle=handle, options=options):
+                    self.assert_usage(('read', handle, *options),
+                                      'argument RELAY_UUID: expected the relay UUID from adt inbox, '
+                                      'not a handle such as #42')
+
+    def test_qualified_inbox_sends_address(self):
+        for unanswered, expected in (('0', 0), ('1', 3)):
+            page = dict(total=unanswered, answered='0', unanswered=unanswered, imported='0',
+                        rows=[], truncated='false')
+            for options in ((), ('--json',), ('--before-handle', '8'), ('--json', '--before-handle', '8')):
+                with self.subTest(unanswered=unanswered, options=options):
+                    self.client.reset_mock()
+                    self.client.call.return_value = page
+                    status, out, err = self.command('inbox', INBOX, *options)
+                    self.assertEqual((status, err), (expected, ''), out)
+                    request = {'seat_address': INBOX, 'limit': '100'}
+                    if '--before-handle' in options:
+                        request['before_handle'] = '8'
+                    self.client.call.assert_called_once_with('relay.inbox', request)
+                    if '--json' in options:
+                        self.assertEqual(json.loads(out), dict(page, seat_address=INBOX))
+                    else:
+                        self.assertIn(INBOX.encode(), out)
+
+    def read(self, relay, reply, *options):
+        self.client.reset_mock()
+        self.client.call.side_effect = [{}, reply]
+        result = self.command('read', relay, *options)
+        request = {'relay_id': relay}
+        if options:
+            request['source_project'] = 'project'
+        self.assertEqual(self.client.call.call_args_list, [
+            call('session.resume', {'key_id': 'id', 'key_secret': 'secret', 'session_id': 'session'}),
+            call('relay.read', request),
+        ])
+        return result
+
+    def test_read_sends_id_unchanged(self):
+        envelope = dict(handle='1', kind='SITREP', sender=INBOX, to=[], cc=[], subject='hello',
+                        parent=None, parent_id=None, verdict=None, needs='none', created_at='0', imported='false')
+        reply = dict(envelope=envelope, unopened=[], refs=[], findings=[], body_base64='')
+        for relay in (self.RELAY, 'relay-id', '42@project', '#42@bad@project', '#42@', '#0', '042', '9' * 19):
+            for options in ((), ('--source-project', 'project')):
+                with self.subTest(relay=relay, options=options):
+                    status, out, err = self.read(relay, reply, *options)
+                    self.assertEqual((status, err), (0, ''), out)
+                    if options:
+                        self.assertIn(b'source_project: project\n', out)
+
+    def test_unknown_relay_keeps_answer(self):
+        refusal = api_client.ApiErrorValue('E_API_NOT_FOUND', 'lookup', {'kind': 'relay_unknown'}, 'check_relay_id')
+        result = {'code': 'E_API_NOT_FOUND', 'class': 'lookup', 'cause': {'kind': 'relay_unknown'},
+                  'remedy': 'check_relay_id'}
+        self.assertEqual(self.read(self.RELAY, refusal), (1, b'', str(strings.machine_result(result)) + '\n'))
+
+    def require_findings_command(self):
+        self.assertTrue(callable(getattr(adt_cli, 'findings_command', None)), 'missing adt findings command')
+
+    def findings_reply(self, rows, total, holding):
+        return dict(bundle_id='bundle-id', bundle_name='bundle-A', through_handle='900',
+                    through_at='1700000000123', total=total, holding=holding, rows=rows)
+
+    def finding_row(self, number, severity='advisory', status='open', holds='false', **changes):
+        row = dict(handle=str(number), severity=severity, status=status, holds=holds, check=None,
+                   summary=f'item {number}', raised_in=self.RELAY, raised_handle='17', raiser=INBOX,
+                   last_transition='raised', last_in=self.RELAY, last_handle='17', last_seat=INBOX,
+                   commit=None, reason=None)
+        row.update(changes)
+        return row
+
+    def findings_calls(self):
+        return [call('session.resume', {'key_id': 'id', 'key_secret': 'secret', 'session_id': 'session'}),
+                call('relay.findings', {'relay_id': self.RELAY})]
+
+    def findings(self, reply, options, *, resume=False):
+        self.client.reset_mock()
+        self.client.call.side_effect = [reply] if resume else [{}, reply]
+        result = self.command('findings', self.RELAY, *options)
+        expected = self.findings_calls()
+        self.assertEqual(self.client.call.call_args_list, expected[:1] if resume else expected)
+        self.client.close.assert_called_once_with()
+        return result
+
+    def assert_findings_output(self, reply, lines, status):
+        for options in ((), ('--json',)):
+            expected = (json.dumps(reply, sort_keys=True, separators=(',', ':'))
+                        if options else '\n'.join(lines))
+            self.assertEqual(self.findings(reply, options), (status, (expected + '\n').encode(), ''))
+
+    def test_findings_lines_and_exits(self):
+        self.require_findings_command()
+        header = ['bundle: bundle-A (bundle-id)', 'read through: #900 1700000000123']
+        self.assert_findings_output(self.findings_reply([], '0', '0'), [
+            *header, 'complete: 0 findings, 0 hold the merge before waivers'], 0)
+
+        other = '0192f3a4-5b6c-7d8e-9f01-23456789abce'
+        commit = 'a' * 40
+        # Fixed answers, independent of the merge rule and the command.
+        states = [
+            ('blocking', 'open', 'true', 'holds', 'raised', None, None),
+            ('blocking', 'fixed', 'true', 'holds', 'fixes', commit, None),
+            ('blocking', 'open', 'true', 'holds', 'fix-refused', None, 'still open'),
+            ('blocking', 'fix-accepted', 'false', 'clear', 'fix-accepted', None, 'verified'),
+            ('blocking', 'withdrawn', 'false', 'clear', 'withdrawn', None, 'obsolete'),
+            ('advisory', 'fixed', 'false', 'clear', 'fixes', commit, None),
+            ('advisory', 'fix-accepted', 'false', 'clear', 'fix-accepted', None, 'verified'),
+            ('advisory', 'withdrawn', 'false', 'clear', 'withdrawn', None, 'obsolete'),
+        ] + [('advisory', 'open', 'false', 'clear', 'raised', None, None)] * 19
+        rows, lines = [], list(header)
+        for n, (severity, status, flag, label, event, revision, reason) in enumerate(states, 1):
+            check = '2' if n == 1 else None
+            last = ('17', self.RELAY, INBOX) if event == 'raised' else ('87', other, 'build.planner@project')
+            handle, relay, seat = last
+            rows.append(self.finding_row(n, severity, status, flag, check=check, last_transition=event,
+                                         last_in=relay, last_handle=handle, last_seat=seat,
+                                         commit=revision, reason=reason))
+            lines.extend([
+                f'F{n} {severity} {status} {label} raised #17 {self.RELAY} by {INBOX}, '
+                f'check {check or "-"}: item {n}',
+                f'  last change: {event} #{handle} {relay} by {seat}, commit {revision or "-"}: {reason or "-"}',
+            ])
+        lines.append('complete: 27 findings, 3 hold the merge before waivers')
+        self.assert_findings_output(self.findings_reply(rows, '27', '3'), lines, 3)
+
+    def test_findings_refusals_print_no_list(self):
+        self.require_findings_command()
+        refusals = [
+            ('E_API_NOT_FOUND', 'lookup', 'relay_unknown', 'check_relay_id', 1),
+            ('E_API_ADMISSION', 'admission', 'command', 'check_command', 1),
+            ('E_API_INTERNAL', 'internal', 'handler_fault', 'report_nonsecret_failure', 1),
+            ('E_API_AUTH', 'auth', 'not_signed_in', 'sign_in_first', 1),
+            ('E_API_AUTH', 'auth', 'session_not_current', 'sign_in_again', 1),
+            ('E_API_AUTH', 'auth', 'key_replaced', 'obtain_current_key', 1),
+            ('E_API_AUTH', 'auth', 'seat_stood_down', 'ask_top_seat', 1),
+            ('E_API_UNAVAILABLE', 'unavailable', 'runtime_not_ready', 'restore_expected_runtime', 75),
+            ('E_API_UNAVAILABLE', 'unavailable', 'findings_too_large', 'ask_top_seat', 75),
+        ]
+        for options in ((), ('--json',)):
+            for code, cls, kind, remedy, status in refusals:
+                cause = {'kind': kind}
+                if kind == 'command':
+                    cause['engine_code'] = 'E-AUTHORITY-NO-BUNDLE'
+                refusal = api_client.ApiErrorValue(code, cls, cause, remedy)
+                error = {'code': code, 'class': cls, 'cause': cause, 'remedy': remedy}
+                expected = (status, b'', json.dumps(error, sort_keys=True, separators=(',', ':')) + '\n')
+                self.assertEqual(self.findings(refusal, options), expected)
+                if kind in ('session_not_current', 'key_replaced', 'seat_stood_down', 'runtime_not_ready'):
+                    self.assertEqual(self.findings(refusal, options, resume=True), expected)
+
+            self.client.reset_mock()
+            unavailable = api_client.EndpointUnavailable('not_performed')
+            with patch.object(adt_cli, '_open_read_endpoint', side_effect=unavailable):
+                self.assertEqual(self.command('findings', self.RELAY, *options),
+                                 (75, b'', '{"outcome":"not_performed"}\n'))
+            self.client.call.assert_not_called()
+
+            # Let the actual client translate a receive timeout after the resume.
+            connection = Mock()
+            connection.recv.side_effect = TimeoutError
+            transport = api_client.ApiClient(connection, None, '')
+
+            def timed_call(operation, request):
+                if operation == 'session.resume':
+                    return {}
+                return transport.call(operation, request)
+
+            self.client.call.side_effect = timed_call
+            self.assertEqual(self.command('findings', self.RELAY, *options), (75, b'', '{"outcome":"unknown"}\n'))
+            self.assertEqual(self.client.call.call_args_list, self.findings_calls())
+            connection.recv.assert_called_once()
+            connection.close.assert_called_once_with()
+
+            self.client.reset_mock()
+            self.key.reset_mock()
+            with patch.object(adt_cli, '_open_read_endpoint') as opened, \
+                    patch.object(self, 'resolver', Mock(return_value=None)):
+                self.assertEqual(self.command('findings', self.RELAY, *options),
+                                 (1, b'', '{"local":"no_session","remedy":"run adt connect --key PATH"}\n'))
+                opened.assert_not_called()
+            self.key.assert_not_called()
+            self.client.call.assert_not_called()
+
+    def test_findings_wrong_answer_prints_no_list(self):
+        self.require_findings_command()
+        a = self.finding_row(1, 'blocking', 'open', 'true')
+        b, c = self.finding_row(2), self.finding_row(10)
+        valid = self.findings_reply([a, b, c], '3', '1')
+        for options in ((), ('--json',)):
+            for bad in (
+                    dict(valid, rows=[a, b]),
+                    dict(valid, rows=[a, b, b]),
+                    dict(valid, rows=[a, c, b]),
+                    dict(valid, total='2'),
+                    dict(valid, rows=[dict(a, holds='false'), b, c], holding='0'),
+                    dict(valid, rows=[a, b, dict(c, holds='true')], holding='2')):
+                status, out, err = self.findings(bad, options)
+                self.assertEqual((status, out), (1, b''), err)
+            # The holding-total mutant must fail here, with every row intact.
+            status, out, err = self.findings(dict(valid, holding='0'), options)
+            self.assertEqual((status, out), (1, b''), err)
+
+    def test_findings_escapes_live_values(self):
+        self.require_findings_command()
+        row = self.finding_row(8, 'blocking', 'withdrawn', 'false', summary='note\ncomplete: forged\x1b',
+                               last_transition='withdrawn', last_handle='24', reason='done\rnext\u2028line',
+                               last_in='0192f3a4-5b6c-7d8e-9f01-23456789abce')
+        self.assert_findings_output(self.findings_reply([row], '1', '0'), [
+            'bundle: bundle-A (bundle-id)',
+            'read through: #900 1700000000123',
+            f'F8 blocking withdrawn clear raised #17 {self.RELAY} by {INBOX}, check -: '
+            'note\\u000acomplete: forged\\u001b',
+            f'  last change: withdrawn #24 {row["last_in"]} by {INBOX}, commit -: done\\u000dnext\\u2028line',
+            'complete: 1 findings, 0 hold the merge before waivers',
+        ], 0)
+
+    def test_help_names_both_forms(self):
+        for command, phrases in (
+                ('inbox', (b'TEAM.ROLE@PROJECT', b'the seat address with its project')),
+                ('read', (b'RELAY_UUID', b'the relay UUID that adt inbox TEAM.ROLE@PROJECT lists', b'not a handle'))):
+            with self.subTest(command=command):
+                status, out, err = self.command(command, '--help')
+                self.assertEqual((status, err), (0, ''), out)
+                for phrase in phrases:
+                    self.assertIn(phrase, out)
 
 
 class AdtReadsTests(unittest.TestCase):

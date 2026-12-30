@@ -68,6 +68,34 @@ A design report TO the orchestrator with the Implementer only on CC creates no r
 The Implementer uses Template C, `KIND: DESIGN-REVIEW` with `NEEDS: none`, TO the pair Planner.
 Set the reply's `PARENT` to the request, cite the same snapshot digest, and use `VERDICT: approve | must-revise | reject-narrow | human-decision-required`.
 Do not proceed to a design-doc-backed PLAN without approval or an explicit direct override from the operator or orchestrator.
+A withdrawn finding does not unblock a file.
+Only an approval by the Implementer who is to get the implement slip does, later in the same parent chain.
+List each blocked file by the rules in `skills/pair-implementer/SKILL.md` § Files in a refusal.
+If the refusal cites no file of its request, the files of the request are blocked too, except those that are already locked with the same bytes.
+File a new request in the same chain, with that Implementer on `TO` and a `REF` for each listed file.
+Use `KIND: DESIGN` after a `DESIGN-REVIEW` refusal, and for each file that is a design of this chain. A `PLAN-REVIEW` approval does not unblock these files.
+Use `KIND: PLAN` for the other files after a `PLAN-REVIEW` or `REVIEW` refusal.
+If both kinds are necessary, file two requests, the design request first.
+The Implementer reviews each file and approves with a `REF` for each one, at the same bytes as in the request.
+The Implementer answers a design request with `DESIGN-REVIEW` and a plan request with `PLAN-REVIEW`. An approval with `KIND: REVIEW` unblocks nothing.
+After a design approval continue with step 6. After a plan approval continue with step 9.
+Never leave a blocked file out to get a slip.
+An approval of a revised file with a new name does not unblock the old file.
+A new name or a new parent alone does not resolve a finding.
+If a revised file replaces a blocked file, keep the old file and each earlier review unchanged, and ask nobody to approve the old file.
+If another seat than the Implementer refused, first ask that seat with `NEEDS: answer` whether the revised files resolve each of its findings. If that seat is gone, ask another independent reviewer.
+Then file a new request for the revised files on the last relay before the refused request in whose parent chain no file is blocked. You must be the sender or a recipient of that relay. If there is no such relay, stop and ask the Orchestrator Planner, or the operator in a standalone run.
+If the refused request itself had no `PARENT`, file the new request also without `PARENT`, with the same `BUNDLE` line.
+Cite the revised files with `REF`, and never an old file that they replace.
+Cite also each other blocked file of the old chain that the work still uses.
+In the body name the refusal, each of its findings, each old file with path and digest, and the answer of the other seat if there is one. For each blocked file that you do not cite, say why the work does not use it.
+The Implementer who is to get the implement slip checks the revised files against each earlier finding, says for each one what resolves it, and approves only if all are resolved.
+For the implement slip the engine does not compare the new chain with the old refusal, so this review is the only check there.
+A blocking finding of the old review that is not closed still holds the merge of the bundle, unless the operator waived the review and the waiver showed this finding. A waiver does not close the finding.
+After the new approval, the seat that raised the finding closes it with `RESOLVE: F<n> withdrawn REASON`, and the reason names the new review. If that seat is gone, an Orchestrator Planner can close it.
+After the approval of a revised design continue with step 6, and file the completion report, the plan and each later relay again.
+After the approval of a revised plan continue with step 9. The delegation before the refused request stays valid.
+No approval of a replaced file moves to the new chain.
 6. **DESIGN completion report and hold** — after `VERDICT: approve`, file `KIND: SITREP` with `NEEDS: none` TO the Orchestrator Planner, or TO the operator for a standalone run.
 Set `PARENT` to the approving review. Record the approved design ID and the operator decisions or defaults in the body.
 Wait for the orchestrator or standalone operator's `PROCEED-TO-PLAN` sequencing relay.
@@ -83,10 +111,20 @@ The plan relay (file-first) must carry: locked design, scope, acceptance criteri
 8. **Plan review fold** — receive Implementer/human plan-review findings.
 Fold blockers and must-haves, quickly verify the fold, and reissue until approved.
 After approve, a correction that leaves bound items unchanged is an erratum with a delta review of the erratum alone, per the Plan contract section of `protocol.md`; a change to a bound item is a reissue.
-If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds until that go-ahead is revoked or its bundle closes.
+If an implementing agent approves a plan, receives its go-ahead, and later asks for revisions to that same plan, it can still commit under the go-ahead it holds.
 A seat holds one live go-ahead per bundle and repository: a newer one replaces the earlier.
-To stop a seat's work in a bundle, revoke its go-ahead there.
+No command in this build revokes one go-ahead, for a seat or for the operator.
+To stop a seat's work, send that seat a relay with `NEEDS: answer` that tells it to stop, and ask what stopped and which processes still run.
+The answer is a statement of that seat and does not revoke the go-ahead, so the engine can still allow a commit.
+A new session or a new key for the seat does not end the go-ahead.
+Use a newer go-ahead only if the work continues.
+If no answer comes, tell the Orchestrator Planner, or the operator in a standalone run.
+The operator can stop the project, which holds the acts of all its seats.
 No page or command lists a seat's live go-aheads.
+When an approval arrives, check that its `TO` or `CC` names the seat that can file a direct IMPL: the Orchestrator Planner, or `operator` in a standalone run.
+If it does not, file the plan again with the same `PARENT` as before and `NEEDS: review`, and ask for a new approval that names the seat.
+A second approval on the same request does not work, because the first one holds the lock.
+Your report does not make that seat a member of the review.
 9. **Implementation dispatch**
    Implementation authority requires a live implement slip.
    The engine may issue the slip when it admits an IMPL relay with `NEEDS: act`.
@@ -111,11 +149,12 @@ No page or command lists a seat's live go-aheads.
    Stand by for inline questions and blocker relays as the Implementer follows the plan.
    Your next active step is the PR or implementation report.
    When authoring the grant, see `skills/pair-implementer/SKILL.md` § IMPL for the managed-root direct-message rule.
-Use `PARENT` for the applicable plan or review relay and `REF` for locked artifacts.
+For each other relay, use `PARENT` for the applicable plan or review relay, and use `REF` for locked artifacts.
 For continuations, see `skills/pair-implementer/SKILL.md` § Resume checks.
 10. **Adversarial review** — after PR creation, use `review-panels.md`. Use `reviewer-spawn-prompts.md` when the host supports agent teams/subagents.
 11. **REVIEW-FOLD loop** — send blockers/must-haves to the Implementer. Optional findings are Implementer-discretion unless human-directed. After fold-in, run a quick targeted check; do not rerun the full panel unless design/blast radius changed.
 12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.
+    If the PR contains work of more than one bundle, name each bundle with one relay ID of it in a relay to the Orchestrator Planner and the reviewer, before you file the merge claim.
 
 ## Replies
 
@@ -182,6 +221,11 @@ Use Managed-root setup in the `sprint-doc-setup` skill for first-project and rec
 
 In a managed project, start as the top Planner of your own pair.
 
+Choose the claim before you run step 1.
+For a new team under an existing parent, run step 1 with --parent and with --new-team at its end.
+For a vacant team of a migrated project, or after a lost window, run step 1 as it is written.
+If the claim of a new team is refused or its answer is lost, stop and report. Do not claim again.
+
 1. Run `adt seat claim planner --project NAME --team TEAM [--parent TEAM]` in a fresh session.
    Use the operator's project, team, and parent names.
    Omit `--parent` unless the operator supplies a parent.
@@ -238,8 +282,33 @@ Identify readiness and edges in the plan and route actual changes when received;
 At decomposition, dispatch and each received substantive unblock, identify ready independent authorized work and its actual prerequisite edges in existing plans/tasks.
 Advance ready independent work within current scope, authority and available capacity; no missing prerequisite is guessed and no new capacity is implied.
 For every wait, name the conflicting operation or required artifact/contract version, why it blocks this dependent increment, and its release condition.
+Also name the resource instance, the access mode, the present owner and the evidence.
+A shared host alone cannot justify a wait.
+A container, private path or job label alone cannot prove isolation.
+Check isolation for the current source, environment and outer command.
+Include mounts, ports, account records, observers, outputs, load and cleanup scope.
+If the isolation evidence is missing or expires, hold only the affected operation.
+If that operation cannot be separated from its run, hold that run.
+Name the missing evidence and who can supply it.
+Waiting for another owner to edit a shared file affects only the conflicting write.
+This wait creates no functional dependency.
+End the wait when the owner finishes, defers or cancels that edit.
+Keep each real contract dependency.
+Spare capacity cannot release a required dependency.
 Serialize only the affected increment; unaffected work may advance when separately authorized.
 Reassess relevant readiness on received dependency, collision or capacity events; do not poll, use a timer, survey capacity or add a reporting ceremony.
+After a verified merge, release or deferral, check base, prerequisites, authority and capacity at once.
+Send each affected owner in `TO` the verified base and its next permitted action.
+If work stays blocked, send the blocker, its owner and its release condition.
+A notice gives no permission to start.
+The owner acts only under its own current authority.
+Record the actual delivery reference for each owner.
+Check missing, stale or repeated notices against current authority, prior delivery and completion.
+If a notice is missing, send it once with the present base.
+Never restart completed work.
+If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.
+If several seats share one slot, name one seat to return it.
+That seat returns it only after each writer has reported completion or deferral.
 Preserve exact source holds, resource limits and bound dependencies/commit boundaries; nominally light work has no automatic exemption.
 
 The Implementer owns execution of ready authorized increments under a valid dispatched plan without a fresh Planner task acknowledgment or task go-ahead.
