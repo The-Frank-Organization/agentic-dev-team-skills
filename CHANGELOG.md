@@ -30,6 +30,8 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Changed
 
+- The planner skills name the exact resource behind each wait.
+  They tell each affected team its next step directly after a merge, release or deferral.
 - An approval of a merge claim names the claim, repository, PR, head and target branch in a `MERGE_CLAIM` line, and the engine refuses it if one of them differs.
 - The orchestrator skills record the reviewed commit of the target branch and compare it directly before the merge.
 - The pair skills say which files a refusal blocks, and how to get them approved again after a finding is withdrawn.
