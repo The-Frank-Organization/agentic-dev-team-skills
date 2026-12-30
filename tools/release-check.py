@@ -239,7 +239,6 @@ class _Child:
         self.process = process
         self.pid = process.pid
         self.lost = False
-        self.lost_in_blocking_wait = False
 
     @property
     def returncode(self) -> int | None:
@@ -258,11 +257,14 @@ class _Child:
         except (OSError, ValueError):
             # A stopped child has no exit code either.
             pass
-        self.lost = True
-        self.lost_in_blocking_wait = flags == 0
-        # Prevent a second collection on context exit. Never report this value.
-        self.process.returncode = 1
+        self.give_up("child status lost")
         return self.returncode
+
+    def give_up(self, reason):
+        self.lost = reason
+        # Prevent a second collection on context exit or in Popen.__del__.
+        # This value never leaves the guard.
+        self.process.returncode = 1
 
     def poll(self) -> int | None:
         return self._collect(os.WNOHANG)
@@ -302,14 +304,12 @@ def _bounded_child(command, environ, pending, out, launch=None):
             if launch is not None:
                 launch.wait_for_checks(child, pending)
         except BaseException as problem:
-            # Only the startup timeout waits without a limit before this handler.
-            # Its group probe can raise a different error after the wait.
-            first = "barrier startup timeout" if child.lost_in_blocking_wait else str(problem)
+            first = str(problem) or type(problem).__name__
             if child.poll() is None:
                 _signal(child.pid, signal.SIGKILL, group=True)
             child.wait()
             if child.lost:
-                raise Unverified(f"{first}; child status lost") from problem
+                raise Unverified(f"{first}; {child.lost}") from problem
             if not recorded:
                 raise Unverified(first) from problem
             raise
@@ -328,7 +328,7 @@ def _bounded_child(command, environ, pending, out, launch=None):
                     _signal(child.pid, signal.SIGKILL, group=True)
                     child.wait()
         if child.lost:
-            raise Unverified("child status lost")
+            raise Unverified(child.lost)
         return child.returncode
 
 
@@ -366,8 +366,9 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
         seal_error = dict(kind=kind, message=str(problem))
 
     signum = pending[0] if pending else None
-    # Cases 8 and 9 keep the guard signal unless the final exec failed.
-    if signum and not launch.report["checks"] and not launch.exec_failed and not unverified:
+    # A stop before the checks cannot clear an exec, status or group failure.
+    if (signum and not launch.report["checks"] and not launch.exec_failed
+            and not unverified and not launch.group_failed):
         failure = None
     result = barrier.decision(code, signum, launch.report["checks"], failure, changes)
     result.update(argv=command, start=launch.start, barrier=launch.report)
@@ -379,6 +380,34 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
     return result["exit"]
 
 
+def _private_child(command, launch, pending, out):
+    if pending:
+        return None
+    launch.begin()
+    launch.attempted = True
+    process = subprocess.Popen(launch.start, env=launch.env, start_new_session=True)
+    child = _Child(process)
+    launch.hold(child)
+    # A Popen context would collect the leader before the group decision.
+    try:
+        try:
+            receipt = dict(pid=child.pid, pgid=child.pid, argv=command, start=launch.start)
+            _write_json(out / "guarded-child.json", receipt)
+            launch.wait_for_checks(child, pending)
+        except BaseException as problem:
+            first = str(problem) or type(problem).__name__
+            if not child.lost:
+                try:
+                    launch.abort()
+                except (OSError, ValueError) as cleanup:
+                    first = f"{first}; {cleanup}"
+            raise Unverified(first) from problem
+        return launch.watch(pending)
+    finally:
+        if child.returncode is None:
+            child.give_up("child status lost")
+
+
 def _run_private(barrier, out, command, environ, pending):
     try:
         denied = barrier.denied_paths()
@@ -388,22 +417,16 @@ def _run_private(barrier, out, command, environ, pending):
         print(f"release-check guarded: {problem}", file=sys.stderr)
         return 2
     code = failure = None
-    unverified = False
     try:
         launch.prepare(command, environ)
-        code = _bounded_child(command, launch.env, pending, out, launch)
-        launch.report["end_ns"] = time.monotonic_ns()
+        code = _private_child(command, launch, pending, out)
     except (OSError, ValueError, SetupError) as problem:
-        failure = str(problem)
-        unverified = isinstance(problem, Unverified)
+        failure = str(problem) or type(problem).__name__
     finally:
         try:
-            failure = _finish_launch(launch, failure, unverified)
+            failure = _finish_launch(launch, failure, failure is not None)
         finally:
-            if unverified:
-                cleanup = "private folders remain: " + ", ".join(map(str, launch.folders))
-            else:
-                cleanup = launch.close()
+            cleanup = launch.close()
     signum = pending[0] if pending else None
     if launch.report["go_ns"] is None or launch.exec_failed:
         code = None
