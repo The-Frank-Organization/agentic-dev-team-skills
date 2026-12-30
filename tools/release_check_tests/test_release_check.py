@@ -194,6 +194,119 @@ def local_transport_for(head):
     return local_transport
 
 
+class _GuardChild:
+    """One scripted child. Once A is collected, its group number names B."""
+
+    pid = 7319
+
+    def __init__(self, case, answers, probe):
+        self.case = case
+        self.answers = answers.split()
+        self.probe = probe
+        self.calls = []
+        self.owner = "A"
+        self.returncode = None
+        self.now = 0.0
+        self.legacy = []
+        self.pid_at_receipt = None
+        self.launch = None
+
+    def monotonic(self):
+        return self.now
+
+    def monotonic_ns(self):
+        return round(self.now * 1_000_000_000)
+
+    def sleep(self, seconds):
+        self.case.assertTrue(0 < seconds <= 0.01)
+        self.calls.append("sleep")
+        self.now += seconds
+
+    def start(self, args, *, env, start_new_session):
+        self.case.assertTrue(start_new_session)
+        self.case.assertEqual(args, ["fixture"])
+        self.args = args
+        self.calls.append("start")
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        # Popen also waits when the receipt write raises inside the context.
+        if self.returncode is None:
+            self.wait()
+        self.calls.append("end")
+
+    def stop(self):
+        # Invoke the installed handler at the specified boundary, without a real signal.
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    def waitpid(self, pid, flags):
+        import errno
+
+        self.case.assertEqual(pid, self.pid)
+        self.case.assertIn(flags, (0, os.WNOHANG))
+        self.calls.append("poll" if flags else "wait")
+        self.case.assertTrue(self.answers, f"extra waitpid, owner={self.owner}: {self.calls}")
+        answer, _, stop = self.answers.pop(0).partition("+")
+        if answer in ("exit", "negative", "killed"):
+            self.owner = "B"
+        if stop:
+            self.case.assertEqual(stop, "term")
+            self.stop()
+        if answer in ("tick", "near", "grace", "running"):
+            self.case.assertEqual(flags, os.WNOHANG)
+            # Return just before the grace expires, or exactly at a deadline.
+            self.now += {"tick": 0.05, "near": 9.999, "grace": 10.0, "running": 0.0}[answer]
+            return 0, 0
+        if answer in ("exit", "negative", "killed"):
+            return pid, {"exit": 0, "negative": signal.SIGTERM, "killed": signal.SIGKILL}[answer]
+        self.owner = "unknown"
+        if answer == "lost":
+            raise ChildProcessError(errno.ECHILD, "lost child")
+        if answer == "error":
+            raise OSError(errno.EIO, "wait failed")
+        if answer == "other":
+            return pid + 1, 0
+        self.case.assertEqual(answer, "stopped")
+        return pid, (signal.SIGSTOP << 8) | 0x7f
+
+    def killpg(self, pid, sig):
+        self.case.assertEqual(pid, self.pid)
+        if not sig:
+            self.calls.append("probe")
+            if self.probe == "gone":
+                raise ProcessLookupError
+            if self.probe == "denied":
+                raise PermissionError("probe denied")
+            self.case.assertEqual(self.probe, "present")
+            return
+        self.calls.append(f"{signal.Signals(sig).name}:{self.owner}")
+
+    # Model Popen on the base. Both paths must reach the same injected waitpid.
+    def _collect(self, flags):
+        self.legacy.append(flags)
+        if self.returncode is None:
+            try:
+                pid, status = self.waitpid(self.pid, flags)
+            except ChildProcessError:
+                self.returncode = 0
+            else:
+                if pid == self.pid:
+                    self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def poll(self):
+        return self._collect(os.WNOHANG)
+
+    def wait(self, timeout=None):
+        code = self._collect(0 if timeout is None else os.WNOHANG)
+        if code is None:
+            raise subprocess.TimeoutExpired(["fixture"], timeout)
+        return code
+
+
 class SealGuard(unittest.TestCase):
 
     def setUp(self):
@@ -313,6 +426,240 @@ class SealGuard(unittest.TestCase):
     def guarded(self, evidence, code):
         return rc.main(["guarded", "--out", str(evidence), "--",
                         sys.executable, "-B", "-c", code])
+
+    def _guard_case(self, mode, answers, *, startup="ready", finish=None, probe=None):
+        import seal_barrier as barrier
+
+        child = _GuardChild(self, answers, probe)
+        out = self.scratch.resolve() / uuid.uuid4().hex
+        options = {"strict": [], "barrier": ["--barrier", "--quiet-project", "fixture"],
+                   "private": ["--private"]}[mode]
+        write = rc._write_json
+        read = barrier.read_receipt
+
+        def prepare(launch, *args):
+            child.launch = launch
+            launch.start, launch.env = ["fixture"], {}
+            if mode == "private":
+                launch.folders = [out / "worker", out / "canary"]
+                for folder in launch.folders:
+                    folder.mkdir()
+
+        def receipt(path, data):
+            if path.name == "guarded-child.json":
+                child.calls.append("receipt")
+                if child.launch:
+                    child.pid_at_receipt = child.launch.pid
+                if startup in ("receipt", "receipt+term", "timeout"):
+                    child.now += barrier.START_LIMIT + 1
+                if startup.startswith("receipt"):
+                    if startup == "receipt+term":
+                        child.stop()
+                    raise OSError("receipt refused")
+            return write(path, data)
+
+        def proof(path):
+            if path.name != "barrier-checks.json":
+                return read(path)
+            if startup in ("late", "wrong"):
+                # The read starts before the deadline and finishes after it.
+                child.now += barrier.START_LIMIT + 1
+            return None if startup in ("pending", "late") else {"pid": child.pid}
+
+        def valid(launch, checks):
+            if startup == "wrong":
+                return False
+            launch.report["checks"] = checks
+            return True
+
+        def finish_checks(launch):
+            child.calls.append("finish")
+            if finish == "raise":
+                raise OSError("finish raised")
+            if finish == "return":
+                return "finish returned"
+
+        def close(launch):
+            child.calls.append("close")
+
+        cls = barrier.PrivateLaunch if mode == "private" else barrier.Launch
+        with contextlib.ExitStack() as stack:
+            def patch(*args, **kw):
+                stack.enter_context(mock.patch.object(*args, **kw))
+
+            patch(barrier, "preflight", return_value=None)
+            patch(barrier, "denied_paths", return_value=(self.root,))
+            patch(cls, "prepare", prepare)
+            patch(cls, "valid", valid)
+            patch(cls, "finish", finish_checks)
+            patch(barrier.PrivateLaunch, "close", close)
+            patch(barrier, "read_receipt", proof)
+            patch(rc, "_write_json", receipt)
+            patch(rc, "time", child)
+            patch(barrier, "time", child)
+            patch(subprocess, "Popen", child.start)
+            patch(os, "waitpid", child.waitpid)
+            patch(os, "killpg", child.killpg)
+            patch(os, "kill", side_effect=AssertionError("unexpected individual signal"))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = rc.main(["guarded", *options, "--out", str(out), "--", "fixture"])
+        child.result = json.loads((out / "result.json").read_bytes())
+        self.assertEqual(code, child.result["exit"])
+        self.assertFalse(child.answers, f"missed injection: {child.calls}")
+        return child
+
+    def _order(self, child, events):
+        expected = ["start", "receipt", *events.split(), "end"]
+        if child.launch:
+            expected.append("finish")
+        self.assertEqual(child.calls, expected)
+        self.assertEqual(child.legacy, [], "guard delegated status collection to Popen")
+        self.assertIsNotNone(child.returncode)
+
+    def _unverified(self, child, first, finish):
+        result = child.result
+        self.assertEqual(result["exit"], 2, result)
+        self.assertIsNone(result["command_exit"])
+        self.assertTrue((result["error"] or "").startswith(first), result)
+        if finish:
+            reason = "finish raised" if finish == "raise" else "finish returned"
+            self.assertIn(reason, result["error"])
+        if "private" in result:
+            self.assertNotIn("close", child.calls)
+            self.assertIs(result["private"]["group_empty"], False)
+            self.assertIs(result["private"]["removed"], False)
+            for path in child.launch.folders:
+                self.assertTrue(path.is_dir())
+                self.assertIn(str(path), result["error"])
+
+    def test_guard_completion_and_stop_order(self):
+        for mode, raw in (("strict", 0), ("barrier", None)):
+            child = self._guard_case(mode, "exit+term", startup="pending")
+            self.assertNotIn("SIGTERM:B", child.calls, "signal to reused group B")
+            self._order(child, "poll")
+            self.assertEqual((child.result["command_exit"], child.result["signal"],
+                              child.result["exit"]), (raw, signal.SIGTERM, 143))
+
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected start")):
+            self.assertIsNone(rc._bounded_child(["fixture"], {}, [signal.SIGTERM], self.scratch))
+
+        for answers, events, raw in (
+            ("negative", "poll", -signal.SIGTERM),
+            ("tick+term exit", "poll poll", 0),
+            ("tick+term running exit", "poll poll SIGTERM:A poll", 0),
+            # A final poll before KILL cannot substitute for either wait step.
+            ("tick+term running running running exit", "poll poll SIGTERM:A poll sleep poll sleep poll", 0),
+            ("tick+term running near exit", "poll poll SIGTERM:A poll sleep poll", 0),
+            ("tick+term running grace exit", "poll poll SIGTERM:A poll poll", 0),
+            ("tick+term running grace running killed", "poll poll SIGTERM:A poll poll SIGKILL:A wait",
+             -signal.SIGKILL),
+        ):
+            with self.subTest(answers=answers):
+                child = self._guard_case("strict", answers)
+                self._order(child, events)
+                self.assertEqual((child.result["command_exit"], child.result["exit"]), (raw, 143))
+                self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in answers else None)
+
+    def test_guard_tracks_before_receipt(self):
+        for mode in ("private", "barrier"):
+            for startup, answers, events in (
+                ("receipt", "exit", "poll"),
+                ("receipt+term", "running killed", "poll SIGKILL:A wait"),
+            ):
+                for finish in ("return", "raise"):
+                    child = self._guard_case(mode, answers, startup=startup, finish=finish)
+                    self.assertEqual(child.pid_at_receipt, child.pid, "PID not set before receipt")
+                    self._unverified(child, "receipt refused", finish)
+                    self._order(child, events)
+                    self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in startup else None)
+
+    def test_guard_refuses_ignored_sigchld(self):
+        import seal_barrier as barrier
+
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGCHLD, signal.SIGHUP, signal.SIGINT)}
+        try:
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGCHLD):
+                signal.signal(sig, signal.SIG_IGN)
+            out = self.scratch / "real"
+            with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    code = self.guarded(out, "raise SystemExit(3)")
+                except SystemExit as exc:
+                    self.assertEqual(exc.code, 2)
+                else:
+                    self.assertFalse(start.called, f"real command started with SIGCHLD ignored, result {code}")
+                    self.fail("expected a parser refusal")
+                start.assert_not_called()
+                self.assertIn("SIGCHLD", err.getvalue())
+                self.assertFalse(out.exists())
+
+            for handler in (signal.SIG_IGN, lambda *_: None):
+                signal.signal(signal.SIGCHLD, handler)
+                for options in ([], ["--barrier", "--quiet-project", "fixture"], ["--private"]):
+                    with self.subTest(handler=handler, options=options):
+                        out = self.scratch / uuid.uuid4().hex
+                        with mock.patch.object(barrier, "preflight") as preflight, \
+                             mock.patch.object(subprocess, "Popen", side_effect=AssertionError("started")), \
+                             contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as ex:
+                            rc.main(["guarded", *options, "--out", str(out), "--", "fixture"])
+                        self.assertEqual(ex.exception.code, 2)
+                        self.assertIn("SIGCHLD", err.getvalue())
+                        preflight.assert_not_called()
+                        self.assertFalse(out.exists())
+                        self.assertEqual(signal.getsignal(signal.SIGCHLD), handler)
+                        for sig in (signal.SIGHUP, signal.SIGINT):
+                            self.assertEqual(signal.getsignal(sig), signal.SIG_IGN)
+        finally:
+            for sig, handler in saved.items():
+                signal.signal(sig, handler)
+
+    def test_guard_lost_child_status(self):
+        loss = "child status lost"
+
+        def check(mode, answers, events, *, startup="ready", first=loss, finish=None, probe=None):
+            child = self._guard_case(mode, answers, startup=startup, finish=finish, probe=probe)
+            self.assertEqual(child.result["exit"], 2, f"lost status accepted: {child.result}")
+            self._unverified(child, first, finish)
+            self.assertIn(loss, child.result["error"])
+            if startup != "timeout":
+                self.assertNotIn("barrier startup timeout", child.result["error"])
+            self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in answers else None)
+            self.assertNotEqual(child.returncode, 0)
+            self._order(child, events)
+
+        # Run the false-success control first, without a signal or a secondary error.
+        check("strict", "lost", "poll")
+        for mode in ("strict", "barrier", "private"):
+            for answers, events in (
+                ("lost+term", "poll"),
+                ("other", "poll"),
+                ("error", "poll"),
+                ("stopped", "poll"),
+                ("tick+term lost", "poll poll"),
+                ("tick+term running lost", "poll poll SIGTERM:A poll"),
+                ("tick+term running grace lost", "poll poll SIGTERM:A poll poll"),
+                ("tick+term running grace running lost", "poll poll SIGTERM:A poll poll SIGKILL:A wait"),
+            ):
+                with self.subTest(mode=mode, answers=answers):
+                    check(mode, answers, events)
+            if mode == "strict":
+                continue
+            for finish in (None, "return", "raise"):
+                with self.subTest(mode=mode, finish=finish):
+                    check(mode, "lost", "poll", finish=finish)
+                    check(mode, "lost+term", "poll", startup="pending", finish=finish)
+                    check(mode, "lost", "poll", startup="receipt", first="receipt refused", finish=finish)
+            for startup in ("pending", "late"):
+                with self.subTest(mode=mode, startup=startup):
+                    check(mode, "lost", "poll", startup=startup)
+            for startup, first in (("receipt", "receipt refused"), ("wrong", "incomplete barrier startup checks")):
+                with self.subTest(mode=mode, after_kill=startup):
+                    check(mode, "running lost", "poll SIGKILL:A wait", startup=startup, first=first)
+            for probe in ("gone", "present", "denied"):
+                with self.subTest(mode=mode, probe=probe):
+                    check(mode, "lost", "SIGKILL:A wait probe", startup="timeout",
+                          first="barrier startup timeout", probe=probe)
 
     def test_guarded_keeps_command_exit(self):
         for code in (0, 3):
