@@ -110,7 +110,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/skills/iterm-seats/SKILL.md",
-    "sha256": "962d4cf69e628b1b34f29d78574f2630b041aba8b9838e1278440fd3aadf74f5",
+    "sha256": "d817790a8aa84afad14e2f0b6219f526f96945c5c11833bc48995e5589290bc3",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
@@ -1508,7 +1508,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/skills/iterm-seats/SKILL.md",
-    "sha256": "962d4cf69e628b1b34f29d78574f2630b041aba8b9838e1278440fd3aadf74f5",
+    "sha256": "d817790a8aa84afad14e2f0b6219f526f96945c5c11833bc48995e5589290bc3",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
@@ -2828,7 +2828,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/skills/iterm-seats/SKILL.md",
-    "sha256": "962d4cf69e628b1b34f29d78574f2630b041aba8b9838e1278440fd3aadf74f5",
+    "sha256": "d817790a8aa84afad14e2f0b6219f526f96945c5c11833bc48995e5589290bc3",
     "source": "skills/iterm-seats/SKILL.md"
   },
   {
