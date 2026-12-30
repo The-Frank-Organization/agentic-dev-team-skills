@@ -3418,7 +3418,7 @@ class TestingDoc(unittest.TestCase):
 
 class PageToolchainRecipe(unittest.TestCase):
     RECIPE = Path(__file__).resolve().parents[1] / "release-check.Dockerfile"
-    BASE_SHA256 = "5ac9796fa9ca56d64dc5462f892b71b4e7e6cc4e24606031b2ed1c685b0f5d07"
+    BASE_SHA256 = "a89e79707b53f3b3d1f7ab93dc90622074453ddec8dc2d550cca76cd7bd47b69"
     TARBALLS = (
         ("playwright.tgz", "https://registry.npmjs.org/playwright/-/playwright-1.62.1.tgz",
          "0M+L3LAD8/nm554LOla9Ayx0j0tmFZ0FBcoQ7F1VuVHpM/XpiC8RcDzBQB8W5+hA8L22THxELzeF+2WcUzvcLg=="),
@@ -3432,6 +3432,14 @@ class PageToolchainRecipe(unittest.TestCase):
         ("amd64", "https://cdn.playwright.dev/builds/cft/151.0.7922.34/linux64/chrome-headless-shell-linux64.zip",
          "3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14"),
     )
+
+    def test_first_layer_installs_and_runs_ps(self):
+        first = re.search(r"(?m)^RUN (?:.*\\\n)*.*$", self.RECIPE.read_text())[0]
+        steps = [" ".join(step.split()) for step in first.replace("\\\n", " ").split("&&")]
+        self.assertEqual(steps[1:3], [
+            "apt-get install -y --no-install-recommends git bash zsh openssh-client procps",
+            "/bin/ps -ww -U 0 -o pid=,args=",
+        ])
 
     def test_page_toolchain_urls_each_once(self):
         text = self.RECIPE.read_text()
