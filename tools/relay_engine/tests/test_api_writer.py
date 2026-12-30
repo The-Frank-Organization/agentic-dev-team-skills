@@ -8195,9 +8195,6 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
             guard.verify_idle(idle, proof)
 
     def _child(self, kind, base):
-        from relay_engine.tests import test_api_service
-
-        test_api_service.runtime_home(self)
         try:
             if kind in ('idle_catalogue', 'idle_ledger', 'publication', 'transient',
                         'expiry', 'pinned', 'snapshot', 'served_reader', 'raising_close'):
@@ -8219,11 +8216,20 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                 'from relay_engine.tests.test_api_writer import TestLedgerCloseOrder as T\n'
                 'try: T()._child(sys.argv[1], Path(sys.argv[2]))\n'
                 'except BaseException: traceback.print_exc(); os._exit(1)')
-        with tempfile.TemporaryDirectory() as tmp:
+        # A hard stop skips child cleanup. The parent owns the runtime until the child exits.
+        with (tempfile.TemporaryDirectory() as tmp,
+              tempfile.TemporaryDirectory(prefix='rh-', dir='/tmp') as runtime):
+            scratch = Path(runtime).resolve()
+            home, xdg = scratch / 'home', scratch / 'xdg'
+            home.mkdir(mode=0o700)
+            xdg.mkdir(mode=0o700)
+            env = dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=str(xdg))
             argv = [sys.executable, '-B', '-u', '-c', code, kind, str(Path(tmp).resolve())]
-            result = subprocess.run(argv, capture_output=True, text=True, timeout=TEST_PROGRESS_S * 2)
+            result = subprocess.run(argv, env=env, capture_output=True, text=True,
+                                    timeout=TEST_PROGRESS_S * 2)
             self._record('scenario', kind, 'exit', result.returncode, result.stderr)
             if kind in ('expiry', 'pinned', 'snapshot'):
+                self.assertEqual(result.returncode, 75, result.stderr)
                 cause = 'interrupt-timeout' if kind == 'expiry' else 'wal-retained'
                 for text in ('settled False own True', 'failure record True', 'machine.sqlite3',
                              cause, 'receipt False', 'released', 'store retirement incomplete'):
@@ -8234,15 +8240,20 @@ class TestLedgerCloseOrder(ServiceReleaseFixture, unittest.TestCase):
                 if kind == 'expiry':
                     self.assertIn('barrier expiry [1] True', result.stderr)
                     self.assertIn('joined store-stop-interrupt True', result.stderr)
-                return result.stderr
-            if kind in (P, Q, 'idle_catalogue', 'idle_ledger'):
-                self.root = Path(tmp) / 'store'
-                self._files((P, Q))
-            if kind.startswith('idle_'):
-                self.assertIn('idle interrupt ' + kind, result.stderr)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('scenario completed ' + kind, result.stderr)
-            return result.stderr
+                ready = list(scratch.rglob('ready.json'))
+                self.assertEqual(len(ready), 1, f'{kind}: expected one ready.json in parent runtime')
+                self.assertTrue(stat.S_ISREG(ready[0].lstat().st_mode), ready[0])
+            else:
+                if kind in (P, Q, 'idle_catalogue', 'idle_ledger'):
+                    self.root = Path(tmp) / 'store'
+                    self._files((P, Q))
+                if kind.startswith('idle_'):
+                    self.assertIn('idle interrupt ' + kind, result.stderr)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('scenario completed ' + kind, result.stderr)
+        with self.assertRaises(FileNotFoundError):
+            scratch.lstat()
+        return result.stderr
 
     def test_engine_stop(self):
         # (a,c) Multi-project retirement and receipt reuse. (b) One isolated route.
