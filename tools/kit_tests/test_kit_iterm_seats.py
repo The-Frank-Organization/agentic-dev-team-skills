@@ -2131,6 +2131,240 @@ print(case)
                     self.assertTrue(after[cached])
 
 
+class TestCallerProof(ItermSeatsCase):
+    """C2 measures the caller without invoking a command of the kit."""
+
+    fake_reads = False
+    uuid = TestCallerFacts.uuid
+    other = "75BA102E-B4E3-4874-9721-70E208B65BA8"
+    tty = "/dev/ttys003"
+    second = "/dev/ttys004"
+    leader = (101, "darwin:1704067100.000001")
+    chain = ((404, "darwin:1704067201.000004"), (202, "darwin:1704067200.000002"))
+    part1 = "01234567"
+
+    def setUp(self):
+        super().setUp()
+        self.process = self.m.ItermProcess(91, "Sat Dec  5 12:34:56 2026")
+        self.m.iterm_process = mock.Mock(return_value=self.process)
+        self.osascript = self.enterContext(mock.patch.object(subprocess, "run"))
+
+    def require(self, name):
+        self.assertTrue(hasattr(self.m, name), f"C2 requires {name}")
+
+    def pane(self, window=7741, tab=1, sid=uuid, terminal=tty):
+        return self.m.SessionEntry(window, tab, sid, terminal)
+
+    def reply(self, panes):
+        import json
+
+        self.osascript.reset_mock()
+        fields = TestSessionRead.fields(self, panes)
+        self.osascript.return_value = subprocess.CompletedProcess([], 0, json.dumps(fields), "")
+
+    def one_read(self):
+        self.osascript.assert_called_once_with(["osascript", "-e", self.m.ALL_SESSIONS],
+                                               capture_output=True, encoding="utf-8", timeout=60)
+
+    def refusal(self, code, function, *args, category=None):
+        with self.assertRaises(self.m.Refused) as caught:
+            function(*args)
+        expected = self.m.CALLER_REFUSALS[code].format(category=category)
+        self.assertEqual(str(caught.exception), expected)
+        self.assertNotIn(SECRET, str(caught.exception))
+
+    def test_lookup_script_is_read_only(self):
+        self.require("lookup_caller")
+        self.reply([self.pane()])
+        self.assertEqual(self.m.lookup_caller(self.uuid, self.tty), 7741)
+        self.one_read()
+        source = self.osascript.call_args.args[0][2]
+        self.assertIn('if not (application "iTerm" is running)', source)
+        self.assertIn("repeat with w in windows", source)
+        self.assertIn("sessions of t", source)
+        self.assertNotRegex(source.lower(), r"\b(create|split|write|select|activate|current window|front window)\b")
+
+    def test_lookup_outcomes(self):
+        self.require("lookup_caller")
+        for case, panes, code in (
+                ("empty", [], "R10"),
+                ("unrelated", [self.pane(sid=self.other)], "R10"),
+                ("other terminal", [self.pane(terminal=self.second)], "R11"),
+                ("inherited UUID", [self.pane(terminal=self.second), self.pane(7742, sid=self.other)], "R11"),
+                ("UUID without a terminal", [self.pane(terminal=None)], "R11"),
+                ("duplicate UUID", [self.pane(), self.pane(terminal=self.second)], "R12"),
+                ("unique", [self.pane(7740, sid=self.other, terminal=self.second), self.pane()], None)):
+            with self.subTest(case=case):
+                self.reply(panes)
+                if code:
+                    self.refusal(code, self.m.lookup_caller, self.uuid, self.tty)
+                else:
+                    self.assertEqual(self.m.lookup_caller(self.uuid, self.tty), 7741)
+                self.one_read()
+
+    def test_second_uuid_on_the_same_terminal(self):
+        self.require("lookup_caller")
+        self.reply([self.pane(), self.pane(7742, sid=self.other)])
+        self.refusal("R12", self.m.lookup_caller, self.uuid, self.tty)
+        self.one_read()
+
+    def test_r9_categories(self):
+        self.require("lookup_caller")
+        for number, category in ((-1743, "not allowed to control iTerm"), (-1712, "no reply in time"),
+                                 (-42, "error number -42"), (None, "no reply in time")):
+            with self.subTest(number=number):
+                self.osascript.reset_mock()
+                if number is None:
+                    failure = subprocess.TimeoutExpired("osascript", 60, stderr=SECRET)
+                else:
+                    failure = subprocess.CompletedProcess([], 1, "", f"{SECRET} ({number})\n")
+                self.osascript.side_effect = [failure]
+                self.refusal("R9", self.m.lookup_caller, self.uuid, self.tty, category=category)
+                self.one_read()
+
+    def test_caller_in_another_pane(self):
+        self.require("caller_pin")
+        m = self.m
+        first = self.pane(sid=self.other, terminal=self.second)
+        expected = m.Pin(self.process, 7741, self.uuid, self.tty)
+        for tab in (1, 2):
+            panes = [first, self.pane(tab=tab)]
+            with self.subTest(tab=tab, duplicate=None):
+                self.reply(panes)
+                entries = m.list_sessions()
+                self.assertEqual(m.caller_pin(self.process, entries, self.uuid, self.tty), expected)
+                self.one_read()
+            for window in (7741, 7742):
+                extra_tab = tab if window == 7741 else 1
+                for field, sid, terminal in (("UUID", self.uuid, "/dev/ttys005"),
+                                             ("UUID without tty", self.uuid, None),
+                                             ("terminal", "86AB98FA-1741-4A19-826A-856316CD0815", self.tty)):
+                    with self.subTest(tab=tab, window=window, duplicate=field):
+                        self.reply([*panes, self.pane(window, extra_tab, sid, terminal)])
+                        self.refusal("R12", m.caller_pin, self.process, m.list_sessions(), self.uuid, self.tty)
+                        self.one_read()
+
+    def client(self, terminal=tty):
+        return self.m.ClientFacts(303, TestCallerFacts.start, terminal)
+
+    def test_terminal_table(self):
+        self.require("caller_facts")
+        m = self.m
+        client = self.client()
+        no_tty = m.Facts(None, self.leader, self.chain)
+        own = m.replace(no_tty, t_own=self.tty)
+        for case, measured, direct, expected in (
+                ("own only", own, None, own),
+                ("agree", own, client, m.replace(own, client=client)),
+                ("conflict", own, self.client(self.second), "R6"),
+                ("client only", no_tty, client, m.replace(no_tty, client=client)),
+                ("neither", no_tty, None, "R5"),
+                ("unreadable chain with client", m.Unreadable(), client, "R5"),
+                ("unreadable chain alone", m.Unreadable(), None, "R5"),
+                ("unreadable client with own", own, m.Unreadable(), "R5"),
+                ("unreadable client alone", no_tty, m.Unreadable(), "R5")):
+            with self.subTest(case=case):
+                reader = mock.Mock(spec=m.ProcessReader)
+                env = {"ADT_HOST": "claude-code"}
+                with mock.patch.object(m, "own_terminal", side_effect=[measured]) as read_own, \
+                        mock.patch.object(m, "client_facts", side_effect=[direct]) as read_client:
+                    if isinstance(expected, str):
+                        self.refusal(expected, m.caller_facts, env, reader)
+                    else:
+                        self.assertEqual(m.caller_facts(env, reader), expected)
+                    read_own.assert_called_once_with(reader)
+                    if not isinstance(measured, m.Unreadable):
+                        read_client.assert_called_once_with(env, reader)
+        self.osascript.assert_not_called()
+
+    def own(self, client=None):
+        return self.m.Facts(self.tty, self.leader, self.chain, client)
+
+    def caller_value(self, facts, uuid=uuid):
+        key = self.m.caller_key(facts, uuid, 7741)
+        return self.m.caller_pin_check(self.part1, key, self.process)
+
+    def test_key_fields_own_terminal(self):
+        self.require("caller_key")
+        uuid = self.m.session_uuid({"ITERM_SESSION_ID": "w92t1p3:" + self.uuid})
+        for client in (None, self.client()):
+            with self.subTest(client=client):
+                key = self.m.caller_key(self.own(client), uuid, 7741)
+                self.assertEqual(vars(key), dict(path="own terminal", uuid=self.uuid, terminal=self.tty,
+                                                 window_id=7741, leader=self.leader, chain=self.chain,
+                                                 client_pid=client.pid if client else None,
+                                                 client_start_id=client.start_id if client else None))
+
+    def test_key_fields_direct_client(self):
+        self.require("caller_key")
+        client = self.client()
+        facts = self.m.Facts(None, self.leader, self.chain, client)
+        key = self.m.caller_key(facts, self.uuid, 7741)
+        self.assertEqual(vars(key), dict(path="direct client", uuid=self.uuid, terminal=self.tty, window_id=7741,
+                                         leader=None, chain=(), client_pid=client.pid, client_start_id=client.start_id))
+
+    def test_changed_uuid_changes_the_check(self):
+        self.require("caller_pin_check")
+        facts = self.own()
+        self.assertNotEqual(self.caller_value(facts), self.caller_value(facts, self.other))
+
+    def test_new_shell_keeps_the_check(self):
+        self.require("caller_pin_check")
+        reader = mock.Mock(spec=self.m.ProcessReader)
+        reader.pid = 505
+        reader.getsid.return_value = self.leader[0]
+        reader.terminal.return_value = self.tty
+        reader.process_start_id.side_effect = lambda pid: f"darwin:{pid}.000001"
+
+        def measure(shell):
+            reader.row.side_effect = {505: (shell, "python3"), shell: (101, "/bin/-zsh"), 101: (1, "login")}.get
+            facts = self.m.own_terminal(reader)
+            self.assertEqual(facts.chain, ())
+            return self.caller_value(facts)
+
+        self.assertEqual(measure(403), measure(404))
+        self.osascript.assert_not_called()
+
+    def test_replaced_leader_changes_the_check(self):
+        self.require("caller_pin_check")
+        facts = self.m.replace(self.own(), chain=())
+        before = self.caller_value(facts)
+        for leader in ((102, self.leader[1]), (101, "darwin:1704067100.000002")):
+            with self.subTest(leader=leader):
+                self.assertNotEqual(before, self.caller_value(self.m.replace(facts, leader=leader)))
+
+    def test_new_client_changes_the_check(self):
+        self.require("caller_pin_check")
+        m = self.m
+        client = self.client()
+        for own in (None, self.tty):
+            facts = m.Facts(own, self.leader, self.chain, client)
+            before = self.caller_value(facts)
+            for change in (dict(pid=304), dict(start_id="darwin:1704067200.123457")):
+                with self.subTest(own=own, change=change):
+                    changed = m.replace(facts, client=m.replace(client, **change))
+                    self.assertNotEqual(before, self.caller_value(changed))
+
+    def test_encoding(self):
+        import hashlib
+        import json
+
+        self.require("caller_pin_check")
+        m = self.m
+        key = m.caller_key(self.own(self.client()), self.uuid, 7741)
+        value = m.caller_pin_check(self.part1, key, self.process)
+        fields = dict(part1=self.part1, process=dict(pid=91, started="Sat Dec  5 12:34:56 2026"),
+                      key=dict(path="own terminal", uuid=self.uuid, terminal=self.tty, window_id=7741,
+                               leader=self.leader, chain=self.chain, client_pid=303, client_start_id=TestCallerFacts.start))
+        data = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertRegex(value, r"^[0-9a-f]{8}$")
+        self.assertEqual(value, hashlib.sha256(data).hexdigest()[:8])
+        self.assertNotEqual(value, m.caller_pin_check("01234568", key, self.process))
+        for change in (dict(pid=92), dict(started="Sat Dec  5 12:34:57 2026")):
+            with self.subTest(process=change):
+                self.assertNotEqual(value, m.caller_pin_check(self.part1, key, m.replace(self.process, **change)))
+
+
 class TestItermProcess(ItermSeatsCase):
     fake_reads = False
     stamp = "Sat Dec  5 12:34:56 2026"

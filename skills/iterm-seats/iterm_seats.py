@@ -663,6 +663,43 @@ def client_facts(environ: Mapping[str, str], processes: ProcessReader) -> Client
     return ClientFacts(pid, start, terminal) if terminal is not None else None
 
 
+def caller_facts(environ: Mapping[str, str], processes: ProcessReader) -> Facts:
+    """A failed read cannot establish the absence of a terminal."""
+    try:
+        own = own_terminal(processes)
+        client = client_facts(environ, processes)
+    except Unreadable:
+        raise Refused(CALLER_REFUSALS["R5"]) from None
+    if own.t_own is None and client is None:
+        raise Refused(CALLER_REFUSALS["R5"])
+    if own.t_own is not None and client is not None and own.t_own != client.terminal:
+        raise Refused(CALLER_REFUSALS["R6"])
+    return replace(own, client=client)
+
+
+@dataclass(frozen=True)
+class CallerKey:
+    path: str
+    uuid: str
+    terminal: str
+    window_id: int
+    leader: tuple[int, str] | None
+    chain: tuple[tuple[int, str], ...]
+    client_pid: int | None
+    client_start_id: str | None
+
+
+def caller_key(facts: Facts, uuid: str, window_id: int) -> CallerKey:
+    """Bind the client on both paths. Only an own terminal binds the chain."""
+    client = facts.client
+    if facts.t_own is not None:
+        return CallerKey("own terminal", uuid, facts.t_own, window_id, facts.leader, facts.chain,
+                         client.pid if client else None, client.start_id if client else None)
+    if client is None:
+        raise Refused(CALLER_REFUSALS["R5"])
+    return CallerKey("direct client", uuid, client.terminal, window_id, None, (), client.pid, client.start_id)
+
+
 @dataclass(frozen=True)
 class Choice:
     make: str = "claude"
@@ -1361,6 +1398,34 @@ def session_line(entry: SessionEntry) -> str:
     return prefix + f"{entry.session_id}, {terminal}"
 
 
+def _caller_pane(entries: list[SessionEntry], uuid: str, terminal: str) -> SessionEntry:
+    """Check the UUID across all panes before checking terminal ownership."""
+    matches = [entry for entry in entries if entry.session_id == uuid]
+    if not matches:
+        raise Refused(CALLER_REFUSALS["R10"])
+    if len(matches) != 1:
+        raise Refused(CALLER_REFUSALS["R12"])
+    pane = matches[0]
+    if local_terminal(pane.terminal) is None or pane.terminal != terminal:
+        raise Refused(CALLER_REFUSALS["R11"])
+    if sum(entry.terminal == terminal for entry in entries) != 1:
+        raise Refused(CALLER_REFUSALS["R12"])
+    return pane
+
+
+def lookup_caller(uuid: str, terminal: str) -> int:
+    try:
+        entries = list_sessions()
+    except ItermNoAnswer as error:
+        raise Refused(CALLER_REFUSALS["R9"].format(category=error)) from None
+    return _caller_pane(entries, uuid, terminal).window_id
+
+
+def caller_pin(process: ItermProcess, entries: list[SessionEntry], uuid: str, terminal: str) -> Pin:
+    pane = _caller_pane(entries, uuid, terminal)
+    return Pin(process, pane.window_id, uuid, terminal)
+
+
 def session_pin(process: ItermProcess, entries: list[SessionEntry], session_id: str) -> Pin | None:
     """Count matches before checking the terminal. Even a pane without a tty counts."""
     matches = [entry for entry in entries if entry.session_id == session_id]
@@ -1407,6 +1472,10 @@ def _check_part(fields: dict) -> str:
 
 def pin_check(part1: str, pin: Pin) -> str:
     return _check_part(dict(part1=part1, pin=asdict(pin)))
+
+
+def caller_pin_check(part1: str, key: CallerKey, process: ItermProcess) -> str:
+    return _check_part(dict(part1=part1, key=asdict(key), process=asdict(process)))
 
 
 def parse_value(text: str) -> tuple[str, str | None] | None:
