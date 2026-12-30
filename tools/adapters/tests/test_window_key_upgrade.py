@@ -92,6 +92,29 @@ class HostKeyTests(unittest.TestCase):
     def stable(self, pid, ticks):
         return f"cc-{pid}-l{ticks}-{BOOT}"
 
+    def test_linux_direct_match(self):
+        for case, start in (("ticks", "30"), ("legacy", BEFORE)):
+            with self.subTest(case=case), self.proc():
+                self.record(12, start)
+                found = self.identity(home=self.home)
+                self.assertEqual((found.pid, found.key, found.source), (12, self.stable(12, 30), "host-record"))
+                self.assertIs(getattr(found, "direct_match", None), True)
+
+    def test_mismatch_with_exact_record_has_no_direct_match(self):
+        with self.subTest(case="macos"), self.macos_rule4():
+            key = f"cc-12-{window.lstart_epoch(BEFORE)}"
+            self.write(key, seat="inner")
+            found = self.identity(home=self.home)
+            self.assertEqual((found.pid, found.key, found.source), (12, key, "host-record"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+        with self.subTest(case="linux"), self.proc():
+            self.record(12, "31")
+            key = self.stable(12, 30)
+            self.write(key, seat="inner")
+            found = self.identity(home=self.home)
+            self.assertEqual((found.pid, found.key, found.source), (12, key, "host-record"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+
     def test_lstart_key_step_and_exact_record(self):
         with self.proc():
             before = self.identity()

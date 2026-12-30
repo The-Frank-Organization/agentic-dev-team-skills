@@ -20,7 +20,7 @@ import os
 import select
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal, Mapping
 from uuid import UUID
@@ -40,6 +40,7 @@ class Window:
     thread_id: str | None
     source: Literal["host-record", "host-record-unreadable", "structural", "thread"]
     start_id: str | None = None
+    direct_match: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -286,7 +287,7 @@ def _ancestry(pid: int, process_table: ProcessTable):
     return chain
 
 
-def _claude_window(pid, lstart, row, source) -> Window | Unresolved:
+def _claude_window(pid, lstart, row, source, *, direct_match: bool = False) -> Window | Unresolved:
     """Derive the only key used by connect, resolver and monitor."""
     if isinstance(row, LinuxProcessRow):
         if row.start_id is None:
@@ -302,7 +303,7 @@ def _claude_window(pid, lstart, row, source) -> Window | Unresolved:
         start_id = None
     return Window(
         "claude-code", key, pid, " ".join(lstart.split()) if lstart else None,
-        None, source, start_id=start_id,
+        None, source, start_id=start_id, direct_match=direct_match,
     )
 
 
@@ -335,7 +336,7 @@ def window_identity(
         if match is None:
             return Unresolved("identity-unreadable")
         if match:
-            return _claude_window(proc, lstart, row, "host-record")
+            return _claude_window(proc, lstart, row, "host-record", direct_match=True)
         # A mismatched host record must not lend the caller an outer window's seat.
         candidate = _claude_window(proc, lstart, row, "host-record")
         if isinstance(candidate, Unresolved):

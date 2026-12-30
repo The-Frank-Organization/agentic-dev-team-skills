@@ -73,6 +73,47 @@ class HostRecordTests(WindowTestCase):
         16: (1, "claude", UTC_START),
     }
 
+    def test_direct_match_on_macos(self):
+        self.record(14)
+        found = self.identity(Table(self.CHAIN), 10)
+        self.assertEqual((found.pid, found.source), (14, "host-record"))
+        self.assertIs(getattr(found, "direct_match", None), True)
+
+    def test_direct_match_of_an_outer_process(self):
+        self.record(16)
+        for case in ("absent", "wrong-pid"):
+            with self.subTest(case=case):
+                if case == "wrong-pid":
+                    self.record(14, raw=json.dumps({"pid": 15, "procStart": UTC_START, "sessionId": "s-15"}))
+                found = self.identity(Table(self.CHAIN), 10)
+                self.assertEqual((found.pid, found.source), (16, "host-record"))
+                self.assertIs(getattr(found, "direct_match", None), True)
+
+    def test_unproved_windows_have_no_direct_match(self):
+        with self.subTest(case="structural"):
+            found = self.identity(Table(self.CHAIN), 10)
+            self.assertEqual((found.pid, found.source), (14, "structural"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+        with self.subTest(case="unreadable"):
+            self.record(14, raw="{not json")
+            found = self.identity(Table(self.CHAIN), 10)
+            self.assertEqual((found.pid, found.source), (14, "host-record-unreadable"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+        with self.subTest(case="codex"):
+            found = self.identity(Table(self.CHAIN), 10, {"CODEX_THREAD_ID": "thread-1"})
+            self.assertEqual((found.thread_id, found.source), ("thread-1", "thread"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+
+    def test_direct_match_keeps_comparison_and_position(self):
+        fields = ("claude-code", "cc-14", 14, UTC_START, None, "host-record", "linux:boot:30")
+        found = window.Window(*fields)
+        self.assertEqual((found.host, found.key, found.pid, found.proc_start_utc,
+                          found.thread_id, found.source, found.start_id), fields)
+        self.assertIs(getattr(found, "direct_match", None), False)
+        direct = window.Window(*fields, direct_match=True)
+        self.assertIs(found == direct, True)
+        self.assertEqual(hash(found), hash(direct))
+
     def test_host_record_picks_agent_process(self):
         self.record(14)
         w = self.identity(Table(self.CHAIN), 10)
