@@ -218,6 +218,133 @@ The defaults are make `claude`, model and effort `default`, and mode `stock`.
 Mode `stock` adds no flag, so the client's own permission settings decide what runs without a prompt.
 A value left at `default` adds no flag to the command line.
 
+## New teams
+
+Use this procedure only for new pair teams under one existing parent.
+For an issued seat, use the ordinary seat file with `table` and `open`.
+If this project was restored from a backup, check first which teams existed.
+A team that is missing from the backup looks new.
+Stop until the operator checks the teams.
+The claim protects only the current store.
+
+### Prepare the file
+
+The parent team's top Planner prepares the file.
+Use one file per parent.
+For example, this file names two new teams and a saved choice for one Planner.
+
+```text
+new teams in project PROJECT
+parent v3.orchestrator-planner@PROJECT
+v3-kit adt-orchestrator:pair-planner
+v3-store adt-orchestrator:pair-planner
+choice v3-kit.planner@PROJECT make=codex mode=stock
+```
+
+Copy the full parent address from the parent's claim or connect answer.
+The second line is `parent TEAM.ROLE@PROJECT` for the same project.
+The role must be `orchestrator-planner`, `domain-planner` or `master-planner`.
+If another session prepares the file, ask the operator to check the project, team and role.
+Check the project separately.
+The seat list for that project shows the team and role but omits the project name.
+The claim checks the team name and requires an open parent team.
+It cannot confirm the parent's role.
+
+Each row is `TEAM SKILL`.
+Use only `adt-orchestrator:pair-planner` or `adt-master:pair-planner`.
+Each new seat has the address `TEAM.planner@PROJECT`.
+Do not include a key path.
+Do not include the parent or list a team twice.
+Leave out every team that exists, including closed teams and teams with vacant seats.
+Use the same choice lines as for issued seats with the full Planner address.
+The script cannot check which teams exist.
+It calls no service and makes no claim.
+
+### Confirm and open
+
+1. Show the table with `python3 <skill-folder>/iterm_seats.py table-new FILE --repo REPO`.
+   Follow the window choice and change rules in “Procedure”.
+   Do not target a session.
+   Without iTerm, use only a dry run.
+2. Show the table again with the operator's window and all change lines.
+   Check the full address on the `parent:` line with the operator.
+   Check the repository, project, window, team order, full skills and each client's make, model, effort and permission flag.
+   A permission flag gives no work authority.
+   Codex in stock mode can ask for permission in its pane before the claim.
+   Only the operator decides there.
+3. Wait for confirmation of the complete table.
+   Copy `VALUE` from its selection check.
+   The selection check includes the parent address and each skill.
+   Repeat the confirmed window and every change with the same `--set` options in each command.
+   For example, if the operator chose a new window and no other changes, use this dry run.
+   `python3 <skill-folder>/iterm_seats.py open-new FILE --repo REPO --set 'window new' --selection-check VALUE --dry-run`
+4. Check the commands against the confirmed table.
+   On a difference or a refused selection, stop and show a fresh table for confirmation.
+   To open, repeat the dry run without `--dry-run`.
+   The launch adds one tab per team, with one pane and no shell tab.
+   A sent command does not show that a team is claimed.
+   Look at each pane for a refusal.
+
+### In each new Planner's pane
+
+1. Load the row's skill in the project folder.
+   Claim once with `adt seat claim planner --project PROJECT --team TEAM --parent PARENT --new-team`.
+   Use only the parent team name for `PARENT`.
+   Continue only on exit 0 with the address and key path.
+   Do not repeat a claim.
+   If the installed command does not know the flag, stop and report the usage error.
+2. Run `adt connect --key PATH` separately with the printed key path.
+3. File one boot relay for the team's Implementer.
+4. Issue the Implementer with that relay as the pair skill directs.
+   Give the operator the boot-file path on a separate line.
+5. Send one SITREP with `NEEDS: none` to the full parent address.
+   Give your seat address and the last confirmed stage.
+   Do not include a key path in the report.
+
+Continue only after a printed confirmation of each step.
+At a stop or after the report, print these two lines in the pane without a key path.
+
+```text
+last confirmed stage for TEAM.planner@PROJECT: STAGE
+next step: STEP, RESULT
+```
+
+- STAGE is the last confirmed stage in this order — none, claimed, connected, boot relay filed, Implementer issued, reported.
+- STEP is the first unconfirmed step in this order — claim, connect, boot relay, issue, report.
+  After `reported`, replace the second line with `next step: wait for a dispatch`.
+- For a claim, use `refused (CODE)` only for `team_exists`, `seat_unknown`, `project_held`, `invalid_args`, `endpoint_not_selected`, `ready_file_invalid`, `ready_file_mismatch`, `not_performed`, `endpoint_mismatch` or a usage error with exit 2.
+  Use the printed code or `exit 2` for a usage error.
+  Each other claim error leaves the result unknown.
+- For later steps, only a printed refusal with a code proves refusal.
+  At any step, `unknown`, `handler_fault`, `runtime_not_ready` with exit 75, a closed connection, a timeout or no answer cannot prove refusal.
+  Use `not confirmed, it may have worked` for any unconfirmed result.
+  Append the code or exit status in parentheses if available.
+
+Stop after both lines.
+Do not repeat a step or start another session.
+A lost answer does not prove that the step failed.
+
+### Recover after a partial launch
+
+Only teams under `not sent` qualify for recovery.
+Leave the created tabs open.
+Leave out every team under `commands sent` or `outcome unknown`.
+An empty pane can still start later.
+The operator decides what to do about an unknown result or a lost key path.
+Never launch a claimed team again here.
+Use the ordinary seat file for its issued seats.
+
+1. Ask for the window again.
+   Show a new `table-new FILE --repo REPO --each-team` table with the same project, parent, skills and choices.
+   Use `--set` to exclude every team except the remaining teams under `not sent`.
+   Exclude new additions and every team already opened during recovery.
+2. Wait for confirmation of this table.
+   Use its selection check and the same change lines for the dry run and open.
+3. Run `open-new FILE --repo REPO --team TEAM` with those changes, `--selection-check VALUE` and `--dry-run`.
+   After checking the command, repeat it without `--dry-run` for that team only.
+   Recover one team at a time.
+   Before the next team, return to step 1.
+
 ## Each pane
 
 Each pane starts in the repository folder and runs its client with the seat's start prompt as its first prompt.

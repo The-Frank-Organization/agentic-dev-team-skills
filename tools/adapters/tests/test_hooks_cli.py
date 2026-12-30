@@ -116,6 +116,29 @@ class HooksCliTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_status_with_a_setting_in_the_last_worktree(self):
+        def git(repo, *args):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+        git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--allow-empty", "-m", "fixture")
+        for name in ("second", "first"):
+            git(self.checkout, "worktree", "add", "--quiet", "--detach", str(self.scratch / name))
+        git(self.checkout, "config", "extensions.worktreeConfig", "true")
+        git(self.scratch / "second", "config", "--worktree", "core.hooksPath", "elsewhere")
+
+        path = str(self.checkout)
+        expected = (
+            f"{'checkout':<{len(path)}}  reference-transaction  pre-push        registration\n"
+            f"{path}  not registered, hooks not working: "
+            "This checkout's Git runs hooks from elsewhere, set in worktree. "
+            "The kit only installs its hooks into the checkout's own hooks folder. Nothing changed.\n"
+            f"  remedy: Move these hooks into {self.folder} and remove the setting, then run this again.\n"
+        )
+        self.assertEqual(self.call("status", path), (0, expected, ""))
+        self.assertEqual(self.route.calls, [str(self.common)])
+        self.load_lock.assert_not_called()
+
     def test_bare_status_equals_explicit_checkout(self):
         self.install_fixture_hooks()
         self.route.answer = {"registered": "true", "open_on_inode": "true"}

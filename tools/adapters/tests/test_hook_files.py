@@ -4,6 +4,7 @@ import contextlib
 import errno
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import shlex
@@ -18,6 +19,7 @@ import unittest
 from unittest import mock
 
 from relay_engine import slips
+from relay_engine.tests.wait_support import wait_until
 from tools.adapters import hook_files as hooks
 from tools.adapters.tests.account_fixture import use_account
 
@@ -99,6 +101,121 @@ class HookFileTests(unittest.TestCase):
         self.git("worktree", "add", "--quiet", "--detach", str(path), repo=self.repo)
         return path
 
+    def add_worktrees(self, count):
+        # Use the opposite of the expected read order.
+        names = [f"wt{i:02d}" for i in range(count)]
+        self.linked(names[-1])
+        for name in reversed(names[:-1]):
+            self.git("worktree", "add", "--quiet", "--detach", str(self.scratch / name),
+                     repo=self.repo)
+        return (".", *(f"worktrees/{name}" for name in names))
+
+    def log_git(self, action=""):
+        log = self.scratch / "git.log"
+        log.write_bytes(b"")
+        return (f'printf "%s\\0" "$@" "" >> {shlex.quote(str(log))}\n'
+                f'{action}\nexec {shlex.quote(GIT)} "$@"')
+
+    def assert_git_calls(self, folders, *, scope=False):
+        calls = [("--version",)]
+        for folder in folders:
+            calls.append((f"--git-dir={folder}", "config", "--type=path", "--get", "core.hooksPath"))
+        if scope:
+            calls.append((f"--git-dir={folders[-1]}", "config", "--show-scope", "--type=path",
+                          "--get-all", "core.hooksPath"))
+        expected = b"".join(b"\0".join(map(os.fsencode, args)) + b"\0\0" for args in calls)
+        self.assertEqual((self.scratch / "git.log").read_bytes(), expected)
+
+    def assert_one_reader(self, folders):
+        with self.fake_git(self.log_git()), mock.patch.object(
+                hooks, "_start_child", wraps=hooks._start_child) as start:
+            result = hooks.inspect_hooks(self.held)
+        self.assertEqual(result, hooks.HooksState(hooks.HOOK_NAMES, ()))
+        self.assert_git_calls(folders)
+        self.assertEqual(start.call_count, 2)
+
+    def test_many_worktrees_use_one_reader(self):
+        self.assert_one_reader((".",))
+        self.assert_one_reader(self.add_worktrees(12))
+
+    def test_setting_in_the_last_worktree(self):
+        folders = self.add_worktrees(12)
+        self.config("extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "elsewhere", repo=self.scratch / "wt11")
+        expected = hooks.HooksDirElsewhere("worktrees/wt11", "worktree", "elsewhere")
+        for operation in (hooks.inspect_hooks, hooks.install_hooks):
+            with self.fake_git(self.log_git()):
+                self.assertEqual(operation(self.held), expected)
+            self.assert_git_calls(folders, scope=True)
+            self.assertFalse(self.folder.exists())
+
+    def test_first_refusal_ends_the_reads(self):
+        folders = self.add_worktrees(4)
+        self.config("extensions.worktreeConfig", "true")
+        self.git("config", "--worktree", "core.hooksPath", "elsewhere", repo=self.scratch / "wt00")
+        with self.fake_git(self.log_git()):
+            self.assertEqual(hooks.inspect_hooks(self.held),
+                             hooks.HooksDirElsewhere("worktrees/wt00", "worktree", "elsewhere"))
+        self.assert_git_calls(folders[:2], scope=True)
+
+        fail = 'if [ "$1" = --git-dir=worktrees/wt00 ]; then echo unreadable >&2; exit 128; fi'
+        with self.fake_git(self.log_git(fail)):
+            self.assertEqual(hooks.inspect_hooks(self.held), hooks.HooksUnreadable("unreadable"))
+        self.assert_git_calls(folders[:2])
+
+        # The main folder must still be readable when the list exceeds the argument limit.
+        self.config("core.hooksPath", "main-hooks")
+        large = (".", *(f"worktrees/{i:0240d}" for i in range(30000)))
+        with mock.patch.object(hooks, "_git_dirs", return_value=large), self.fake_git(self.log_git()):
+            self.assertEqual(hooks.inspect_hooks(self.held),
+                             hooks.HooksDirElsewhere(".", "local", "main-hooks"))
+        self.assert_git_calls((".",), scope=True)
+
+    def test_own_folder_in_every_worktree(self):
+        folders = self.add_worktrees(3)
+        self.config("core.hooksPath", str(self.folder))
+        self.assert_one_reader(folders)
+
+    def test_setting_keeps_its_bytes(self):
+        value = os.fsdecode(b"other-\xff")
+        self.config("core.hooksPath", value)
+        self.assertEqual(hooks.inspect_hooks(self.held), hooks.HooksDirElsewhere(".", "local", value))
+
+    def test_old_git_comes_before_the_folder_list(self):
+        (self.common / "worktrees").symlink_to(self.home)
+        with self.git_reporting("2.46.9"):
+            self.assertEqual(hooks.inspect_hooks(self.held), hooks.GitTooOld("2.46.9"))
+        with self.git_reporting("2.47.0"):
+            self.assertIsInstance(hooks.inspect_hooks(self.held), hooks.HooksUnreadable)
+
+    def test_git_lost_after_the_version(self):
+        launcher = self.scratch / "bin" / "git"
+        before = self.snapshot(self.folder)
+
+        def decide(operation, remove):
+            action = ('if [ "$1" = --version ]; then\n'
+                      '    echo "git version 2.47.0"\n'
+                      f'    {remove}\n'
+                      '    exit 0\nfi')
+            self.executable(launcher, self.log_git(action))
+            with mock.patch.dict(os.environ, PATH=str(launcher.parent)), mock.patch.object(
+                    hooks, "_start_child", wraps=hooks._start_child) as start:
+                result = operation(self.held)
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(self.snapshot(self.folder), before)
+            return result
+
+        with self.subTest(case="a"):
+            results = []
+            for operation in (hooks.inspect_hooks, hooks.install_hooks):
+                results.append(decide(operation, '/bin/rm "$0"'))
+                self.assertFalse(launcher.exists())
+                self.assert_git_calls(())
+            self.assertEqual(results, [hooks.HooksUnreadable("git config gave no answer")] * 2)
+        with self.subTest(case="b"):
+            self.assertEqual(decide(hooks.inspect_hooks, ":"), hooks.HooksState(hooks.HOOK_NAMES, ()))
+            self.assert_git_calls((".",))
+
     def test_absent_default_does_not_redirect(self):
         elsewhere = self.scratch / "external"
         self.executable(elsewhere / "pre-push", "exit 7")
@@ -146,23 +263,175 @@ class HookFileTests(unittest.TestCase):
         self.assertEqual(hooks.inspect_hooks(self.held),
                          hooks.HooksDirElsewhere("worktrees/linked", "worktree", "worktree-hooks"))
 
-    def assert_deadline(self, call, is_resolve):
-        pidfile = self.scratch / "git.pid"
-        version = 'if [ "$1" = --version ]; then echo "git version 2.50.1"; exit 0; fi'
-        body = f'{version}\nprintf "%s\\n" "$$" > {shlex.quote(str(pidfile))}\nexec /bin/sleep 30'
+    def test_broken_reader_is_unreadable(self):
+        stop = dict(index=0, code=0, value="6162", message="")
+        # The clone has only ".". Change one field or the exit status at a time.
+        cases = [
+            ("", 0), ("{", 0), ("true", 0), ("[]", 0),
+            (json.dumps({"count": "1"}), 0),
+            (json.dumps(dict(stop, code=False)), 0),
+            (json.dumps(dict(stop, value="zz")), 0),
+            (json.dumps(dict(stop, message=None)), 0),
+            (json.dumps({"count": 1, "index": 0}), 0),
+            *[(json.dumps({"count": value}), 0) for value in (True, 0, 2)],
+            *[(json.dumps(dict(stop, index=value)), 0) for value in (False, -1, 1)],
+            (json.dumps({"count": 1}), 1), ("reader failed", 1),
+        ]
+        before = self.snapshot(self.folder)
+        for answer, code in cases:
+            with self.subTest(answer=answer, code=code):
+                script = f"import sys; sys.stdout.write({answer!r}); sys.exit({code})"
+                with mock.patch.object(hooks, "_READ_SETTINGS", script):
+                    result = hooks.install_hooks(self.held)
+                self.assertEqual(self.snapshot(self.folder), before)
+                self.assertEqual(result, hooks.HooksUnreadable("git config gave no answer"))
+
+    @contextlib.contextmanager
+    def observe_reader(self, pidfile, *, interrupt=False, reader_file=None):
+        start_child, killpg = hooks._start_child, os.killpg
+        readers, signals = [], []
+
+        def pid_record():
+            if pidfile.exists():
+                record = pidfile.read_text()
+                if record.endswith("\n"):
+                    return int(record)
+
+        def in_group(reader):
+            pid = pid_record()
+            self.assertIsNotNone(pid)
+            self.assertIsNone(reader.returncode)
+            self.assertNotEqual(reader.pid, os.getpgrp())
+            self.assertEqual(os.getpgid(reader.pid), reader.pid)
+            self.assertEqual(os.getpgid(pid), reader.pid)
+            os.kill(pid, 0)
+
+        def start(code, *args, **kwargs):
+            child = start_child(code, *args, **kwargs)
+            if code == hooks._READ_SETTINGS:
+                readers.append(child)
+                if reader_file is not None:
+                    # Git cannot start until communicate sends the folder list.
+                    try:
+                        with reader_file.open("xb") as record:
+                            record.write(str(child.pid).encode())
+                    except BaseException:
+                        with child:
+                            child.kill()
+                        raise
+                if interrupt:
+                    def communicate(input, timeout):
+                        child.stdin.write(input)
+                        child.stdin.close()
+                        wait_until(pid_record, describe=lambda: f"Git PID in {pidfile}: {pid_record()}")
+                        in_group(child)
+                        raise KeyboardInterrupt
+                    child.communicate = communicate
+            return child
+
+        def signal_group(group, sig):
+            reader, = readers
+            try:
+                self.assertEqual(group, reader.pid)
+                self.assertEqual(sig, signal.SIGKILL)
+                in_group(reader)
+                killpg(group, sig)
+            except BaseException:
+                # Never leave a stopped child inside Popen.__exit__ on a failed assertion.
+                if reader.returncode is None:
+                    reader.kill()
+                raise
+            signals.append((group, sig))
+
+        def gone():
+            pid = pid_record()
+            if pid is None:
+                return True
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        try:
+            with mock.patch.object(hooks, "_start_child", start), mock.patch.object(os, "killpg", signal_group):
+                yield readers, signals
+        finally:
+            # In a control that kills only the reader, let its orphan end on its own.
+            wait_until(gone, describe=lambda: f"Git PID {pid_record()} still exists")
+
+    def test_deadline_stops_reader_and_git(self):
+        folders = self.add_worktrees(4)
+        for stop in (False, True):
+            with self.subTest(case="b" if stop else "a"):
+                result = self.assert_deadline(lambda: hooks.install_hooks(self.held), False, stop=stop)
+                self.assertEqual(result, hooks.HooksUnreadable("git hooks directory decision timed out"))
+                self.assert_git_calls(folders[:3])
+
+    def test_interrupt_stops_reader_and_git(self):
+        folders = self.add_worktrees(1)
+        pidfile = self.scratch / "interrupt.pid"
+        action = (f'if [ "$1" = --git-dir=worktrees/wt00 ]; then\n'
+                  f'printf "%s\\n" "$$" > {shlex.quote(str(pidfile))}\n'
+                  'exec /bin/sleep 30\nfi')
         survivor = subprocess.Popen(["/bin/sleep", "30"])
         try:
-            with self.fake_git(body):
+            with self.fake_git(self.log_git(action)), self.observe_reader(pidfile, interrupt=True) as record:
+                with self.assertRaises(KeyboardInterrupt):
+                    hooks.install_hooks(self.held)
+                (reader,), signals = record
+                self.assertEqual(signals, [(reader.pid, signal.SIGKILL)])
+                self.assertEqual(reader.returncode, -signal.SIGKILL)
+                self.assertIsNone(survivor.poll())
+                self.assertFalse(self.folder.exists())
+                self.assert_git_calls(folders)
+        finally:
+            survivor.terminate()
+            survivor.wait()
+
+    def assert_deadline(self, call, is_resolve, *, stop=None):
+        pidfile = self.scratch / "git.pid"
+        pidfile.unlink(missing_ok=True)
+        version = 'if [ "$1" = --version ]; then echo "git version 2.50.1"; exit 0; fi'
+        pause = ""
+        reader_file = self.scratch / "stopped-reader.pid" if stop else None
+        if stop:
+            import sys
+
+            # The private record identifies the test's child. Check the group before STOP.
+            probe = (
+                "import os, sys\n"
+                "reader = int(sys.argv[1])\n"
+                "with open(sys.argv[2], 'rb') as record:\n"
+                "    if record.read() != str(reader).encode(): sys.exit(125)\n"
+                "if os.getpgid(reader) != reader: sys.exit(125)"
+            )
+            pause = (f'{shlex.quote(sys.executable)} -I -S -B -c {shlex.quote(probe)} '
+                     f'"$PPID" {shlex.quote(str(reader_file))} || exit 125\n'
+                     'kill -STOP "$PPID" || exit 125\n')
+        hang = f'printf "%s\\n" "$$" > {shlex.quote(str(pidfile))}\n{pause}\nexec /bin/sleep 30'
+        if stop is None:
+            body = f"{version}\n{hang}"
+        else:
+            body = self.log_git(f'if [ "$1" = --git-dir=worktrees/wt01 ]; then\n{hang}\nfi')
+        survivor = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            with self.fake_git(body), self.observe_reader(pidfile, reader_file=reader_file) as (readers, signals):
                 start = time.monotonic()
                 result = call()
                 elapsed = time.monotonic() - start
+                if not stop:
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(int(pidfile.read_text()), 0)
+                if stop is not None:
+                    reader, = readers
+                    self.assertEqual(reader.returncode, -signal.SIGKILL if stop else 0)
+                    self.assertEqual(signals, [(reader.pid, signal.SIGKILL)] if stop else [])
+                self.assertIsNone(survivor.poll())
             kind = "git_no_answer" if is_resolve else "hooks_unreadable"
             self.assertEqual(result.kind, kind)
             self.assertGreaterEqual(elapsed, 9.0)
             self.assertLess(elapsed, 13.0)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(int(pidfile.read_text()), 0)
-            self.assertIsNone(survivor.poll())
             os.fstat(self.held)
             self.assertFalse(self.folder.exists())
             return result

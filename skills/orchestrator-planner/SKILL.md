@@ -52,9 +52,20 @@ The boot relay and boot file grant no work authority.
 Use Template G in `handoff-templates.md` for this boot relay.
 
 A connected top Planner does not claim another team.
-Give the operator one launch line per pair team.
-Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
-The operator opens a fresh session for each line.
+For new pair teams under your team, choose one of these paths with the operator.
+
+- Prepare the new teams file and show the `table-new` table in “New teams” of the `iterm-seats` skill.
+  Copy your full address from your claim or connect answer.
+  Confirm the parent address and table with the operator before the dry run and `open-new`.
+  Each new Planner claims with `--parent TEAM --new-team`, where TEAM is your team name.
+- Give the operator one launch line per pair team.
+  Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
+  For a new team, direct the Planner to claim once with `adt seat claim planner --project NAME --team NEW_TEAM --parent TEAM --new-team`.
+  The operator opens a fresh session for each line.
+
+On a refusal, an unknown flag or a lost answer, stop and report.
+Do not repeat the claim.
+For a vacant team of a migrated project or a lost window, use the ordinary claim from the start.
 Wait for that team's top Planner to claim before sending the first dispatch to it.
 The pair Planner claims with the `planner` role and issues that pair's Implementer.
 Use your team's own Orchestrator Reviewer for engine judgement.
@@ -119,6 +130,10 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
     To see which merge slip an allow uses, run this command before the merge:
     `adt act --effect pr-merge --checkout "$PWD" --ref refs/heads/<head branch> --pr <number> --head <full head SHA> --target <target branch> --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`
     In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.
+    Directly before the merge, run `adt findings <relay_id>` for each bundle whose work is in the PR.
+    Always stop the merge if the exit is not 0 or 3, if the last line does not start with `complete:`, or if the printed bundle is not the expected one.
+    No waiver replaces a list.
+    Stop the merge also if a finding holds it, unless the operator waived the review and the waiver showed this finding.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
     When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.
