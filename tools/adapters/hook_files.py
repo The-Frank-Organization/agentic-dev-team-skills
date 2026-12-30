@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -227,6 +228,62 @@ os.close(fd)
 os.execvp("git", ["git", *sys.argv[2:]])
 """
 
+_READ_SETTINGS = r"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+fd, deadline, device, inode = sys.argv[1:]
+os.fchdir(int(fd))
+os.close(int(fd))
+deadline = float(deadline)
+held = (int(device), int(inode))
+
+
+def own_hooks(value):
+    path = value.rstrip(b"/")
+    if not os.path.isabs(path) or os.path.basename(path) != b"hooks":
+        return False
+    try:
+        parent = os.stat(os.path.dirname(path))
+    except OSError:
+        return False
+    return (parent.st_dev, parent.st_ino) == held
+
+
+def read_settings():
+    folders = sys.stdin.buffer.read().split(b"\0")
+    if folders.pop() or not all(folders):
+        sys.exit(1)
+    for index, folder in enumerate(folders):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"timeout": True}
+        try:
+            result = subprocess.run(
+                [b"git", b"--git-dir=" + folder, b"config", b"--type=path", b"--get", b"core.hooksPath"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining,
+            )
+        except subprocess.TimeoutExpired:
+            return {"timeout": True}
+        except OSError:
+            sys.exit(1)
+        value = result.stdout.removesuffix(b"\n")
+        message = result.stderr.removesuffix(b"\n")
+        if result.returncode == 1 and not value and not message:
+            continue
+        if result.returncode == 0 and own_hooks(value):
+            continue
+        return {"index": index, "code": result.returncode, "value": value.hex(), "message": message.hex()}
+    return {"count": len(folders)}
+
+
+print(json.dumps(read_settings()))
+"""
+
+
 _RESOLVE_GIT = """
 import json
 import os
@@ -271,21 +328,34 @@ def _git_env() -> dict[str, str]:
     return env
 
 
-def _start_child(code: str, args: tuple[str, ...], pass_fds: tuple[int, ...] = ()) -> subprocess.Popen:
+def _start_child(
+    code: str, args: tuple[str, ...], pass_fds: tuple[int, ...] = (), *, own_group: bool = False,
+) -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, "-I", "-S", "-B", "-c", code, *args],
-        env=_git_env(), pass_fds=pass_fds, stdin=subprocess.DEVNULL,
+        env=_git_env(), pass_fds=pass_fds, process_group=0 if own_group else None,
+        stdin=subprocess.PIPE if own_group else subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 
 
-def _finish_child(child: subprocess.Popen, deadline: float) -> tuple[int, bytes, bytes]:
+def _finish_child(
+    child: subprocess.Popen, deadline: float, *, names: bytes | None = None,
+) -> tuple[int, bytes, bytes]:
     with child:
         try:
-            stdout, stderr = child.communicate(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+            stdout, stderr = child.communicate(input=names, timeout=max(0, deadline - time.monotonic()))
+        except BaseException as exc:
+            # Only the reader has a pipe and leads a group. communicate can reap it on Ctrl-C.
+            if names is not None and child.returncode is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    child.kill()
+                child.wait()
+            elif isinstance(exc, subprocess.TimeoutExpired):
+                child.kill()
+                child.wait()
             raise
         return child.returncode, stdout, stderr
 
@@ -343,15 +413,42 @@ def _git_dirs(held_fd: int) -> tuple[str, ...]:
     return (".", *(f"worktrees/{name}" for name in names))
 
 
-def _is_own_hooks(value: str, held: os.stat_result) -> bool:
-    path = value.rstrip("/")
-    if not os.path.isabs(path) or os.path.basename(path) != "hooks":
-        return False
+def _first_setting(
+    held_fd: int, deadline: float, git_dirs: tuple[str, ...],
+) -> tuple[str, int, str, str] | HooksUnreadable | None:
+    names = b"".join(os.fsencode(folder) + b"\0" for folder in git_dirs)
+    if time.monotonic() >= deadline:
+        raise subprocess.TimeoutExpired("git", DECISION_CHILD_S)
+    anchor = os.open(".", _DIRECTORY, dir_fd=held_fd)
     try:
-        parent = os.stat(os.path.dirname(path))
-    except OSError:
-        return False
-    return (parent.st_dev, parent.st_ino) == (held.st_dev, held.st_ino)
+        held = os.fstat(anchor)
+        args = (str(anchor), str(deadline - 0.2), str(held.st_dev), str(held.st_ino))
+        child = _start_child(_READ_SETTINGS, args, (anchor,), own_group=True)
+    finally:
+        os.close(anchor)
+    code, stdout, _ = _finish_child(child, deadline, names=names)
+    broken = HooksUnreadable("git config gave no answer")
+    if code != 0:
+        return broken
+    try:
+        answer = json.loads(stdout)
+        if not isinstance(answer, dict):
+            return broken
+        if answer.keys() == {"timeout"} and answer["timeout"] is True:
+            raise subprocess.TimeoutExpired("git", DECISION_CHILD_S)
+        if answer.keys() == {"count"}:
+            count = answer["count"]
+            return None if type(count) is int and count == len(git_dirs) else broken
+        if answer.keys() != {"index", "code", "value", "message"}:
+            return broken
+        index, status = answer["index"], answer["code"]
+        if type(index) is not int or not 0 <= index < len(git_dirs) or type(status) is not int:
+            return broken
+        value = os.fsdecode(bytes.fromhex(answer["value"]))
+        message = os.fsdecode(bytes.fromhex(answer["message"]))
+        return git_dirs[index], status, value, message
+    except (TypeError, ValueError):
+        return broken
 
 
 def _decide_hooks_folder(held_fd: int) -> HooksDirElsewhere | HooksUnreadable | GitTooOld | None:
@@ -364,36 +461,32 @@ def _decide_hooks_folder(held_fd: int) -> HooksDirElsewhere | HooksUnreadable | 
             return HooksUnreadable(message or version_line or "git --version gave no answer")
         if tuple(map(int, match.groups())) < GIT_FLOOR:
             return GitTooOld(version)
-        held = os.fstat(held_fd)
-        for git_dir in _git_dirs(held_fd):
-            config = (f"--git-dir={git_dir}", "config")
-            code, value, message = _run_anchored(
-                held_fd, deadline, *config, "--type=path", "--get", "core.hooksPath",
-            )
-            if code == 1 and not value and not message:
-                continue
-            if code != 0:
-                return HooksUnreadable(message or value or "git config gave no answer")
-            if _is_own_hooks(value, held):
-                continue
-            code, scoped, message = _run_anchored(
-                held_fd, deadline, *config, "--show-scope", "--type=path", "--get-all",
-                "core.hooksPath",
-            )
-            # Strip the selected value before reading its scope. A newline in
-            # the value can otherwise be mistaken for the start of a record.
-            if code != 0 or not scoped.endswith(value):
-                return HooksUnreadable(message or "git config gave no scope for core.hooksPath")
-            scope_tag = scoped.removesuffix(value).rsplit("\n", 1)[-1]
-            scope = re.fullmatch(r"(system|global|local|worktree|command|unknown)\t", scope_tag)
-            if scope is None:
-                return HooksUnreadable("git config gave no scope for core.hooksPath")
-            return HooksDirElsewhere(git_dir, scope[1], value)
+        # Preserve the descriptor check before listing worktrees.
+        os.fstat(held_fd)
+        setting = _first_setting(held_fd, deadline, _git_dirs(held_fd))
+        if setting is None or isinstance(setting, HooksUnreadable):
+            return setting
+        git_dir, code, value, message = setting
+        if code != 0:
+            return HooksUnreadable(message or value or "git config gave no answer")
+        config = (f"--git-dir={git_dir}", "config")
+        code, scoped, message = _run_anchored(
+            held_fd, deadline, *config, "--show-scope", "--type=path", "--get-all",
+            "core.hooksPath",
+        )
+        # Strip the selected value before reading its scope. A newline in
+        # the value can otherwise be mistaken for the start of a record.
+        if code != 0 or not scoped.endswith(value):
+            return HooksUnreadable(message or "git config gave no scope for core.hooksPath")
+        scope_tag = scoped.removesuffix(value).rsplit("\n", 1)[-1]
+        scope = re.fullmatch(r"(system|global|local|worktree|command|unknown)\t", scope_tag)
+        if scope is None:
+            return HooksUnreadable("git config gave no scope for core.hooksPath")
+        return HooksDirElsewhere(git_dir, scope[1], value)
     except subprocess.TimeoutExpired:
         return HooksUnreadable("git hooks directory decision timed out")
     except OSError as exc:
         return HooksUnreadable(str(exc))
-    return None
 
 
 def _open_hooks(held_fd: int) -> int | HooksNotAFolder | None:

@@ -363,6 +363,10 @@ def default_target(present: bool) -> Target:
     return Target("not chosen" if present else "none", None)
 
 
+WINDOW_USAGE = ("use window ID, where ID is the number of a listed iTerm window, "
+                "or use window new, which needs no list")
+
+
 def parse_window(line: str) -> Target:
     words = line.split()
     if words[:2] == ["window", "session"]:
@@ -372,8 +376,7 @@ def parse_window(line: str) -> Target:
             return Target("new", None)
         if re.fullmatch(r"[1-9][0-9]{0,18}", words[1]):
             return Target("chosen", int(words[1]))
-    raise Refused("use window ID, where ID is the number of a listed iTerm window, "
-                  "or use window new, which needs no list")
+    raise Refused(WINDOW_USAGE)
 
 
 class ProcessUnreadable(Exception):
@@ -468,6 +471,36 @@ class Plan:
 
 
 @dataclass(frozen=True)
+class NewTeam:
+    number: int
+    project: str
+    team: str
+    skill: str
+
+    @property
+    def address(self) -> str:
+        return f"{self.team}.planner@{self.project}"
+
+
+@dataclass
+class NewTeams:
+    project: str
+    parent: str
+    rows: list[NewTeam]
+    selection: Plan = field(init=False)
+
+    def __post_init__(self) -> None:
+        # Reuse the issued table's choice and order rules. No row carries a key.
+        seats = [Seat(r.number, r.address, "", r.skill, role="planner", team=r.team, group=r.team,
+                      kind="new teams") for r in self.rows]
+        self.selection = Plan(self.project, seats)
+
+    @property
+    def choices(self) -> dict[str, Choice]:
+        return self.selection.choices
+
+
+@dataclass(frozen=True)
 class Pane:
     address: str
     command: str
@@ -513,12 +546,19 @@ def boot_identity(address: str, boot_path: str) -> tuple[str, str]:
     return address.partition("@")[0], ending[1]
 
 
+def _new_teams_header(head: list[str]) -> bool:
+    return (len(head) == 5 and head[:4] == ["new", "teams", "in", "project"]
+            and len(head[4]) <= PROJECT_LIMIT and bool(NAME_SHAPE.fullmatch(head[4])))
+
+
 def parse_seat_file(text: str) -> Plan:
     """Parse the seat file. A line that gives no pane is kept as a left-out seat with its reason."""
     lines = list(_content_lines(text))
     if not lines:
         raise Refused("the seat file is empty; its first line must be: project PROJECT")
     first, head = lines[0][0], lines[0][1].split()
+    if _new_teams_header(head):
+        raise Refused("this file is for new teams; use table-new and open-new")
     if len(head) != 2 or head[0] != "project" or not NAME_SHAPE.match(head[1]) or len(head[1]) > PROJECT_LIMIT:
         raise Refused(f"line {first} of the seat file must be: project PROJECT")
     project = head[1]
@@ -571,14 +611,19 @@ def parse_seat_file(text: str) -> Plan:
     others = [s for s in seats if s.left_out]
     numbered = [replace(s, number=n) for n, s in enumerate(placed + others, 1)]
     plan = Plan(project=project, seats=numbered)
+    _saved_choices(plan, saved, set(counts), "seat file")
+    return plan
+
+
+def _saved_choices(plan: Plan, saved: list[tuple[int, list[str]]], addresses: set[str], source: str) -> None:
     seen = set()
-    live = {s.address for s in numbered if not s.left_out}
+    live = {s.address for s in plan.seats if not s.left_out}
     for number, words in saved:
         try:
             if not words:
                 raise Refused("a choice line needs an address")
             address, *settings = words
-            if address not in counts or parse_address(address) is None:
+            if address not in addresses or parse_address(address) is None:
                 raise Refused(f"no seat {address} in this file")
             if address in seen:
                 raise Refused(f"a second choice line for {address}")
@@ -591,7 +636,50 @@ def parse_seat_file(text: str) -> Plan:
             if address in live:
                 plan.choices[address] = Choice(**changes)
         except Refused as error:
-            raise Refused(f"line {number} of the seat file: {error}") from error
+            raise Refused(f"line {number} of the {source}: {error}") from error
+
+
+def parse_new_teams(text: str) -> NewTeams:
+    lines = list(_content_lines(text))
+    head = lines[0][1].split() if lines else []
+    if head[:1] == ["project"]:
+        raise Refused("this file is for issued seats; use table and open")
+    if not _new_teams_header(head):
+        raise Refused("the first line of this file must be: new teams in project PROJECT")
+    project = head[4]
+    second = lines[1][1].split() if len(lines) > 1 else []
+    parent = parse_address(second[1]) if len(second) == 2 and second[0] == "parent" else None
+    roles = ("orchestrator-planner", "domain-planner", "master-planner")
+    if not parent or parent[1] not in roles or parent[2] != project:
+        raise Refused("the second line of this file must be: parent TEAM.ROLE@PROJECT, "
+                      "with the role orchestrator-planner, domain-planner or master-planner")
+
+    rows = []
+    saved = []
+    seen = set()
+    for number, line in lines[2:]:
+        words = line.split()
+        if words[0] == "choice":
+            saved.append((number, words[1:]))
+            continue
+        if len(words) != 2:
+            raise Refused(f"line {number}: a new team row is TEAM SKILL, with no key path")
+        team, skill = words
+        if not NAME_SHAPE.fullmatch(team) or len(team) > TEAM_LIMIT:
+            raise Refused(f"line {number}: a team name has at most 64 characters, "
+                          "only a to z, 0 to 9 and -, and starts with a letter or a digit")
+        if skill not in ("adt-orchestrator:pair-planner", "adt-master:pair-planner"):
+            raise Refused(f"line {number}: the skill must be adt-orchestrator:pair-planner or adt-master:pair-planner")
+        if team == parent[0]:
+            raise Refused(f"team {team} is the parent, so it is not new")
+        if team in seen:
+            raise Refused(f"team {team} is named twice")
+        seen.add(team)
+        rows.append(NewTeam(len(rows) + 1, project, team, skill))
+    if not rows:
+        raise Refused("this file has no row for a new team")
+    plan = NewTeams(project, second[1], rows)
+    _saved_choices(plan.selection, saved, {r.address for r in rows}, "new teams file")
     return plan
 
 
@@ -715,7 +803,7 @@ def _changes(words: list[str], *, saved: bool = False) -> dict[str, str | bool]:
     return changes
 
 
-def choice_for(plan: Plan, seat: Seat) -> Choice:
+def choice_for(plan: Plan | NewTeams, seat: Seat | NewTeam) -> Choice:
     return plan.choices.get(seat.address, Choice())
 
 
@@ -1202,6 +1290,56 @@ def start_prompt(plan: Plan, seat: Seat, repo: str, reads: list[str]) -> str:
     return " ".join(" ".join(line.split("\n")) for line in lines)
 
 
+NOT_OPENED = (
+    "team_exists", "seat_unknown", "project_held", "invalid_args", "endpoint_not_selected",
+    "ready_file_invalid", "ready_file_mismatch", "not_performed", "endpoint_mismatch",
+)
+
+
+def new_team_prompt(plan: NewTeams, row: NewTeam, repo: str) -> str:
+    """The new Planner runs the claim in its own session. The launcher has no key."""
+    parent = plan.parent.partition(".")[0]
+    claim = shlex.join(["adt", "seat", "claim", "planner", "--project", plan.project,
+                        "--team", row.team, "--parent", parent, "--new-team"])
+    folder = repo if repo.splitlines() == [repo] else repr(repo)
+    return " ".join([
+        f"You are {row.address}, role planner, in project {plan.project}, under parent team {parent}.",
+        f"Use this project folder literally: `{folder}`.",
+        f"Load the {row.skill} skill.",
+        f"Run this command once: `{claim}`",
+        "Continue only on exit 0 with the address and key path.",
+        "On a refusal, an unknown flag or no confirmation, stop and report in this pane as specified below.",
+        "Do not run a claim again before the operator decides.",
+        "At each step, continue only after a printed confirmation. Otherwise stop before the next step.",
+        "Run adt connect --key PATH as a separate command. Use the key path printed by the claim.",
+        "File one boot relay for the Implementer of your team.",
+        "Issue the Implementer with that relay as the skill directs.",
+        "Give the boot-file path to the operator on a separate line.",
+        f"Send one SITREP with NEEDS: none to {plan.parent}.",
+        f"Include {row.address} and the last confirmed stage. Include no key path.",
+        "At a stop or after the report, print two lines in this pane with no key path.",
+        f"`last confirmed stage for {row.address}: STAGE`",
+        "`next step: STEP, RESULT`",
+        "Use the last stage that a printed answer confirms.",
+        "STAGE: none, claimed, connected, boot relay filed, Implementer issued, reported.",
+        "STEP: claim, connect, boot relay, issue, report.",
+        "Use the first unconfirmed step.",
+        "After reported, use this second line instead: `next step: wait for a dispatch`",
+        "Set RESULT by these rules.",
+        "For the claim, only these answers mean refused (CODE): " + ", ".join(NOT_OPENED)
+        + ", or a usage error with exit 2 (including an unknown flag).",
+        "Every other claim error or missing answer is unknown.",
+        "For CODE use the printed refusal code or exit 2 for a usage error.",
+        "For later steps, only a printed refusal with a code means refused.",
+        "The codes unknown, handler_fault and runtime_not_ready never mean refused.",
+        "Neither a closed connection nor a time limit proves a refusal.",
+        "A step can finish before its answer is lost. A lost answer does not prove a refusal.",
+        "For any other error or a lost answer at any step, use not confirmed, it may have worked.",
+        "Add the code or exit status if available. Put it in parentheses.",
+        "After both lines, stop. Do not repeat a step. Do not start another session.",
+    ])
+
+
 def permission_flag(choice: Choice) -> str | None:
     if choice.mode == "stock":
         return None
@@ -1307,6 +1445,27 @@ def layout(plan: Plan, repo: str, reads: list[str], team: str | None = None, sea
     return tabs
 
 
+def new_team_layout(plan: NewTeams, repo: str, team: str | None) -> list[Tab]:
+    """One Planner pane per included team. Keep the full address for the launch report."""
+    rows = {row.team: row for row in plan.rows}
+    names = team_order(plan.selection)
+    if team is not None:
+        if team not in rows:
+            raise Refused(f"no team {team} in this new teams file")
+        if team not in names:
+            raise Refused(f"team {team} is left out")
+        names = [team]
+    if not names:
+        raise Refused("every team is left out")
+    tabs = []
+    for name in names:
+        row = rows[name]
+        argv = client_argv(choice_for(plan, row), new_team_prompt(plan, row, repo))
+        pane = Pane(row.address, command_line(repo, argv))
+        tabs.append(Tab(name, (pane,), ()))
+    return tabs
+
+
 def osascript_argv(tabs: list[Tab]) -> list[str]:
     """The osascript call: fixed source in -e items, all data after it as argv."""
     return _launch_argv(APPLESCRIPT, [], tabs)
@@ -1390,19 +1549,19 @@ def progress_records(argv: list[str], timeout_s: float) -> tuple[list[str], int 
             return records + [""], 1
 
 
-def classify(records: list[str], exit_code: int | None, seats: list[str], full_launch: bool,
+def classify(records: list[str], exit_code: int | None, seats: list[str], expects_shell: bool,
              session: bool = False) -> LaunchResult:
     """Trust only a contiguous prefix. A stop must be the last record of a run that exited."""
     if len(records) == 1 and exit_code is not None:
         pattern = r"refused (R27)" if session else r"refused (R21|R23)"
         refusal = re.fullmatch(PROGRESS + pattern, records[0])
         if refusal:
-            return LaunchResult((), tuple(seats), (), "not created" if full_launch else "",
+            return LaunchResult((), tuple(seats), (), "not created" if expects_shell else "",
                                 refusal[1], None, False)
 
     written = 0
     attempting = False
-    shell = "outcome unknown" if full_launch else ""
+    shell = "outcome unknown" if expects_shell else ""
     shell_started = False
     category = "no reply in time" if exit_code is None else "lost progress"
     for i, record in enumerate(records):
@@ -1413,7 +1572,7 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
         elif attempting and record == f"{PROGRESS}written {k}":
             written += 1
             attempting = False
-        elif full_launch and written == len(seats) and not shell_started and record == PROGRESS + "shell attempt":
+        elif expects_shell and written == len(seats) and not shell_started and record == PROGRESS + "shell attempt":
             shell_started = True
         elif shell_started and shell != "created" and record == PROGRESS + "shell created":
             shell = "created"
@@ -1433,7 +1592,7 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
                 else:
                     reasons["9021"] = reasons["9023"] = "the chosen window changed"
                 category = reasons.get(number, f"error number {number}")
-                if full_launch and not shell_started:
+                if expects_shell and not shell_started:
                     shell = "not created"
                 return LaunchResult(tuple(seats[:written]), tuple(seats[first_unattempted:]),
                                     tuple(seats[written:first_unattempted]), shell, None, category, False)
@@ -1443,7 +1602,8 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], full_l
     return LaunchResult(tuple(seats[:written]), (), tuple(seats[written:]), shell, None, category, False)
 
 
-def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None) -> str:
+def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None,
+                   *, kind: str = "issued") -> str:
     if result.refused:
         reason = refusal_text(result.refused, target)
         return "iterm-seats: refused: " + reason
@@ -1456,8 +1616,13 @@ def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pi
         panes = "seat pane" if count == 1 else "seat panes"
         tabs = "tab" if seat_tabs == 1 else "tabs"
         shell = ", and the shell tab," if result.shell_tab else ""
-        return (f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {destination}\n"
-                "A sent command does not show that a seat is connected. Look at each pane. A new seat also answers its boot relay. A reopened seat does not answer it again.")
+        if kind == "new teams":
+            note = ("A sent command does not show that a team is claimed. "
+                    "Each new Planner reports to its parent team after it connects. Look at each pane for a refusal.")
+        else:
+            note = ("A sent command does not show that a seat is connected. Look at each pane. "
+                    "A new seat also answers its boot relay. A reopened seat does not answer it again.")
+        return f"commands sent: {count} {panes} in {seat_tabs} {tabs}{shell} in {destination}\n{note}"
 
     lines = [
         f"iterm-seats: stopped after a failure ({result.category})",
@@ -1467,15 +1632,24 @@ def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pi
     ]
     if result.shell_tab:
         lines.append("shell tab: " + result.shell_tab)
-    lines.extend([
-        "The tabs that this run created stay open.",
-        'A sent command does not show that its client runs. Look at the pane of each address under "commands sent".',
-        "Do not open a seat again while its pane runs its client.",
-        'A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
-        "The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.",
-        'For seats under "not sent", show a new table and wait for confirmation.',
-        'Use --seat for each address under "not sent", one at a time.',
-    ])
+    lines.append("The tabs that this run created stay open.")
+    if kind == "new teams":
+        lines.extend([
+            'A sent command does not show that a team is claimed. Look at the pane of each address under "commands sent".',
+            'A team under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
+            "The skill does not open such a team again. A later launch of that team is the operator's decision and needs a new confirmed table.",
+            'For teams under "not sent", show a new table with table-new --each-team and leave out every other team. Wait for confirmation.',
+            'Then use open-new --team TEAM for each team under "not sent", one at a time, with a dry run before each.',
+        ])
+    else:
+        lines.extend([
+            'A sent command does not show that its client runs. Look at the pane of each address under "commands sent".',
+            "Do not open a seat again while its pane runs its client.",
+            'A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.',
+            "The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.",
+            'For seats under "not sent", show a new table and wait for confirmation.',
+            'Use --seat for each address under "not sent", one at a time.',
+        ])
     return "\n".join(lines)
 
 
@@ -1496,6 +1670,16 @@ def window_label(target: Target, pin: Pin | None = None) -> str:
     if target.mode == "none":
         return "none, because iTerm is not present on this host"
     return target.mode
+
+
+def _table_mode(choice: Choice) -> tuple[str, bool]:
+    """Return the mode text and whether this row needs the Codex warning."""
+    if choice.out:
+        return "out", False
+    flag = permission_flag(choice)
+    if flag:
+        return f"bypass: {flag}", False
+    return "stock: no flag", choice.make == "codex"
 
 
 def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None,
@@ -1536,12 +1720,8 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
             out.append(f"{s.number:>2}  {s.name:<{width}}  left out: {s.left_out}")
             continue
         c = choice_for(plan, s)
-        mode = "out"
-        if not c.out:
-            flag = permission_flag(c)
-            mode = f"bypass: {flag}" if flag else "stock: no flag"
-            if c.make == "codex" and not flag:
-                warn = True
+        mode, stock_codex = _table_mode(c)
+        warn = warn or stock_codex
         out.append(
             f"{s.number:>2}  {s.name:<{width}}  {_role_label(s.skill):<17}  {c.make:<6}  {c.model:<8}  {c.effort:<7}  {mode}"
         )
@@ -1554,6 +1734,70 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
         "Change all:    all model=opus effort=high",
         "Leave out:     2 out",
         "Team order:    order " + " ".join(teams(plan)),
+        "Window:        " + example,
+        "Open:          yes",
+    ]
+    return "\n".join(out) + "\n"
+
+
+def new_teams_check(plan: NewTeams, repo: str, scope: str, target: Target) -> str:
+    rows = []
+    for row in sorted(plan.rows, key=lambda r: r.address):
+        choice = choice_for(plan, row)
+        if not choice.out:
+            rows.append(dict(address=row.address, group=row.team, skill=row.skill, make=choice.make,
+                             model=choice.model, effort=choice.effort, mode=choice.mode,
+                             permission_flag=permission_flag(choice)))
+    selection = dict(kind="new teams", parent=plan.parent, project=plan.project, repo=os.path.abspath(repo),
+                     scope=scope, order=team_order(plan.selection), rows=rows, window_mode=target.mode)
+    if target.mode == "chosen":
+        selection["window_id"] = target.window_id
+    return _check_part(selection)
+
+
+def render_new_table(plan: NewTeams, repo: str, scope: str, target: Target,
+                     windows: tuple[list[str], Pin | None, str]) -> str:
+    lines, pin, example = windows
+    width = max([len(row.team) for row in plan.rows] + [24])
+    if target.mode == "not chosen":
+        value = "none, because no window is chosen"
+    else:
+        value = new_teams_check(plan, repo, scope, target)
+        if pin is not None:
+            value += "-" + pin_check(value, pin)
+    opens = "one team for each call, with --team" if scope == "each team" else "one tab for each included team"
+    out = [
+        f"iterm-seats — project {plan.project} — {len(plan.rows)} new teams — window: {window_label(target, pin)}",
+        "team order: " + " ".join(team_order(plan.selection)),
+        "repository: " + os.path.abspath(repo),
+        "parent: " + plan.parent,
+        "If this project was restored from a backup, check first which teams existed. "
+        "A team that is missing from the backup looks new.",
+        "opens: " + opens,
+        "selection check: " + value,
+        "",
+        f"{'#':>2}  {'team':<{width}}  role     {'skill':<29}  {'make':<6}  {'model':<8}  {'effort':<7}  mode",
+    ]
+    warn = False
+    for row in plan.rows:
+        c = choice_for(plan, row)
+        mode, stock_codex = _table_mode(c)
+        warn = warn or stock_codex
+        out.append(f"{row.number:>2}  {row.team:<{width}}  planner  {row.skill:<29}  "
+                   f"{c.make:<6}  {c.model:<8}  {c.effort:<7}  {mode}")
+    out.append("This launch is only for teams that do not exist yet. Leave out every team that exists. "
+               "If you include an existing team, the claim fails. The team stays unchanged.")
+    if warn:
+        out.append("Codex in stock mode can stop and ask for permission before it claims its team. "
+                   "After the launch, look at each Codex pane and decide there. "
+                   "If you allow the command, the same session continues.")
+    out += [
+        "",
+        *lines,
+        "Change a row:  1 make=codex model=gpt-5 effort=high mode=bypass",
+        "Change all:    all model=opus effort=high",
+        "Leave out:     1 out",
+        "Team order:    order " + " ".join(teams(plan.selection)),
         "Window:        " + example,
         "Open:          yes",
     ]
@@ -1590,75 +1834,131 @@ def build_plan(seat_file: str, changes: list[str]) -> Plan:
     return plan
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="iterm_seats.py", description=__doc__.split("\n\n", 1)[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("table", "open"):
-        p = sub.add_parser(name)
-        p.add_argument("seat_file")
-        p.add_argument("--set", action="append", default=[], metavar="LINE", help="one change line, as the table shows")
-        p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
-        only = p.add_mutually_exclusive_group()
-        only.add_argument("--team")
-        if name == "table":
-            only.add_argument("--each-seat", action="store_true")
-            p.add_argument("--sessions", action="store_true", help="list iTerm sessions instead of windows")
-        else:
-            p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
-            p.add_argument("--dry-run", action="store_true")
-            p.add_argument("--selection-check", metavar="VALUE", help="check the selection from the confirmed table")
-            only.add_argument("--seat")
-    args = parser.parse_args(argv)
-    try:
-        plan = build_plan(args.seat_file, args.set)
-        repo = os.path.abspath(args.repo)
-        scope = "all" if args.team is None else f"team {args.team}"
-        if args.command == "table":
-            sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope, sessions=args.sessions))
-            return 0
-        if args.seat is not None:
-            scope = "each seat"
-        target = plan.target or default_target(iterm_present())
-        part1 = selection_check(plan, repo, scope, target)
-        refusal = decide(target, args.selection_check, part1)
-        if refusal:
-            raise Refused(refusal_text(refusal, target))
-        tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
-        pin = None
-        if target.mode == "session":
-            part2 = args.selection_check.split("-")[1]
-            pin = find_session_pin(target.session_id, part1, part2)
-            if not args.dry_run and find_session_pin(target.session_id, part1, part2) != pin:
-                raise Refused(refusal_text("R27", target))
-        elif target.mode == "chosen":
-            part2 = args.selection_check.split("-")[1]
-            pin = find_pin(target.window_id, part1, part2)
-            if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
-                raise Refused(REFUSALS["R23"].format(window=target.window_id))
-    except (Refused, OSError) as error:
-        print(f"iterm-seats: refused: {error}", file=sys.stderr)
-        return 2
-    sys.stdout.write(render_layout(tabs, target, pin))
+def _open_pin(args: argparse.Namespace, target: Target, part1: str) -> Pin | None:
+    pin = None
+    if target.mode == "session":
+        part2 = args.selection_check.split("-")[1]
+        pin = find_session_pin(target.session_id, part1, part2)
+        if not args.dry_run and find_session_pin(target.session_id, part1, part2) != pin:
+            raise Refused(refusal_text("R27", target))
+    elif target.mode == "chosen":
+        part2 = args.selection_check.split("-")[1]
+        pin = find_pin(target.window_id, part1, part2)
+        if not args.dry_run and find_pin(target.window_id, part1, part2) != pin:
+            raise Refused(REFUSALS["R23"].format(window=target.window_id))
+    return pin
+
+
+def _open_layout(plan: Plan | NewTeams, args: argparse.Namespace, tabs: list[Tab],
+                 target: Target, pin: Pin | None) -> int:
+    if args.dry_run or isinstance(plan, Plan):
+        sys.stdout.write(render_layout(tabs, target, pin))
     if args.dry_run:
         print("dry run: nothing opened")
         return 0
     if target.mode == "none" or (target.mode == "new" and not iterm_present()):
         print("iTerm is not present on this host: nothing opened")
         return 0
-    full_launch = args.seat is None and args.team is None
-    seats = launch_targets(plan, tabs)
     if target.mode == "session":
         argv = session_argv(tabs, pin)
     else:
         argv = chosen_argv(tabs, pin) if pin is not None else osascript_argv(tabs)
-    return run_launch(argv, seats, full_launch, target, len(tabs) - int(full_launch), pin)
+    if isinstance(plan, NewTeams):
+        seats = [pane.address for tab in tabs for pane in tab.left + tab.right]
+        return run_launch(argv, seats, False, target, len(tabs), pin, kind="new teams")
+    expects_shell = args.seat is None and args.team is None
+    seats = launch_targets(plan, tabs)
+    return run_launch(argv, seats, expects_shell, target, len(tabs) - int(expects_shell), pin)
 
 
-def run_launch(argv: list[str], seats: list[str], full_launch: bool, target: Target, seat_tabs: int,
-               pin: Pin | None = None) -> int:
+def new_teams_command(args: argparse.Namespace) -> tuple[NewTeams, list[Tab], Target, Pin | None] | None:
+    """Print the table or prepare the launch without calling the writer."""
+    with open(args.team_file, encoding="utf-8") as handle:
+        plan = parse_new_teams(handle.read())
+    for line in args.set:
+        if line.split()[:2] == ["window", "session"]:
+            raise Refused(WINDOW_USAGE)
+        apply_line(plan.selection, line)
+    repo = os.path.abspath(args.repo)
+    present = iterm_present()
+    target = plan.selection.target or default_target(present)
+    if args.command == "table-new":
+        if target.mode == "chosen" and not present:
+            raise Refused(refusal_text("R7", target))
+        scope = "each team" if args.each_team else "all"
+        windows = _table_list(target, False) if present else ([], None, "window new")
+        sys.stdout.write(render_new_table(plan, repo, scope, target, windows))
+        return None
+
+    scope = "each team" if args.team is not None else "all"
+    part1 = new_teams_check(plan, repo, scope, target)
+    refusal = decide(target, args.selection_check, part1)
+    if refusal:
+        raise Refused(refusal_text(refusal, target))
+    tabs = new_team_layout(plan, repo, args.team)
+    pin = _open_pin(args, target, part1)
+    return plan, tabs, target, pin
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="iterm_seats.py", description=__doc__.split("\n\n", 1)[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("table", "open", "table-new", "open-new"):
+        p = sub.add_parser(name)
+        new = name in ("table-new", "open-new")
+        p.add_argument("team_file" if new else "seat_file")
+        p.add_argument("--set", action="append", default=[], metavar="LINE", help="one change line, as the table shows")
+        p.add_argument("--repo", default=os.getcwd(), help="the repository folder; default: the current folder")
+        if name == "table-new":
+            p.add_argument("--each-team", action="store_true")
+            continue
+        only = p.add_mutually_exclusive_group()
+        only.add_argument("--team")
+        if name == "table":
+            only.add_argument("--each-seat", action="store_true")
+            p.add_argument("--sessions", action="store_true", help="list iTerm sessions instead of windows")
+        else:
+            if not new:
+                p.add_argument("--read", action="append", default=[], metavar="RELAY", help="a relay every seat reads")
+            p.add_argument("--dry-run", action="store_true")
+            p.add_argument("--selection-check", metavar="VALUE", help="check the selection from the confirmed table")
+            if not new:
+                only.add_argument("--seat")
+    args = parser.parse_args(argv)
+    try:
+        if args.command in ("table-new", "open-new"):
+            prepared = new_teams_command(args)
+            if prepared is None:
+                return 0
+            plan, tabs, target, pin = prepared
+        else:
+            plan = build_plan(args.seat_file, args.set)
+            repo = os.path.abspath(args.repo)
+            scope = "all" if args.team is None else f"team {args.team}"
+            if args.command == "table":
+                sys.stdout.write(render_table(plan, repo, "each seat" if args.each_seat else scope, sessions=args.sessions))
+                return 0
+            if args.seat is not None:
+                scope = "each seat"
+            target = plan.target or default_target(iterm_present())
+            part1 = selection_check(plan, repo, scope, target)
+            refusal = decide(target, args.selection_check, part1)
+            if refusal:
+                raise Refused(refusal_text(refusal, target))
+            tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
+            pin = _open_pin(args, target, part1)
+    except (Refused, OSError) as error:
+        print(f"iterm-seats: refused: {error}", file=sys.stderr)
+        return 2
+    # Once the writer starts, an OS error cannot prove that nothing opened.
+    return _open_layout(plan, args, tabs, target, pin)
+
+
+def run_launch(argv: list[str], seats: list[str], expects_shell: bool, target: Target, seat_tabs: int,
+               pin: Pin | None = None, *, kind: str = "issued") -> int:
     records, exit_code = progress_records(argv, timeout_s=120)
-    result = classify(records, exit_code, seats, full_launch, session=target.mode == "session")
-    report = render_outcome(result, target, seat_tabs, pin)
+    result = classify(records, exit_code, seats, expects_shell, session=target.mode == "session")
+    report = render_outcome(result, target, seat_tabs, pin, kind=kind)
     print(report, file=sys.stdout if result.complete else sys.stderr)
     if result.refused:
         return 2

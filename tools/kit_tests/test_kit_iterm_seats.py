@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib.util
+import inspect
 import io
 import itertools
 import os
@@ -3072,6 +3073,645 @@ class TestChosenLaunch(ItermSeatsCase):
                          [self.m.ITERM_PROCESSES, "99 stamp", "7741", "abc", "/dev/ttys002"])
 
 
+class TestNewTeamTables(ItermSeatsCase):
+    header = "new teams in project p\nparent v3.orchestrator-planner@p\n"
+    rows = "v3-kit adt-orchestrator:pair-planner\nv3-store adt-orchestrator:pair-planner\n"
+    base = header + rows
+    address = "v3-kit.planner@p"
+    example = base + "choice v3-kit.planner@p make=codex mode=bypass\n"
+    parent_error = ("the second line of this file must be: parent TEAM.ROLE@PROJECT, "
+                    "with the role orchestrator-planner, domain-planner or master-planner")
+    changed_selection = ("the repository, launch scope, window, team order, or a seat, its key or boot path, "
+                         "the relay id of a boot row, its tab, skill, make, model, effort or mode is not the "
+                         "one that the table checked; show the table again")
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.temp / "input.txt"
+        self.writer = self.enterContext(mock.patch.object(
+            self.m, "progress_records", side_effect=AssertionError("unexpected launch")))
+
+    def call(self, command, text, *opts, repo=None):
+        self.path.write_text(text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.m.main([command, str(self.path), "--repo", repo or self.repo, *opts])
+            except SystemExit as exc:
+                if "--sessions" in opts:
+                    raise
+                self.fail(f"F2 requires {command} with these options, got exit {exc.code}: {err.getvalue()}")
+        self.writer.assert_not_called()
+        return code, out.getvalue(), err.getvalue()
+
+    def table(self, text, *opts, command="table-new", window="new", repo=None):
+        code, out, err = self.call(command, text, "--set", "window " + window, *opts, repo=repo)
+        self.assertEqual((code, err), (0, ""))
+        return out
+
+    def refused(self, reason, command, text, *opts):
+        self.assertEqual(self.call(command, text, *opts), (2, "", "iterm-seats: refused: " + reason + "\n"))
+
+    def stale(self, command, text, value):
+        self.refused(self.changed_selection, command, text, "--set", "window new", "--selection-check", value)
+
+    def test_new_teams_file(self):
+        self.assertTrue(callable(getattr(self.m, "parse_new_teams", None)), "F2 requires parse_new_teams")
+        plan = self.m.parse_new_teams(self.example)
+        self.assertEqual((plan.project, plan.parent), ("p", "v3.orchestrator-planner@p"))
+        self.assertEqual([(r.number, r.project, r.team, r.skill, r.address) for r in plan.rows], [
+            (1, "p", "v3-kit", "adt-orchestrator:pair-planner", self.address),
+            (2, "p", "v3-store", "adt-orchestrator:pair-planner", "v3-store.planner@p"),
+        ])
+        self.assertEqual(plan.choices, {self.address: self.m.Choice(make="codex", mode="bypass")})
+
+    def test_new_teams_refusals(self):
+        self.assertTrue(callable(getattr(self.m, "parse_new_teams", None)), "F2 requires parse_new_teams")
+        parse = self.m.parse_new_teams
+        for parent in ("", "parent", "parent v3.orchestrator-planner@q", "parent v3.planner@p",
+                       "parent v3.implementer@p", "parent v3.domain-reviewer@p"):
+            with self.subTest(parent=parent):
+                with self.assertRaises(self.m.Refused) as caught:
+                    parse("new teams in project p\n" + parent + "\n" + self.rows)
+                self.assertEqual(str(caught.exception), self.parent_error)
+        bad_row = "line 3: a new team row is TEAM SKILL, with no key path"
+        bad_skill = "line 3: the skill must be adt-orchestrator:pair-planner or adt-master:pair-planner"
+        for rows, reason in (
+            ("v3-kit", bad_row),
+            ("v3-kit adt-master:pair-planner /fixture.key", bad_row),
+            ("v3-kit planner adt-master:pair-planner", bad_row),
+            ("v3-kit planner", bad_skill),
+            ("v3-kit adt-master:pair-implementer", bad_skill),
+            ("v3-kit adt-pair:pair-planner", bad_skill),
+            (self.rows + "v3-kit adt-master:pair-planner", "team v3-kit is named twice"),
+            ("v3 adt-master:pair-planner", "team v3 is the parent, so it is not new"),
+        ):
+            with self.subTest(rows=rows):
+                with self.assertRaises(self.m.Refused) as caught:
+                    parse(self.header + rows)
+                self.assertEqual(str(caught.exception), reason)
+        with self.assertRaises(self.m.Refused):
+            parse(self.header)
+        prefix = "choice " + self.address
+        invalid = ["choice", prefix, "choice all mode=stock", "choice 1 mode=stock",
+                   "choice v3-kit.planner make=codex", "choice x.planner@p mode=stock",
+                   prefix + " make=codex\n" + prefix + " mode=stock"]
+        settings = ["mode=bypass", "make=vim", "mode=yolo", "skill=x", "model=$x", "effort=$x",
+                    "mode=bypass mode=stock", "mode=stock mode=stock", "model=a model=a",
+                    "effort=high effort=low", "make=codex make=codex", "out", "in", "in out", "model"]
+        settings.extend(" ".join(s) for s in itertools.permutations(("make=codex", "mode=bypass", "make=claude")))
+        for line in invalid + [prefix + " " + setting for setting in settings]:
+            with self.subTest(choice=line), self.assertRaises(self.m.Refused):
+                parse(self.base + line + "\n")
+
+    def test_files_do_not_mix(self):
+        issued = self.seat_file(["v3-kit.planner"], project="p")
+        for command in ("table", "open"):
+            self.refused("this file is for new teams; use table-new and open-new", command, self.example)
+            self.refused("this file is for issued seats; use table and open", command + "-new", issued)
+        self.m.read_iterm.assert_not_called()
+
+    def test_new_table_shows_all_fields(self):
+        text = self.header
+        rows = []
+        for i, (make, mode) in enumerate(itertools.product(("claude", "codex"), ("stock", "bypass")), 1):
+            team = f"team-{i}"
+            skill = ("adt-master" if i % 2 else "adt-orchestrator") + ":pair-planner"
+            text += f"{team} {skill}\n"
+            rows.append((team, skill, make, f"model-{i}", f"effort-{i}", mode))
+        for team, _, make, model, effort, mode in rows:
+            text += f"choice {team}.planner@p make={make} model={model} effort={effort} mode={mode}\n"
+        lines = self.table(text).splitlines()
+        self.assertIn("repository: " + self.repo, lines)
+        self.assertIn("parent: v3.orchestrator-planner@p", lines)
+        self.assertIn("iterm-seats — project p — 4 new teams — window: new", lines)
+        flags = {"claude": "--dangerously-skip-permissions", "codex": "--dangerously-bypass-approvals-and-sandbox"}
+        for team, skill, make, model, effort, mode in rows:
+            with self.subTest(team=team):
+                row, = [line for line in lines if skill in line and team in line.split()]
+                for token in (team, "planner", skill, make, model, effort):
+                    self.assertIn(token, row.split())
+                self.assertTrue(row.endswith("stock: no flag" if mode == "stock" else "bypass: " + flags[make]), row)
+                for client, flag in flags.items():
+                    self.assertEqual(flag in row, mode == "bypass" and client == make)
+
+    def test_new_table_lines(self):
+        text = self.example.replace("mode=bypass", "mode=stock")
+        lines = self.table(text, window="7741").splitlines()
+        warning = ("Codex in stock mode can stop and ask for permission before it claims its team. "
+                   "After the launch, look at each Codex pane and decide there. "
+                   "If you allow the command, the same session continues.")
+        for line in (
+            "iterm-seats — project p — 2 new teams — window: iTerm window ID 7741",
+            "parent: v3.orchestrator-planner@p",
+            "This launch is only for teams that do not exist yet. Leave out every team that exists. "
+            "If you include an existing team, the claim fails. The team stays unchanged.",
+            "If this project was restored from a backup, check first which teams existed. "
+            "A team that is missing from the backup looks new.",
+            warning,
+        ):
+            self.assertEqual(lines.count(line), 1, line)
+        self.assertNotIn(warning, self.table(self.example))
+        self.assertNotIn(warning, self.table(text, "--set", "1 out"))
+
+    def test_parent_is_shown_and_bound(self):
+        first = table_value(self.table(self.example))
+        for address in ("root.orchestrator-planner@p", "v3.domain-planner@p", "v3.master-planner@p"):
+            changed = self.example.replace("v3.orchestrator-planner@p", address)
+            table = self.table(changed)
+            self.assertIn("parent: " + address, table.splitlines())
+            self.assertNotEqual(first, table_value(table))
+            self.stale("open-new", changed, first)
+        self.refused(self.parent_error, "table-new", self.example.replace("planner@p", "planner@q", 1))
+
+    def test_new_check_binds(self):
+        check = table_value(self.table(self.example))
+        for label, text, args, repo, window in (
+            ("skill", self.example.replace("adt-orchestrator:", "adt-master:", 1), (), self.repo, "new"),
+            ("team", self.example.replace("v3-store", "v3-other"), (), self.repo, "new"),
+            ("make", self.example.replace("make=codex", "make=claude"), (), self.repo, "new"),
+            ("mode", self.example.replace("mode=bypass", "mode=stock"), (), self.repo, "new"),
+            ("model", self.example, ("--set", "1 model=m2"), self.repo, "new"),
+            ("effort", self.example, ("--set", "1 effort=e2"), self.repo, "new"),
+            ("order", self.example, ("--set", "order v3-store v3-kit"), self.repo, "new"),
+            ("scope", self.example, ("--each-team",), self.repo, "new"),
+            ("repository", self.example, (), self.repo + "-other", "new"),
+            ("window mode", self.example, (), self.repo, "7741"),
+        ):
+            with self.subTest(field=label):
+                changed = table_value(self.table(text, *args, repo=repo, window=window))
+                self.assertNotEqual(check, changed.split("-")[0])
+        chosen = [table_value(self.table(self.example, window=w)).split("-")[0] for w in ("7741", "7742")]
+        self.assertNotEqual(*chosen)
+        with mock.patch.object(self.m, "_check_part", wraps=self.m._check_part) as capture:
+            self.assertEqual(self.m.new_teams_check(self.m.parse_new_teams(self.example), self.repo, "all",
+                                                   self.m.Target("new", None)), check)
+        fields = capture.call_args.args[0]
+        self.assertEqual(fields["kind"], "new teams")
+        self.assertNotEqual(self.m._check_part(dict(fields, kind="issued")), check)
+
+    def test_issued_value_never_fits(self):
+        issued = self.seat_file(["v3-kit.planner", "v3-store.planner"], project="p")
+        old = table_value(self.table(issued, command="table"))
+        new = table_value(self.table(self.base))
+        self.assertNotEqual(old, new)
+        self.stale("open-new", self.base, old)
+        self.stale("open", issued, new)
+
+    def test_no_key_no_folder(self):
+        def guard(real):
+            def checked(path, *args, **kwargs):
+                if str(path).endswith(".key"):
+                    raise AssertionError("key access")
+                return real(path, *args, **kwargs)
+            return checked
+
+        refuse = mock.Mock(side_effect=AssertionError("folder access"))
+        with contextlib.ExitStack() as stack:
+            for owner, attr in ((os, "listdir"), (os, "scandir"), (os, "walk"), (Path, "iterdir")):
+                stack.enter_context(mock.patch.object(owner, attr, refuse))
+            for name, real in (("builtins.open", open), ("io.open", io.open), ("os.open", os.open)):
+                stack.enter_context(mock.patch(name, guard(real)))
+            for attr in ("read_text", "read_bytes"):
+                stack.enter_context(mock.patch.object(Path, attr, guard(getattr(Path, attr))))
+            for window in ("new", "7741"):
+                value = table_value(self.table(self.example, window=window))
+                changed = self.example.replace("mode=bypass", "mode=stock")
+                self.refused(self.changed_selection, "open-new", changed, "--set", "window " + window,
+                             "--selection-check", value)
+            with self.assertRaisesRegex(AssertionError, "key access"):
+                Path("fixture.key").read_text()
+            with self.assertRaisesRegex(AssertionError, "folder access"):
+                os.listdir(self.temp)
+
+    def test_new_teams_take_no_session(self):
+        message = ("use window ID, where ID is the number of a listed iTerm window, "
+                   "or use window new, which needs no list")
+        for sid in (TestSessionTarget.session_id, "bad-id"):
+            for command in ("table-new", "open-new"):
+                self.refused(message, command, self.example, "--set", "window session " + sid)
+                self.refused("line 5: a new team row is TEAM SKILL, with no key path",
+                             command, self.base + "window session " + sid + "\n")
+        with self.assertRaises(SystemExit) as usage:
+            self.call("table-new", self.example, "--sessions")
+        self.assertEqual(usage.exception.code, 2)
+        self.writer.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+        self.m.iterm_process.assert_not_called()
+        issued = self.seat_file(["v3-kit.planner"], project="p")
+        plan = self.m.parse_seat_file(issued)
+        self.m.apply_line(plan, "window session " + TestSessionTarget.session_id)
+        self.assertEqual(plan.target, self.m.Target("session", None, TestSessionTarget.session_id))
+        self.m.read_iterm.side_effect = [TestSessionRead.fields(self, [TestSessionRead.pane(self)])]
+        table = self.table(issued, command="table", window="session " + TestSessionTarget.session_id)
+        self.assertIn("session ID " + TestSessionTarget.session_id, table)
+        self.assertRegex(table_value(table), r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+
+
+class TestNewTeamPrompt(ItermSeatsCase):
+    codes = ("team_exists", "seat_unknown", "project_held", "invalid_args", "endpoint_not_selected",
+             "ready_file_invalid", "ready_file_mismatch", "not_performed", "endpoint_mismatch")
+    claim = "adt seat claim planner --project p --team v3-kit --parent v3 --new-team"
+    stages = ("none", "claimed", "connected", "boot relay filed", "Implementer issued", "reported")
+    steps = ("claim", "connect", "boot relay", "issue", "report")
+    lost = "not confirmed, it may have worked"
+    stage_line = "last confirmed stage for v3-kit.planner@p: STAGE"
+    step_line = "next step: STEP, RESULT"
+
+    def prompt(self, text=TestNewTeamTables.example):
+        self.assertTrue(callable(getattr(self.m, "new_team_prompt", None)), "F3 requires new_team_prompt")
+        plan = self.m.parse_new_teams(text)
+        return self.m.new_team_prompt(plan, plan.rows[0], self.repo)
+
+    def test_prompt_steps(self):
+        prompt = self.prompt()
+        self.assertEqual(prompt.splitlines(), [prompt])
+        end = 0
+        for part in ("v3-kit.planner@p", "parent team v3", self.repo, "adt-orchestrator:pair-planner",
+                     "Run this command once", self.claim, "unknown flag", "stop", "this pane",
+                     "adt connect --key", "key path", "boot relay for the Implementer",
+                     "Issue the Implementer", "boot-file path", "operator", "one SITREP",
+                     "NEEDS: none", "v3.orchestrator-planner@p", "v3-kit.planner@p", "stage",
+                     "no key path", self.stage_line, self.step_line, "next step: wait for a dispatch"):
+            start = prompt.find(part, end)
+            self.assertGreaterEqual(start, end, part)
+            end = start + len(part)
+        self.assertEqual(prompt.count(self.claim), 1)
+        self.assertEqual(prompt.count("--new-team"), 1)
+
+    def test_prompt_stage_rules(self):
+        prompt = self.prompt()
+        for part in (self.stage_line, self.step_line, "next step: wait for a dispatch",
+                     "refused (CODE)", self.lost, "unknown, handler_fault and runtime_not_ready",
+                     "a closed connection", "a time limit", "After both lines, stop",
+                     "Do not repeat a step", "Do not start another session"):
+            self.assertEqual(prompt.count(part), 1, part)
+        self.assertIn("Set RESULT by these rules. For the claim, only these answers mean refused (CODE): ", prompt)
+        self.assertEqual(prompt.count("last confirmed stage for "), 1)
+        self.assertEqual(prompt.count("next step:"), 2)
+        self.assertIn("STAGE: " + ", ".join(self.stages) + ".", prompt)
+        self.assertIn("STEP: " + ", ".join(self.steps) + ".", prompt)
+        self.assertLess(prompt.index(self.step_line), prompt.index("After both lines, stop"))
+
+    def stage_lines(self, prompt, stage, result=None):
+        # Apply the two printed line forms to the lists in the prompt.
+        def field(prefix):
+            self.assertIn(prefix, prompt)
+            return prompt.partition(prefix)[2].partition(".")[0].split(", ")
+
+        stages = field("STAGE: ")
+        steps = field("STEP: ")
+        self.assertEqual(tuple(stages), self.stages)
+        self.assertEqual(tuple(steps), self.steps)
+        self.assertIn(self.stage_line, prompt)
+        self.assertIn(self.step_line, prompt)
+        first = self.stage_line.replace("STAGE", stage)
+        if stage == "reported":
+            self.assertIn("After reported", prompt)
+            self.assertIn("next step: wait for a dispatch", prompt)
+            return first, "next step: wait for a dispatch"
+        step = steps[stages.index(stage)]
+        return first, self.step_line.replace("STEP", step).replace("RESULT", result)
+
+    def test_prompt_outcomes(self):
+        prompt = self.prompt()
+        self.assertIn("Use the last stage that a printed answer confirms", prompt)
+        self.assertIn("For the claim, only these answers mean refused (CODE)", prompt)
+        self.assertIn("team_exists", prompt)
+        self.assertIn("a usage error with exit 2 (including an unknown flag)", prompt)
+        self.assertIn("For later steps, only a printed refusal with a code means refused", prompt)
+        other = "For any other error or a lost answer at any step, use "
+        self.assertIn(other + self.lost + ".", prompt)
+        # These are text checks. No client interprets the prompt in this test.
+        rows = [
+            ("none", "refused (team_exists)", "claim, refused (team_exists)"),
+            ("none", "refused (exit 2)", "claim, refused (exit 2)"),
+            ("none", "handler_fault", "claim, not confirmed, it may have worked (handler_fault)"),
+            ("claimed", "refused (CODE)", "connect, refused (CODE)"),
+            ("connected", "refused (CODE)", "boot relay, refused (CODE)"),
+            ("boot relay filed", "refused (CODE)", "issue, refused (CODE)"),
+            ("Implementer issued", "refused (CODE)", "report, refused (CODE)"),
+            ("none", self.lost, "claim, not confirmed, it may have worked"),
+            ("claimed", self.lost, "connect, not confirmed, it may have worked"),
+            ("connected", self.lost, "boot relay, not confirmed, it may have worked"),
+            ("boot relay filed", self.lost, "issue, not confirmed, it may have worked"),
+            ("Implementer issued", self.lost, "report, not confirmed, it may have worked"),
+            ("reported", None, "wait for a dispatch"),
+        ]
+        for stage, result, action in rows:
+            with self.subTest(result=result, action=action):
+                if result == "handler_fault":
+                    self.assertIn("unknown, handler_fault and runtime_not_ready never mean refused", prompt)
+                    self.assertIn("Add the code or exit status if available", prompt)
+                    result = prompt.partition(other)[2].partition(".")[0] + f" ({result})"
+                self.assertEqual(self.stage_lines(prompt, stage, result), (
+                    "last confirmed stage for v3-kit.planner@p: " + stage, "next step: " + action))
+
+    def test_lost_answer_is_no_refusal(self):
+        prompt = self.prompt()
+        self.assertIn("A step can finish before its answer is lost", prompt)
+        self.assertIn("A lost answer does not prove a refusal", prompt)
+        self.assertIn("For later steps, only a printed refusal with a code means refused", prompt)
+        self.assertIn("Add the code or exit status if available", prompt)
+        self.assertIn("unknown, handler_fault and runtime_not_ready never mean refused", prompt)
+        result = prompt.partition("For any other error or a lost answer at any step, use ")[2].partition(".")[0]
+        self.assertEqual(result, self.lost)
+        for stage, step in (("boot relay filed", "issue"), ("Implementer issued", "report")):
+            with self.subTest(stored_step=step):
+                first = "last confirmed stage for v3-kit.planner@p: " + stage
+                self.assertEqual(self.stage_lines(prompt, stage, result),
+                                 (first, f"next step: {step}, not confirmed, it may have worked"))
+                self.assertEqual(self.stage_lines(prompt, stage, "refused (CODE)"),
+                                 (first, f"next step: {step}, refused (CODE)"))
+                self.assertNotRegex(prompt, rf"lost {step} (?:answer|reply)[^.]*refused")
+        for words in ("not issued", "not connected", "not reported", "it can have worked"):
+            self.assertNotIn(words, prompt.lower())
+
+    def test_prompt_answer_list(self):
+        self.assertEqual(tuple(getattr(self.m, "NOT_OPENED", ())), self.codes)
+        prompt = self.prompt()
+        prefix = "For the claim, only these answers mean refused (CODE): "
+        reasons = prompt.partition(prefix)[2].partition(".")[0]
+        self.assertEqual(reasons, ", ".join(self.codes) + ", or a usage error with exit 2 (including an unknown flag)")
+        self.assertIn("Every other claim error or missing answer is unknown", prompt)
+        self.assertIn("exit 0 with the address and key path", prompt)
+
+    def test_prompt_has_no_fallback(self):
+        prompt = self.prompt()
+        self.assertEqual(len(re.findall(r"\badt\s+seat\s+claim\b", prompt)), 1)
+        self.assertEqual(prompt.count(self.claim), 1)
+        self.assertIn("Do not run a claim again", prompt)
+        self.assertNotIn("replace", prompt.lower())
+
+    def test_prompt_names_the_parent_address(self):
+        for role in ("orchestrator-planner", "master-planner", "domain-planner"):
+            parent = "north." + role + "@p"
+            text = TestNewTeamTables.example.replace("v3.orchestrator-planner@p", parent)
+            prompt = self.prompt(text)
+            self.assertIn("one SITREP with NEEDS: none to " + parent, prompt)
+            self.assertIn("--parent north --new-team", prompt)
+            self.assertNotIn("--parent " + parent, prompt)
+
+
+class TestNewTeamLaunch(ItermSeatsCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.temp / "new-teams.txt"
+        self.writer = self.enterContext(mock.patch.object(
+            self.m, "progress_records", side_effect=AssertionError("unexpected writer")))
+
+    def invoke(self, command, text, *args, status=0, window="new"):
+        self.path.write_text(text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        argv = [command, str(self.path), "--repo", self.repo, "--set", "window " + window, *args]
+        count = self.writer.call_count
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = self.m.main(argv)
+        self.assertEqual(result, status, err.getvalue())
+        if status:
+            self.assertEqual(out.getvalue(), "")
+            if status == 2:
+                self.assertTrue(err.getvalue().startswith("iterm-seats: refused: "), err.getvalue())
+        else:
+            self.assertEqual(err.getvalue(), "")
+        if status == 2 or command == "table-new" or "--dry-run" in args:
+            self.assertEqual(self.writer.call_count, count)
+        return err.getvalue() if status else out.getvalue()
+
+    def test_new_stock_codex_command(self):
+        stock = (TestNewTeamTables.header + "kit adt-orchestrator:pair-planner\n"
+                 "choice kit.planner@p make=codex mode=stock\n")
+        bypass = stock.replace("mode=stock", "mode=bypass")
+        for table_args, launch_args in (([], []), (["--each-team"], ["--team", "kit"])):
+            with self.subTest(scope=table_args):
+                self.writer.reset_mock()
+                listing = self.invoke("table-new", stock, *table_args)
+                value = table_value(listing)
+                other = table_value(self.invoke("table-new", bypass, *table_args))
+                self.assertNotEqual(value, other)
+                for changed, stale in ((bypass, value), (stock, other)):
+                    error = self.invoke("open-new", changed, *launch_args, "--selection-check", stale, status=2)
+                    self.assertEqual(error, "iterm-seats: refused: " + TestNewTeamTables.changed_selection + "\n")
+                self.writer.assert_not_called()
+                args = [*launch_args, "--selection-check", value]
+                dry = self.invoke("open-new", stock, *args, "--dry-run")
+                self.writer.side_effect = [success(1, full=False)]
+                self.invoke("open-new", stock, *args)
+                self.writer.assert_called_once()
+                argv, = self.writer.call_args.args
+                command = argv[-1]
+                self.assertIn("    " + command + "\n", dry)
+                words = shlex.split(command.replace("\\\n", ""))
+                self.assertEqual(words[:4], ["cd", "--", self.repo, "&&"])
+                self.assertEqual(words[4:-1], ["codex"])
+                plan = self.m.parse_new_teams(stock)
+                self.assertEqual(words[-1], self.m.new_team_prompt(plan, plan.rows[0], self.repo))
+                self.assertIn("Codex in stock mode can stop and ask for permission before it claims its team. "
+                              "After the launch, look at each Codex pane and decide there. "
+                              "If you allow the command, the same session continues.", listing.splitlines())
+                row, = [line for line in listing.splitlines() if "adt-orchestrator:pair-planner" in line]
+                self.assertTrue(row.endswith("stock: no flag"), row)
+
+    def test_new_launch_argv(self):
+        header = TestNewTeamTables.header
+        team = "b" * 64
+        text = header + "a adt-master:pair-planner\n" + team + " adt-orchestrator:pair-planner\n"
+        text += "choice a.planner@p make=codex mode=bypass\nchoice " + team + ".planner@p make=claude mode=stock\n"
+        listing = self.invoke("table-new", text, window="7741")
+        prefixes = (" #  team ", " 1  a ", " 2  " + team + " ")
+        title, short, long = [line for line in listing.splitlines() if line.startswith(prefixes)]
+        self.assertEqual([title.index("role"), short.index("planner"), long.index("planner")], [70] * 3)
+        for bad, message in (
+            (header, "this file has no row for a new team"),
+            (text.replace(team, team + "x"), "line 4: a team name has at most 64 characters, "
+             "only a to z, 0 to 9 and -, and starts with a letter or a digit"),
+        ):
+            self.assertEqual(self.invoke("table-new", bad, status=2), "iterm-seats: refused: " + message + "\n")
+        args = ["--selection-check", table_value(listing)]
+        dry = self.invoke("open-new", text, *args, "--dry-run", window="7741")
+        self.assertIn("dry run: nothing opened", dry)
+        self.m.read_iterm.side_effect = [["found", *ANCHOR], ["found", *OTHER]]
+        refused = self.invoke("open-new", text, *args, status=2, window="7741")
+        self.assertIn(self.m.REFUSALS["R23"].format(window=7741), refused)
+        self.m.read_iterm.side_effect = self.window_reply
+        self.m.read_iterm.reset_mock()
+        self.writer.assert_not_called()
+        self.writer.side_effect = [success(2, full=False)]
+        launch = self.invoke("open-new", text, *args, window="7741")
+        self.assertIn("commands sent: 2 seat panes in 2 tabs in iTerm window ID 7741", launch)
+        self.assertIn("A sent command does not show that a team is claimed.", launch)
+        self.assertEqual(self.m.read_iterm.call_args_list, [mock.call(self.m.WINDOW_SESSIONS, ["7741"], 60)] * 2)
+        self.writer.assert_called_once()
+        argv, = self.writer.call_args.args
+        self.assertEqual(argv[:1 + 2 * len(self.m.CHOSEN_APPLESCRIPT)],
+                         ["osascript", *itertools.chain.from_iterable(("-e", line) for line in self.m.CHOSEN_APPLESCRIPT)])
+        fields = argv[1 + 2 * len(self.m.CHOSEN_APPLESCRIPT):]
+        self.assertEqual(fields[:5], [self.m.ITERM_PROCESSES, self.process.line(), "7741", "anchor", "/dev/ttys003"])
+        self.assertEqual(len(fields), 15)
+        plan = self.m.parse_new_teams(text)
+        for row, offset, words in zip(plan.rows, (5, 10),
+                                      (["codex", "--dangerously-bypass-approvals-and-sandbox"], ["claude"]), strict=True):
+            self.assertEqual(fields[offset:offset + 4], [row.team, "1", "0", row.address])
+            prompt = self.m.new_team_prompt(plan, row, self.repo)
+            self.assertIn(row.skill, prompt)
+            command = self.m.command_line(self.repo, words + [prompt])
+            self.assertEqual(fields[offset + 4], command)
+            self.assertIn("    " + command + "\n", dry)
+
+        # The writer can lose its progress pipe after starting osascript.
+        error = OSError("lost progress pipe")
+        with mock.patch.object(self.m, "progress_records", side_effect=error), \
+                contextlib.redirect_stderr(io.StringIO()) as err, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(OSError, "^lost progress pipe$"):
+                self.m.main(["open-new", str(self.path), "--repo", self.repo, "--set", "window 7741", *args])
+            self.assertNotIn("refused", err.getvalue())
+
+        self.m.iterm_present.return_value = False
+        value = table_value(self.invoke("table-new", text))
+        out = self.invoke("open-new", text, "--selection-check", value)
+        self.assertIn("iTerm is not present on this host: nothing opened", out)
+        self.writer.assert_called_once()
+
+    def test_new_recovery(self):
+        text = TestNewTeamTables.header + "".join(f"{team} adt-master:pair-planner\n" for team in "abcd")
+        value = table_value(self.invoke("table-new", text))
+        self.writer.side_effect = [(progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1)]
+        report = self.invoke("open-new", text, "--selection-check", value, status=1)
+        self.writer.assert_called_once()
+        self.assertEqual(report.splitlines()[1:4], [
+            "commands sent: a.planner@p",
+            "not sent: c.planner@p d.planner@p",
+            "outcome unknown: b.planner@p",
+        ])
+
+        # Count only the two recovery writes from here.
+        self.writer.reset_mock()
+        self.writer.side_effect = [success(1, full=False), success(1, full=False)]
+        checks = []
+        changes = ["--set", "1 out", "--set", "2 out"]
+        for step, team in enumerate("cd", 1):
+            if step == 2:
+                changes += ["--set", "3 out"]
+            table = self.invoke("table-new", text, "--each-team", *changes)
+            self.assertIn("team order: " + ("c d" if step == 1 else "d"), table.splitlines())
+            checks.append(table_value(table))
+            args = [*changes, "--selection-check", checks[-1], "--team"]
+            for excluded in (["a", "b", "missing"] if step == 1 else ["a", "b", "c", "missing"]):
+                self.invoke("open-new", text, *args, excluded, status=2)
+            stale = self.invoke("open-new", text + "e adt-master:pair-planner\n", *args, team, status=2)
+            self.assertEqual(stale, "iterm-seats: refused: " + TestNewTeamTables.changed_selection + "\n")
+            dry = self.invoke("open-new", text, *args, team, "--dry-run")
+            self.assertIn("dry run: nothing opened", dry)
+            out = self.invoke("open-new", text, *args, team)
+            self.assertIn("commands sent: 1 seat pane in 1 tab in a new iTerm window", out)
+            self.assertEqual(self.writer.call_count, step)
+            argv, = self.writer.call_args.args
+            data = argv[1 + 2 * len(self.m.APPLESCRIPT):]
+            self.assertEqual(data[:-1], [team, "1", "0", team + ".planner@p"])
+            self.assertIn("    " + data[-1] + "\n", dry)
+        self.assertNotEqual(*checks)
+        empty = ["--set", "all out"]
+        value = table_value(self.invoke("table-new", text, *empty))
+        self.invoke("open-new", text, *empty, "--selection-check", value, status=2)
+        self.assertEqual(self.writer.call_count, 2)
+
+
+class TestLaunchReports(ItermSeatsCase):
+    teams = ["a.planner@p", "b.planner@p", "c.planner@p", "d.planner@p"]
+
+    def test_expects_shell_is_independent(self):
+        self.assertIn("expects_shell", inspect.signature(self.m.classify).parameters)
+        reply = success(4, full=False)
+        without = self.m.classify(*reply, self.teams, expects_shell=False)
+        self.assertTrue(without.complete)
+        self.assertEqual(without.sent, tuple(self.teams))
+        self.assertEqual(without.shell_tab, "")
+        with_shell = self.m.classify(*reply, self.teams, expects_shell=True)
+        self.assertFalse(with_shell.complete)
+        self.assertEqual(with_shell.sent, without.sent)
+        self.assertEqual(with_shell.shell_tab, "outcome unknown")
+
+    def check_report_kind(self):
+        params = inspect.signature(self.m.render_outcome).parameters
+        self.assertIn("kind", params)
+        self.assertEqual(params["kind"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertEqual(params["kind"].default, "issued")
+
+    def test_issued_report_is_unchanged(self):
+        self.check_report_kind()
+        target = self.m.Target("new", None)
+        seats = ["a.planner@p", "a.implementer@p", "b.planner@p"]
+        for scope, selected, tabs, count in (
+            ("full", seats, 2, "3 seat panes in 2 tabs, and the shell tab,"),
+            ("team", seats[:2], 1, "2 seat panes in 1 tab"),
+            ("seat", seats[:1], 1, "1 seat pane in 1 tab"),
+        ):
+            full = scope == "full"
+            complete = self.m.classify(*success(len(selected), full), selected, full)
+            stopped = self.m.classify(progress("stop-before 1 -42"), 1, selected, full)
+            shell = "shell tab: not created\n" if full else ""
+            sent = (f"commands sent: {count} in a new iTerm window\n"
+                    "A sent command does not show that a seat is connected. Look at each pane. "
+                    "A new seat also answers its boot relay. A reopened seat does not answer it again.")
+            failed = f"""iterm-seats: stopped after a failure (error number -42)
+commands sent: none
+not sent: {' '.join(selected)}
+outcome unknown: none
+{shell}The tabs that this run created stay open.
+A sent command does not show that its client runs. Look at the pane of each address under "commands sent".
+Do not open a seat again while its pane runs its client.
+A seat under "outcome unknown" can still start later. An empty pane does not prove that the command failed.
+The skill does not open it again. A later launch of that seat is the operator's decision and needs a new confirmed table.
+For seats under "not sent", show a new table and wait for confirmation.
+Use --seat for each address under "not sent", one at a time."""
+            for result, expected in ((complete, sent), (stopped, failed)):
+                with self.subTest(scope=scope, complete=result.complete):
+                    self.assertEqual(self.m.render_outcome(result, target, tabs, kind="issued"), expected)
+                    self.assertEqual(self.m.render_outcome(result, target, tabs), expected)
+
+    def new_report(self, reply):
+        self.check_report_kind()
+        result = self.m.classify(*reply, self.teams, False)
+        return self.m.render_outcome(result, self.m.Target("new", None), 4, kind="new teams")
+
+    def test_new_team_failure_report(self):
+        report = self.new_report((progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1))
+        self.assertEqual(report, """iterm-seats: stopped after a failure (error number -42)
+commands sent: a.planner@p
+not sent: c.planner@p d.planner@p
+outcome unknown: b.planner@p
+The tabs that this run created stay open.
+A sent command does not show that a team is claimed. Look at the pane of each address under "commands sent".
+A team under "outcome unknown" can still start later. An empty pane does not prove that the command failed.
+The skill does not open such a team again. A later launch of that team is the operator's decision and needs a new confirmed table.
+For teams under "not sent", show a new table with table-new --each-team and leave out every other team. Wait for confirmation.
+Then use open-new --team TEAM for each team under "not sent", one at a time, with a dry run before each.""")
+
+    def test_new_team_success_report(self):
+        report = self.new_report(success(4, full=False))
+        self.assertEqual(report, (
+            "commands sent: 4 seat panes in 4 tabs in a new iTerm window\n"
+            "A sent command does not show that a team is claimed. "
+            "Each new Planner reports to its parent team after it connects. Look at each pane for a refusal."
+        ))
+
+    def test_report_asserts_no_claim(self):
+        self.assertIn("kind", inspect.signature(self.m.run_launch).parameters)
+        mixed = progress(*writes(1), "attempt 2", "stop-before 3 -42"), 1
+        for reply in (success(4, full=False), mixed):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(self.m, "progress_records", return_value=reply) as writer, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = self.m.run_launch([], self.teams, False, self.m.Target("new", None), 4, kind="new teams")
+            writer.assert_called_once()
+            self.assertEqual(code, reply[1])
+            report = err.getvalue() if code else out.getvalue()
+            self.assertEqual(report, self.new_report(reply) + "\n")
+            self.assertEqual(report.count("claimed"), 1)
+            self.assertIn("A sent command does not show that a team is claimed.", report)
+            self.assertNotIn("connected", report)
+
+
 class TestProgress(ItermSeatsCase):
     names = ["v3-kit.implementer", "v3-kit.planner", "v3-store.planner"]
     target = "a new iTerm window"
@@ -3749,6 +4389,95 @@ class TestSeatInstructions(KitTreeCase):
 
 
 class TestShipped(KitTreeCase):
+    def test_new_team_text(self):
+        def section(text, title):
+            heading = "## " + title + "\n"
+            self.assertEqual(text.count(heading), 1, title)
+            return text.partition(heading)[2].partition("\n## ")[0]
+
+        def copies(skill):
+            name = f"skills/{skill}/SKILL.md"
+            yield self.canonical_text(name)
+            yield from self.installed_texts(name).values()
+
+        for text in copies("iterm-seats"):
+            teams = section(text, "New teams")
+            for rule in (
+                "new teams in project PROJECT", "parent v3.orchestrator-planner@PROJECT",
+                "orchestrator-planner", "domain-planner", "master-planner",
+                "adt-orchestrator:pair-planner", "adt-master:pair-planner",
+                "TEAM.planner@PROJECT", "Do not include a key path.", "Use one file per parent.",
+                "Do not include the parent or list a team twice.", "Check the project separately.",
+                "Check the full address on the `parent:` line", "The claim checks the team name",
+                "table-new FILE", "open-new FILE", "--selection-check VALUE", "--dry-run",
+                "The selection check includes the parent address and each skill.",
+                "Do not target a session.", "one tab per team, with one pane and no shell tab",
+                "adt seat claim planner --project PROJECT --team TEAM --parent PARENT --new-team",
+                "Do not repeat a claim.", "adt connect --key PATH", "boot relay", "Issue the Implementer",
+                "boot-file path", "SITREP", "NEEDS: none", "Do not include a key path in the report.",
+                "last confirmed stage for TEAM.planner@PROJECT: STAGE", "next step: STEP, RESULT",
+                "none, claimed, connected, boot relay filed, Implementer issued, reported",
+                "claim, connect, boot relay, issue, report", "next step: wait for a dispatch",
+                "refused (CODE)", "not confirmed, it may have worked", "usage error with exit 2",
+                "unknown", "handler_fault", "runtime_not_ready", "exit 75", "no answer",
+                "Only teams under `not sent` qualify", "outcome unknown", "--each-team", "--team TEAM",
+                "A team that is missing from the backup looks new.", "Use the ordinary seat file",
+                *TestNewTeamPrompt.codes,
+            ):
+                self.assertIn(rule, teams)
+        for text in copies("orchestrator-planner"):
+            init = section(text, "Init directive")
+            for rule in ("A connected top Planner does not claim another team.",
+                         "table-new", "open-new",
+                         "Each new Planner claims with `--parent TEAM --new-team`",
+                         "`adt seat claim planner --project NAME --team NEW_TEAM --parent TEAM --new-team`",
+                         "a vacant team of a migrated project", "lost window",
+                         "If your window closes, reclaim the top seat from a fresh session when the seat is free.",
+                         "adt seat replace-top SEAT_ADDRESS"):
+                self.assertIn(rule, init)
+        added = section(self.canonical_text("CHANGELOG.md"), "[Unreleased]").partition("### Added\n")[2]
+        self.assertIn("- The `iterm-seats` skill can open one session for the Planner of each new pair team, "
+                      "after the operator confirms one table. Each session claims its own team.",
+                      added.partition("\n### ")[0].splitlines())
+
+    def test_flag_stands_only_in_its_place(self):
+        step = "1. Run `adt seat claim planner --project NAME --team TEAM [--parent TEAM]` in a fresh session."
+        rules = (
+            "Choose the claim before you run step 1.",
+            "For a new team under an existing parent, run step 1 with --parent and with --new-team at its end.",
+            "For a vacant team of a migrated project, or after a lost window, run step 1 as it is written.",
+            "If the claim of a new team is refused or its answer is lost, stop and report. Do not claim again.",
+        )
+        recovery = (
+            "If your window closes, reclaim the top seat from a fresh session when the seat is free.",
+            "If its old occupancy still blocks the claim, ask the operator to unseat it or to run "
+            "`adt seat replace-top SEAT_ADDRESS`.",
+        )
+
+        def check(text):
+            standalone = text.partition("## Standalone pair (no orchestrator)\n")[2].partition("\n## ")[0]
+            delivery = text.partition("## Orchestrated delivery\n")[2].partition("\n## ")[0]
+            self.assertEqual(standalone.splitlines().count(step), 1)
+            self.assertNotIn("--new-team", standalone)
+            self.assertEqual(delivery.count("--new-team"), 1)
+            self.assertIn("\n".join(rules) + "\n\n" + step + "\n", delivery)
+            self.assertEqual(delivery.splitlines().count(step), 1)
+            self.assertIn("\n".join(recovery), delivery)
+
+        source = "skills/pair-planner/SKILL.md"
+        variant = "skills/variants/pair-planner/SKILL.md"
+        installed = self.installed_texts(source)
+        self.assertEqual(set(installed), set(TIERS))
+        for text in (self.canonical_text(source), self.canonical_text(variant), *installed.values()):
+            check(text)
+            before, heading, after = text.partition("## Orchestrated delivery\n")
+            flagged = step.replace("[--parent TEAM]", "[--parent TEAM] --new-team")
+            for changed in (before + heading + after.replace(step, flagged, 1),
+                            text.replace(rules[2], rules[2] + " --new-team", 1),
+                            before.replace(step, flagged, 1) + heading + after):
+                with self.assertRaises(AssertionError):
+                    check(changed)
+
     def test_skill_ships_in_every_tier(self):
         for tier in TIERS:
             with self.subTest(tier=tier):
@@ -4118,6 +4847,20 @@ class RealShellCase(CommandExamples, KitTreeCase):
 printf '%s\000' "$PWD" "$(( $# + 1 ))" "${0##*/}" "$@"
 """, encoding="utf-8")
             stub.chmod(0o700)
+
+    def test_prompt_quoting(self):
+        self.assertTrue(callable(getattr(self.m, "new_team_layout", None)), "F3 requires new_team_layout")
+        repo = self.temp / "folder ' $HOME !!"
+        repo.mkdir()
+        plan = self.m.parse_new_teams(TestNewTeamTables.example)
+        tabs = self.m.new_team_layout(plan, str(repo), None)
+        self.assertEqual(len(tabs), 2)
+        clients = (["codex", "--dangerously-bypass-approvals-and-sandbox"], ["claude"])
+        for row, tab, words in zip(plan.rows, tabs, clients, strict=True):
+            prompt = self.m.new_team_prompt(plan, row, str(repo))
+            self.assertIn(str(repo), prompt)
+            self.assertEqual(prompt.splitlines(), [prompt])
+            self.check_words(str(repo), words + [prompt], tab.left[0].command)
 
     def test_long_command_keeps_the_words(self):
         self.assertTrue(callable(getattr(self.m, "typed_command", None)), "H0 requires typed_command")
