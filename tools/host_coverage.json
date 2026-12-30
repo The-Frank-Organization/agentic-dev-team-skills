@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "rows": {
+    "relay_engine.tests.test_api_service": {
+      "names": {
+        "count": 171,
+        "sha256": "a34337664dc04a307c6bc74a672b869d91849a97215a064c6c3dce2b234305f9"
+      },
+      "linux": {
+        "host": "debianHome",
+        "python_min": [
+          3,
+          13
+        ],
+        "lines": {
+          "relay_engine.tests.test_api_service.ApiServiceTests.test_connection_bound": "test_connection_bound: soft=(-1|[0-9]+) hard=(-1|[0-9]+) open=([0-9]+) needed=([0-9]+) effective=(-1|[0-9]+)",
+          "relay_engine.tests.test_api_service.EngineServeSealSetupTests.test_seal_uninstalls_after_writer_settlement": "adt engine: run [0-9a-f]{32} stopped, exit 0, 0 abandoned, stop record none"
+        },
+        "nested_failure": {
+          "relay_engine.tests.test_api_service.StderrFixtureOwnershipTests.test_only_the_running_test_owns_stderr_capture": "relay_engine.tests.test_api_service.StderrFixtureOwnershipTests.test_only_the_running_test_owns_stderr_capture.<locals>.RunningApiTest.runTest"
+        },
+        "stdout": [
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_exits_with_original_work_parked",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "cleanup",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_exits_with_original_work_parked",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "report",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_exits_with_original_work_parked",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "accept",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_exits_with_original_work_parked",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "record-sync",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_observes_signal_sent_to_another_thread",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "accept",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_observes_signal_sent_to_another_thread",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "accept",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_foreground_watchdog_observes_signal_sent_to_another_thread",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "accept",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_published_clock_reaps_foreground_with_gate_retirement_parked",
+            "keys": [
+              "parked_gate_retirement",
+              "status",
+              "seconds",
+              "post_teardown_eof"
+            ],
+            "fixed": {
+              "parked_gate_retirement": true,
+              "status": 75,
+              "post_teardown_eof": true
+            },
+            "times": [
+              "seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_receipt_transport_refuses_short_oversized_and_expired_before_open",
+            "keys": [
+              "receipt_transport",
+              "refusal",
+              "ordinary_opens"
+            ],
+            "fixed": {
+              "receipt_transport": "short",
+              "refusal": "idle-receipt-invalid",
+              "ordinary_opens": 0
+            },
+            "times": []
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_receipt_transport_refuses_short_oversized_and_expired_before_open",
+            "keys": [
+              "receipt_transport",
+              "refusal",
+              "ordinary_opens"
+            ],
+            "fixed": {
+              "receipt_transport": "oversized",
+              "refusal": "idle-receipt-invalid",
+              "ordinary_opens": 0
+            },
+            "times": []
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_receipt_transport_refuses_short_oversized_and_expired_before_open",
+            "keys": [
+              "receipt_transport",
+              "refusal",
+              "ordinary_opens"
+            ],
+            "fixed": {
+              "receipt_transport": "expired",
+              "refusal": "idle-receipt-expired",
+              "ordinary_opens": 0
+            },
+            "times": []
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_saturated_signal_pipe_still_stops",
+            "keys": [
+              "parked",
+              "hard_stop_seconds",
+              "status",
+              "same_inode_kernel_return"
+            ],
+            "fixed": {
+              "parked": "accept",
+              "status": 75,
+              "same_inode_kernel_return": true
+            },
+            "times": [
+              "hard_stop_seconds"
+            ]
+          },
+          {
+            "test": "relay_engine.tests.test_api_service.ApiServiceTests.test_writer_admission_and_permit_while_original_timestamp_is_unpublished",
+            "keys": [
+              "late_original_a",
+              "fault",
+              "queue_and_health_unchanged"
+            ],
+            "fixed": {
+              "late_original_a": true,
+              "fault": "stop_unwritten",
+              "queue_and_health_unchanged": true
+            },
+            "times": []
+          }
+        ]
+      },
+      "env": {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": "tools",
+        "PYTHONWARNINGS": "error::ResourceWarning"
+      },
+      "mac": {
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_clean_sigterm_exits_promptly": "A real child process gets SIGTERM and exits.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_closed_channel_fails_acknowledgement_at_once": "A real custodian starts in its own session. macOS supplies the process birth and boot values.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_connection_bound": "macOS starts with a low limit for open files, and the test raises it.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_connection_wait_past_fd_setsize": "The waits use file descriptors above FD_SETSIZE.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline": "A real custodian starts in its own session.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_in_process_start_leaves_limit_and_stderr": "A start inside the process leaves the low macOS limit for open files unchanged.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_no_2_9_7_paths_touched": "Only macOS can keep an empty .adt/run folder.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_no_2_9_7_paths_touched_beside_a_neighbour_daemon": "Only macOS can keep an empty .adt/run folder.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_second_signal_during_drain_finishes_stop": "Real SIGTERM and SIGINT arrive during a stop, with a time record.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_sigterm_drains_and_removes_files": "A real SIGTERM commits, then removes the ready file and the socket.",
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_slow_custodian_start_within_window_enables_notices": "A real custodian starts slowly in its own session.",
+        "relay_engine.tests.test_api_service.EngineServeSealSetupTests.test_isolated_exclusion_and_renderer_follow_writer_lifetime": "macOS uses the tmutil path, Linux uses CACHEDIR.TAG."
+      },
+      "mac_support": {
+        "relay_engine.tests.test_lifecycle_paths.LifecyclePathsTests.test_socket_path_under_sun_path_limit": "Socket path limit of 104 bytes.",
+        "relay_engine.tests.test_owner_start.OwnerStartupBoundaryTests.test_native_boot_identity_matches_the_host_oracle": "Boot identity against sysctl.",
+        "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs": "Both full sync settings of SQLite.",
+        "relay_engine.tests.test_seal_slots.SealSlotsTests.test_slot_layout": "Slot binding on the real volume.",
+        "relay_engine.tests.test_seal_slots.SealSlotsTests.test_sync_call_per_platform": "Order of the sync calls for each system.",
+        "relay_engine.tests.test_seal_files.SealFilesTests.test_created_directories_synced": "Real sync of new folders.",
+        "relay_engine.tests.test_fileacl.TestFileAcl.test_create_private_has_no_inherited_entry": "macOS access lists for new files.",
+        "relay_engine.tests.test_fileacl.TestFileAcl.test_copy_access_equal": "Copy of macOS access lists.",
+        "relay_engine.tests.test_ledger.TestSchemaAndEpoch.test_open_uses_held_engine_directory_from_unrelated_cwd": "Path of an open folder from F_GETPATH.",
+        "relay_engine.tests.test_store_migrate.StoreMigrationCopyTests.test_cancel_after_move_sets_ledger_aside": "Exclusive rename of macOS."
+      },
+      "mac_lines": {
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_connection_bound": "test_connection_bound: soft=([0-9]+) hard=([0-9]+) open=([0-9]+) needed=([0-9]+) effective=([0-9]+)"
+      },
+      "records": {
+        "relay_engine.tests.test_api_service.ApiServiceTests.test_second_signal_during_drain_finishes_stop": "second-signal-timings.jsonl"
+      },
+      "full_on_mac": [
+        "tools/adt",
+        "tools/relay_engine/account_layout.py",
+        "tools/relay_engine/account_paths.py",
+        "tools/relay_engine/adt_cli.py",
+        "tools/relay_engine/api_platform.py",
+        "tools/relay_engine/api_service.py",
+        "tools/relay_engine/approval_seal.py",
+        "tools/relay_engine/daemon.py",
+        "tools/relay_engine/fileacl.py",
+        "tools/relay_engine/ledger.py",
+        "tools/relay_engine/lifecycle_paths.py",
+        "tools/relay_engine/owner_start.py",
+        "tools/relay_engine/seal_files.py",
+        "tools/relay_engine/seal_slots.py",
+        "tools/relay_engine/seal_wiring.py",
+        "tools/relay_engine/store_evidence.py",
+        "tools/relay_engine/store_layout.py",
+        "tools/relay_engine/store_migrate.py",
+        "tools/relay_engine/submit.py",
+        "tools/relay_engine/tests/test_api_service.py"
+      ]
+    }
+  }
+}
