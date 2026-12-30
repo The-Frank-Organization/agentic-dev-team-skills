@@ -2,9 +2,14 @@
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import hashlib
 import io
+import itertools
+import json
 import os
+import select
 from shlex import quote
+import shutil
 import socket
 import subprocess
 import sys
@@ -204,6 +209,33 @@ class EngineStateTests(unittest.TestCase):
             result = self.without_ready(root)
         self.assertEqual((result.state, result.holder.pid), ('busy', os.getpid()))
         self.assertEqual(result.restore_observation, state.RestoreNotChecked())
+
+    def test_restore_guard_lines_and_observations(self):
+        root, conn = self.open_store()
+        conn.close()
+        backup = '/saved/shared backup'
+        single = (f'A restore of store {root} from {backup} (job one) began to replace the store '
+                  'and did not finish. The engine cannot start. No adt command can finish it. '
+                  f'Leave {root}, {root}/recovery/one and {backup} unchanged.')
+        failed = (f'The engine store at {root} could not be checked for an unfinished restore '
+                  '(OSError: broken recovery). Run this command again; if this line repeats, '
+                  'the store needs the operator.')
+        cases = [
+            (store_backup.UnfinishedRestore('one', backup), state.RestoreUnfinished('one', backup), single),
+            (OSError('broken recovery'), state.RestoreCheckFailed('OSError'), failed),
+        ]
+        for jobs in (('b', 'a'), ('a', 'b', 'c')):
+            multiple = (f'Restores of store {root} (jobs {", ".join(jobs)}) began to replace the store '
+                        'and did not finish. The engine cannot start. Do not choose a backup. '
+                        f'Leave {root} and every folder in {root}/recovery unchanged.')
+            cases.append((store_backup.RestoreAmbiguous(jobs), state.RestoreAmbiguousObservation(jobs), multiple))
+        for result, observation, line in cases:
+            with (self.subTest(observation=observation),
+                  patch.object(store_backup, 'unfinished_restore', side_effect=[result])):
+                status = self.without_ready(root)
+                self.assertEqual((status.state, status.down_reason), ('down', 'restore_blocked'))
+                self.assertEqual(status.restore_observation, observation)
+                self.assertEqual(status.lines, (line,))
 
     def test_engine_state_five_states(self):
         root, conn = self.open_store()
@@ -570,3 +602,989 @@ sys.exit(99)
         self.assertIn('"holder":"adt engine status"', (Path(root) / 'api-service.lock').read_text())
         with store_cli.held_store(root, 'adt store inspect'):
             pass
+
+
+class InstallIdentityTests(unittest.TestCase):
+    tools = Path(__file__).resolve().parents[2]
+    monitor = 'tools/adapters/relay-monitor.py'
+
+    def setUp(self):
+        from adapters import launcher_install
+        from relay_engine import account_layout
+
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.launcher = account_layout.launcher(self.home)
+        self.launcher.parent.mkdir(parents=True)
+        self.expected = launcher_install._script(
+            (self.tools / 'adt').resolve(), sys.executable).encode('utf-8', 'surrogateescape')
+        self.launcher.write_bytes(self.expected)
+        self.launcher.chmod(0o700)
+        self.root = self.home / 'tree'
+        self.root.mkdir()
+
+    def test_launcher_ok(self):
+        self.assertEqual(state.launcher_state(self.home, self.expected), 'ok')
+
+    def test_launcher_mode_0600(self):
+        self.launcher.chmod(0o600)
+        self.assertEqual(state.launcher_state(self.home, self.expected), 'not-executable')
+
+    def test_launcher_missing(self):
+        self.launcher.unlink()
+        self.assertEqual(state.launcher_state(self.home, self.expected), 'missing')
+
+    def test_launcher_symlink(self):
+        target = self.launcher.rename(self.home / 'other')
+        self.launcher.symlink_to(target)
+        self.assertEqual(state.launcher_state(self.home, self.expected), 'not-regular')
+
+    def test_launcher_other_target(self):
+        from adapters import launcher_install
+
+        script = launcher_install._script(self.root / 'tools/adt', sys.executable)
+        self.launcher.write_bytes(script.encode('utf-8', 'surrogateescape'))
+        self.assertEqual(state.launcher_state(self.home, self.expected), 'differs')
+
+    def test_launcher_unreadable(self):
+        with patch.object(os, 'open', side_effect=PermissionError):
+            self.assertEqual(state.launcher_state(self.home, self.expected), 'unreadable')
+
+    def _plugin(self, path, manifest='.codex-plugin'):
+        (path / manifest).mkdir(parents=True)
+        (path / manifest / 'plugin.json').write_bytes(b'{"name":"sample"}')
+        (path / 'hooks').mkdir()
+        (path / 'hooks/hook').write_bytes(b'hook')
+        (path / self.monitor).parent.mkdir(parents=True)
+        (path / self.monitor).write_bytes(b'monitor')
+
+    def _identity(self):
+        build = version.fingerprint(self.tools)
+        with patch.object(version, 'fingerprint', return_value=build):
+            return state.install_identity(self.root / 'tools', sys.executable)
+
+    def _copies(self, layout, copies):
+        identity = self._identity()
+        self.assertEqual(identity.layout, layout)
+        self.assertIsNone(identity.reason)
+        self.assertEqual(identity.monitor_sha256, hashlib.sha256(b'monitor').hexdigest())
+        self.assertEqual(dict(identity.monitor_paths),
+                         {str(path): identity.monitor_sha256 for path in copies})
+        self.assertEqual(identity.build_id, version.fingerprint(self.tools))
+        schema = api_schema.export_schema(api_platform.build_platform().registry, '3.0').digest
+        self.assertEqual(identity.schema_digest, schema)
+        copies[-1].unlink()
+        missing = self._identity()
+        self.assertIsNone(missing.monitor_sha256)
+        self.assertIsNone(dict(missing.monitor_paths)[str(copies[-1])])
+        self.assertEqual(missing.reason, 'install-unreadable')
+
+    def test_layout_kit_copies(self):
+        plugin = self.root / 'plugins/one'
+        self._plugin(plugin, '.claude-plugin')
+        (self.root / 'plugins/no-manifest').mkdir()
+        source = self.root / self.monitor
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'monitor')
+        self._copies('kit', [source, plugin / self.monitor])
+
+    def test_layout_plugin_copies(self):
+        self._plugin(self.root)
+        self._copies('plugin', [self.root / self.monitor])
+
+    def test_layout_unknown(self):
+        (self.root / 'tools').mkdir()
+        identity = self._identity()
+        self.assertIsNone(identity.layout)
+        self.assertIsNone(identity.monitor_sha256)
+        self.assertEqual(identity.reason, 'layout-unknown')
+
+    def test_monitor_copies_differ(self):
+        plugin = self.root / 'plugins/one'
+        self._plugin(plugin)
+        source = self.root / self.monitor
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b'other')
+        identity = self._identity()
+        self.assertEqual(identity.reason, 'monitor-copies-differ')
+        self.assertIsNone(identity.monitor_sha256)
+        self.assertEqual(dict(identity.monitor_paths), {
+            str(source): hashlib.sha256(b'other').hexdigest(),
+            str(plugin / self.monitor): hashlib.sha256(b'monitor').hexdigest(),
+        })
+
+    def test_plugin_digest_ignores_caches(self):
+        self._plugin(self.root)
+        before = state.plugin_tree_sha256(self.root)
+        self.assertIsNotNone(before)
+        cache = self.root / 'tools/adapters/__pycache__'
+        cache.mkdir()
+        (cache / 'other').write_bytes(b'cache')
+        (self.root / 'hooks/stale.pyc').write_bytes(b'bytecode')
+        self.assertEqual(state.plugin_tree_sha256(self.root), before)
+        self.assertEqual(dict(self._identity().plugins), {'sample': before})
+
+    def test_plugin_digest_changed_hook(self):
+        self._plugin(self.root)
+        before = state.plugin_tree_sha256(self.root)
+        (self.root / 'hooks/hook').write_bytes(b'changed')
+        after = state.plugin_tree_sha256(self.root)
+        self.assertIsNotNone(after)
+        self.assertNotEqual(after, before)
+
+    def test_plugin_digest_encoding(self):
+        self._plugin(self.root)
+        lines = (hashlib.sha256(b'hook').hexdigest() + ' hooks/hook\n' +
+                 hashlib.sha256(b'monitor').hexdigest() + ' tools/adapters/relay-monitor.py\n')
+        self.assertEqual(state.plugin_tree_sha256(self.root),
+                         hashlib.sha256(lines.encode('utf-8')).hexdigest())
+
+    def test_plugin_digest_unprovable(self):
+        self._plugin(self.root)
+        for name in ('link', 'fifo', 'line\nfeed', os.fsdecode(b'bad\xff')):
+            with self.subTest(name=name):
+                path = self.root / 'hooks' / name
+                with contextlib.ExitStack() as stack:
+                    if name == 'link':
+                        path.symlink_to('hook')
+                    elif name == 'fifo':
+                        os.mkfifo(path)
+                    elif name == os.fsdecode(b'bad\xff') and sys.platform == 'darwin':
+                        original = Path.iterdir
+                        stack.enter_context(patch.object(
+                            Path, 'iterdir', lambda parent: iter([path]) if parent == path.parent
+                            else original(parent)))
+                    else:
+                        path.touch()
+                    if not (sys.platform == 'darwin' and name == os.fsdecode(b'bad\xff')):
+                        stack.callback(path.unlink)
+                    self.assertIsNone(state.plugin_tree_sha256(self.root))
+                    identity = self._identity()
+                    self.assertEqual(dict(identity.plugins), {'sample': None})
+                    self.assertEqual(identity.reason, 'install-unreadable')
+
+    def test_fingerprint_failure(self):
+        with patch.object(version, 'fingerprint', side_effect=version.FingerprintError('bad')):
+            identity = state.install_identity(self.tools, sys.executable)
+        self.assertIsNone(identity.build_id)
+        self.assertEqual(identity.reason, 'install-unreadable')
+
+    def test_schema_export_failure(self):
+        api_client._registry_and_digest.cache_clear()
+        self.addCleanup(api_client._registry_and_digest.cache_clear)
+        with patch.object(api_schema, 'export_schema', side_effect=api_schema.SchemaExportError('bad')):
+            identity = state.install_identity(self.tools, sys.executable)
+        self.assertIsNone(identity.schema_digest)
+        self.assertEqual(identity.build_id, version.fingerprint(self.tools))
+        self.assertEqual(identity.reason, 'install-unreadable')
+
+
+class _VerifyFixture(unittest.TestCase):
+    def setUp(self):
+        from relay_engine.tests import test_api_service as fixture
+
+        self.fixture = fixture
+        fixture.runtime_home(self)
+        self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.scratch / 'store'
+        self.locator = self.root / lifecycle_paths._LIVE_LOCATOR
+        self.tick = itertools.count(1)
+        self.keys = {}
+        self.admission = fixture.admitted_store_fixture(
+            self.root, fixture.P, project_name='alpha',
+            seed=lambda root: fixture.seed_service_store(root, self.keys, self.tick)).receipt
+
+    def _service(self):
+        from relay_engine import api_service
+
+        service = api_service.ApiService(str(self.root), clock=lambda: next(self.tick),
+                                         bridge_port=0, notifier_mode='off', admission=self.admission)
+        self.addCleanup(service.stop)
+        return service
+
+    def _serve(self, service):
+        self.fixture.wait_for_served(service, self.fixture.P)
+        thread = threading.Thread(target=service.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join, 60)
+        self.addCleanup(service.stop)
+
+    @contextlib.contextmanager
+    def _replace_catalogue(self):
+        from relay_engine import api_writer
+
+        catalogue = Path(store_layout.catalogue_path(self.root))
+        before = catalogue.stat()
+        replacement = self.scratch / 'replacement.sqlite'
+        replacement.write_bytes(catalogue.read_bytes())
+        read = api_writer.StoreWriter.read_declared
+
+        def changed(writer, declared, callback):
+            os.replace(replacement, catalogue)
+            self.assertNotEqual(before.st_ino, catalogue.stat().st_ino)
+            return read(writer, declared, callback)
+
+        with patch.object(api_writer.StoreWriter, 'read_declared', changed):
+            yield
+        self.assertFalse(replacement.exists())
+
+
+class StoppedTests(_VerifyFixture):
+    def _observe(self, reason=None, *, live=False, root=None):
+        observer = threading.get_ident()
+        calls = []
+
+        def guard(original):
+            def checked(*args, **kwargs):
+                if not live or threading.get_ident() == observer:
+                    calls.append(original.__name__)
+                    self.fail(f'offline check called {original.__name__}')
+                return original(*args, **kwargs)
+            return checked
+
+        with contextlib.ExitStack() as stack:
+            for module, name in ((version, 'fingerprint'), (api_schema, 'export_schema'),
+                                 (state, 'probe_held_diagnostic'), (socket, 'socket')):
+                stack.enter_context(patch.object(module, name, guard(getattr(module, name))))
+            result = state.observe_stopped(str(root or self.root))
+        self.assertEqual(calls, [])
+        self.assertEqual(result.reason, reason)
+        self.assertEqual(result.store_root, str(root or self.root))
+        if reason is None:
+            self.assertEqual((result.result, result.exit, result.locator), ('stopped', 0, 'missing'))
+            self.assertRegex(result.checked_at, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$')
+        else:
+            self.assertEqual((result.result, result.exit, result.checked_at), ('not-proven', 4, None))
+        return result
+
+    def _start(self):
+        service = self._service()
+        service.start()
+        self._serve(service)
+        self.assertTrue(self.locator.is_file())
+        return service
+
+    def test_stopped_clean(self):
+        self.assertFalse(self.locator.exists())
+        self.assertIsNone(lifecycle_paths.read_held_locator(str(self.root)))
+        self._observe()
+
+    def test_stopped_store_row(self):
+        with contextlib.closing(store_layout.open_catalogue(self.root)) as db:
+            store_layout.record_stop(db, 'store', None, 'test operator')
+            db.commit()
+        self._observe()
+
+    def _held_files(self, invalid=False):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='h-', dir='/tmp'))).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(home)))
+        instance = '1' * 32
+        paths = lifecycle_paths.held_locator_paths(str(self.root), instance)
+        pointer = Path(paths.pointer_path)
+        held = Path(paths.descriptor_path)
+        for folder in reversed(held.parents):
+            if not folder.exists():
+                folder.mkdir(mode=0o700)
+        common = dict(root_key=paths.root_key, runtime_instance_id=instance)
+        record = dict(common, format='adt-held-diagnostic-v1', socket=paths.socket_path,
+                      build_id=version.fingerprint(Path(__file__).resolve().parents[2]),
+                      schema_digest=api_client._registry_and_digest()[1], pid='99999999',
+                      held_causes=['catalogue_unopenable'])
+        if invalid:
+            del record['pid']
+        pointer.write_bytes(jcs.jcs_encode(dict(common, format='adt-held-locator-v1')))
+        held.write_bytes(jcs.jcs_encode(record))
+        pointer.chmod(0o600)
+        held.chmod(0o600)
+        self.assertFalse(Path(paths.socket_path).exists())
+
+    def test_stopped_held_present(self):
+        self._held_files()
+        self.assertIsNotNone(lifecycle_paths.read_held_locator(str(self.root)))
+        self._observe('held-present')
+
+    def test_stopped_held_invalid(self):
+        self._held_files(invalid=True)
+        with self.assertRaises(lifecycle_paths.HeldMetadataUnavailable):
+            lifecycle_paths.read_held_locator(str(self.root))
+        self._observe('held-invalid')
+
+    def test_stopped_locator_present(self):
+        self._start()
+        self.assertEqual(self._observe('locator-present', live=True).locator, 'ok')
+
+    def test_stopped_locator_invalid(self):
+        self.locator.write_bytes(b'{')
+        self.locator.chmod(0o600)
+        self.assertEqual(self._observe('locator-invalid').locator, 'invalid')
+
+    def test_stopped_lock_held(self):
+        with store_cli.held_store(str(self.root), 'engine'):
+            self.assertFalse(self.locator.exists())
+            self._observe('store-busy')
+
+    def test_stopped_identity_unavailable(self):
+        with self._replace_catalogue():
+            self._observe('identity-unavailable')
+
+    def test_stopped_restore_unfinished(self):
+        unfinished = store_backup.UnfinishedRestore('job', 'backup')
+        with patch.object(store_backup, 'unfinished_restore', return_value=unfinished):
+            self._observe('restore-unfinished')
+
+    def test_stopped_no_store(self):
+        missing = self.scratch / 'absent'
+        self._observe('no-store', root=missing)
+        self.assertFalse(missing.exists())
+
+    def _shutdown(self, *, before_removal):
+        service = self._start()
+        self.assertIsNone(service._foreground)
+        reached, release = threading.Event(), threading.Event()
+        unlink = os.unlink
+        withdraw = service._withdraw_runtime
+
+        def pause():
+            reached.set()
+            if not release.wait(60):
+                raise AssertionError('retirement was not released')
+
+        def delayed_unlink(name, **options):
+            if name == lifecycle_paths._LIVE_LOCATOR:
+                pause()
+            return unlink(name, **options)
+
+        def delayed_withdraw():
+            pause()
+            return withdraw()
+
+        hold = (patch.object(os, 'unlink', delayed_unlink) if before_removal else
+                patch.object(service, '_withdraw_runtime', delayed_withdraw))
+        with hold, ThreadPoolExecutor(max_workers=1) as pool:
+            stopped = pool.submit(service.stop)
+            try:
+                self.assertTrue(reached.wait(60))
+                self.assertTrue(service.is_stopping())
+                self.assertEqual(self.locator.exists(), before_removal)
+                with self.assertRaises(store_cli.StoreBusy):
+                    with store_cli.held_store(str(self.root), 'adt store inspect'):
+                        self.fail('start lock already released')
+                self._observe('locator-present' if before_removal else 'store-busy', live=True)
+            finally:
+                release.set()
+                stopped.result(timeout=60)
+
+    def test_stopped_delayed_shutdown_locator(self):
+        self._shutdown(before_removal=True)
+
+    def test_stopped_delayed_shutdown_lock(self):
+        self._shutdown(before_removal=False)
+
+    def test_stopped_restart_between(self):
+        self._observe()
+        self._start()
+        self._observe('locator-present', live=True)
+
+    def test_stopped_two_roots(self):
+        other = self.scratch / 'other'
+        self.fixture.admitted_store_fixture(other, self.fixture.P, project_name='other')
+        self._start()
+        read = store_layout.read_store_id
+        observed = []
+
+        def selected(root):
+            observed.append(Path(root))
+            return read(root)
+
+        with patch.object(store_layout, 'read_store_id', selected):
+            self._observe(root=other, live=True)
+        self.assertEqual(set(observed), {other})
+
+
+class VerifyLiveTests(_VerifyFixture):
+    tools = Path(__file__).resolve().parents[2]
+    supported = {'min': '3.0', 'max': '3.0'}
+
+    def setUp(self):
+        super().setUp()
+        self.install = state.install_identity(self.tools, sys.executable)
+        self.assertIsNone(self.install.reason)
+        self.build = version.fingerprint(self.tools)
+        _, self.schema = api_client._registry_and_digest()
+        self.assertEqual((self.install.build_id, self.install.schema_digest), (self.build, self.schema))
+        self.other_build = hashlib.sha256(self.build.encode()).hexdigest()
+        self.other_schema = hashlib.sha256(self.schema.encode()).hexdigest()
+        self.requests = []
+        self.replies = []
+        self.rewrite = None
+
+    def _start(self, *, build=False, schema=False, held=False):
+        from relay_engine import api_service, api_writer
+
+        service = self._service()
+        export = api_schema.export_schema
+
+        def changed(*args, **kwargs):
+            return replace(export(*args, **kwargs), digest=self.other_schema)
+
+        def refused(_port):
+            raise RuntimeError('fixture ingest refused')
+
+        with contextlib.ExitStack() as stack:
+            if held:
+                stack.enter_context(patch.object(api_service.ingest, 'startup_callback', return_value=refused))
+                join = stack.enter_context(patch.object(api_writer.StoreWriter, 'join_project'))
+            if build:
+                stack.enter_context(patch.object(version, 'fingerprint', return_value=self.other_build))
+            if schema:
+                stack.enter_context(patch.object(api_schema, 'export_schema', changed))
+            ready = service.start()
+        self.ready = Path(ready)
+        if held:
+            join.assert_not_called()
+            self.assertFalse(service.runtime.ready)
+            thread = threading.Thread(target=service.serve_forever)
+            thread.start()
+            self.addCleanup(thread.join, 60)
+            self.addCleanup(service.stop)
+            self.assertEqual(state.probe_held_diagnostic(str(self.root)).kind, 'absent')
+            with state._read_publication(str(self.root), self.install.registry) as publication:
+                self.assertEqual(publication.ready.pid, os.getpid())
+        else:
+            self._serve(service)
+            self.assertTrue(service.runtime.ready)
+        return service
+
+    def _verify(self, *, after=None, install=None):
+        dispatch = api_protocol.dispatch_discovery
+
+        def record(current, request, *args, **kwargs):
+            response = dispatch(current, request, *args, **kwargs)
+            if getattr(request, 'op', None) == 'protocol.connect':
+                self.requests.append(request.args)
+                if self.rewrite:
+                    self.rewrite(response.response)
+                self.replies.append(response.response)
+            return response
+
+        with contextlib.ExitStack() as guards:
+            def protect():
+                for module, name in ((api_client, 'read_ready_file'),
+                                     (lifecycle_paths, '_read_live_locator'),
+                                     (api_client.ApiClient, 'open'), (api_client.ApiClient, '_discover')):
+                    guards.enter_context(patch.object(module, name, side_effect=AssertionError(name)))
+                guards.enter_context(patch.object(api_protocol, 'dispatch_discovery', record))
+
+            def between(step):
+                guards.close()
+                after(step)
+                protect()
+
+            protect()
+            return state.verify_live(str(self.root), install or self.install,
+                                     deadline=time.monotonic() + 60,
+                                     after_connection=between if after else None)
+
+    def _result(self, result, outcome, reason=None, differs=()):
+        code = {'match': 0, 'mismatch': 1, 'not-running': 3, 'not-proven': 4}[outcome]
+        self.assertEqual((result.result, result.exit, result.reason), (outcome, code, reason))
+        self.assertEqual(result.differs, differs)
+        if outcome == 'match':
+            self.assertRegex(result.checked_at, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$')
+        else:
+            self.assertIsNone(result.checked_at)
+        if differs:
+            self.assertIsNone(result.engine.store_id)
+            self.assertIsNone(result.engine.runtime_instance_id)
+
+    def _build_difference(self, result):
+        self._result(result, 'mismatch', differs=('build_id',))
+        self.assertEqual(result.engine.build_id, self.other_build)
+        self.assertEqual(self.replies[0]['error']['cause']['kind'], 'pin_mismatch')
+
+    def test_match(self):
+        service = self._start()
+        result = self._verify()
+        self._result(result, 'match')
+        self.assertEqual((result.locator, result.publication), ('ok', 'ok'))
+        self.assertEqual(result.engine.store_id, service.runtime.store_id)
+        self.assertEqual(result.engine.runtime_instance_id, service.runtime.runtime_instance_id)
+        self.assertEqual(result.engine.pid, os.getpid())
+        self.assertEqual((result.engine.build_id, result.engine.schema_digest), (self.build, self.schema))
+        self.assertIn('result', self.replies[0])
+
+    def test_connect_arguments(self):
+        self._start(build=True)
+        result = self._verify()
+        self.assertEqual(self.requests, [
+            dict(supported=self.supported, required_build_id=self.build, required_schema_digest=self.schema),
+            dict(supported=self.supported, required_schema_digest=self.schema)])
+        self._build_difference(result)
+
+    def test_build_differs(self):
+        self._start(build=True)
+        self._build_difference(self._verify())
+
+    def test_equal_schema_other_build(self):
+        self._start(build=True)
+        result = self._verify()
+        self._build_difference(result)
+        self.assertEqual(result.engine.schema_digest, self.schema)
+        self.assertIn('result', self.replies[1])
+
+    def test_schema_differs_build_equal(self):
+        self._start(schema=True)
+        result = self._verify()
+        self._result(result, 'mismatch', differs=('schema_digest',))
+        self.assertEqual((result.engine.build_id, result.engine.schema_digest), (self.build, self.other_schema))
+        self.assertEqual(self.replies[0]['error']['cause']['kind'], 'pin_mismatch')
+        self.assertEqual(len(self.requests), 1)
+
+    def test_both_pins_differ(self):
+        self._start(build=True, schema=True)
+        result = self._verify()
+        self._result(result, 'mismatch', differs=('build_id', 'schema_digest'))
+        self.assertEqual([reply['error']['cause']['field'] for reply in self.replies],
+                         ['build_id', 'schema_digest'])
+        self.assertEqual(result.engine.build_id, self.other_build)
+        self.assertEqual(result.engine.schema_digest, self.other_schema)
+        self.assertEqual(self.replies[1]['error']['cause']['actual'], self.other_schema)
+
+    def test_build_differs_not_ready(self):
+        self._start(build=True, held=True)
+        result = self._verify()
+        self._build_difference(result)
+        self.assertEqual(self.replies[1]['error']['cause']['kind'], 'runtime_not_ready')
+        self.assertEqual(result.engine.schema_digest, self.schema)
+
+    def test_equal_pins_not_ready(self):
+        self._start(held=True)
+        result = self._verify()
+        self._result(result, 'not-proven', 'not-ready')
+        self.assertEqual(self.replies[0]['error']['cause']['kind'], 'runtime_not_ready')
+
+    def _publish(self, **values):
+        for path in (self.ready, self.locator):
+            old = path.stat()
+            data = json.loads(path.read_bytes())
+            for key, value in values.items():
+                field = {'build': 'build_id', 'schema': 'schema_digest'}[key] if path == self.ready else key
+                data[field] = value
+            path.write_bytes(jcs.jcs_encode(data))
+            self.assertEqual(path.stat().st_ino, old.st_ino)
+
+    def test_ready_differs_from_engine(self):
+        self._start(build=True)
+        self._publish(build=self.build)
+        result = self._verify()
+        self._build_difference(result)
+        self.assertEqual(result.publication, 'stale')
+
+    def test_stale_schema_publication(self):
+        self._start(build=True)
+        self._publish(schema=self.other_schema)
+        result = self._verify()
+        self._build_difference(result)
+        self.assertEqual(result.publication, 'stale')
+
+    def test_stale_publication_no_difference(self):
+        self._start()
+        self._publish(build=self.other_build)
+        result = self._verify()
+        self._result(result, 'not-proven', 'publication-stale')
+        self.assertEqual(result.publication, 'stale')
+
+    def test_changed_after_complete_reply(self):
+        self._start()
+        result = self._verify(after=lambda step: self._publish(schema=self.other_schema))
+        self._result(result, 'not-proven', 'owner-changed')
+        self.assertEqual(result.publication, 'changed')
+
+    def test_second_connection_lost(self):
+        service = self._start(build=True)
+
+        def close(step):
+            self.assertEqual(step, 5)
+            service._stopping.set()
+            service._listener.close()
+
+        result = self._verify(after=close)
+        self._build_difference(result)
+        self.assertIsNone(result.engine.schema_digest)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_second_connection_inconsistent(self):
+        self._start(build=True)
+
+        def alter(step):
+            if step == 5:
+                self.rewrite = lambda reply: reply['result'].update(build_id=self.build)
+
+        result = self._verify(after=alter)
+        self._build_difference(result)
+        self.assertEqual(self.replies[1]['result']['build_id'], self.build)
+        self.assertIsNone(result.engine.schema_digest)
+
+    def test_non_owner_peer(self):
+        self._start()
+        with patch.object(lifecycle_paths, '_peer_pid', return_value=os.getpid() + 1) as peer:
+            result = self._verify()
+        peer.assert_called_once()
+        self.assertEqual(self.requests, [])
+        self.assertEqual((result.result, result.exit), ('not-proven', 4))
+
+    def test_second_peer_birth_differs(self):
+        self._start(build=True)
+        native = lifecycle_paths._native_identity
+        seen = []
+
+        def identity(pid):
+            birth, boot = native(pid)
+            seen.append(pid)
+            return (birth + '0', boot) if len(seen) == 2 else (birth, boot)
+
+        with patch.object(lifecycle_paths, '_native_identity', identity):
+            result = self._verify()
+        self._build_difference(result)
+        self.assertEqual(seen, [os.getpid(), os.getpid()])
+        self.assertEqual(len(self.requests), 1)
+        self.assertIsNone(result.engine.schema_digest)
+
+    def test_instance_changed_between_connections(self):
+        service = self._start(build=True)
+        instance = service.runtime.runtime_instance_id
+
+        def restart(step):
+            if step == 5:
+                service.stop()
+                self.admission = service._retired_admission
+                new = self._start(build=True)
+                self.assertNotEqual(instance, new.runtime.runtime_instance_id)
+
+        result = self._verify(after=restart)
+        self._build_difference(result)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(result.publication, 'changed')
+        self.assertIsNone(result.engine.schema_digest)
+
+    def test_inconsistent_success(self):
+        self._start()
+        for field in ('store_id', 'runtime_instance_id'):
+            with self.subTest(field=field):
+                self.rewrite = lambda reply: reply['result'].update({field: 'a' * 32})
+                result = self._verify()
+                self._result(result, 'not-proven', 'reply-inconsistent')
+                self.assertIn('result', self.replies[-1])
+
+    def test_inconsistent_pin_reply(self):
+        self._start(build=True)
+        for changes in ({'field': 'schema_digest'}, {'required': self.other_schema}, {'actual': self.build}):
+            with self.subTest(changes=changes):
+                self.rewrite = lambda reply: reply['error']['cause'].update(changes)
+                result = self._verify()
+                self._result(result, 'not-proven', 'reply-inconsistent')
+                self.assertEqual(self.replies[-1]['error']['cause']['kind'], 'pin_mismatch')
+
+    def test_held_unproven(self):
+        diagnostic = state.HeldDiagnosticObservation('a' * 32, self.build, self.schema,
+                                                     ('catalogue_unopenable',))
+        for evidence in (state.HeldProbeOutcome('verified', diagnostic), state.HeldProbeOutcome('stale_safe')):
+            with self.subTest(evidence=evidence), patch.object(state, 'probe_held_diagnostic', return_value=evidence):
+                self._result(self._verify(), 'not-proven', 'held-unproven')
+
+    def test_locator_missing_running_lock(self):
+        with store_cli.held_store(str(self.root), 'engine'):
+            result = self._verify()
+        self._result(result, 'not-proven', 'store-busy')
+        self.assertEqual(result.locator, 'missing')
+
+    def test_locator_invalid_running_lock(self):
+        service = self._start()
+        original = self.locator.read_bytes()
+        data = json.loads(original)
+        try:
+            for key in data:
+                with self.subTest(key=key):
+                    other = dict(data)
+                    other[key] = None
+                    self.locator.write_bytes(jcs.jcs_encode(other))
+                    result = self._verify()
+                    self._result(result, 'not-proven', 'store-busy')
+                    self.assertEqual(result.locator, 'invalid')
+        finally:
+            self.locator.write_bytes(original)
+        self.assertFalse(service.is_stopping())
+
+    def test_absence_ordinary(self):
+        with contextlib.closing(store_layout.open_catalogue(self.root)) as db:
+            store_layout.record_stop(db, 'store', None, 'test operator')
+            db.commit()
+        self._result(self._verify(), 'not-running', 'stopped')
+
+    def test_identity_unavailable_normal(self):
+        with self._replace_catalogue():
+            self._result(self._verify(), 'not-proven', 'identity-unavailable')
+
+    def test_null_own_build(self):
+        self._start()
+        result = self._verify(install=replace(self.install, build_id=None))
+        self._result(result, 'not-proven', 'install-unreadable')
+        self.assertEqual(self.requests, [dict(supported=self.supported, required_schema_digest=self.schema)])
+
+    def test_null_own_schema(self):
+        first = self._start()
+        install = replace(self.install, schema_digest=None)
+        result = self._verify(install=install)
+        self._result(result, 'not-proven', 'install-unreadable')
+        first.stop()
+        self.admission = first._retired_admission
+        self._start(build=True)
+        self.replies.clear()
+        self._build_difference(self._verify(install=install))
+        result = self._verify(install=install, after=lambda step: self._publish(build=self.build))
+        self._build_difference(result)
+        self.assertEqual(result.publication, 'changed')
+        self.assertIsNone(result.engine.schema_digest)
+        self.assertEqual(self.requests, [dict(supported=self.supported, required_build_id=self.build)] * 3)
+
+    def _child_store(self, name):
+        self.root = self.scratch / name
+        self.locator = self.root / lifecycle_paths._LIVE_LOCATOR
+        self.seal = self.scratch / (name + '-seal')
+        self.admission = self.fixture.admitted_store_fixture(
+            self.root, self.fixture.P, project_name='child', seal_root=self.seal,
+            seed=lambda root: self.fixture.seed_service_store(root, self.keys, self.tick)).receipt
+
+    @contextlib.contextmanager
+    def _child(self, tools):
+        admission = self.fixture.AdmissionFixture(*self.admission)
+        with self.fixture.private_idle(admission) as (idle, env):
+            process = subprocess.Popen(
+                [sys.executable, '-B', str(tools / 'adt'), 'engine', 'serve', '--store-root',
+                 str(self.root), '--seal-root', str(self.seal), '--bridge-port', '0'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                pass_fds=(idle,), env=dict(env, PYTHONPATH=str(tools)))
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 60)[0])
+            ready = process.stdout.readline().strip()
+            if not ready:
+                self.fail(process.communicate(timeout=60)[1])
+            yield process.pid, Path(os.fsdecode(ready))
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=60)
+                raise
+
+    def test_owner_replaced_between_connections(self):
+        self._child_store('replacement')
+        service = self._start(build=True)
+        peers = []
+        peer_pid = lifecycle_paths._peer_pid
+        children = []
+
+        def pid(peer):
+            peers.append(peer_pid(peer))
+            return peers[-1]
+
+        with contextlib.ExitStack() as stack:
+            def restart(step):
+                if step == 5:
+                    service.stop()
+                    self.admission = service._retired_admission
+                    child, ready = stack.enter_context(self._child(self.tools))
+                    children.append(child)
+                    self.assertEqual(ready, self.ready)
+
+            with patch.object(lifecycle_paths, '_peer_pid', pid):
+                result = self._verify(after=restart)
+            self.assertEqual(len(children), 1)
+            self.assertEqual(peers, [os.getpid(), children[0]])
+        self._build_difference(result)
+        self.assertEqual(result.engine.pid, os.getpid())
+        self.assertEqual(result.publication, 'changed')
+        self.assertIsNone(result.engine.schema_digest)
+
+    def test_schema_export_failure_end_to_end(self):
+        other = self.scratch / 'changed' / 'tools'
+        shutil.copytree(self.tools, other, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        with (other / 'relay_engine/__init__.py').open('ab') as stream:
+            stream.write(b'\n')
+        changed = version.fingerprint(other)
+        self.assertNotEqual(changed, self.build)
+        self.addCleanup(api_client._registry_and_digest.cache_clear)
+        for tree in (self.tools, other):
+            with self.subTest(tree=tree):
+                self._child_store('same' if tree == self.tools else 'different')
+                with self._child(tree):
+                    api_client._registry_and_digest.cache_clear()
+                    with (patch.object(api_schema, 'export_schema', side_effect=api_schema.SchemaExportError('bad')),
+                          patch.object(state, '_connect_once', wraps=state._connect_once) as connect):
+                        install = state.install_identity(self.tools, sys.executable)
+                        self.assertIsNone(install.schema_digest)
+                        result = self._verify(install=install)
+                    self.assertEqual(connect.call_count, 1)
+                    self.assertEqual(connect.call_args.args[1],
+                                     dict(supported=self.supported, required_build_id=self.build))
+                    self.assertEqual(result.locator, 'ok')
+                    self.assertIsNone(result.engine.schema_digest)
+                    if tree == self.tools:
+                        self._result(result, 'not-proven', 'install-unreadable')
+                    else:
+                        self._result(result, 'mismatch', differs=('build_id',))
+                        self.assertEqual(result.engine.build_id, changed)
+
+    def test_ready_reader_parity(self):
+        path = self.scratch / 'ready.json'
+        data = dict(format='adt-ready-v1', socket=str(self.scratch / 'api.sock'),
+                    store_id=store_layout.read_store_id(self.root), pid=os.getpid(),
+                    build_id=self.build, schema_digest=self.schema)
+        path.write_bytes(jcs.jcs_encode(data))
+        path.chmod(0o600)
+
+        def read():
+            return state._read_ready(str(path), self.install.registry)
+
+        def refused():
+            with self.assertRaises(api_client.LocalRefusal):
+                api_client.read_ready_file(str(path))
+            with self.assertRaises(api_client.LocalRefusal):
+                read()
+
+        self.assertEqual(read(), api_client.read_ready_file(str(path)))
+        for target, mode in ((path, 0o622), (path.parent, 0o755)):
+            old = target.stat().st_mode
+            try:
+                target.chmod(mode)
+                refused()
+            finally:
+                target.chmod(old)
+        with patch.object(os, 'getuid', return_value=os.getuid() + 1):
+            refused()
+        other = path.rename(self.scratch / 'regular')
+        path.symlink_to(other)
+        refused()
+        path.unlink()
+        for fault in ([], {}, dict(data, format='wrong'), dict(data, socket='relative'),
+                      dict(data, socket=str(self.scratch.parent / 'api.sock')),
+                      *(dict(data, **{key: []}) for key in data)):
+            with self.subTest(fault=fault):
+                path.write_bytes(jcs.jcs_encode(fault))
+                path.chmod(0o600)
+                refused()
+
+
+class IdleScanTests(unittest.TestCase):
+    def setUp(self):
+        self.uid = os.getuid()
+        self.own = f'  {os.getpid()} python test\n'.encode()
+
+    def scan(self, rows):
+        return state.scan_idle(self.uid, list_processes=lambda uid: rows)
+
+    def real(self, *pids):
+        def listing(uid):
+            output = subprocess.run(['/bin/ps', '-ww', '-U', str(uid), '-o', 'pid=,args='],
+                                    capture_output=True, check=True, timeout=60,
+                                    env={**os.environ, 'LC_ALL': 'C'}).stdout
+            wanted = {str(pid).encode() for pid in (os.getpid(), *pids)}
+            return b'\n'.join(row for row in output.split(b'\n')
+                              if row.strip() and row.split(None, 1)[0] in wanted)
+        return state.scan_idle(self.uid, list_processes=listing)
+
+    @contextlib.contextmanager
+    def pair(self):
+        # Hold the hook in the stub's launcher form and its child after exec.
+        import shlex
+        from adapters import hook_files, launcher_install
+
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            stub = hook_files.stub_text('pre-push').decode()
+            call = next(line for line in stub.splitlines() if ' hook pre-push "$@"' in line)
+            command, *args = shlex.split(call)[:3]
+            hook = home / command.removeprefix('$HOME/')
+            hook.parent.mkdir(parents=True)
+            target = home / 'tools' / 'adt'
+            target.parent.mkdir()
+            target.write_text("import os, sys\nprint(os.getpid(), flush=True)\nsys.stdin.read()\n")
+            launcher = home / 'launch'
+            launcher.write_text(launcher_install._script(target, sys.executable))
+            hook.write_text(
+                "import subprocess, sys\n"
+                "with subprocess.Popen(['/bin/sh', sys.argv[3], 'act'], stdin=subprocess.PIPE) as act:\n"
+                "    sys.stdin.read()\n"
+                "    act.communicate(timeout=60)\n"
+                "    sys.exit(act.returncode)\n")
+            with subprocess.Popen([sys.executable, '-B', hook, *args, launcher],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as parent:
+                try:
+                    self.assertTrue(select.select([parent.stdout], [], [], 60)[0])
+                    child = int(parent.stdout.readline())
+                    yield parent.pid, child, str(hook), str(target)
+                finally:
+                    parent.communicate(timeout=60)
+                    self.assertEqual(parent.returncode, 0)
+
+    def test_idle_forms_match(self):
+        with self.pair() as (hook, act, launcher, target):
+            result = self.real(hook, act)
+            self.assertEqual((result.result, result.exit), ('busy', 1))
+            self.assertIsNotNone(result.checked_at)
+            self.assertCountEqual([(p.pid, p.kind, p.target) for p in result.processes],
+                                  [(hook, 'hook', launcher), (act, 'act', target)])
+
+    def test_idle_after_exit(self):
+        with self.pair() as (hook, act, _, _):
+            pass
+        result = self.real(hook, act)
+        self.assertEqual((result.result, result.exit, result.processes), ('idle', 0, ()))
+        self.assertIsNotNone(result.checked_at)
+
+    def test_idle_other_subcommand(self):
+        with subprocess.Popen([sys.executable, '-B', '-c', 'import sys; sys.stdin.read()',
+                               '/kit/tools/adt', 'status'], stdin=subprocess.PIPE) as process:
+            try:
+                result = self.real(process.pid)
+                self.assertEqual(result.result, 'idle')
+                self.assertIsNone(process.poll())
+            finally:
+                process.communicate(timeout=60)
+
+    def unproven(self, result):
+        self.assertEqual((result.result, result.exit, result.checked_at, result.processes),
+                         ('not-proven', 4, None, ()))
+
+    def test_idle_listing_unavailable(self):
+        def fail(uid):
+            raise OSError('private detail')
+        for operation in (None, lambda uid: None, fail):
+            result = state.scan_idle(self.uid, list_processes=operation)
+            self.unproven(result)
+            self.assertNotIn('private detail', repr(result))
+
+    def test_idle_listing_empty(self):
+        self.unproven(self.scan(b''))
+
+    def test_idle_own_pid_missing(self):
+        self.unproven(self.scan(f'{os.getpid()+1} unrelated\n'.encode()))
+
+    def test_idle_listing_malformed(self):
+        for row in (b'no-pid private', b'\xff', b'123x cmd', b'-2 cmd'):
+            self.unproven(self.scan(self.own + row + b'\n'))
+
+    def test_idle_non_utf8_argument(self):
+        self.assertEqual(self.scan(self.own + b'42 unrelated \xff\n').result, 'idle')
+        result = self.scan(self.own + b'42 python /dir\xff/tools/adt act private\n')
+        self.assertEqual(result.result, 'busy')
+        self.assertEqual(result.processes[0].target, r'/dir\xff/tools/adt')
+        self.assertNotIn('private', repr(result))
+
+    def test_idle_uid_passed(self):
+        seen = []
+        result = state.scan_idle(self.uid + 1, list_processes=lambda uid: seen.append(uid) or self.own)
+        self.assertEqual(seen, [self.uid + 1])
+        self.assertEqual(result.result, 'idle')

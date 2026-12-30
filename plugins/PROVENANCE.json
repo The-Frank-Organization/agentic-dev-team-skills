@@ -572,7 +572,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adt",
-    "sha256": "ea26a8e5c5e070eec4ea3ae2f98f2a92d381016a2ec64c79b21f08c5a9ec1d31",
+    "sha256": "ef96100383de4a74ceff7ef22a163bc89a28671e7bf961c6dfa0607cab94120d",
     "source": "tools/adt"
   },
   {
@@ -632,7 +632,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/adt_cli.py",
-    "sha256": "b07684ac7ce79b86bdbf4be1ab69456b2607dd9b1a8ed2c89c261cbd1a787860",
+    "sha256": "884850f3ef9f53e194bbe78d48eb2f64e5c3c47c142d42c2d7727b6cbdbd239f",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -1052,7 +1052,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/lifecycle_cli.py",
-    "sha256": "cce931e5d8f12d24ba376719e334f21d963b4edf4bb5a8682120242438326ce8",
+    "sha256": "032b4889bad7fd15b5ef5f66675ceda0b79858ca83973f4b5d0fe219f3429b33",
     "source": "tools/relay_engine/lifecycle_cli.py"
   },
   {
@@ -1076,7 +1076,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/relay_engine/lifecycle_state.py",
-    "sha256": "8f1dd077cab88ba525659d41e24c306bbf18ddf1cc7b31a1c5429167ca93f85d",
+    "sha256": "f5a64aaf1aa36fc6c05414304edffe335580390be7370d35f7594f2113de2196",
     "source": "tools/relay_engine/lifecycle_state.py"
   },
   {
@@ -1892,7 +1892,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adt",
-    "sha256": "ea26a8e5c5e070eec4ea3ae2f98f2a92d381016a2ec64c79b21f08c5a9ec1d31",
+    "sha256": "ef96100383de4a74ceff7ef22a163bc89a28671e7bf961c6dfa0607cab94120d",
     "source": "tools/adt"
   },
   {
@@ -1952,7 +1952,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/adt_cli.py",
-    "sha256": "b07684ac7ce79b86bdbf4be1ab69456b2607dd9b1a8ed2c89c261cbd1a787860",
+    "sha256": "884850f3ef9f53e194bbe78d48eb2f64e5c3c47c142d42c2d7727b6cbdbd239f",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -2372,7 +2372,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/lifecycle_cli.py",
-    "sha256": "cce931e5d8f12d24ba376719e334f21d963b4edf4bb5a8682120242438326ce8",
+    "sha256": "032b4889bad7fd15b5ef5f66675ceda0b79858ca83973f4b5d0fe219f3429b33",
     "source": "tools/relay_engine/lifecycle_cli.py"
   },
   {
@@ -2396,7 +2396,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/relay_engine/lifecycle_state.py",
-    "sha256": "8f1dd077cab88ba525659d41e24c306bbf18ddf1cc7b31a1c5429167ca93f85d",
+    "sha256": "f5a64aaf1aa36fc6c05414304edffe335580390be7370d35f7594f2113de2196",
     "source": "tools/relay_engine/lifecycle_state.py"
   },
   {
@@ -3116,7 +3116,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adt",
-    "sha256": "ea26a8e5c5e070eec4ea3ae2f98f2a92d381016a2ec64c79b21f08c5a9ec1d31",
+    "sha256": "ef96100383de4a74ceff7ef22a163bc89a28671e7bf961c6dfa0607cab94120d",
     "source": "tools/adt"
   },
   {
@@ -3176,7 +3176,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/adt_cli.py",
-    "sha256": "b07684ac7ce79b86bdbf4be1ab69456b2607dd9b1a8ed2c89c261cbd1a787860",
+    "sha256": "884850f3ef9f53e194bbe78d48eb2f64e5c3c47c142d42c2d7727b6cbdbd239f",
     "source": "tools/relay_engine/adt_cli.py"
   },
   {
@@ -3596,7 +3596,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/lifecycle_cli.py",
-    "sha256": "cce931e5d8f12d24ba376719e334f21d963b4edf4bb5a8682120242438326ce8",
+    "sha256": "032b4889bad7fd15b5ef5f66675ceda0b79858ca83973f4b5d0fe219f3429b33",
     "source": "tools/relay_engine/lifecycle_cli.py"
   },
   {
@@ -3620,7 +3620,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/relay_engine/lifecycle_state.py",
-    "sha256": "8f1dd077cab88ba525659d41e24c306bbf18ddf1cc7b31a1c5429167ca93f85d",
+    "sha256": "f5a64aaf1aa36fc6c05414304edffe335580390be7370d35f7594f2113de2196",
     "source": "tools/relay_engine/lifecycle_state.py"
   },
   {

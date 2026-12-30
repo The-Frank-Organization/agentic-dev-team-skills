@@ -1,13 +1,14 @@
 """Terminal engine lifecycle commands and read-only status rendering."""
 from collections.abc import Callable
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 import os
 from pathlib import Path
 import re
 from shlex import quote
 import sqlite3
+import sys
 import time
 from uuid import UUID, uuid4
 
@@ -180,17 +181,18 @@ def _guard_lines(root):
     try:
         unfinished = store_backup.unfinished_restore(root)
     except store_backup.RestoreAmbiguous as error:
-        return (f'Two restores of store {root} (jobs {", ".join(error.job_ids)}) stopped while replacing '
-                'the store, so the engine does not start. Run adt store restore with either backup; '
-                'it names both.')
+        return (f'Restores of store {root} (jobs {", ".join(error.job_ids)}) began to replace the store '
+                'and did not finish. The engine cannot start. Do not choose a backup. '
+                f'Leave {root} and every folder in {root}/recovery unchanged.')
     except Exception as error:
         return (f'The engine store at {root} could not be checked for an unfinished restore '
                 f'({type(error).__name__}: {error}), so the engine does not start. Run this command '
                 'again; if this line repeats, the store needs the operator.')
     if unfinished is not None:
         return (f'A restore of store {root} from {unfinished.backup} (job {unfinished.recovery_job_id}) '
-                f'stopped while replacing the store, so the engine does not start. Run adt store restore '
-                f'{quote(unfinished.backup)} to finish it, then run this command again.')
+                'began to replace the store and did not finish. The engine cannot start. '
+                'No adt command can finish it. '
+                f'Leave {root}, {root}/recovery/{unfinished.recovery_job_id} and {unfinished.backup} unchanged.')
     return None
 
 
@@ -576,6 +578,133 @@ class CommandIO:
     prove: Callable | None = None
     confirm_live: Callable | None = None
     manager_start: Callable[[str], bool] | None = None
+    list_processes: Callable[[int], bytes | None] | None = None
+
+
+def _expected_launcher(install):
+    # Match adapters.launcher_install._script without importing adapters into the engine.
+    target = install.launcher_target
+    path = quote(target)
+    message = f"adt: Cannot find {target}. Run python3 PATH/tools/adt engine install from the current installation."
+    script = (f'#!/bin/sh\n'
+              f'if [ ! -f {path} ]; then\n'
+              f'    printf "%s\\n" {quote(message)} >&2\n'
+              f'    exit 127\n'
+              f'fi\n'
+              f'exec {quote(install.interpreter)} {path} "$@"\n')
+    return script.encode('utf-8', 'surrogateescape')
+
+
+def _restore_line(root, reason, restore):
+    if reason == 'restore-unfinished':
+        return (f'A restore of store {root} from {restore.backup} (job {restore.recovery_job_id}) '
+                'began to replace the store and did not finish. The engine cannot start. '
+                'No adt command can finish it. '
+                f'Leave {root}, {root}/recovery/{restore.recovery_job_id} and {restore.backup} unchanged.')
+    if reason == 'restore-ambiguous':
+        return (f'Restores of store {root} (jobs {", ".join(restore.job_ids)}) began to replace the store '
+                'and did not finish. The engine cannot start. Do not choose a backup. '
+                f'Leave {root} and every folder in {root}/recovery unchanged.')
+    return (f'The engine could not check store {root} for an unfinished restore. '
+            'Run this check again. If the check fails again, contact the operator.')
+
+
+def _verify_remedy(result):
+    root, reason = result.store_root, result.reason
+    if result.result == 'mismatch':
+        remedy = ('follow the matched-upgrade procedure of section 8.4. Stop the engine with the adt of '
+                  'the installation that it runs, and confirm the stop. Start it from this installation, '
+                  'then verify again. If that stop is refused or that installation is gone, ask the operator.')
+    elif result.result == 'launcher-differs':
+        remedy = ('follow the matched-upgrade procedure of section 8.4 for the launcher replacement, '
+                  'then verify again.')
+    elif result.result == 'not-running':
+        remedy = 'start the engine from this installation, then verify again. Offline commands are not affected.'
+    elif reason in ('restore-unfinished', 'restore-ambiguous', 'restore-unchecked'):
+        return _restore_line(root, reason, result.restore)
+    elif reason in ('install-unreadable', 'monitor-copies-differ', 'layout-unknown'):
+        remedy = 'repair this installation, then verify again.'
+    elif reason in ('store-busy', 'identity-unavailable', 'no-store', 'locator-present', 'locator-invalid'):
+        remedy = (f'run adt engine status --store-root {quote(root)}. If it gives no remedy, '
+                  'or it says the engine is running, ask the operator. Then verify again.')
+    elif reason == 'not-ready':
+        remedy = 'wait for the engine to finish its start, then verify again.'
+    elif reason in ('owner-changed', 'publication-stale'):
+        remedy = 'verify again.'
+    else:
+        remedy = 'ask the operator.'
+    return f'Store {root}: {remedy}'
+
+
+def _short(value):
+    return value[:8] if value is not None else None
+
+
+def _verify_json(result, install, launcher):
+    # Select the public fields explicitly. The registry and restore details stay private.
+    value = dict(result=result.result, exit=result.exit, checked_at=result.checked_at)
+    if isinstance(result, state.IdleResult):
+        return dict(value, format='adt-engine-verify-idle-v1',
+                    processes=[asdict(item) for item in result.processes])
+    value.update(store_root=result.store_root, locator=result.locator, reason=result.reason)
+    if isinstance(result, state.StoppedResult):
+        return dict(value, format='adt-engine-verify-stopped-v1')
+    identity = dict(layout=install.layout, launcher_path=install.launcher_path,
+                    launcher_target=install.launcher_target, interpreter=install.interpreter,
+                    kit=install.kit, build_id=install.build_id, schema_digest=install.schema_digest,
+                    monitor_sha256=install.monitor_sha256,
+                    monitor_paths=[dict(path=p, sha256=h) for p, h in install.monitor_paths],
+                    plugins=[dict(name=n, tree_sha256=h) for n, h in install.plugins])
+    display = dict(build=_short(result.engine.build_id), schema=_short(result.engine.schema_digest),
+                   monitor=_short(install.monitor_sha256))
+    return dict(value, format='adt-engine-verify-v1', launcher=launcher, differs=result.differs,
+                publication=result.publication, install=identity, engine=asdict(result.engine), display=display)
+
+
+def _verify_text(result, install):
+    if isinstance(result, state.IdleResult):
+        _line(result.result)
+        for process in result.processes:
+            _line(f'{process.pid} {process.kind} {process.target}')
+        return
+    _line(f'{result.result}: {result.store_root}')
+    if isinstance(result, state.VerifyResult) and result.differs:
+        values = {
+            'build_id': (install.build_id, result.engine.build_id),
+            'schema_digest': (install.schema_digest, result.engine.schema_digest),
+        }
+        for name in result.differs:
+            installed, running = values[name]
+            _line(f'{name}: install {_short(installed)}, engine {_short(running)}')
+    if result.exit:
+        _line(_verify_remedy(result))
+
+
+def run_verify(store_root: str | None, *, mode: str, as_json: bool, io: CommandIO) -> int:
+    install = launcher = None
+    if mode == 'idle':
+        if store_root is not None:
+            strings.emit('stderr', 'engine-status-line', line='usage: adt engine verify --idle [--json]')
+            return 2
+        result = state.scan_idle(os.getuid(), list_processes=io.list_processes)
+    else:
+        root = str(store_layout.production_root()) if store_root is None else store_root
+        if mode == 'stopped':
+            result = state.observe_stopped(root)
+        elif mode == 'normal':
+            install = state.install_identity(Path(__file__).resolve().parents[1], sys.executable)
+            launcher = state.launcher_state(Path.home(), _expected_launcher(install))
+            result = state.verify_live(root, install, deadline=time.monotonic() + 60)
+            if result.result != 'mismatch' and launcher != 'ok':
+                result = replace(result, result='launcher-differs', exit=1, checked_at=None)
+        else:
+            raise ValueError('unknown verification mode')
+    if as_json:
+        value = _verify_json(result, install, launcher)
+        strings.emit('stdout', 'engine-status-json', result=strings.ordered_status_json(value))
+    else:
+        _verify_text(result, install)
+    return result.exit
 
 
 def run_act(act, store_root, project, *, io: CommandIO):
