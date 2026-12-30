@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 import unicodedata
@@ -25,6 +26,7 @@ import uuid
 CHECKOUT = Path(__file__).resolve().parents[1]
 SANDBOX = Path("/usr/bin/sandbox-exec")
 START_LIMIT = 10
+NO_END = "child did not end within 10 s after KILL attempt"
 FIXED = {"launchctl": "/bin/launchctl", "open": "/usr/bin/open", "ssh": "/usr/bin/ssh",
          "osascript": "/usr/bin/osascript", "tmutil": "/usr/bin/tmutil"}
 
@@ -131,6 +133,11 @@ def preflight(option="--barrier"):
         raise ValueError(prefix + "sandbox-exec is unavailable")
     if in_sandbox() is not False:
         raise ValueError(prefix + "cannot establish an unsandboxed guard")
+    if option == "--private":
+        required = ("waitid", "P_PID", "WEXITED", "WNOWAIT", "WNOHANG", "CLD_EXITED",
+                    "CLD_KILLED", "CLD_DUMPED")
+        if not all(hasattr(os, name) for name in required):
+            raise ValueError("--private requires Python with os.waitid and its exit constants")
 
 
 def quiet_projects(before, ids):
@@ -511,10 +518,14 @@ def launch_argv(direct, profile, source):
             str(Path(__file__).resolve()), str(source), *direct]
 
 
+def _write_json(stream, data):
+    with stream:
+        json.dump(data, stream, sort_keys=True)
+
+
 def atomic(path, data):
     tmp = path.with_suffix(".tmp")
-    with tmp.open("x", encoding="utf-8") as stream:
-        json.dump(data, stream, sort_keys=True)
+    _write_json(tmp.open("x", encoding="utf-8"), data)
     tmp.rename(path)
 
 
@@ -762,6 +773,7 @@ class Launch:
         self.report = dict(quiet=quiet, row=None, build=None, checks=None, profile_sha256=None)
         self.start = None
         self.pid = None
+        self.group_failed = False
         self.exec_failed = False
 
     def prepare(self, root, before, command, environ):
@@ -791,29 +803,48 @@ class Launch:
         self.started = time.monotonic_ns()
         self.limit = self.started + START_LIMIT * 1_000_000_000
 
+    def finished(self, child):
+        return child.poll() is not None
+
+    def expired(self, child):
+        failure = "barrier startup timeout"
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            # No failure of KILL can justify waiting without a deadline.
+            pass
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.give_up(NO_END)
+        if not child.lost:
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                raise ValueError(failure) from None
+            except PermissionError:
+                pass
+            except OSError as problem:
+                self.group_failed = True
+                raise ValueError(f"{failure}: {problem}") from problem
+            self.group_failed = True
+            failure += ": group still present"
+        raise ValueError(failure)
+
     def wait_for_checks(self, child, pending):
-        """Stop waiting on exit or a guard signal. The original waits reap the child."""
+        """Stop waiting on exit or a guard signal."""
         self.pid = child.pid
         path = self.out / "barrier-checks.json"
         while not pending:
             remaining = self.limit - time.monotonic_ns()
             if remaining <= 0:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait()
-                try:
-                    os.killpg(child.pid, 0)
-                except ProcessLookupError:
-                    raise ValueError("barrier startup timeout") from None
-                raise ValueError("barrier startup timeout: group still present")
+                self.expired(child)
             checks = read_receipt(path)
             if checks is not None:
                 if not self.valid(checks):
                     raise ValueError("incomplete barrier startup checks")
                 return
-            if child.poll() is not None:
+            if self.finished(child):
                 return
             time.sleep(min(0.01, remaining / 1_000_000_000))
 
@@ -851,20 +882,6 @@ class Launch:
             if refused is not None:
                 return f"barrier setup: {refused.get('error', 'unknown error')}"
         return None
-
-
-def _empty_group(pid, seconds):
-    limit = time.monotonic() + seconds
-    while True:
-        try:
-            os.killpg(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            pass
-        if time.monotonic() >= limit:
-            return False
-        time.sleep(0.02)
 
 
 _RAW_LIMIT = 65536
@@ -941,7 +958,11 @@ class PrivateLaunch(Launch):
         self.report["custody"] = dict(state="not required", files={}, lock="not checked",
                                       fixture={"state": "unknown"})
         del self.report["quiet"]
-        self.report.update(worker=None, go_ns=None, end_ns=None, group_empty=False, removed=False)
+        self.attempted = False
+        self.aborting = False
+        self.group = dict(ended=False, before=[], survivor=False, kill=False, collected=None, after=[])
+        self.report.update(worker=None, go_ns=None, end_ns=None, group_empty=False, removed=False,
+                           group=self.group)
 
     def _folder(self):
         folder = _WORKER_PARENT / f"adt-private-{os.getuid()}-{uuid.uuid4().hex[:12]}"
@@ -977,7 +998,150 @@ class PrivateLaunch(Launch):
         atomic(source, self.config)
         self.start = launch_argv(direct, policy, source)
 
+    def hold(self, child):
+        self.pid = child.pid
+        self.child = child
+
+    def finished(self, child):
+        return self.ended()
+
+    def expired(self, child):
+        raise ValueError("barrier startup timeout")
+
+    def _lose(self, reason="child status lost"):
+        self.child.give_up(reason)
+        raise ValueError(reason)
+
+    def ended(self):
+        """Observe only our leader, without releasing its process number."""
+        if self.child.returncode is not None:
+            raise ValueError(self.child.lost or "child already collected")
+        try:
+            row = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except (OSError, ValueError):
+            self._lose()
+        if row is None:
+            if self.group["ended"]:
+                self._lose()
+            return False
+        if row.si_pid != self.pid:
+            self._lose()
+        if row.si_code == os.CLD_EXITED:
+            code = row.si_status & 255
+        elif row.si_code in (os.CLD_KILLED, os.CLD_DUMPED) and row.si_status > 0:
+            code = -row.si_status
+        else:
+            self._lose()
+        if not self.group["ended"]:
+            self.report["end_ns"] = time.monotonic_ns()
+            self.group["ended"] = True
+            self.observed = code
+        elif self.observed != code:
+            self._lose()
+        return True
+
+    def send(self, signum):
+        """A stopped command needs no signal once it ends. Its group can still need KILL."""
+        kill = signum == signal.SIGKILL
+        if kill and self.group["kill"]:
+            return False
+        if self.ended() and not (kill and (self.aborting or self.group["survivor"])):
+            return False
+        if kill:
+            self.group["kill"] = True
+        try:
+            os.killpg(self.pid, signum)
+        except (PermissionError, ProcessLookupError):
+            # Even a denied attempt starts the deadline and consumes the one KILL.
+            pass
+        return True
+
+    def _wait_end(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.group["ended"]:
+            if self.ended():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+        return True
+
+    def _kill_and_wait(self):
+        self.send(signal.SIGKILL)
+        if not self._wait_end(10):
+            self._lose(NO_END)
+
+    def abort(self):
+        self.aborting = True
+        self._kill_and_wait()
+        self.settle()
+
+    def watch(self, pending):
+        while not pending and not self.group["ended"]:
+            if self.ended() or pending:
+                break
+            time.sleep(0.05)
+        if pending and not self.group["ended"]:
+            if self.send(pending[0]) and not self._wait_end(10):
+                self._kill_and_wait()
+        return self.settle()
+
+    def _probe(self, stage, seconds):
+        """Before collection, denial can end the wait. Afterwards only ESRCH proves absence."""
+        history = self.group[stage]
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                os.killpg(self.pid, 0)
+                answer = "present"
+            except ProcessLookupError:
+                answer = "no such process"
+            except PermissionError:
+                answer = "permission denied"
+            except OSError as problem:
+                answer = f"error {problem.errno}"
+            if not history or answer != history[-1]:
+                history.append(answer)
+            remaining = deadline - time.monotonic()
+            if answer != "present" and not (stage == "after" and answer == "permission denied"):
+                return answer
+            if remaining <= 0:
+                return answer
+            time.sleep(min(0.02, remaining))
+
+    def settle(self):
+        if not self.group["ended"] or self.child.returncode is not None:
+            raise ValueError("child status lost")
+        before = self._probe("before", 2)
+        if before == "present":
+            self.group["survivor"] = True
+            if not self.group["kill"]:
+                self.send(signal.SIGKILL)
+            before = self._probe("before", 10)
+
+        # This is the only collection. From here on the number can belong
+        # to someone else. No signal except the final existence check.
+        try:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+        except (OSError, ValueError):
+            self._lose()
+        if pid != self.pid:
+            self._lose()
+        self.group["collected"] = status
+        try:
+            code = os.waitstatus_to_exitcode(status)
+        except ValueError:
+            self._lose()
+        self.child.process.returncode = code
+        if code != self.observed:
+            raise ValueError("child status changed at collection")
+        absent = self._probe("after", 2) == "no such process"
+        self.report["group_empty"] = absent and before in ("permission denied", "present")
+        return code
+
     def wait_for_checks(self, child, pending):
+        self.pending = pending
         super().wait_for_checks(child, pending)
         if self.report["checks"] and not pending:
             self.accept()
@@ -1011,8 +1175,35 @@ class PrivateLaunch(Launch):
         return True
 
     def accept(self):
-        self.report["go_ns"] = time.monotonic_ns()
-        atomic(self.out / "barrier-go", {"pid": self.pid})
+        path = self.out / "barrier-go"
+        tmp = path.with_suffix(".tmp")
+        # An existing file belongs to someone else. Enter cleanup only
+        # after the exclusive open succeeds.
+        stream = tmp.open("x", encoding="utf-8")
+        published = False
+        try:
+            _write_json(stream, {"pid": self.pid})
+            if self.ended() or self.pending:
+                return
+            try:
+                tmp.rename(path)
+                published = True
+            except OSError:
+                # The rename may have published GO before reporting an
+                # error. Only a confirmed absence rules out a command start.
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    self.report["go_ns"] = time.monotonic_ns()
+                else:
+                    self.report["go_ns"] = time.monotonic_ns()
+                raise
+            self.report["go_ns"] = time.monotonic_ns()
+        finally:
+            if not published:
+                tmp.unlink(missing_ok=True)
 
     def finish(self):
         if self.pid is None:
@@ -1112,16 +1303,11 @@ class PrivateLaunch(Launch):
 
     def _cleanup(self):
         problems = []
-        empty = self.pid is None or _empty_group(self.pid, 2)
-        if not empty:
+        empty = not self.attempted or self.report["group_empty"]
+        if self.group["survivor"]:
             problems.append(f"private group {self.pid} survived the test")
-            try:
-                os.killpg(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError as error:
-                problems.append(str(error))
-            empty = _empty_group(self.pid, 10)
+        if not empty:
+            problems.append("private group exit not verified")
         self.report["group_empty"] = empty
         remove = empty
         if self.report["go_ns"] is not None:
