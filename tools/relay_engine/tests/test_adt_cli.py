@@ -191,7 +191,7 @@ class PrCommandTests(unittest.TestCase):
             def close(client):
                 client.closed = True
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:  # The gh stub must run. TMPDIR can be noexec.
             root = Path(directory).resolve()
             with patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
                             clear=True):
@@ -867,7 +867,8 @@ class AdtTests(unittest.TestCase):
                           'installed_serve_process', 'lifecycle_hooks', 'checkout_hooks'})
         self.assertEqual(
             ast.unparse(keywords['lifecycle_hooks']),
-            "{'prove': _default_terminal_prove, 'confirm_live': confirm_with_service, 'manager_start': _start_manager}",
+            "{'prove': _default_terminal_prove, 'confirm_live': confirm_with_service, 'manager_start': _start_manager, "
+            "'list_processes': _list_processes}",
         )
         mode = keywords['installed_serve_process']
         self.assertIsInstance(mode, ast.Constant)

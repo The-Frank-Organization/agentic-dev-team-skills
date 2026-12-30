@@ -63,7 +63,7 @@ class TestExport(unittest.TestCase):
         old_digest = '9445baeef11240763072427eee4f9f629979f0a3cc03a6951428dc005784044a'
         artifact = self.export()
         self.assertNotEqual(artifact.digest, old_digest)
-        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 84)
+        self.assertEqual(len(json.loads(artifact.canonical_bytes)['$defs']['ApiError']['oneOf']), 85)
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(load_generator().main(['--check']), 0)
 
@@ -87,7 +87,7 @@ class TestExport(unittest.TestCase):
             'protocol_window_v1', 'schema_payload_v1', 'negotiated_schema_v1'})
         scopes = [(rule.get('type_ref', rule.get('array_ref', rule.get('operation'))), rule['kind']) for rule in rules]
         self.assertEqual(scopes, sorted(set(scopes)))
-        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 84)
+        self.assertEqual(len(doc['$defs']['ApiError']['oneOf']), 85)
         for item in doc['$defs'].values():
             if item.get('type') == 'object':
                 self.assertIs(item['additionalProperties'], False)
@@ -1156,6 +1156,13 @@ class TestGeneratedConsumers(unittest.TestCase):
                         dict(relay_id='relay-7', handle='7', created_at='99',
                              sender='team.implementer@project', subject='notice',
                              subject_over_bound='false', needs='none', state='imported')])),
+            ('relay.findings', 'RelayFindingsArgs', 'RelayFindingsResult', dict(relay_id='relay-8'),
+             dict(bundle_id='bundle-1', bundle_name='review', through_handle='10', through_at='110',
+                  total='1', holding='1', rows=[dict(
+                      handle='1', severity='blocking', status='fixed', holds='true',
+                      summary='missing check', check='2', raised_in='relay-8', raised_handle='8',
+                      raiser='team.planner@project', last_transition='fixes', last_in='relay-9',
+                      last_handle='9', last_seat='team.implementer@project', commit='a' * 40, reason=None)])),
             ('relay.read', 'RelayReadArgs', 'RelayReadResult', dict(relay_id='relay-8'),
              dict(relay_id='relay-8', envelope=dict(
                   handle='8', kind='REVIEW', sender='team.planner@project',
@@ -1348,7 +1355,7 @@ class TestGeneratedConsumers(unittest.TestCase):
             'operator.terminal-act', 'operator.terminal-challenge',
             'project.settings.get', 'project.settings.set', 'protocol.connect', 'protocol.schema', 'queue.allows', 'queue.answer', 'queue.context', 'queue.dismiss',
             'queue.dismiss-all', 'queue.get', 'queue.list', 'queue.open', 'queue.raise',
-            'queue.revoke', 'queue.withdraw', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
+            'queue.revoke', 'queue.withdraw', 'relay.findings', 'relay.inbox', 'relay.inbox-foreign', 'relay.read', 'relay.submit',
             'seat.claim', 'seat.find', 'seat.identify', 'seat.issue', 'seat.list', 'seat.replace', 'seat.replace-top', 'seat.unseat', 'session.doorbell-state', 'session.end',
             'session.is-open', 'session.resume', 'session.sign-in', 'store.resolve-question',
         ])

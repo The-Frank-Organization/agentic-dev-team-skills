@@ -192,6 +192,35 @@ Exit 2 can also mean that a process of the test stayed or that the worker folder
 The record then names the folder.
 Before you add a name to `PRIVATE`, review its files, imports, child processes and account lookups.
 
+### A private test with a detached child
+
+For each new name, check the source for starts outside the test group.
+A child in another session can outlive a green test.
+An undeclared detached child can still leave exit 0, as `test_private_detached_descendant_stays_denied` shows.
+The sandbox continues to deny that child access to the protected folders.
+
+For a declared custodian, list the exact stages in order on its row.
+The fixture records one start and passes a shared lock to the child.
+Only a successful retirement after a real wait permits the fixture to record the PID and exit code.
+Each session leader records its own account check and stage.
+The guard compares the stages with the row and the PID with the wait record.
+A free lock alone cannot prove that the child ended.
+
+After GO the guard must verify that the original group is empty.
+It must also get an exclusive lock and verify both original files before removal.
+A row without a custodian requires empty files.
+An incomplete proof gives exit 2 and leaves the worker folders in place.
+The result keeps the original command status and any signal.
+
+Read `private.custody` in `result.json`.
+Each file record includes at most 65536 bytes in `raw`, mapped one byte per character with Latin-1.
+For an unknown fixture, a folder can remain without a known name.
+For a known fixture, only a missing path gives `named, gone`.
+A failed metadata check gives `named, unchecked`.
+The guard never removes that fixture.
+After independent verification that no child can use a retained folder, a person can remove the exact named folder by hand.
+Do not infer a folder name from raw records.
+
 ## Isolated Linux development checks
 
 Use this command for a short development check of an approved module on local Docker with linux/arm64.

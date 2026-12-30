@@ -54,9 +54,20 @@ The boot relay and boot file grant no work authority.
 Use Template G in `handoff-templates.md` for this boot relay.
 
 A connected top Planner does not claim another team.
-Give the operator one launch line per pair team.
-Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
-The operator opens a fresh session for each line.
+For new pair teams under your team, choose one of these paths with the operator.
+
+- Prepare the new teams file and show the `table-new` table in “New teams” of the `iterm-seats` skill.
+  Copy your full address from your claim or connect answer.
+  Confirm the parent address and table with the operator before the dry run and `open-new`.
+  Each new Planner claims with `--parent TEAM --new-team`, where TEAM is your team name.
+- Give the operator one launch line per pair team.
+  Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
+  For a new team, direct the Planner to claim once with `adt seat claim planner --project NAME --team NEW_TEAM --parent TEAM --new-team`.
+  The operator opens a fresh session for each line.
+
+On a refusal, an unknown flag or a lost answer, stop and report.
+Do not repeat the claim.
+For a vacant team of a migrated project or a lost window, use the ordinary claim from the start.
 Wait for that team's top Planner to claim before sending the first dispatch to it.
 The pair Planner claims with the `planner` role and issues that pair's Implementer.
 Use your team's own Orchestrator Reviewer for engine judgement.
@@ -121,11 +132,17 @@ For the 2.9.7 relay engine only, if the operator chose a hand-authored root, use
     To see which merge slip an allow uses, run this command before the merge:
     `adt act --effect pr-merge --checkout "$PWD" --ref refs/heads/<head branch> --pr <number> --head <full head SHA> --target <target branch> --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`
     In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.
+    Directly before the merge, run `adt findings <relay_id>` for each bundle whose work is in the PR.
+    Always stop the merge if the exit is not 0 or 3, if the last line does not start with `complete:`, or if the printed bundle is not the expected one.
+    No waiver replaces a list.
+    Stop the merge also if a finding holds it, unless the operator waived the review and the waiver showed this finding.
     A request waits for the operator when no reviewer can answer for the claim, the target is the protected release branch, a restore hold is on the project, or the claim is cut.
     A waiting request appears on the operator's page as the go-ahead item "PR N waits for your go-ahead.", and only the operator answers it there.
     When the operator gives the go-ahead for a waiting request, the engine sends you a SITREP from `system` that names the PR and the claim.
     This notice grants nothing and needs no reply.
     Run `adt pr request-slip --claim ID` again with that claim, and follow the answer.
+    As soon as the merge is verified, send the notices of § Ready work and real dependencies.
+    Do not hold these notices for deploy or live checks.
     Verify the deploy artifact and SHA, then verify live when required.
     For the 2.9.7 relay engine only, in an adopting run, file Template L and wait for the reviewer’s reply before a merge grant; apply `protocol.md` § Merge and live verification for verdict handling.
 11. **SITREP reconciliation** — incoming sitreps are E0 until checked against PRs, repo state, tasks, memory, deploy/runtime evidence.
@@ -193,6 +210,31 @@ Use existing bundle/plan records to route independent authorized work across pai
 At decomposition, dispatch and each received substantive unblock, identify ready independent authorized work and its actual prerequisite edges in existing plans/tasks.
 Advance ready independent work within current scope, authority and available capacity; no missing prerequisite is guessed and no new capacity is implied.
 For every wait, name the conflicting operation or required artifact/contract version, why it blocks this dependent increment, and its release condition.
+Also name the resource instance, the access mode, the present owner and the evidence.
+A shared host alone cannot justify a wait.
+A container, private path or job label alone cannot prove isolation.
+Check isolation for the current source, environment and outer command.
+Include mounts, ports, account records, observers, outputs, load and cleanup scope.
+If the isolation evidence is missing or expires, hold only the affected operation.
+If that operation cannot be separated from its run, hold that run.
+Name the missing evidence and who can supply it.
+Waiting for another owner to edit a shared file affects only the conflicting write.
+This wait creates no functional dependency.
+End the wait when the owner finishes, defers or cancels that edit.
+Keep each real contract dependency.
+Spare capacity cannot release a required dependency.
 Serialize only the affected increment; unaffected work may advance when separately authorized.
 Reassess relevant readiness on received dependency, collision or capacity events; do not poll, use a timer, survey capacity or add a reporting ceremony.
+After a verified merge, release or deferral, check base, prerequisites, authority and capacity at once.
+Send each affected owner in `TO` the verified base and its next permitted action.
+If work stays blocked, send the blocker, its owner and its release condition.
+A notice gives no permission to start.
+The owner acts only under its own current authority.
+Record the actual delivery reference for each owner.
+Check missing, stale or repeated notices against current authority, prior delivery and completion.
+If a notice is missing, send it once with the present base.
+Never restart completed work.
+If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.
+If several seats share one slot, name one seat to return it.
+That seat returns it only after each writer has reported completion or deferral.
 Preserve exact source holds, resource limits and bound dependencies/commit boundaries; nominally light work has no automatic exemption.

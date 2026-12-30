@@ -10,9 +10,11 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Added
 
+- `adt findings` lists all findings of a bundle and shows which ones hold its merge.
 - `adt act --receipt` also prints `slip_id` and `revision` when an allow used a slip, so a seat can record which slip allowed a commit or merge.
 - The `iterm-seats` skill can target one iTerm session by its full ID. `table --sessions` lists the open sessions with window and terminal.
 - The `iterm-seats` skill opens a v3-engine project's seats in the iTerm window that the operator chooses, or in a new one, one tab per team and one pane per seat, from a seat file of the address lines that the engine printed, each with its key path or its boot path, after the operator confirms each seat's client, model, effort and permission mode.
+- The `iterm-seats` skill can open one session for the Planner of each new pair team, after the operator confirms one table. Each session claims its own team.
 - Run `adt operator install-check` after upgrading to add `new_folder_report_confirmation` to the terminal helper.
 - `adt seat claim` accepts `--new-team` together with `--parent`.
   The claim then only opens a new team, and the engine refuses it if the project already has a team with that name, open or closed.
@@ -29,6 +31,8 @@ The README's "Migrating existing installs" section lists its migration steps.
 
 ### Changed
 
+- The planner skills name the exact resource behind each wait.
+  They tell each affected team its next step directly after a merge, release or deferral.
 - An approval of a merge claim names the claim, repository, PR, head and target branch in a `MERGE_CLAIM` line, and the engine refuses it if one of them differs.
 - The orchestrator skills record the reviewed commit of the target branch and compare it directly before the merge.
 - The pair skills say which files a refusal blocks, and how to get them approved again after a finding is withdrawn.

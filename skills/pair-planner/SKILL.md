@@ -154,6 +154,7 @@ For continuations, see `skills/pair-implementer/SKILL.md` § Resume checks.
 10. **Adversarial review** — after PR creation, use `review-panels.md`. Use `reviewer-spawn-prompts.md` when the host supports agent teams/subagents.
 11. **REVIEW-FOLD loop** — send blockers/must-haves to the Implementer. Optional findings are Implementer-discretion unless human-directed. After fold-in, run a quick targeted check; do not rerun the full panel unless design/blast radius changed.
 12. **MERGE/LIVE-VERIFY gate** — recommend one verdict from `protocol.md`. Treat merge, deploy, and live verification as separate evidence levels.
+    If the PR contains work of more than one bundle, name each bundle with one relay ID of it in a relay to the Orchestrator Planner and the reviewer, before you file the merge claim.
 
 ## Replies
 
@@ -220,6 +221,11 @@ Use Managed-root setup in the `sprint-doc-setup` skill for first-project and rec
 
 In a managed project, start as the top Planner of your own pair.
 
+Choose the claim before you run step 1.
+For a new team under an existing parent, run step 1 with --parent and with --new-team at its end.
+For a vacant team of a migrated project, or after a lost window, run step 1 as it is written.
+If the claim of a new team is refused or its answer is lost, stop and report. Do not claim again.
+
 1. Run `adt seat claim planner --project NAME --team TEAM [--parent TEAM]` in a fresh session.
    Use the operator's project, team, and parent names.
    Omit `--parent` unless the operator supplies a parent.
@@ -276,8 +282,33 @@ Identify readiness and edges in the plan and route actual changes when received;
 At decomposition, dispatch and each received substantive unblock, identify ready independent authorized work and its actual prerequisite edges in existing plans/tasks.
 Advance ready independent work within current scope, authority and available capacity; no missing prerequisite is guessed and no new capacity is implied.
 For every wait, name the conflicting operation or required artifact/contract version, why it blocks this dependent increment, and its release condition.
+Also name the resource instance, the access mode, the present owner and the evidence.
+A shared host alone cannot justify a wait.
+A container, private path or job label alone cannot prove isolation.
+Check isolation for the current source, environment and outer command.
+Include mounts, ports, account records, observers, outputs, load and cleanup scope.
+If the isolation evidence is missing or expires, hold only the affected operation.
+If that operation cannot be separated from its run, hold that run.
+Name the missing evidence and who can supply it.
+Waiting for another owner to edit a shared file affects only the conflicting write.
+This wait creates no functional dependency.
+End the wait when the owner finishes, defers or cancels that edit.
+Keep each real contract dependency.
+Spare capacity cannot release a required dependency.
 Serialize only the affected increment; unaffected work may advance when separately authorized.
 Reassess relevant readiness on received dependency, collision or capacity events; do not poll, use a timer, survey capacity or add a reporting ceremony.
+After a verified merge, release or deferral, check base, prerequisites, authority and capacity at once.
+Send each affected owner in `TO` the verified base and its next permitted action.
+If work stays blocked, send the blocker, its owner and its release condition.
+A notice gives no permission to start.
+The owner acts only under its own current authority.
+Record the actual delivery reference for each owner.
+Check missing, stale or repeated notices against current authority, prior delivery and completion.
+If a notice is missing, send it once with the present base.
+Never restart completed work.
+If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.
+If several seats share one slot, name one seat to return it.
+That seat returns it only after each writer has reported completion or deferral.
 Preserve exact source holds, resource limits and bound dependencies/commit boundaries; nominally light work has no automatic exemption.
 
 The Implementer owns execution of ready authorized increments under a valid dispatched plan without a fresh Planner task acknowledgment or task go-ahead.
