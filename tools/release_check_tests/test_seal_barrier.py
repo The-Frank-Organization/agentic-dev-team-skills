@@ -232,13 +232,298 @@ class Rules(Private):
                     mock.patch.object(b, "in_sandbox", return_value=False), \
                     mock.patch.object(b, "CHECKOUT", self.base), \
                     mock.patch.object(b, "denied_paths", return_value=synthetic(self.base), create=True), \
+                    contextlib.ExitStack() as stack, \
                     mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected launch")):
+                for name in ("waitid", "P_PID", "WEXITED", "WNOWAIT", "CLD_EXITED", "CLD_KILLED", "CLD_DUMPED"):
+                    stack.enter_context(mock.patch.object(os, name, create=True))
                 self.assertEqual(self.guard.main(["guarded", "--private", "--out", str(out),
                                                   "--", *args], environ=self.env), 2)
                 result = read(out / "result.json")
                 self.assertIsNone(result["command_exit"])
                 self.assertRegex(result["error"], "listed test|unittest")
                 self.assertFalse((out / "guarded-child.json").exists())
+
+    def test_private_group_ownership(self):
+        import seal_barrier as b
+        if __package__:
+            from .test_release_check import _GuardChild
+        else:
+            from test_release_check import _GuardChild
+
+        # Keep the real preflight. Even on a host with waitid, exercise a
+        # missing function independently of a missing constant or sandbox.
+        with self.subTest(case="no waitid"), contextlib.ExitStack() as stack:
+            def patch(*args, **kwargs):
+                return stack.enter_context(mock.patch.object(*args, **kwargs))
+
+            fake = _GuardChild(self, "exit", "gone", mode="private")
+            fake.install(patch)
+            stack.callback(setattr, os, "waitid", os.waitid)
+            del os.waitid
+            patch(b.sys, "platform", "darwin")
+            patch(b, "SANDBOX", Path(PY))
+            patch(b, "in_sandbox", return_value=False)
+            patch(b, "denied_paths", return_value=(self.root,))
+
+            def prepare(launch, *args):
+                fake.event("prepare")
+                launch.start, launch.env = ["fixture"], {}
+
+            patch(b.PrivateLaunch, "prepare", prepare)
+            out = self.base / "missing"
+
+            # Stop even the uncorrected guard before a real launch.
+            def start(*args, **kwargs):
+                fake.event("start")
+                raise OSError("unexpected start")
+
+            patch(subprocess, "Popen", start)
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    status = self.guard.main(["guarded", "--private", "--out", str(out),
+                                              "--", *DIRECT, PRIVATE_NAMES[0]])
+                except SystemExit as exc:
+                    status = exc.code
+            self.assertNotIn("start", fake.calls, "started without waitid")
+            self.assertEqual(status, 2)
+            self.assertIn("waitid", err.getvalue())
+            self.assertFalse(out.exists())
+            self.assertEqual(fake.calls, [])
+
+        def run(answers="exit", *, finish=None, probe="gone", **script):
+            child = _GuardChild(self, answers, probe, mode="private", **script)
+            return child.run(self.guard, self.root, self.base / uuid.uuid4().hex, finish)
+
+        def check(child, events, *, status=0, raw=0, collected=0, go=True, empty=True,
+                  remove=None, signal_sent=False, error=None, survivor=False, kills=0):
+            result = child.result
+            report = result["private"]
+            if remove is None:
+                remove = empty
+            self.assertEqual(result["exit"], status, result)
+            self.assertEqual(result["command_exit"], raw)
+            self.assertEqual(result.get("signal"), signal.SIGTERM if signal_sent else None)
+            if error:
+                self.assertIn(error, result["error"] or "")
+            elif status != 2:
+                self.assertIsNone(result["error"])
+            self.assertEqual(report["go_ns"] is not None, go)
+            self.assertEqual((child.out / "barrier-go").exists(), go and child.injection != "unknown")
+            tmp = child.out / "barrier-go.tmp"
+            if child.injection == "foreign":
+                self.assertEqual(tmp.read_text(), "foreign")
+            else:
+                self.assertFalse(tmp.exists(), "own temporary file remains")
+            self.assertIs(report["group_empty"], empty)
+            self.assertIs(report["removed"], remove)
+            for path in child.launch.folders:
+                self.assertEqual(path.exists(), not remove)
+                if not remove:
+                    self.assertIn(str(path), result["error"])
+            self.assertEqual(child.kills, kills)
+            child.verify()
+            group = report.get("group")
+            self.assertIsNotNone(group, "no group decision while the child was held")
+            self.assertEqual(set(group), {"ended", "before", "survivor", "kill", "collected", "after"})
+            self.assertEqual(group["collected"], collected)
+            self.assertEqual(bool(group["kill"]), bool(kills))
+            self.assertIs(group["survivor"], survivor)
+            self.assertEqual(bool(group["before"]), "before" in events.split())
+            self.assertEqual(bool(group["after"]), "after" in events.split())
+            if empty and collected is not None:
+                self.assertEqual(group["after"][-1], "no such process")
+            for history in (group["before"], group["after"]):
+                self.assertFalse(any(a == b for a, b in zip(history, history[1:])))
+            if "before" in child.times:
+                self.assertTrue(group["ended"])
+                self.assertLessEqual(report["end_ns"], round(child.times["before"][0] * 1e9))
+            if "start" in child.calls and "receipt" in child.calls:
+                self.assertEqual(child.pid_at_receipt, child.pid)
+            tail = "finish close custody" if go and empty else "finish close"
+            self.assertEqual(child.order(), " ".join((events + " " + tail).split()))
+
+        start = "start receipt "
+        write = start + "write last "
+        published = write + "publish "
+        ended = published + "look "
+        settle = "before collect after"
+        kill = "look SIGKILL:A "
+        stop = "look look SIGTERM:A "
+        late = stop + "look " + kill
+        overdue = "child did not end within 10 s after KILL attempt"
+
+        for name, before, after, survivor, empty in (
+            ("normal", "denied", "gone", False, True),
+            ("brief member", "brief", "gone", False, True),
+            ("delayed empty", "denied", "delayed", False, True),
+            ("survivor", "survivor", "survivor", True, True),
+            ("survivor stays", "present", "present", True, False),
+            ("reused", "denied", "present", False, False),
+            ("denied", "denied", "denied", False, False),
+            ("unexpected absence", "gone", "gone", False, False),
+            ("probe error", "error", "gone", False, False),
+        ):
+            with self.subTest(case=name):
+                child = run(before=before, probe=after)
+                self.assertNotIn("signal to a collected number", child.forbidden)
+                self.assertIn("before", child.calls, "no group decision while the child was held")
+                if survivor:
+                    self.assertAlmostEqual(child.times["SIGKILL:A"][0], 2, delta=0.05)
+                    self.assertLessEqual(child.times["collect"][0], 12.1)
+                    if not empty:
+                        self.assertGreaterEqual(child.times["collect"][0], 12)
+                if after == "delayed":
+                    self.assertGreater(len(child.times["after"]), 1)
+                if before == "brief":
+                    self.assertGreater(len(child.times["before"]), 1)
+                if after in ("present", "denied"):
+                    self.assertAlmostEqual(child.now - child.times["collect"][0], 2, delta=0.05)
+                events = "before recheck SIGKILL:A " + settle if survivor else settle
+                check(child, ended + events, status=2 if survivor or not empty else 0,
+                      survivor=survivor, empty=empty, kills=int(survivor),
+                      error="survived the test" if survivor else None)
+
+        for name, answers, events, status, raw, extra in (
+            ("stop", "tick+term running negative", stop + "look ", 143, -signal.SIGTERM, {}),
+            ("late stop", "exit+term", "look ", 143, 0, {}),
+            ("stop before GO", "running+term running negative", stop + "look ", 143, None,
+             {"startup": "pending"}),
+            ("stop while writing", "running negative", "look SIGTERM:A look ", 143, None,
+             {"injection": "stop-write"}),
+            ("stop at rename", "running negative", "look SIGTERM:A look ", 143, -signal.SIGTERM,
+             {"injection": "stop-rename"}),
+        ):
+            with self.subTest(case=name):
+                child = run(answers, **extra)
+                if raw is None:
+                    self.assertFalse((child.out / "barrier-go").exists(), "GO published after the end or after a stop")
+                self.assertIn("before", child.calls, "no group decision while the child was held")
+                prefix = start if "startup" in extra else write if raw is None else published
+                check(child, prefix + events + settle, status=status, raw=raw, go=raw is not None,
+                      collected=0 if raw == 0 else signal.SIGTERM, signal_sent=True)
+
+        for member, end in ((False, True), (True, True), (False, False)):
+            with self.subTest(stop_then_kill=True, member=member, end=end):
+                child = run("tick+term running grace running " + ("killed" if end else "grace forever"),
+                            before="present" if member else "denied",
+                            probe="gone" if not member else "present")
+                self.assertNotIn("signal to a collected number", child.forbidden)
+                self.assertNotIn("wait without a limit", child.forbidden)
+                self.assertAlmostEqual(child.times["SIGKILL:A"][0] - child.times["SIGTERM:A"][0], 10)
+                if not end:
+                    self.assertAlmostEqual(child.now - child.times["SIGKILL:A"][0], 10)
+                check(child, published + late + "look " + (settle if end else ""),
+                      status=2 if member or not end else 143, raw=-signal.SIGKILL if end else None,
+                      collected=signal.SIGKILL if end else None, signal_sent=True, kills=1,
+                      empty=end and not member, survivor=member,
+                      error=overdue if not end else "survived the test" if member else None)
+
+        with self.subTest(case="survivor ends after grace"):
+            child = run("tick+term running grace running killed", before="lingers", probe="lingers")
+            self.assertNotIn("signal to a collected number", child.forbidden)
+            self.assertGreaterEqual(child.times["collect"][0] - child.times["before"][0], 2.5)
+            check(child, published + late + "look " + settle, status=2, raw=-signal.SIGKILL,
+                  collected=signal.SIGKILL, signal_sent=True, kills=1, survivor=True,
+                  error="survived the test")
+
+        for startup in ("prepare", "stop-early", "spawn", "spawn-child"):
+            with self.subTest(startup=startup):
+                child = run("", startup=startup)
+                spawned = startup.startswith("spawn")
+                if spawned:
+                    self.assertFalse(child.result["private"]["removed"], "folders removed after an unclear start")
+                events = {"spawn": "start", "spawn-child": "start created"}.get(startup, "")
+                check(child, events, status=143 if startup == "stop-early" else 2,
+                      raw=None, collected=None, go=False, empty=not spawned, signal_sent=startup == "stop-early",
+                      error="start refused" if spawned else "prepare refused" if startup == "prepare" else None)
+
+        for startup, reason in (("timeout", "barrier startup timeout"),
+                                ("wrong", "incomplete barrier startup checks"), ("receipt", "receipt refused")):
+            for outcome in ("ends", "stays", "no end"):
+                with self.subTest(startup=startup, outcome=outcome):
+                    timeout = outcome == "no end"
+                    child = run("running grace forever" if timeout else "running killed",
+                                startup=startup, probe="present" if outcome == "stays" else "gone")
+                    self.assertNotIn("wait without a limit", child.forbidden)
+                    self.assertTrue(child.result["error"].startswith(reason), child.result)
+                    if timeout:
+                        self.assertIn(overdue, child.result["error"])
+                        self.assertAlmostEqual(child.now - child.times["SIGKILL:A"][0], 10)
+                    check(child, start + kill + "look " + ("" if timeout else settle), status=2, raw=None,
+                          collected=None if timeout else signal.SIGKILL, go=False, empty=outcome == "ends",
+                          kills=1, error=reason)
+
+        for startup in ("receipt", "receipt+term", "wrong", "memory", "memory+term"):
+            with self.subTest(ended_at=startup):
+                wrong = startup == "wrong"
+                child = run(startup=startup, finish="raise" if wrong else None)
+                if wrong:
+                    first = "incomplete barrier startup checks"
+                    self.assertTrue(child.result["error"].startswith(first), "first error lost")
+                    self.assertIn("finish raised", child.result["error"])
+                elif startup.startswith("memory"):
+                    first = "MemoryError"
+                    self.assertIn(first, child.result["error"], "the name of the first error is missing")
+                else:
+                    first = "receipt refused"
+                    self.assertTrue(child.result["private"]["removed"], "folders remain after a known end")
+                check(child, start + kill + settle, status=2, raw=None, go=False, error=first,
+                      signal_sent="+" in startup, kills=1)
+
+        for injection in ("ended", "end-write", "end-rename", "write-error", "foreign", "rename", "moved", "unknown"):
+            with self.subTest(injection=injection):
+                early = injection in ("ended", "end-write")
+                race = injection == "end-rename"
+                go = race or injection in ("moved", "unknown")
+                child = run("killed" if race else "exit" if early else "running killed", injection=injection)
+                private = child.result["private"]
+                if early:
+                    self.assertFalse((child.out / "barrier-go").exists(), "GO published after the end or after a stop")
+                    check(child, write + settle, status=2, go=False, raw=None,
+                          error="incomplete private startup checks")
+                elif race:
+                    self.assertNotEqual(child.result["exit"], 0)
+                    check(child, published + "end-at-rename look " + settle, status=137, raw=-signal.SIGKILL, collected=signal.SIGKILL)
+                else:
+                    if injection == "rename":
+                        self.assertIsNone(private["go_ns"], "go_ns without a published GO")
+                    if injection == "write-error":
+                        self.assertFalse((child.out / "barrier-go.tmp").exists(), "own temporary file remains")
+                    self.assertNotIn("wait without a limit", child.forbidden)
+                    prefix = {"foreign": start, "write-error": start + "write ",
+                              "unknown": published + "lstat "}.get(injection, published)
+                    errors = {"foreign": "barrier-go.tmp", "write-error": "write failed"}
+                    error = errors.get(injection, "rename failed")
+                    check(child, prefix + kill + "look " + settle, status=2, raw=None, go=go,
+                          collected=signal.SIGKILL, kills=1, error=error)
+
+        for answer, collect, recorded in (("exit", "three", 3 << 8), ("killed", "nine", 9 << 8),
+                                          ("exit", "other", None), ("exit", "lost", None),
+                                          ("exit", "running", None)):
+            with self.subTest(seen=answer, collection=collect):
+                child = run(answer, collect=collect)
+                self.assertEqual(child.result["exit"], 2, "end accepted without the collected status")
+                self.assertIsNone(child.result["command_exit"])
+                check(child, ended + "before collect", status=2, raw=None,
+                      collected=recorded, empty=False)
+
+        with self.subTest(case="loss at look"):
+            child = run("lost")
+            check(child, ended, status=2, raw=None, collected=None, empty=False, error="child status lost")
+        with self.subTest(case="loss immediately before survivor KILL"):
+            child = run(before="present", injection="lose-before-kill")
+            check(child, ended + "before recheck", status=2, raw=None, collected=None, empty=False,
+                  survivor=True, error="child status lost")
+        with self.subTest(case="wide exit"):
+            check(run("wide"), ended + settle)
+        with self.subTest(case="custody refused"):
+            child = run(injection="custody")
+            self.assertIn("before", child.calls, "no group decision while the child was held")
+            check(child, ended + settle, status=2, remove=False, error="custody refused")
+        with self.subTest(case="finish only"):
+            child = run(finish="raise")
+            self.assertEqual(child.result["error"], "finish raised")
+            check(child, ended + settle, status=2, error="finish raised")
 
     def test_private_rows_have_a_valid_form(self):
         import ast
@@ -1603,14 +1888,18 @@ if sys.platform == "darwin":
             # No real process for this branch. Even a complete proof cannot
             # authorize removal if the original group is still unverified.
             launch = b.PrivateLaunch(self.base, ())
-            launch.pid = 123
+            launch.attempted = True
+            launch.hold(mock.Mock(pid=123))
             launch.report["go_ns"] = 1
             launch.folders = [self.root, self.outside]
-            with (mock.patch.object(b, "_empty_group", return_value=False),
-                  mock.patch.object(os, "killpg") as signal_group,
+            with (mock.patch.object(os, "killpg") as signal_group,
+                  mock.patch.object(os, "waitid", create=True) as look,
+                  mock.patch.object(os, "waitpid") as collect,
                   mock.patch.object(launch, "_custody", side_effect=AssertionError("group still live"))):
                 self.assertIn("not verified", launch.close())
-                signal_group.assert_called_once_with(launch.pid, signal.SIGKILL)
+                signal_group.assert_not_called()
+                look.assert_not_called()
+                collect.assert_not_called()
             self.assertFalse(launch.report["group_empty"])
             self.assertFalse(launch.report["removed"])
             self.assertTrue(all(p.is_dir() for p in launch.folders))
@@ -1758,13 +2047,34 @@ if sys.platform == "darwin":
         def test_approval_during_private_runs(self):
             self.overlap(True)
 
+        def remove_unstarted(self, out):
+            import shutil
+
+            if (out / "created").exists():
+                worker, canary = map(Path, read(out / "created"))
+                for folder in (worker, canary):
+                    self.assertEqual(folder.parent, Path("/private/tmp"))
+                    self.assertRegex(folder.name, rf"^adt-private-{os.getuid()}-[0-9a-f]{{12}}$")
+                    if folder.exists():
+                        shutil.rmtree(folder)
+
         def test_private_refuses_without_proof(self):
             for mode, cause in (("omit-seal", "sandbox_check"), ("omit-account", "sandbox_check"),
                                 ("omit-canary", "canary"), ("wrong-path", "sandbox_check"),
                                 ("fd", "descriptor"), ("bad-env", "environment"),
                                 ("bad-profile", None), ("missing-sandbox", "absent")):
                 with self.subTest(mode=mode):
-                    out, result = self.run_worker(mode, 2)
+                    if mode == "missing-sandbox":
+                        with self.worker(mode) as job:
+                            out = job[0]
+                            self.addCleanup(self.remove_unstarted, out)
+                            result = self.finish_worker(job, 2)
+                        self.assertFalse(result["private"]["removed"])
+                        for name in read(out / "created"):
+                            self.assertIn(name, result["error"])
+                            self.assertTrue(Path(name).is_dir())
+                    else:
+                        out, result = self.run_worker(mode, 2)
                     self.assertTrue(result["error"])
                     if cause:
                         self.assertIn(cause, result["error"])
@@ -1813,6 +2123,14 @@ if sys.platform == "darwin":
             with self.assertRaises(ProcessLookupError):
                 os.killpg(read(out / "guarded-child.json")["pgid"], 0)
 
+        def group_result(self, result, survivor):
+            group = result["private"]["group"]
+            self.assertTrue(group["ended"])
+            self.assertIs(group["survivor"], survivor)
+            self.assertEqual(bool(group["kill"]), survivor)
+            self.assertEqual(group["collected"], 0)
+            self.assertEqual(group["after"][-1], "no such process")
+
         def test_private_cleanup(self):
             for mode, code in (("ok", 0), ("red", 1), ("signal", 143), ("bad-env", 2)):
                 with self.subTest(mode=mode), self.worker(mode) as job:
@@ -1822,6 +2140,8 @@ if sys.platform == "darwin":
                     result = self.finish_worker(job, code)
                     self.assertEqual(result["command_exit"], {"signal": -15, "bad-env": None}.get(mode, code))
                     self.cleaned(job[0], result)
+                    if mode == "ok":
+                        self.group_result(result, survivor=False)
 
         def test_private_leftover_in_group(self):
             with self.worker("leftover") as job:
@@ -1832,6 +2152,7 @@ if sys.platform == "darwin":
                 with self.assertRaises(ProcessLookupError):
                     os.kill(int((out / "pid").read_text()), 0)
                 self.cleaned(out, result)
+                self.group_result(result, survivor=True)
 
         def test_private_detached_descendant_stays_denied(self):
             from relay_engine.tests.wait_support import wait_until

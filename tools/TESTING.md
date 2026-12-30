@@ -167,6 +167,7 @@ Each run has its own account home with its own approval folder below `/private/t
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --private --out "$OUT" -- "$PY" -B -m unittest -v relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal </dev/null
 
 Set `PY` as described above and use it in both places.
+Use a Python interpreter with `os.waitid` and its exit constants for `--private`.
 The guard refuses another path to the same interpreter.
 Set `OUT` to a new folder outside the account's approval folder and its `.adt` folder.
 Its path must not contain a symbolic link.
@@ -188,8 +189,13 @@ Then read the cause on standard error.
 The `private` record in `result.json` gives the row, macOS build, checks, profile digest, worker folder and cleanup.
 There is no `seal-before.json`, `seal-after.json` or `seal_difference`, because the guard does not look at the account's folder.
 So a private result cannot replace a required strict check, an integrated candidate or a release check.
-Exit 2 can also mean that a process of the test stayed or that the worker folder was not removed.
-The record then names the folder.
+The guard checks the group before it collects the child.
+After collection, only "no such process" proves the group empty.
+If the guard cannot prove this after a start attempt, it exits with code 2 and names the folders it kept.
+
+After a stop or a startup error, the guard can need up to 34 seconds to finish.
+Allow more than 34 seconds before a supervisor stops the guard.
+Exit 2 also applies if a process survived the grace period or the guard could not remove a folder.
 Before you add a name to `PRIVATE`, review its files, imports, child processes and account lookups.
 
 ### A private test with a detached child
@@ -309,6 +315,13 @@ The second column names what the Linux run does not prove.
 | `test_checkout_route` | macOS sync calls, the process start and boot value from macOS calls |
 | `test_xproject_answer_entry` | macOS sync calls, the volume UUID |
 | `test_queue_ingest` | macOS sync calls |
+| `test_provisioning_claim` | macOS disk sync calls and SQLite full sync settings |
+
+For `test_provisioning_claim`, check all 26 names in order, including `ClaimTests.test_new_team_refuses_every_existing_team`.
+Run the 26 tests serially in one process in one private container for this module.
+Keep its `/tmp`, `HOME` and `XDG_RUNTIME_DIR` private.
+Two tests temporarily change `fixture.PROJECT`.
+Keep both clients in the claim race and the full native Mac checks.
 
 `test_seal_secret_messages` runs other test modules inside its one test.
 They get no separate credit.

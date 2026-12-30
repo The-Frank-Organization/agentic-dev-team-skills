@@ -96,6 +96,9 @@ APPROVED = {
     "relay_engine.tests.test_queue_ingest": engine_row(
         "relay_engine.tests.test_queue_ingest", "operator_queue.ingest", "operator_queue.records",
         "submit", "tests.test_catalogue", "tests.test_submit"),
+    "relay_engine.tests.test_provisioning_claim": engine_row(
+        "relay_engine.tests.test_provisioning_claim", "api_provisioning_service", "api_writer",
+        "provisioning_cli", "tests.test_api_relay_read", "tests.relay_reads_fixtures"),
     SERVICE: engine_row(SERVICE, "api_service", "api_compose", "api_keys", "api_platform")._replace(
         patterns=WIDE[SERVICE],
         differences=(
