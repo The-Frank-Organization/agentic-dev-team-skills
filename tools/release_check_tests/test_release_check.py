@@ -809,6 +809,20 @@ class SealGuard(unittest.TestCase):
                         self._order(child, events)
                         self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in startup else None)
 
+        for startup in ("memory+term", "memory"):
+            for mode, finish in (("barrier", None), ("barrier", "return"), ("barrier", "raise"), ("strict", None)):
+                with self.subTest(mode=mode, startup=startup, finish=finish):
+                    child = self._guard_case(mode, "exit", startup=startup, finish=finish)
+                    if mode == "barrier":
+                        self.assertEqual(child.pid_at_receipt, child.pid, "PID not set before receipt")
+                    else:
+                        self.assertIsNone(child.launch)
+                    self._unverified(child, "MemoryError", finish)
+                    if finish is None:
+                        self.assertEqual(child.result["error"], "MemoryError")
+                    self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in startup else None)
+                    self._order(child, "poll")
+
     def test_guard_refuses_ignored_sigchld(self):
         import seal_barrier as barrier
 

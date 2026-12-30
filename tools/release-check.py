@@ -304,7 +304,7 @@ def _bounded_child(command, environ, pending, out, launch=None):
             if launch is not None:
                 launch.wait_for_checks(child, pending)
         except BaseException as problem:
-            first = str(problem)
+            first = str(problem) or type(problem).__name__
             if child.poll() is None:
                 _signal(child.pid, signal.SIGKILL, group=True)
             child.wait()
