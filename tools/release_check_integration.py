@@ -2,6 +2,8 @@
 
 import argparse
 import ast
+import json
+import math
 import os
 import platform
 import pwd
@@ -20,7 +22,7 @@ from hashlib import sha1, sha256
 from pathlib import Path
 
 PARTS = ("linux", "mac", "support")
-ACTIONS = {'plan': 'reference module linux-out out', 'record': 'plan row commit module part out', 'close': 'plan part out'}
+ACTIONS = {'plan': 'reference module linux-out out', 'record': 'plan row commit module part out', 'close': 'plan part out', 'check': 'plan reference linux-close out'}
 
 
 def _require_row(ok):
@@ -617,6 +619,369 @@ def close(part_dir, digest, part) -> int:
     return int(bool(findings))
 
 
+def _cohort(ids):
+    raw = (json.dumps(list(ids), separators=(",", ":"), allow_nan=False) + "\n").encode()
+    return f"{len(ids)}:{sha256(raw).hexdigest()}"
+
+
+def _tested_names_match(lines, expected):
+    """The name and occurrence checks of requirement 8, after structural checks."""
+    expected = tuple(expected)
+    digest = _cohort(expected)
+    if not lines or lines[0]["kind"] != "header" or lines[-1]["kind"] != "footer":
+        return False
+    if lines[0]["cohort"] != digest or lines[-1]["executed"] != digest:
+        return False
+    if any(event["cohort"] != digest for event in lines):
+        return False
+    outer = [r for r in lines if r["kind"] == "test" and r["role"] == "outer"]
+    return (tuple(r["id"] for r in outer) == expected
+            and all(type(r["occurrence"]) is int and r["occurrence"] == 1
+                    and r["outcome"] == "ok" for r in outer))
+
+
+def _guard_status_matches(result, stored, end_exit):
+    """The status subset of requirement 3. Keep the full guard shape and seal checks."""
+    return (stored == b"0\n" and "error" in result and result["error"] is None
+            and all(type(value) is int and value == 0
+                    for value in (result.get("exit"),result.get("command_exit"),end_exit)))
+
+
+def _expected_stderr(raw, expected, descriptions, forms):
+    """Requirement 10 for stderr. The expected list is never taken from timing rows."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    lines = iter(text.split("\n"))
+    for name in expected:
+        prefix = name.rsplit(".", 1)[1] + " (" + name + ")"
+        if name in descriptions:
+            if next(lines, None) != prefix:
+                return False
+            prefix = descriptions[name]
+        prefix += " ... "
+        line = next(lines, None)
+        if line is None or not line.startswith(prefix):
+            return False
+        result = line[len(prefix):]
+        if name in forms:
+            if re.fullmatch(forms[name], result) is None or next(lines, None) != "ok":
+                return False
+        elif result != "ok":
+            return False
+    if next(lines, None) != "" or next(lines, None) != "-" * 70:
+        return False
+    count = len(expected)
+    noun = "test" if count == 1 else "tests"
+    summary = next(lines, "")
+    if not re.fullmatch(rf"Ran {count} {noun} in [0-9]+(?:\.[0-9]+)?s", summary):
+        return False
+    return list(lines) == ["", "OK", ""]
+
+
+def _no_findings(end_findings, close_findings):
+    """Requirement 13, after validating the end and close records."""
+    return end_findings == [] and close_findings == []
+
+
+def _tree(repo,commit):
+    raw = _git(repo,"ls-tree","-rz",commit).stdout
+    files, root = {}, set()
+    for line in raw.split(b"\0"):
+        if not line:
+            continue
+        spec, name = line.split(b"\t",1)
+        mode, kind, oid = spec.decode("ascii").split()
+        name = name.decode("utf-8")
+        root.add(name.split("/",1)[0])
+        if name.startswith("tools/"):
+            if kind!="blob" or mode not in ("100644","100755"):
+                raise ValueError("unsupported mode")
+            files[name]=[mode,oid]
+    return dict(root=sorted(root),files=files)
+
+
+def _seconds(value):
+    return type(value) in (float,int) and value>=0 and (type(value) is int or math.isfinite(value))
+
+
+def _events(raw):
+    import adapter_parts
+    return [adapter_parts._decode(line) for line in raw.removesuffix(b"\n").split(b"\n")] if raw else []
+
+
+def _stdout(raw, spec):
+    import adapter_parts
+    events = _events(raw)
+    if len(events)!=len(spec):
+        return False
+    for event,want in zip(events,spec):
+        if (type(event) is not dict or set(event)!=set(want["keys"])
+                or not adapter_parts._same({k:event[k] for k in want["fixed"]},want["fixed"])
+                or not all(_seconds(event[k]) for k in want["times"])):
+            return False
+    return True
+
+
+def _signals(raw):
+    rows = _events(raw)
+    return len(rows)==2 and all(set(obj)=={"first","seconds","timed_out"} and obj["first"]==name
+        and obj["timed_out"] is False and _seconds(obj["seconds"])
+        for obj,name in zip(rows,("SIGTERM","SIGINT")))
+
+
+def _limits(start,end,err,part):
+    values = start["limits"]
+    if values!=end["limits"] or not all(type(i) is int for i in values+end["limits"]):
+        return False
+    soft,hard = values
+    if part!="linux" and (soft!=256 or hard<2048):
+        return False
+    if part=="support":
+        return True
+    # A missing or misplaced diagnostic belongs to 10. Check the numbers when present.
+    found = re.findall(rb"test_connection_bound: soft=(-?\d+) hard=(-?\d+) open=(-?\d+) needed=(-?\d+) effective=(-?\d+)(?=\n)",err)
+    if not found:
+        return True
+    for fields in found:
+        a,b,opened,needed,effective = map(int,fields)
+        if (a,b)!=(soft,hard) or opened<0 or needed!=opened+288:
+            return False
+        if part=="mac":
+            if effective!=needed:
+                return False
+        elif soft==-1:
+            if hard!=-1 or effective!=-1:
+                return False
+        elif soft<0 or effective!=max(soft,needed) or hard!=-1 and hard<effective:
+            return False
+    return True
+
+
+def _host(spec,part,row,start,end):
+    host = start["host"]
+    if host!=end["host"] or not host["python3"] or host["python3"]!=host["executable"]:
+        return False
+    if not all(_word(host[key]) for key in ("system","host","machine","release","interpreter")):
+        return False
+    version = host["version"]
+    if len(version)!=3 or any(type(n) is not int or n<0 for n in version):
+        return False
+    if part=="linux":
+        return (host["host"]==row["linux"]["host"] and host["system"]=="Linux"
+                and host["interpreter"]=="/usr/bin/python3" and version[:2]>=row["linux"]["python_min"])
+    return (host["host"]==spec["host"] and host["system"]=="Darwin"
+            and host["interpreter"]==spec["interpreter"])
+
+
+def _environment(spec,part,start,end):
+    folder = Path(start["private"])
+    parent = Path("/tmp" if part=="linux" else "/private/tmp")
+    if folder.parent!=parent or folder.name in ("",".",".."):
+        return False
+    settings = start["settings"]
+    run,user = settings["RELAY_ENGINE_MATRIX_RUN"],settings["USER"]
+    if str(uuid.UUID(run))!=run or not _word(user):
+        return False
+    want = {**_settings(spec,part),**_private_fields(folder,_folder(spec,part),start["marker"],run,user)}
+    allowed = set()
+    if part!="linux":
+        allowed.add("__CF_USER_TEXT_ENCODING")
+        if spec["LANG"] is None and spec["LC_ALL"] is None:
+            allowed.add("LC_CTYPE")
+    for snap in (start,end):
+        got = snap["settings"]
+        if snap["extra"]!=[] or got.keys()-allowed != want.keys() or any(got[k]!=v for k,v in want.items()):
+            return False
+        if snap["resource_error"] is not True or not snap["filters"]:
+            return False
+        for action,message,category,module,line in snap["filters"]:
+            if category in ("builtins.ResourceWarning","builtins.Warning","builtins.Exception","builtins.BaseException"):
+                if action!="error":
+                    return False
+                if message is None and module is None and line==0:
+                    break
+        else:
+            return False
+    return True
+
+
+def _structure(folder,lines,digest,part,commit,pid):
+    import unittest_timing
+    path = folder/"timing.jsonl"
+    identity = dict(run=digest,step=part,revision=commit,pid=pid,worker="1")
+    return (not os.path.lexists(str(path)+".partial") and unittest_timing.read(path).verdict=="complete"
+            and lines[0]["kind"]=="header" and lines[-1]["kind"]=="footer"
+            and lines[-1]["status"]=="ok"
+            and all(r["kind"] in ("test","between","subtest") for r in lines[1:-1])
+            and all(type(r["pid"]) is int and all(r[k]==v for k,v in identity.items()) for r in lines))
+
+
+def _names(lines,expected):
+    if not _tested_names_match(lines,expected):
+        return False
+    previous = (0,-1)
+    seen = {}
+    for r in lines:
+        if r["kind"] in ("missing","fixture-error"):
+            return False
+        if r["kind"]=="subtest":
+            k = (r["case"],r["id"],r["occurrence"])
+            if type(r["index"]) is not int or r["outcome"]!="ok":
+                return False
+            seen.setdefault(k,[]).append(r["index"])
+        if r["kind"]=="test":
+            key = (r["case"],r["id"],r["occurrence"])
+            subs = r["subtests"]
+            if (type(subs["count"]) is not int or subs["count"]<0 or subs["failed"]!=0
+                    or sorted(seen.pop(key,[]))!=list(range(1,subs["count"]+1))):
+                return False
+            if r["role"]=="outer":
+                if (type(r["case"]) is not int or type(r["start_ns"]) is not int
+                        or previous[0]>=r["case"] or previous[1]>=r["start_ns"]):
+                    return False
+                previous = r["case"],r["start_ns"]
+    return not seen
+
+
+def _nested(lines,want):
+    cases = {}
+    inner = []
+    for r in lines:
+        if r["kind"]!="test":
+            continue
+        nested = r["nested"]
+        if r["role"]=="outer":
+            if r["parent"] is not None or r["depth"]!=0:
+                return False
+            cases[r["id"]] = {k:r[k] for k in ("case","id","occurrence")}
+            if r["id"] in want:
+                if nested!=dict(count=1,expected=None):
+                    return False
+            elif nested["count"]!=0:
+                return False
+        elif (r["role"]!="nested" or r["depth"]!=1 or r["outcome"]!="fail"
+                or r["occurrence"]!=1 or nested["count"]!=0):
+            return False
+        else:
+            inner.append((r["id"],r["parent"]))
+    return inner==[(child,cases[parent]) for parent,child in want.items()]
+
+
+def _expected_files(records):
+    return {"start.json","end.json","stdout","stderr","exit","timing.jsonl","timing.jsonl.top30.json",
+            "guard/guarded-child.json","guard/result.json","guard/seal-before.json","guard/seal-after.json",
+            *("results/"+name for name in records)}
+
+
+def _guard(folder,argv,child,start,end):
+    import adapter_parts
+    accepted = adapter_parts._receipts(folder,argv,False)
+    return (child==accepted and (child["pid"],child["pgid"])==(start["pid"],start["pgid"])
+            and _guard_status_matches(adapter_parts._read(folder/"guard/result.json"),
+                                      adapter_parts._bytes(folder/"exit"),end["exit"]))
+
+
+def _clean(receipt,start,end,part,digest,expected_host):
+    marker = start["marker"]
+    return (_word(marker) and re.fullmatch("[0-9a-f]{32}",marker) and receipt["marker"]==marker
+            and receipt["plan"]==digest and receipt["part"]==part and receipt["host"]==expected_host
+            and receipt["pid"]==start["pid"] and receipt["group"]==dict(group=start["pgid"],
+                state="gone",first="no-such-group",members=None)
+            and isinstance(end["folders"],list) and all(_word(p) for p in end["folders"])
+            and _no_findings(end["findings"],receipt["findings"]))
+
+
+def _part(folder,part,spec,row,digest,linux_close,tree,docs):
+    import adapter_parts
+    bad = set()
+    def require(n,fn):
+        try:
+            if fn():
+                return
+        except (OSError,ValueError,KeyError,IndexError,TypeError,AttributeError,OverflowError):
+            pass
+        bad.add(n)
+    files = _files(folder)
+    records = list(row["records"].values()) if part!="support" else []
+    receipt = adapter_parts._read(folder/"close.json")
+    require(2,lambda: files==receipt["files"] and set(files)==_expected_files(records)
+            and (part!="linux" or sha256(adapter_parts._bytes(folder/"close.json")).hexdigest()==linux_close))
+    def raw(name):
+        return adapter_parts._bytes(folder/name) if name in files else b""
+    def obj(name):
+        return adapter_parts._decode(raw(name))
+    start,end,child = map(obj,("start.json","end.json","guard/guarded-child.json"))
+    _,argv = _command(spec,digest,part)
+    require(1,lambda: all(start[k]==spec[k] for k in ("row","module","commit"))
+            and start["plan"]==digest and start["part"]==part)
+    require(3,lambda: _guard(folder,argv,child,start,end))
+    require(4,lambda: start["source"]==end["source"]==tree)
+    require(5,lambda: _host(spec,part,row,start,end))
+    require(6,lambda: _environment(spec,part,start,end))
+    try:
+        lines = _events(raw("timing.jsonl"))
+    except ValueError:
+        lines = []
+    require(7,lambda: _structure(folder,lines,digest,part,spec["commit"],child["pid"]))
+    require(8,lambda: _names(lines,spec["names"][part]))
+    require(9,lambda: _nested(lines,row["linux"]["nested_failure"] if part=="linux" else {}))
+    forms = dict(linux=row["linux"]["lines"],mac=row["mac_lines"],support={})[part]
+    require(10,lambda: _expected_stderr(raw("stderr"),spec["names"][part],docs,forms)
+            and _stdout(raw("stdout"),row["linux"]["stdout"] if part=="linux" else []))
+    require(11,lambda: _limits(start,end,raw("stderr"),part))
+    require(12,lambda: all(_signals(raw("results/"+name)) for name in records)
+            and (part!="support" or not any(k.startswith("results/") for k in files)))
+    expected_host = row["linux"]["host"] if part=="linux" else spec["host"]
+    require(13,lambda: _clean(receipt,start,end,part,digest,expected_host))
+    return bad
+
+
+def check(repo, out, digest, reference, linux_close) -> list[str]:
+    import adapter_parts
+    repo,out = Path(repo),Path(out).resolve()
+    refused = {}
+    def note(n,part):
+        refused.setdefault(n,[]).append(part)
+    def lines():
+        return [f"{n}: {', '.join(refused[n])} failed requirement {n}" for n in sorted(refused)]
+    try:
+        if {p.name for p in out.iterdir()}!={"plan.json",*PARTS}:
+            note(2,"order")
+        data = adapter_parts._bytes(out/"plan.json")
+        spec = adapter_parts._decode(data)
+        module = spec["module"]
+        docs = {}
+        reasons,head,row,ids,raw = _common(repo,reference,module,docs)
+        if (sha256(data).hexdigest()!=digest or spec["reference"]!=reference):
+            note(1,"order")
+            return lines()
+        if (reasons
+                or spec["out"]!=str(out) or not Path(spec["linux_out"]).is_absolute()
+                or spec["commit"]!=head[0] or spec["tree"]!=head[1]
+                or spec["row"]!=sha256(raw).hexdigest() or spec["names"]!=_selection(ids,row)
+                or set(spec)!={"reference","out","linux_out","commit","tree","module","row","names",
+                              "host","interpreter","PATH","LANG","LC_ALL"}):
+            note(1,"order")
+        if not head or reasons or not ids:
+            return lines()
+        tree = _tree(repo,head[0])
+        spec.update(env=row["env"],names=_selection(ids,row))
+    except (ValueError,KeyError,TypeError,AttributeError,OSError):
+        note(1,"order")
+        return lines()
+    for part in PARTS:
+        try:
+            adapter_parts._directory(out/part)
+            bad = _part(out/part,part,spec,row,digest,linux_close,tree,docs)
+        except (ValueError,KeyError,TypeError,AttributeError,OSError):
+            bad = {2}
+        for n in bad:
+            note(n,part)
+    return lines()
+
+
 def parser():
     root = argparse.ArgumentParser(allow_abbrev=False)
     actions = root.add_subparsers(required=True, dest="action")
@@ -637,6 +1002,12 @@ def main(argv=None):
             return record(args)
         if args.action == "close":
             return close(out,args.plan,args.part)
+        reasons = check(Path.cwd(),out,args.plan,args.reference,args.linux_close)
+        if reasons:
+            print(*reasons,sep="\n",file=sys.stderr)
+            return 1
+        print(args.plan,args.reference,sep="\n")
+        return 0
     except Exception as exc:
         print("integration action failed", type(exc).__name__, file=sys.stderr)
         return 2
