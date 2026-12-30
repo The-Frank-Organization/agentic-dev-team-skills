@@ -1,8 +1,19 @@
 """Check two-host integration evidence. Do not schedule any test."""
 
+import argparse
 import ast
+import os
+import platform
 import re
+import resource
+import shlex
+import subprocess
+import sys
 from hashlib import sha256
+from pathlib import Path
+
+PARTS = ("linux", "mac", "support")
+ACTIONS = {'plan': 'reference module linux-out out'}
 
 
 def _require_row(ok):
@@ -147,3 +158,181 @@ def _coverage(repo, module, raw, reasons, docs=None):
     if [name for name in ids if name in mac] != list(mac) or set(ids).intersection(row["mac_support"]):
         reasons[4] = "Mac selection differs"
     return row, ids
+
+
+def _git(repo, *args, allowed=(0,)):
+    p = subprocess.run(["git", "--no-optional-locks", "--no-lazy-fetch", "--no-replace-objects", *args],
+                       env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")},
+                       cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+    if p.returncode not in allowed:
+        raise RuntimeError("Git read failed")
+    return p
+
+
+def _commit(repo, name, *, candidate=False):
+    if not candidate and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", name):
+        return None
+    result = _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", name+"^{commit}", allowed=(0,1))
+    if result.returncode:
+        return None
+    oid = result.stdout.decode("ascii").strip()
+    if not candidate and name != oid:
+        return None
+    return oid, _git(repo, "rev-parse", oid+"^{tree}").stdout.decode("ascii").strip()
+
+
+def _triggers(repo, commit, paths):
+    stream = _git(repo, "--literal-pathspecs", "ls-tree", "-z", "-r", commit, "--", *paths).stdout
+    entries = {}
+    for item in stream.split(b"\0"):
+        if not item:
+            continue
+        meta, name = item.split(b"\t", 1)
+        mode, kind, blob = meta.split()
+        if mode not in (b"100644", b"100755") or kind != b"blob":
+            return None
+        entries[name.decode("utf-8")] = (mode, kind, blob)
+    return entries if set(entries) == set(paths) else None
+
+
+def _common(repo, reference, module, docs=None):
+    import adapter_parts
+    reasons = {}
+    head = _commit(repo, "HEAD", candidate=True)
+    if not head or _git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout:
+        reasons[1] = "candidate missing or not clean"
+    try:
+        raw = adapter_parts._bytes(repo/"tools/host_coverage.json")
+    except (FileNotFoundError, ValueError):
+        raw = None
+    row, ids = _coverage(repo, module, raw, reasons, docs)
+    ref = _commit(repo, reference)
+    if not ref or (head and (head[0] == ref[0] or head[1] == ref[1] or
+                            _git(repo, "merge-base", "--is-ancestor", ref[0], head[0], allowed=(0,1)).returncode)):
+        reasons[5] = "invalid reference"
+    if row is not None and head and ref:
+        paths = row["full_on_mac"]
+        previous = _triggers(repo, ref[0], paths)
+        current = _triggers(repo, head[0], paths)
+        if previous is None or current is None or previous != current:
+            reasons[6] = "trigger absent or changed"
+    return reasons, head, row, ids, raw
+
+
+def _plan_inputs(repo, reference, module, linux_out, out):
+    repo = Path(repo).resolve(strict=True)
+    out = Path(out)
+    reasons, head, row, ids, raw = _common(repo, reference, module)
+    if os.path.lexists(out) or out.resolve().is_relative_to(repo) or not Path(linux_out).is_absolute():
+        reasons[7] = "invalid output path"
+    hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    if hard != resource.RLIM_INFINITY and hard < 2048:
+        reasons[8] = "open-file limit below 2048"
+    return reasons, head, row, ids, raw
+
+
+class PlanRefusal(Exception):
+    def __init__(self, reasons):
+        self.lines = [f"{n}: {reasons[n]}" for n in sorted(reasons)]
+        super().__init__("\n".join(self.lines))
+
+
+def plan(repo, reference, module, linux_out, out):
+    reasons, head, row, ids, raw = _plan_inputs(repo, reference, module, linux_out, out)
+    if reasons:
+        raise PlanRefusal(reasons)
+    return _write_plan(head, reference, module, linux_out, out, row, ids, sha256(raw).hexdigest())
+
+
+def _selection(ids, row):
+    return dict(linux=list(ids), mac=list(row["mac"]), support=list(row["mac_support"]))
+
+
+def _write_plan(head, reference, module, linux_out, out, row, ids, digest):
+    import adapter_parts
+    out = Path(out).resolve()
+    spec = dict(commit=head[0], tree=head[1], reference=reference, module=module, row=digest,
+                names=_selection(ids, row), linux_out=str(linux_out), out=str(out),
+                host=platform.node(), interpreter=sys.executable, PATH=os.environ["PATH"],
+                LANG=os.getenv("LANG"), LC_ALL=os.getenv("LC_ALL"))
+    if any(not _word(v) for v in spec.values() if isinstance(v,str) and v):
+        raise ValueError("unsupported command text")
+    out.mkdir(mode=0o700)
+    adapter_parts._save(out/"plan.json", spec)
+    return sha256(adapter_parts._bytes(out/"plan.json")).hexdigest()
+
+
+def _folder(spec, part):
+    return Path(spec["linux_out"]) if part == "linux" else Path(spec["out"])/part
+
+
+def _settings(spec, part):
+    fields = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", LC_ALL="C.UTF-8") if part == "linux" else spec
+    return {**spec["env"], **{k:fields[k] for k in ("PATH","LANG","LC_ALL") if fields[k] is not None},
+            "PYTHONNOUSERSITE":"1"}
+
+
+def _command(spec, digest, part):
+    folder = _folder(spec, part)
+    python = "/usr/bin/python3" if part == "linux" else spec["interpreter"]
+    base = [python, "-s", "-B"]
+    program = [*base, "tools/release_check_integration.py"]
+    argv = ["/usr/bin/env", "-i", *(f"{k}={v}" for k,v in _settings(spec,part).items()),
+            *program, "record", "--plan", digest, "--row", spec["row"], "--commit", spec["commit"],
+            "--module", spec["module"], "--part", part, "--out", str(folder)]
+    guard = [*base, "tools/release-check.py", "guarded", "--out", str(folder/"guard"), "--", *argv]
+    close_cmd = [*program, "close", "--plan", digest, "--part", part, "--out", str(folder)]
+    limit = "" if part == "linux" else "ulimit -S -n 256 && "
+    q = lambda p: shlex.quote(str(p))
+    line = (f"(umask 022 && mkdir -m 700 {q(folder)} && {{ if {limit}{shlex.join(guard)} "
+            f"</dev/null >{q(folder/'stdout')} 2>{q(folder/'stderr')}; then code=0; else code=$?; fi; "
+            f"lost=0; printf '%s\\n' \"$code\" >{q(folder/'exit')} || lost=1; "
+            f"{shlex.join(close_cmd)} && exit \"$lost\"; }})")
+    return line, argv
+
+
+def derive_commands(plan: dict, digest: str) -> list[str]:
+    if "env" not in plan:
+        row = load_row(Path("tools/host_coverage.json").read_bytes(), plan["module"])
+        plan = dict(plan, env=row["env"])
+    return [_command(plan, digest, part)[0] for part in PARTS]
+
+
+def _plan_action(repo, reference, module, linux_out, out):
+    import adapter_parts
+    try:
+        digest = plan(repo, reference, module, linux_out, out)
+    except PlanRefusal as refusal:
+        for line in refusal.lines:
+            print(line, file=sys.stderr)
+        return 1
+    spec = adapter_parts._read(Path(out)/"plan.json")
+    row = load_row(adapter_parts._bytes(Path(repo)/"tools/host_coverage.json"), module)
+    print(digest, reference, *derive_commands(dict(spec, env=row["env"]), digest), sep="\n")
+    return 0
+
+
+def parser():
+    root = argparse.ArgumentParser(allow_abbrev=False)
+    actions = root.add_subparsers(required=True, dest="action")
+    for action, names in ACTIONS.items():
+        sub = actions.add_parser(action, allow_abbrev=False)
+        for name in names.split():
+            sub.add_argument("--"+name, required=True, choices=PARTS if name=="part" else None)
+    return root
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        out = Path(args.out)
+        if args.action == "plan":
+            return _plan_action(Path.cwd(),args.reference,args.module,args.linux_out,out)
+        
+    except Exception as exc:
+        print("integration action failed", type(exc).__name__, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
