@@ -722,7 +722,8 @@ with patch('relay_engine.adt_cli.main', capture):
             self.assertIs(installed, True)
             self.assertEqual(lifecycle, {'prove': '_default_terminal_prove',
                                          'confirm_live': 'confirm_with_service',
-                                         'manager_start': '_start_manager'})
+                                         'manager_start': '_start_manager',
+                                         'list_processes': '_list_processes'})
             self.assertEqual(groups, [*BASE_GROUPS, 'act', 'checkout', 'pr'])
 
         census(LAUNCHER)
