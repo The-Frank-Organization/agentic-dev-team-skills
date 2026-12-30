@@ -32,6 +32,9 @@ OPTIONS = ["--barrier", "--quiet-project", QUIET]
 PRIVATE_NAMES = (
     "relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal",
     "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_slow_custodian_start_within_window_enables_notices",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_closed_channel_fails_acknowledgement_at_once",
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline",
 )
 WORKER_CASE = "example.Case.test_worker"
 
@@ -216,7 +219,7 @@ class Rules(Private):
 
     def test_private_needs_one_listed_test(self):
         import seal_barrier as b
-        first, second = PRIVATE_NAMES
+        first, second = PRIVATE_NAMES[:2]
         module, cls, _ = first.rsplit(".", 2)
         for args in (DIRECT, DIRECT + [module], DIRECT + [module + "." + cls],
                      DIRECT + [first, second], DIRECT + [first, first],
@@ -489,11 +492,326 @@ def synthetic(base):
     return base / "protected" / "seal", base / "account"
 
 
+def custody_row(b, mode):
+    # The red run uses the three-field Row at BASE. Only the test registry changes.
+    if not hasattr(b.Row, "stages"):
+        return
+    stages = () if mode.startswith("plain-") else ("pass",)
+    if mode in ("stage-delay", "stage-twice", "stage-reverse"):
+        stages = ("delay", "adt")
+    if mode in ("stage-adt", "stage-isolated", "stage-other-path"):
+        stages = ("adt",)
+    b.PRIVATE[WORKER_CASE] = b.Row("tools/example.py", (), (), stages)
+
+
+def observe_close(b, out, worker):
+    # Keep the real decision, including the group check, in the process under test.
+    close = b.PrivateLaunch.close
+
+    def observed(launch):
+        fixture = (out.parent / "fixture-name").read_text()
+        watched = {fixture, Path(fixture).name, str(out.parent / "outside")}
+        calls = []
+
+        def trace(fn):
+            def checked(*args, **kwargs):
+                path = args[0] if args else kwargs.get("path", kwargs.get("file"))
+                if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(path) in watched:
+                    metadata = fn.__name__ in ("stat", "lstat")
+                    follows = kwargs.get("follow_symlinks", fn.__name__ != "lstat")
+                    calls.append([fn.__name__, not metadata or follows])
+                return fn(*args, **kwargs)
+            return checked
+
+        with contextlib.ExitStack() as stack:
+            for op in ("stat", "lstat", "open", "access", "readlink", "scandir"):
+                stack.enter_context(mock.patch.object(os, op, trace(getattr(os, op))))
+            stack.enter_context(mock.patch.object(io, "open", trace(io.open)))
+            stack.enter_context(mock.patch("builtins.open", trace(open)))
+            if launch.env["FIXTURE_MODE"] == "custody-look-error":
+                original = os.lstat
+
+                def unavailable(path, *args, **kwargs):
+                    if path == fixture:
+                        raise PermissionError(errno.EACCES, "synthetic metadata refusal")
+                    return original(path, *args, **kwargs)
+
+                stack.enter_context(mock.patch.object(os, "lstat", unavailable))
+            error = close(launch)
+        (out / "closed").write_text(json.dumps({
+            "metadata": calls, "legacy": not hasattr(b.Row, "stages"),
+            "removed": launch.report["removed"],
+            "group_empty": launch.report["group_empty"],
+            "remaining": [os.path.lexists(p) for p in launch.folders],
+        }))
+        return error
+
+    b.PrivateLaunch.close = observed
+    if not hasattr(b.Row, "stages"):
+        # BASE has no witness files. Give only the synthetic fixture its inputs.
+        for name in ("custody", "binding"):
+            (worker / name).touch(mode=0o600, exist_ok=False)
+
+
+def custody_line(record):
+    return json.dumps(record, sort_keys=True).encode() + b"\n"
+
+
+def damage_path(path, fault):
+    saved = path.with_suffix(".original")
+    if fault == "linked":
+        os.link(path, saved)
+        return
+    path.rename(saved)
+    if fault == "replaced":
+        path.write_bytes(saved.read_bytes())
+        path.chmod(0o600)
+    elif fault == "symlink":
+        path.symlink_to(saved)
+    elif fault == "directory":
+        path.mkdir()
+    elif fault != "removed":
+        raise AssertionError(fault)
+
+
+def delayed_start():
+    import ast
+    service = TOOLS / "relay_engine/tests/test_api_service.py"
+    tree = ast.parse(service.read_bytes())
+    method, = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+               and node.name == "test_slow_custodian_start_within_window_enables_notices"]
+    value, = [ast.literal_eval(node.value) for node in ast.walk(method)
+              if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "delay_start"]
+    if hashlib.sha256(value.encode()).hexdigest() != "3a9cbf93ea58896074c0767b4ca2c86e8ce112fd19cd1c1579b69ce55783c7df":
+        raise AssertionError("review changed delayed start")
+    return value
+
+
+def stage_child(case, mode, out, binding):
+    # The synthetic adt also checks denial for interpreters that skip the site file.
+    adt = out / "adt"
+    adt.write_text((out / "check-denial").read_text())
+    direct = [str(adt), "--private-notifier-custodian", ""]
+    env = dict(os.environ)
+    if mode in ("delay", "twice", "reverse"):
+        args = ["-c", delayed_start(), *direct]
+    elif mode == "pass":
+        args = ["-c", "pass"]
+    elif mode in ("isolated", "substitute"):
+        args = ["-I", *direct]
+    else:
+        args = direct
+        if mode == "other-path":
+            env["PYTHONPATH"] = str(out)
+    if mode == "substitute":
+        other = subprocess.run([PY, "-c", "pass"], start_new_session=True, check=True, timeout=60)
+        case.assertEqual(other.returncode, 0)
+    with subprocess.Popen([PY, *args], env=env, start_new_session=True) as proc:
+        case.assertEqual(proc.wait(timeout=60), 0)
+    checks = (out / "denied-stages").read_text().splitlines()
+    case.assertIn(str(proc.pid), checks)
+    rows = [json.loads(line) for line in binding.read_bytes().splitlines()]
+    child = [r for r in rows if r["pid"] == proc.pid]
+    expected = {"pass": ["pass"], "adt": ["adt"], "isolated": [], "other-path": [],
+                "substitute": []}.get(mode, ["delay", "adt"])
+    case.assertEqual([r["stage"] for r in child], expected)
+    for row in child:
+        case.assertEqual((row["sid"], row["account"]), (proc.pid, "yes"))
+    if mode in ("twice", "reverse"):
+        rows[-2:] = [child[0], child[0]] if mode == "twice" else child[::-1]
+        binding.write_bytes(b"".join(map(custody_line, rows)))
+    return proc
+
+
+def custody_linger(case, out, custody, mode):
+    import fcntl
+
+    cmd = isolated("linger", out, *synthetic(Path.cwd()))
+    if mode == "exec-lock":
+        cmd = isolated("delay-lock", out, *cmd)
+    with custody.open("rb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        passed = () if mode == "omitted" else (stream.fileno(),)
+        proc = subprocess.Popen(cmd, pass_fds=passed, start_new_session=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if mode == "unlock":
+            fcntl.flock(stream, fcntl.LOCK_UN)
+    (out / "spawned").write_text(str(proc.pid))
+    if mode == "exec-lock":
+        wait_path(out / "before-exec")
+        with custody.open("rb") as check, case.assertRaises(BlockingIOError):
+            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (out / "exec").touch()
+    wait_path(out / "alive")
+    case.assertIsNone(proc.poll())
+    with custody.open("rb") as check:
+        if mode == "exec-lock":
+            with case.assertRaises(BlockingIOError):
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    proc.returncode = 0  # The outer control releases the detached child.
+    if mode == "exec-lock":
+        os._exit(0)
+
+
+def custody_case(case, out, worker, mode):
+    import fcntl
+
+    custody, binding = worker / "custody", worker / "binding"
+    fixture = (out.parent / "fixture-name").read_text()
+    info = json.loads(os.environ.get("ADT_TEST_CUSTODY", '{"run":"base"}'))
+    run = info["run"]
+    start = dict(kind="start", row=WORKER_CASE, run=run, fixture=fixture)
+    wait = dict(kind="wait", row=WORKER_CASE, run=run, pid=0, exit=0)
+    signal_at = mode.removeprefix("signal-") if mode.startswith("signal-") else None
+
+    def point(name):
+        if name == signal_at:
+            (out / "point").write_text(name)
+            (out / "ready").touch()
+            wait_path(out / "end")
+            case.fail("signal not delivered")
+
+    def append(path, data):
+        with path.open("ab", buffering=0) as stream:
+            case.assertEqual(stream.write(data), len(data))
+
+    def hold():
+        # The detached child inherits only the shared lock and no test stream.
+        with custody.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            child = subprocess.Popen(isolated("linger", out, *synthetic(Path.cwd())),
+                                     pass_fds=(stream.fileno(),), start_new_session=True,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        wait_path(out / "alive")
+        case.assertIsNone(child.poll())
+        with custody.open("rb") as check:
+            with case.assertRaises(BlockingIOError):
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        child.returncode = 0  # The outer control releases the child, as in C9.
+
+    point("before-record")
+    if mode == "plain-lock":
+        hold()
+        return
+    if mode == "none":
+        return
+    if mode.startswith("before:"):
+        _, name, fault = mode.split(":")
+        damage_path(worker / name, fault)
+        if fault not in ("linked", "symlink"):
+            return
+        # The aliases still name the original inode. Populate that inode even
+        # when the child binding writer correctly refuses the altered path.
+        if name == "custody":
+            custody = custody.with_suffix(".original")
+        else:
+            binding = binding.with_suffix(".original")
+    if mode == "foreign":
+        start["run"] = uuid.uuid4().hex
+    elif mode == "wrong-row":
+        start["row"] += ".other"
+    elif mode == "wrong-type":
+        start["fixture"] = [fixture]
+    elif mode == "relative":
+        start["fixture"] = Path(fixture).name
+    elif mode == "outside":
+        start["fixture"] = str(out.parent / "outside")
+    raw = custody_line(start)
+    if mode in ("partial", "invalid"):
+        append(custody, raw[:-1] if mode == "partial" else b"!invalid\n")
+        return
+    append(custody, raw)
+    if mode == "plain-record":
+        return
+    if mode == "second":
+        append(custody, raw)
+    if mode == "dies":
+        os._exit(0)
+    if mode in ("exec-lock", "omitted", "unlock"):
+        custody_linger(case, out, custody, mode)
+        return
+    point("after-record")
+
+    # Bind the wait to an actual, independently waited session leader.
+    if signal_at in ("after-start", "after-ready"):
+        with custody.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            proc = subprocess.Popen(isolated("linger", out, *synthetic(Path.cwd())),
+                                    pass_fds=(stream.fileno(),), start_new_session=True,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        (out / "spawned").write_text(str(proc.pid))
+        point("after-start")
+        wait_path(out / "alive")
+        point("after-ready")
+    if mode.startswith("stage-"):
+        proc = stage_child(case, mode.removeprefix("stage-"), out, binding)
+    else:
+        with subprocess.Popen([PY, "-c", "pass"], start_new_session=True) as proc:
+            case.assertEqual(proc.wait(timeout=60), 0)
+    wait.update(pid=proc.pid)
+    if mode == "nonzero":
+        wait["exit"] = 1
+    if mode == "wrong-pid":
+        wait["pid"] += 1
+    append(custody, custody_line(wait))
+    alias = mode.startswith("before:binding:")
+    if "ADT_TEST_CUSTODY" not in os.environ or alias:
+        rows = [json.loads(line) for line in binding.read_bytes().splitlines()]
+        if not any(r["pid"] == proc.pid for r in rows):
+            append(binding, custody_line(dict(run=run, stage="pass", pid=proc.pid, sid=proc.pid, account="yes")))
+    if mode.startswith("before:"):
+        case.assertEqual([json.loads(s) for s in custody.read_bytes().splitlines()], [start, wait])
+        rows = [json.loads(s) for s in binding.read_bytes().splitlines()]
+        case.assertEqual([r for r in rows if r["pid"] == proc.pid],
+                         [dict(run=run, stage="pass", pid=proc.pid, sid=proc.pid, account="yes")])
+    if mode in ("account", "session"):
+        rows = [json.loads(line) for line in binding.read_bytes().splitlines()]
+        row, = [r for r in rows if r["pid"] == proc.pid]
+        if mode == "account":
+            row["account"] = "no"
+        else:
+            row["sid"] += 1
+        binding.write_bytes(b"".join(map(custody_line, rows)))
+    if mode.startswith(("large-", "padded-")):
+        form, name = mode.split("-")
+        path = worker / name
+        data = path.read_bytes()
+        case.assertTrue(data.endswith(b"\n"))
+        # A reader that truncates sees a complete last line only in large.
+        # A reader without a limit sees a complete last line only in padded.
+        tail = b"\n " if form == "large" else b" \n"
+        path.write_bytes(data[:-1] + b" " * (65536 - len(data)) + tail)
+        case.assertEqual(path.stat().st_size, 65537)
+    if mode.startswith("after:"):
+        _, name, fault = mode.split(":")
+        damage_path(worker / name, fault)
+    if mode == "extra":
+        append(custody, b"!bad\n")
+    if mode == "survivor":
+        hold()
+    point("after-wait")
+    if mode == "table-red":
+        case.fail("synthetic failure after retirement")
+    if mode == "table-survivor":
+        proc = subprocess.Popen(isolated("linger", out, *synthetic(Path.cwd())),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait_path(out / "alive")
+        case.assertIsNone(proc.poll())
+        os._exit(0)
+
+
 def configure_worker(b, guard, base, mode):
     """Add two synthetic denials. Leave the guard's own denials in place."""
     if not hasattr(b, "PRIVATE"):
         return  # Let the unchanged parser report the missing option on the red run.
     b.PRIVATE = {WORKER_CASE: b.Row("tools/example.py", (), ())}
+    if mode.startswith("custody-"):
+        b._WORKER_PARENT = Path((base / "worker-parent").read_text())
+        custody_row(b, mode.removeprefix("custody-"))
     targets = synthetic(base)
     original_paths = b.denied_paths
     b.denied_paths = lambda: (*original_paths(), *targets)
@@ -524,6 +842,22 @@ def configure_worker(b, guard, base, mode):
         worker, canary = Path(cfg["worker"]), Path(cfg["canary"])
         out = source.parent
         (out / "created").write_text(json.dumps([str(worker), str(canary)]))
+        if mode.startswith("custody-"):
+            observe_close(b, out, worker)
+            if mode.startswith("custody-stage-"):
+                probe = (
+                    "import errno, os\n"
+                    f"for target in {list(map(str, targets))!r}:\n"
+                    "    try: os.lstat(target)\n"
+                    "    except OSError as exc:\n"
+                    "        if exc.errno != errno.EPERM: raise\n"
+                    "    else: raise AssertionError('synthetic account accessible')\n"
+                    f"with open({str(out / 'denied-stages')!r}, 'a') as stream:\n"
+                    "    print(os.getpid(), file=stream)\n")
+                (out / "check-denial").write_text(probe)
+                # Also witness the pass and delay commands, which execute no script.
+                site = worker / "site/usercustomize.py"
+                site.write_text(site.read_text() + "\n" + probe)
         binding = worker / "site/usercustomize.py"
         if mode == "no-binding":
             binding.unlink()
@@ -797,7 +1131,9 @@ def worker_case(case):
     mode = os.environ["FIXTURE_MODE"]
     worker = Path(read(out / "created")[0])
     base = Path.cwd()
-    if mode == "access":
+    if mode.startswith("custody-"):
+        custody_case(case, out, worker, mode.removeprefix("custody-"))
+    elif mode == "access":
         check_access(base)
         for detached in (False, True):
             subprocess.run([PY, "-B", HERE, "access", base], check=True, timeout=60, start_new_session=detached)
@@ -848,6 +1184,11 @@ def worker_case(case):
 
 
 def worker_helper(action, args):
+    if action == "delay-lock":
+        out = Path(args.pop(0))
+        (out / "before-exec").touch()
+        wait_path(out / "exec")
+        os.execv(sys.executable, args)
     if action == "access":
         check_access(Path(args[0]))
     elif action == "home":
@@ -870,6 +1211,149 @@ def worker_helper(action, args):
 
 def isolated(*args):
     return [PY, "-I", "-B", "-S", str(HERE), *map(str, args)]
+
+
+class CustodyHelpers(unittest.TestCase):
+    def setUp(self):
+        from relay_engine.tests import test_api_service
+
+        self.service = test_api_service
+        work = tempfile.TemporaryDirectory(prefix="as-", dir="/tmp")
+        self.addCleanup(work.cleanup)
+        self.base = Path(work.name).resolve()
+        # _custody_start uses the parent of HOME (<as-...>/home) as the fixture.
+        # It must refuse other forms before the start.
+        home = self.base / "home"
+        home.mkdir()
+        self.path = self.base / "custody"
+        self.path.touch(mode=0o600)
+        info = self.path.stat()
+        self.run = uuid.uuid4().hex
+        location = dict(path=str(self.path), dev=info.st_dev, ino=info.st_ino, row=WORKER_CASE, run=self.run)
+        self.enterContext(mock.patch.dict(os.environ, HOME=str(home), ADT_TEST_CUSTODY=json.dumps(location)))
+
+    def launch(self):
+        from types import FunctionType, SimpleNamespace
+
+        # Use separate globals, as the two constructor sites do with runpy.
+        calls = []
+
+        def start(command, **kwargs):
+            calls.append((command, kwargs["pass_fds"]))
+            child = subprocess.Popen(command, **kwargs)
+            self.addCleanup(child.wait, timeout=60)
+            self.addCleanup(child.stdin.close)
+            return child
+
+        def spawn(instance, command, fd):
+            instance._process = subprocess.Popen(command, pass_fds=(fd,), stdin=-1)
+
+        isolated_module = SimpleNamespace(Popen=start, DEVNULL=subprocess.DEVNULL)
+        constructor = FunctionType(spawn.__code__, {"subprocess": isolated_module})
+        cls = type("Synthetic", (), {"__init__": constructor})
+        command = [PY, "-IB", "-c", "import sys; sys.stdin.buffer.read()"]
+        with open(os.devnull, "rb") as original:
+            fd = original.fileno()
+            with self.service._custody_start(cls):
+                custodian = cls(command, fd)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], command)
+            self.assertEqual(calls[0][1][0], fd)
+        return custodian, calls[0][1]
+
+    def test_custody_helper_writes_nothing_without_the_variable(self):
+        del os.environ["ADT_TEST_CUSTODY"]
+        custodian, passed = self.launch()
+        self.assertEqual(len(passed), 1)
+        custodian._process.stdin.close()
+        self.assertEqual(custodian._process.wait(timeout=60), 0)
+        self.service._custody_wait(custodian, True)
+        self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_custody_helper_records(self):
+        import fcntl
+
+        custodian, passed = self.launch()
+        self.assertEqual(len(passed), 2)
+        with self.assertRaises(OSError) as closed:
+            os.fstat(passed[1])
+        self.assertEqual(closed.exception.errno, errno.EBADF)
+        start = dict(kind="start", row=WORKER_CASE, run=self.run, fixture=str(self.base))
+        self.assertEqual(read(self.path), start)
+        with self.path.open("rb") as check:
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(check, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = custodian._process
+        proc.stdin.close()
+        self.assertEqual(proc.wait(timeout=60), 0)
+        self.service._custody_wait(custodian, False)
+        self.assertEqual(len(self.path.read_bytes().splitlines()), 1)
+        self.assertEqual(read(self.path), start)
+        self.service._custody_wait(custodian, True)
+        wait = dict(kind="wait", row=WORKER_CASE, run=self.run, pid=proc.pid, exit=0)
+        self.assertEqual([json.loads(s) for s in self.path.read_bytes().splitlines()], [start, wait])
+        self.assertTrue(self.path.read_bytes().endswith(b"\n"))
+        self.path.rename(self.base / "saved")
+        self.path.touch(mode=0o600)
+        with self.assertRaises(ValueError):
+            self.service._custody_wait(custodian, True)
+        self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_custody_helper_refuses(self):
+        with mock.patch.dict(os.environ, HOME=str(self.base / "elsewhere")), \
+                mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(ValueError):
+            self.launch()
+        popen.assert_not_called()
+        for fault in ("content", "second", "replacement"):
+            with self.subTest(fault=fault):
+                self.path.write_bytes(b"unexpected" if fault == "content" else b"")
+                if fault == "second":
+                    previous, _ = self.launch()
+                    previous._process.stdin.close()
+                    self.assertEqual(previous._process.wait(timeout=60), 0)
+                if fault == "replacement":
+                    self.path.rename(self.base / "saved")
+                    self.path.touch(mode=0o600)
+                before = self.path.read_bytes()
+                with mock.patch.object(subprocess, "Popen") as popen, self.assertRaises(ValueError):
+                    self.launch()
+                popen.assert_not_called()
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_custodian_starts_are_known(self):
+        import ast
+
+        tree = ast.parse(Path(self.service.__file__).read_bytes())
+        suite, = [c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "ApiServiceTests"]
+        calls = []
+        forms = {}
+        delays = []
+        for fn in suite.body:
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Call):
+                    called = ast.unparse(node.func)
+                    if called in ("cls", "self._real_ack_custodian") or called.endswith("_NotifierCustodian"):
+                        calls.append((fn.name, called))
+                        if called == "self._real_ack_custodian" and isinstance(node.args[0], ast.List):
+                            forms[fn.name] = ast.unparse(node.args[0])
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "delay_start":
+                    delays.append((fn.name, hashlib.sha256(ast.literal_eval(node.value).encode()).hexdigest()))
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "command":
+                    if "--private-notifier-custodian" in ast.unparse(node.value):
+                        forms[fn.name] = ast.unparse(node.value)
+        slow = "test_slow_custodian_start_within_window_enables_notices"
+        short = "test_closed_channel_fails_acknowledgement_at_once"
+        ready = "test_custodian_ready_buffered_before_deadline_is_read_after_deadline"
+        self.assertEqual(calls, [("_real_ack_custodian", "cls"), (slow, "self._real_ack_custodian"),
+                                 (short, "self._real_ack_custodian"), (ready, "cls")])
+        self.assertEqual(delays, [(slow, "3a9cbf93ea58896074c0767b4ca2c86e8ce112fd19cd1c1579b69ce55783c7df")])
+        self.assertEqual(forms, {
+            slow: "[sys.executable, '-c', delay_start, str(launcher), '--private-notifier-custodian', '']",
+            short: "[sys.executable, '-c', 'pass']",
+            ready: "[sys.executable, str(adt), '--private-notifier-custodian', '']",
+        })
 
 
 if sys.platform == "darwin":
@@ -990,6 +1474,228 @@ if sys.platform == "darwin":
         def run_worker(self, mode="ok", expected=0):
             with self.worker(mode) as job:
                 return job[0], self.finish_worker(job, expected)
+
+        def custody_result(self, mode):
+            from relay_engine.tests.wait_support import wait_until
+
+            with tempfile.TemporaryDirectory(prefix="as-", dir="/private/tmp") as name, \
+                    tempfile.TemporaryDirectory(prefix="adt-private-", dir="/private/tmp") as parent:
+                # The outer test owns these two synthetic roots. It observes both
+                # original worker folders before either temporary root closes.
+                fixture = Path(name)
+                (fixture / "item").write_bytes(b"unchanged")
+                named = name
+                if mode == "gone":
+                    with tempfile.TemporaryDirectory(prefix="as-", dir="/private/tmp") as named:
+                        pass
+                (self.base / "fixture-name").write_text(named)
+                (self.base / "worker-parent").write_text(parent)
+                with self.worker("custody-" + mode) as job:
+                    out, proc = job
+                    interrupted = mode.startswith("signal-")
+                    try:
+                        if interrupted:
+                            self.marker(job, "ready")
+                            self.assertEqual((out / "point").read_text(), mode.removeprefix("signal-"))
+                            proc.terminate()
+                        status = proc.wait(timeout=90)
+                        log = out.with_suffix(".log").read_text()
+                        self.assertTrue((out / "closed").exists(), log)
+                        closed = read(out / "closed")
+                        result = read(out / "result.json")
+                        self.assertTrue((out / "started").exists(), log)
+                        self.assertIsNotNone(result["private"]["go_ns"])
+                        self.assertEqual(result["exit"], status)
+                        self.assertTrue(closed["group_empty"])
+                        self.assertEqual(result["private"]["group_empty"], closed["group_empty"])
+                        self.assertEqual(result["private"]["removed"], closed["removed"])
+                        paths = [Path(s) for s in read(out / "created")]
+                        self.assertEqual(len(paths), 2)
+                        self.assertEqual({p.parent for p in paths}, {Path(parent)})
+                        self.assertEqual([p.is_dir() for p in paths], closed["remaining"])
+                        self.assertEqual((fixture / "item").read_bytes(), b"unchanged")
+                        if interrupted:
+                            self.assertEqual(result["signal"], signal.SIGTERM)
+                            self.assertEqual(result["command_exit"], -signal.SIGTERM)
+                        else:
+                            self.assertEqual(result["command_exit"], 1 if mode == "table-red" else 0, log)
+                        if mode == "table-red":
+                            self.assertIn("synthetic failure after retirement", log)
+                        if mode in ("plain-lock", "survivor", "signal-after-start", "signal-after-ready",
+                                    "exec-lock", "omitted", "unlock"):
+                            wait_path(out / "alive")
+                            pid = int((out / "pid").read_text())
+                            self.assertEqual(os.getsid(pid), pid)
+                        removed = mode in ("signal-after-wait", "table-green", "table-red", "table-survivor",
+                                           "stage-delay", "stage-pass", "stage-adt", "gone", "look-error")
+                        expected = {"signal-after-wait": 143, "table-red": 1, "table-survivor": 2}.get(
+                            mode, 0 if removed else 2)
+                        if mode == "table-survivor":
+                            self.assertIn("survived the test", result["error"])
+                        actual = status, closed["removed"], closed["remaining"]
+                        self.assertEqual(actual, (expected, removed, [not removed] * 2),
+                                         f"after PrivateLaunch.close: {mode} {actual!r}")
+                        if removed and closed["legacy"]:
+                            self.assertIsNone(result["error"])
+                            return
+                        evidence = result["private"]["custody"]
+                        self.assertEqual(evidence["state"], "complete" if removed else "unresolved")
+                        for file in ("custody", "binding"):
+                            record = evidence["files"][file]
+                            self.assertLessEqual(len(record["raw"].encode("latin-1")), 65536)
+                            if mode in ("large-" + file, "padded-" + file):
+                                self.assertEqual(len(record["raw"]), 65536)
+                            if mode.startswith(("before:" + file + ":", "after:" + file + ":")):
+                                self.assertFalse(record["matches"])
+                            if removed:
+                                self.assertTrue(record["matches"])
+                        if mode.startswith("table-") or mode == "signal-after-wait":
+                            self.assertEqual(evidence["lock"], "exclusive")
+                            self.assertEqual(len(evidence["files"]["custody"]["raw"].splitlines()), 2)
+                            self.assertEqual(len(evidence["files"]["binding"]["raw"].splitlines()), 2)
+                        if mode in ("survivor", "exec-lock", "plain-lock"):
+                            self.assertEqual(evidence["lock"], "unavailable")
+                        if not removed:
+                            for path in paths:
+                                self.assertIn(str(path), result["error"])
+                        if mode in ("partial", "foreign", "second", "signal-before-record", "wrong-row",
+                                    "invalid", "wrong-type", "relative", "outside", "none"):
+                            self.assertEqual(closed["metadata"], [])
+                            self.assertNotIn(name, log)
+                            if mode == "outside":
+                                self.assertNotIn(str(self.outside), log)
+                            if mode == "relative":
+                                self.assertNotIn(fixture.name, log)
+                            self.assertEqual(evidence["fixture"]["state"], "unknown")
+                        if mode == "extra":
+                            self.assertEqual(evidence["fixture"]["path"], name)
+                            self.assertEqual(evidence["fixture"]["state"], "named, present")
+                            self.assertTrue(closed["metadata"])
+                            self.assertFalse(any(follow for _, follow in closed["metadata"]))
+                        return evidence
+                    finally:
+                        if mode != "table-survivor" and ((out / "spawned").exists() or (out / "alive").exists()):
+                            if mode == "exec-lock":
+                                import fcntl
+                                (out / "exec").touch(exist_ok=True)
+                                with (paths[0] / "custody").open("rb") as lock:
+                                    with self.assertRaises(BlockingIOError):
+                                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            (out / "probe").touch()
+                            (out / "stop").touch()
+                            wait_path(out / "denied")
+                            pid = int((out / "pid").read_text())
+
+                            def gone():
+                                try:
+                                    os.kill(pid, 0)
+                                except ProcessLookupError:
+                                    return True
+
+                            wait_until(gone, describe=lambda: f"synthetic child {pid}")
+                            if mode == "exec-lock":
+                                with (paths[0] / "custody").open("rb") as lock:
+                                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        def test_custody_result_table(self):
+            import seal_barrier as b
+
+            # No real process for this branch. Even a complete proof cannot
+            # authorize removal if the original group is still unverified.
+            launch = b.PrivateLaunch(self.base, ())
+            launch.pid = 123
+            launch.report["go_ns"] = 1
+            launch.folders = [self.root, self.outside]
+            with (mock.patch.object(b, "_empty_group", return_value=False),
+                  mock.patch.object(os, "killpg") as signal_group,
+                  mock.patch.object(launch, "_custody", side_effect=AssertionError("group still live"))):
+                self.assertIn("not verified", launch.close())
+                signal_group.assert_called_once_with(launch.pid, signal.SIGKILL)
+            self.assertFalse(launch.report["group_empty"])
+            self.assertFalse(launch.report["removed"])
+            self.assertTrue(all(p.is_dir() for p in launch.folders))
+            self.assertEqual(launch.report["custody"]["state"], "unresolved")
+            for mode in ("table-green", "table-red", "signal-after-wait", "dies", "table-survivor",
+                         "gone", "look-error"):
+                with self.subTest(mode=mode):
+                    evidence = self.custody_result(mode)
+                    if mode == "gone":
+                        self.assertEqual(evidence["fixture"]["state"], "named, gone")
+                    if mode == "look-error":
+                        self.assertEqual(evidence["fixture"]["state"], "named, unchecked")
+            with self.worker("hold") as job:
+                out, proc = job
+                self.marker(job, "held")
+                proc.terminate()
+                result = self.finish_worker(job, 143)
+                self.assertEqual(result["signal"], signal.SIGTERM)
+                self.assertIsNone(result["private"]["go_ns"])
+                self.assertIsNone(result["command_exit"])
+                self.assertEqual(result["private"]["custody"]["state"], "not required")
+                self.cleaned(out, result)
+
+        def test_custody_lock_follows_the_child(self):
+            self.custody_result("exec-lock")
+
+        def test_custody_lock_is_no_proof(self):
+            for mode in ("omitted", "unlock"):
+                with self.subTest(mode=mode):
+                    proof = self.custody_result(mode)
+                    self.assertEqual(proof["lock"], "exclusive")
+                    self.assertEqual(len(proof["files"]["custody"]["raw"].splitlines()), 1)
+
+        def test_custody_signals_only_the_group(self):
+            with subprocess.Popen([PY, "-IB", "-c", "import sys; sys.stdin.buffer.read()"],
+                                  stdin=subprocess.PIPE, start_new_session=True) as other:
+                try:
+                    self.assertEqual(os.getsid(other.pid), other.pid)
+                    for mode in ("table-green", "table-red", "dies", "survivor", "table-survivor",
+                                 "signal-before-record", "signal-after-record", "signal-after-start",
+                                 "signal-after-ready", "signal-after-wait"):
+                        with self.subTest(mode=mode):
+                            self.custody_result(mode)
+                            self.assertIsNone(other.poll())
+                finally:
+                    other.stdin.close()
+                    self.assertEqual(other.wait(timeout=60), 0)
+
+        def test_custody_stage_lines(self):
+            for case in ("delay", "pass", "adt", "substitute", "twice", "reverse", "isolated", "other-path"):
+                with self.subTest(case=case):
+                    evidence = self.custody_result("stage-" + case)
+                    self.assertEqual(evidence["state"], "complete" if case in ("delay", "pass", "adt")
+                                     else "unresolved")
+
+        def test_custody_survivor_keeps_folders(self):
+            self.custody_result("survivor")
+
+        def test_custody_test_dies(self):
+            self.custody_result("dies")
+
+        def test_custody_signal_points(self):
+            for point in ("before-record", "after-record", "after-start", "after-ready", "after-wait"):
+                with self.subTest(point=point):
+                    self.custody_result("signal-" + point)
+
+        def test_custody_record_faults(self):
+            for fault in ("none", "second", "foreign", "wrong-row", "partial", "invalid", "wrong-type",
+                          "relative", "outside", "nonzero", "wrong-pid", "account", "session",
+                          "large-custody", "large-binding", "padded-custody", "padded-binding",
+                          "plain-record", "plain-lock"):
+                with self.subTest(fault=fault):
+                    self.custody_result(fault)
+
+        def test_custody_start_is_not_trusted(self):
+            for fault in ("partial", "foreign", "second", "extra"):
+                with self.subTest(fault=fault):
+                    self.custody_result(fault)
+
+        def test_custody_path_faults(self):
+            for point in ("before", "after"):
+                for name in ("custody", "binding"):
+                    for fault in ("replaced", "removed", "linked", "symlink", "directory"):
+                        with self.subTest(point=point, name=name, fault=fault):
+                            self.custody_result(":".join((point, name, fault)))
 
         def test_private_never_reads_the_approval_folder(self):
             self.run_worker("unreadable")
@@ -1570,7 +2276,7 @@ if sys.platform == "darwin":
 
 
 def helper(action, args):
-    if action in ("access", "isolated-read", "home", "linger"):
+    if action in ("access", "isolated-read", "home", "linger", "delay-lock"):
         return worker_helper(action, args)
     if action == "guard":
         if args[1] == "approval":

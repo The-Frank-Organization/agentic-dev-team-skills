@@ -36,6 +36,74 @@ CHILD_START_S = 60
 WATCHDOG_CHILD_TIMEOUT_S = 60
 
 
+@contextmanager
+def _custody_start(cls):
+    """Pass the shared lock only to this constructor's child."""
+    import pwd
+    from types import SimpleNamespace
+
+    if 'ADT_TEST_CUSTODY' not in os.environ:
+        yield
+        return
+    location = json.loads(os.environ['ADT_TEST_CUSTODY'])
+    home = Path(os.environ['HOME'])
+    fixture = home.parent
+    if (str(home) != os.environ['HOME'] or home.name != 'home'
+            or fixture.parent != Path('/tmp').resolve() or not fixture.name.startswith('as-')
+            or home == Path(pwd.getpwuid(os.getuid()).pw_dir)):
+        raise ValueError('expected the short test home')
+    namespace = cls.__init__.__globals__
+    previous = namespace['subprocess']
+
+    @contextmanager
+    def _custody_file(location):
+        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(location['path'], flags)
+        try:
+            st = os.fstat(fd)
+            if ((st.st_dev, st.st_ino) != (location['dev'], location['ino'])
+                    or st.st_mode != stat.S_IFREG | 0o600
+                    or st.st_nlink != 1 or st.st_uid != os.getuid()):
+                raise ValueError('custody file changed')
+            yield fd
+        finally:
+            os.close(fd)
+
+    def _custody_write(fd, location, **fields):
+        line = dict(fields, run=location['run'], row=location['row'])
+        data = json.dumps(line, sort_keys=True).encode() + b'\n'
+        if len(data) > 4096 or os.write(fd, data) != len(data):
+            raise ValueError('incomplete custody record')
+
+    def record_wait(child):
+        with _custody_file(location) as fd:
+            _custody_write(fd, location, kind='wait', pid=child.pid, exit=child.returncode)
+
+    def start(*args, **kwargs):
+        with _custody_file(location) as fd:
+            if os.fstat(fd).st_size:
+                raise ValueError('custody file already used')
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            _custody_write(fd, location, kind='start', fixture=str(fixture))
+            kwargs['pass_fds'] = (*kwargs.get('pass_fds', ()), fd)
+            # Close our copy after spawn. An explicit unlock would release
+            # the child's lock on the same open file description.
+            child = previous.Popen(*args, **kwargs)
+            child._record_retirement = record_wait
+            return child
+
+    module = SimpleNamespace(Popen=start, DEVNULL=previous.DEVNULL)
+    with patch.dict(namespace, subprocess=module):
+        yield
+
+
+def _custody_wait(custody, retired):
+    if not retired or 'ADT_TEST_CUSTODY' not in os.environ:
+        return
+    child = custody._process
+    child._record_retirement(child)
+
+
 @dataclass(frozen=True)
 class AdmissionFixture:
     idle: store_layout.IncumbentRecord
@@ -1402,15 +1470,19 @@ class ApiServiceTests(QuietStderrTestCase):
         custody = None
         try:
             os.set_blocking(reader, False)
-            custody = cls(command, 'fixture', gate, reader, self.service.is_stopping, 'real-ack')
+            with _custody_start(cls):
+                custody = cls(command, 'fixture', gate, reader, self.service.is_stopping, 'real-ack')
             yield custody
         finally:
             os.close(reader)
             gate.retire()
-            if custody is not None and not custody.retire(time.monotonic() + CHILD_START_S):
-                custody._process.kill()
-                custody._process.wait(timeout=2)
-                self.fail('acknowledgement test custodian did not retire')
+            if custody is not None:
+                retired = custody.retire(time.monotonic() + CHILD_START_S)
+                _custody_wait(custody, retired)
+                if not retired:
+                    custody._process.kill()
+                    custody._process.wait(timeout=2)
+                    self.fail('acknowledgement test custodian did not retire')
 
     def _run_notify_with_custody(self, custody, notify_pass, diagnostics):
         from types import SimpleNamespace
@@ -1554,7 +1626,8 @@ class ApiServiceTests(QuietStderrTestCase):
             command = [sys.executable, str(adt), '--private-notifier-custodian', '']
             with patch.dict(cls.__init__.__globals__, subprocess=SimpleNamespace(
                     Popen=launch, DEVNULL=subprocess.DEVNULL)):
-                custody = cls(command, 'fixture', gate, reader, lambda: False, 'real-custodian')
+                with _custody_start(cls):
+                    custody = cls(command, 'fixture', gate, reader, lambda: False, 'real-custodian')
             deadline = custody.spawned_at + self.m.NOTIFIER_ACK_WINDOW_S
             sock = custody._channel.socket
             expected = {'epoch': 'real-custodian', 'kind': 'ready', 'gate': custody._read_identity}
@@ -1589,10 +1662,13 @@ class ApiServiceTests(QuietStderrTestCase):
             try:
                 os.close(reader)
                 gate.retire()
-                if custody is not None and not custody.retire(time.monotonic() + 2):
-                    custody._process.kill()
-                    custody._process.wait(timeout=2)
-                    self.fail('custodian did not retire cleanly')
+                if custody is not None:
+                    retired = custody.retire(time.monotonic() + 2)
+                    _custody_wait(custody, retired)
+                    if not retired:
+                        custody._process.kill()
+                        custody._process.wait(timeout=2)
+                        self.fail('custodian did not retire cleanly')
             except Exception as exc:
                 if original is None:
                     raise
