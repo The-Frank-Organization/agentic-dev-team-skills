@@ -12,8 +12,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from test_kit_stage_a import KitTreeCase, PLUGINS, ROOT, TIERS
@@ -1668,6 +1670,465 @@ class TestSessionCommands(ItermSeatsCase):
                     self.assertIn("Window:        window new\n", table)
             with mock.patch.object(self.m, "list_sessions", side_effect=self.m.ItermNoAnswer("timeout")):
                 self.assertIn("iTerm did not answer (timeout)", self.window_table(self.text, window, "--sessions"))
+
+
+class TestCallerFacts(ItermSeatsCase):
+    """Measure the caller without a table, a launch or a live process list."""
+
+    uuid = "3A2F42DF-E02B-4970-871C-9C946C40D246"
+    stamp = "Mon Jan  1 00:00:00 2024"
+    start = "darwin:1704067200.123456"
+
+    def require(self, name):
+        self.assertTrue(hasattr(self.m, name), f"C1 requires {name}")
+
+    def test_env_order(self):
+        self.require("environment_refusal")
+        valid = {"ITERM_SESSION_ID": "w1t9p1:" + self.uuid}
+        for flag, code in (({"CODEX_THREAD_ID": "thread"}, "R4"), ({"ADT_HOST": "codex"}, "R4b")):
+            for extra in (dict(valid, TMUX="mux"), {}, {"TERM_PROGRAM": "iTerm.app"}):
+                with self.subTest(flag=flag, extra=extra):
+                    self.assertEqual(self.m.environment_refusal("caller", {**extra, **flag}), code)
+        for env, code in (({"TMUX": "mux"}, "R3"), (dict(valid, TMUX="mux"), "R3"),
+                          ({"TMUX": "mux", "ITERM_SESSION_ID": "bad"}, "R3"),
+                          ({"TERM_PROGRAM": "iTerm.app"}, "R1"), ({}, "R13"),
+                          ({"ITERM_SESSION_ID": "w1t2p3:short"}, "R2"),
+                          ({"ITERM_SESSION_ID": self.uuid}, "R2"), (valid, None)):
+            with self.subTest(env=env):
+                self.assertEqual(self.m.environment_refusal("caller", env), code)
+        for prefix in ("w1t9p1", "w92t1p3"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.m.session_uuid({"ITERM_SESSION_ID": prefix + ":" + self.uuid}), self.uuid)
+
+    def test_r4_and_r4b_split(self):
+        self.require("environment_refusal")
+        for env, expected in (({"CODEX_THREAD_ID": ""}, "R4"),
+                              ({"ADT_HOST": "claude-code", "CODEX_THREAD_ID": "x"}, "R4"),
+                              ({"ADT_HOST": "codex", "CODEX_THREAD_ID": "x"}, "R4"),
+                              ({"ADT_HOST": "codex"}, "R4b")):
+            with self.subTest(env=env):
+                self.assertEqual(self.m.environment_refusal("caller", env), expected)
+
+    def test_iterm_markers_without_id_refuse_r1(self):
+        self.require("environment_refusal")
+        for env in ({"TERM_PROGRAM": "iTerm.app"}, {"LC_TERMINAL": "iTerm2"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.m.environment_refusal("caller", env), "R1")
+
+    def test_r7_and_r8(self):
+        self.require("caller_process")
+        m = self.m
+        for present, result, code in ((False, None, "R7"), (True, None, "R8"),
+                                      (True, m.ProcessUnreadable, "R24"), (True, m.ProcessNotUnique, "R24")):
+            with self.subTest(present=present, result=result):
+                m.iterm_present.return_value = present
+                m.iterm_process = mock.Mock(side_effect=result, return_value=None)
+                with self.assertRaises(m.Refused) as caught:
+                    m.caller_process()
+                self.assertEqual(str(caught.exception), m.CALLER_REFUSALS[code])
+                self.assertEqual(m.iterm_process.call_count, int(present))
+        m.iterm_process = mock.Mock(return_value=self.process)
+        self.assertEqual(m.caller_process(), self.process)
+        m.iterm_process.assert_called_once_with()
+        m.read_iterm.assert_not_called()
+
+    def test_refusal_texts_match_design(self):
+        self.require("CALLER_REFUSALS")
+        # r7 section 10, amendment 1 sections 7 and 9, and the caller variant of R24.
+        tail = "; show the table again and choose a window"
+        unknown = ", so the caller's window is not known" + tail
+        expected = {
+            "R1": "the environment of this session names iTerm, but has no iTerm session ID" + unknown,
+            "R2": "the iTerm session ID of this session is not in the expected form" + unknown,
+            "R3": "the environment of this session names tmux" + unknown,
+            "R4": "the environment of this session names a Codex thread, and the kit cannot yet find the iTerm "
+                  "session of a Codex thread" + tail,
+            "R4b": "the environment of this session names Codex, and the kit cannot yet find the iTerm "
+                   "session of a Codex session" + tail,
+            "R5": "the terminal of this session's client was not found" + unknown,
+            "R6": "this session's own terminal and its client's terminal differ" + unknown,
+            "R7": "iTerm is not present on this host, so the caller's window cannot be used; "
+                  "show the table again without a window line",
+            "R8": "iTerm is not running" + unknown,
+            "R9": "iTerm did not answer ({category}); check that iTerm runs and that this client may control "
+                  "iTerm in System Settings, Privacy & Security, Automation; then show the table again and choose a window",
+            "R10": "iTerm has no session with the iTerm session ID of this session" + unknown,
+            "R11": "the iTerm session with the ID of this session uses another terminal, so it is not this session's" + tail,
+            "R12": "more than one iTerm session matches this session" + unknown,
+            "R13": 'the change line "window caller" needs an iTerm session, and this session has no iTerm session ID' + tail,
+            "R24": "ADT cannot verify the caller's window. It cannot read the iTerm process or found more than one. "
+                   "Show the table again. Select a window.",
+        }
+        self.assertEqual(self.m.CALLER_REFUSALS, expected)
+
+    def reader(self):
+        # Script -> immediate non-shell -> login shell -> non-shell -> session leader.
+        reader = mock.Mock(spec=self.m.ProcessReader)
+        reader.pid = 505
+        rows = {505: (404, "python3"), 404: (303, "tool"), 303: (202, "/bin/-zsh"),
+                202: (101, "client"), 101: (1, "/bin/bash")}
+        reader.row.side_effect = rows.get
+        reader.getsid.return_value = 101
+        reader.terminal.return_value = "/dev/ttys003"
+        reader.process_start_id.side_effect = lambda pid: f"darwin:{pid}.000001"
+        return reader
+
+    def test_t_own_from_controlling_terminal(self):
+        self.require("own_terminal")
+        reader = self.reader()
+        with mock.patch.object(os, "ttyname", side_effect=AssertionError("file descriptor")):
+            self.assertEqual(self.m.own_terminal(reader).t_own, "/dev/ttys003")
+        self.assertTrue(reader.terminal.called)
+        for call in reader.terminal.call_args_list:
+            self.assertEqual(call, mock.call(505))
+
+    def test_chain_from_immediate_parent(self):
+        self.require("own_terminal")
+        reader = self.reader()
+        facts = self.m.own_terminal(reader)
+        reader.getsid.assert_called_with(505)
+        self.assertEqual(facts.leader, (101, "darwin:101.000001"))
+        self.assertEqual(facts.chain, ((404, "darwin:404.000001"), (202, "darwin:202.000001")))
+        self.assertIsNone(facts.client)
+        with self.subTest(parent="-zsh", leader="login"):
+            reader = self.reader()
+            reader.row.side_effect = {505: (404, "python3"), 404: (101, "-zsh"), 101: (1, "login")}.get
+            facts = self.m.own_terminal(reader)
+            self.assertEqual(facts.leader, (101, "darwin:101.000001"))
+            self.assertEqual(facts.chain, ())
+
+    def test_unreadable_cases(self):
+        self.require("own_terminal")
+        m = self.m
+        for fault in ("terminal", "row", "truncated", "depth", "start", "leader", "getsid", "changed", "cycle"):
+            with self.subTest(fault=fault):
+                reader = self.reader()
+                row = reader.row.side_effect
+                if fault == "terminal":
+                    reader.terminal.side_effect = m.Unreadable
+                elif fault == "row":
+                    reader.row.side_effect = m.Unreadable
+                elif fault == "truncated":
+                    reader.row.side_effect = lambda pid: None if pid == 202 else row(pid)
+                elif fault == "depth":
+                    reader.row.side_effect = lambda pid: (pid - 1, "bash") if pid > 101 else row(pid)
+                elif fault == "start":
+                    reader.process_start_id.side_effect = lambda pid: None if pid == 404 else self.start
+                elif fault == "leader":
+                    reader.row.side_effect = {505: (404, "python3"), 404: (101, "-zsh"), 101: (1, "login")}.get
+                    reader.process_start_id.side_effect = lambda pid: None if pid == 101 else self.start
+                elif fault == "getsid":
+                    reader.getsid.side_effect = OSError("no session")
+                elif fault == "changed":
+                    starts = iter((self.start, "darwin:1704067200.123457"))
+                    reader.process_start_id.side_effect = lambda pid: next(starts) if pid == 404 else self.start
+                else:
+                    reader.row.side_effect = lambda pid: (404, "tool") if pid == 202 else row(pid)
+                with self.assertRaises(m.Unreadable):
+                    m.own_terminal(reader)
+
+    def test_confirmed_absence_returns_facts(self):
+        self.require("own_terminal")
+        reader = self.reader()
+        reader.terminal.return_value = None
+        facts = self.m.own_terminal(reader)
+        self.assertIsNone(facts.t_own)
+        self.assertEqual(facts.chain, ((404, "darwin:404.000001"), (202, "darwin:202.000001")))
+
+    def test_precise_start(self):
+        self.require("ProcessReader")
+        reader = self.reader()
+        adapter = self.m._load_window()
+        precise = mock.Mock(return_value=self.start)
+        with mock.patch.object(adapter, "process_start_id", precise):
+            real = self.m.ProcessReader()
+            self.assertEqual(real.process_start_id(404), self.start)
+            precise.assert_called_once_with(404)
+            reader.process_start_id.side_effect = real.process_start_id
+            first = self.m.own_terminal(reader)
+            precise.side_effect = lambda pid: "darwin:1704067200.123457" if pid == 404 else self.start
+            second = self.m.own_terminal(reader)
+        self.assertEqual(first.leader, second.leader)
+        self.assertNotEqual(first.chain, second.chain)
+
+    def test_process_reader_with_a_stand_in(self):
+        self.require("ProcessReader")
+        m = self.m
+        adapter = m._load_window()
+        reader = m.ProcessReader()
+        self.assertEqual(reader.pid, os.getpid())
+        with mock.patch.object(os, "getsid", return_value=101) as getsid:
+            self.assertEqual(reader.getsid(505), 101)
+            getsid.assert_called_once_with(505)
+        for row, expected in (((404, "-zsh", self.stamp), (404, "-zsh")),
+                              (adapter.LinuxProcessRow(303, "tool", self.stamp, None), (303, "tool")),
+                              (None, None)):
+            with self.subTest(row=row), mock.patch.object(adapter, "process_row", return_value=row) as read:
+                self.assertEqual(reader.row(505), expected)
+                read.assert_called_once_with(505)
+        env = {"ADT_HOST": "claude-code"}
+        with mock.patch.object(adapter, "window_identity", return_value=mock.sentinel.window) as identify:
+            self.assertIs(reader.window_identity(env, reader.pid), mock.sentinel.window)
+            identify.assert_called_once_with(env, os.getpid())
+
+        # Replace only the executable. Keep the actual arguments, pipe,
+        # decoding, timeout and exit handling of the reader.
+        run = subprocess.run
+        args = self.temp / "ps-args"
+
+        def stand_in(argv, **kwargs):
+            self.assertEqual(argv[0], "/bin/ps")
+            self.assertGreaterEqual(kwargs["timeout"], 60)
+            program = ("import sys\n"
+                       f"with open({str(args)!r}, 'w') as f: f.write('\\n'.join(sys.argv[1:]))\n"
+                       f"sys.stdout.buffer.write({out!r})\n"
+                       f"sys.exit({rc})\n")
+            return run([sys.executable, "-I", "-B", "-c", program, *argv[1:]], **kwargs)
+
+        for label, out, rc, expected in (("terminal", b"  ttys003  \n", 0, "/dev/ttys003"),
+                                         ("none", b"??\n", 0, None), ("empty", b"", 0, m.Unreadable),
+                                         ("failure", b"ttys003\n", 1, m.Unreadable),
+                                         ("malformed", b"ttys003 extra\n", 0, m.Unreadable),
+                                         ("encoding", b"\xff\n", 0, m.Unreadable)):
+            with self.subTest(label=label), mock.patch.object(subprocess, "run", stand_in):
+                args.unlink(missing_ok=True)
+                if expected is m.Unreadable:
+                    with self.assertRaises(m.Unreadable):
+                        reader.terminal(505)
+                else:
+                    self.assertEqual(reader.terminal(505), expected)
+                self.assertEqual(args.read_text().splitlines(), ["-p", "505", "-o", "tty="])
+        with self.subTest(label="timeout"), mock.patch.object(
+                subprocess, "run", side_effect=subprocess.TimeoutExpired("ps", 60)) as timed:
+            with self.assertRaises(m.Unreadable):
+                reader.terminal(505)
+            timed.assert_called_once()
+
+    def client_reader(self, **changes):
+        reader = self.reader()
+        fields = dict(host="claude-code", key="cc-202-1704067200", pid=202, proc_start_utc=self.stamp,
+                      thread_id=None, source="host-record", direct_match=True)
+        reader.window_identity.return_value = self.m._load_window().Window(**{**fields, **changes})
+        reader.process_start_id.side_effect = None
+        reader.process_start_id.return_value = self.start
+        return reader
+
+    def test_client_facts(self):
+        self.require("client_facts")
+        m = self.m
+        env = {"ADT_HOST": "claude-code"}
+        expected = m.ClientFacts(202, self.start, "/dev/ttys003")
+        for zone in ("UTC", "America/Los_Angeles"):
+            with self.subTest(zone=zone):
+                try:
+                    with mock.patch.dict(os.environ, TZ=zone):
+                        time.tzset()
+                        reader = self.client_reader()
+                        self.assertEqual(m.client_facts(env, reader), expected)
+                        self.assertEqual(reader.method_calls, [
+                            mock.call.window_identity(env, 505), mock.call.process_start_id(202),
+                            mock.call.terminal(202), mock.call.process_start_id(202)])
+                finally:
+                    time.tzset()
+        with self.subTest(identity="outer client"):
+            reader = self.client_reader(pid=101, key="cc-101-1704067200")
+            self.assertEqual(m.client_facts(env, reader), m.ClientFacts(101, self.start, "/dev/ttys003"))
+            reader.terminal.assert_called_once_with(101)
+        for changes in (dict(direct_match=1), dict(direct_match=False), dict(pid=None),
+                        dict(host="codex", source="thread"), dict(proc_start_utc=None),
+                        dict(proc_start_utc="invalid"), dict(source="structural", direct_match=False),
+                        dict(source="host-record-unreadable", direct_match=False)):
+            with self.subTest(changes=changes):
+                reader = self.client_reader(**changes)
+                self.assertIsNone(m.client_facts(env, reader))
+                reader.terminal.assert_not_called()
+        # The record source and the Window comparison both miss a known mismatch.
+        window = self.client_reader().window_identity.return_value
+        self.assertEqual(window, self.client_reader(direct_match=False).window_identity.return_value)
+        old = vars(window).copy()
+        del old["direct_match"]
+        adapter = m._load_window()
+        for value in (SimpleNamespace(**old), None, adapter.Unresolved("start-mismatch"),
+                      adapter.Unresolved("identity-unreadable"), OSError("no identity")):
+            with self.subTest(value=value):
+                reader = self.reader()
+                if isinstance(value, Exception):
+                    reader.window_identity.side_effect = value
+                else:
+                    reader.window_identity.return_value = value
+                self.assertIsNone(m.client_facts(env, reader))
+                reader.process_start_id.assert_not_called()
+                reader.terminal.assert_not_called()
+        for start in (None, "linux:boot:1704067200", "darwin:bad"):
+            with self.subTest(start=start):
+                reader = self.client_reader()
+                reader.process_start_id.return_value = start
+                self.assertIsNone(m.client_facts(env, reader))
+                reader.terminal.assert_not_called()
+        with self.subTest(terminal="absent"):
+            reader = self.client_reader()
+            reader.terminal.return_value = None
+            self.assertIsNone(m.client_facts(env, reader))
+        with self.subTest(terminal="failed"):
+            reader = self.client_reader()
+            reader.terminal.side_effect = m.Unreadable
+            with self.assertRaises(m.Unreadable):
+                m.client_facts(env, reader)
+
+    def test_client_start_is_checked(self):
+        self.require("client_facts")
+        with self.subTest(change="one second"):
+            reader = self.client_reader()
+            reader.process_start_id.return_value = "darwin:1704067201.123456"
+            self.assertIsNone(self.m.client_facts({}, reader))
+            reader.terminal.assert_not_called()
+        for after in ("darwin:1704067200.123457", None):
+            with self.subTest(after=after):
+                reader = self.client_reader()
+                reader.process_start_id.side_effect = [self.start, after]
+                with self.assertRaises(self.m.Unreadable):
+                    self.m.client_facts({}, reader)
+                self.assertEqual(reader.method_calls[-3:], [
+                    mock.call.process_start_id(202), mock.call.terminal(202), mock.call.process_start_id(202)])
+
+    def test_codex_marker_never_asks_for_the_client(self):
+        self.require("client_facts")
+        for env in ({"CODEX_THREAD_ID": "thread"}, {"CODEX_THREAD_ID": ""}, {"ADT_HOST": "codex"},
+                    {"CODEX_THREAD_ID": "thread", "ADT_HOST": "claude-code"}):
+            with self.subTest(env=env):
+                reader = self.client_reader()
+                self.assertIsNone(self.m.client_facts(env, reader))
+                self.assertEqual(reader.method_calls, [])
+
+    def test_only_adapter_reads_the_records(self):
+        self.require("client_facts")
+        source = SCRIPT.read_text(encoding="utf-8")
+        for part in (".claude", "window_record", ".adt/windows", "read_host_record"):
+            self.assertNotIn(part, source)
+        reader = self.client_reader()
+        with mock.patch("builtins.open") as direct, mock.patch("io.open") as via_path, mock.patch("os.open") as low:
+            self.assertEqual(self.m.client_facts({}, reader), self.m.ClientFacts(202, self.start, "/dev/ttys003"))
+        for read in (direct, via_path, low):
+            read.assert_not_called()
+
+    # A fresh interpreter for each tree. Isolate user, environment and site
+    # imports. Only the module paths under the specified root may supply code.
+    probe = r"""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+root, case = Path(sys.argv[1]), sys.argv[2]
+script = root / "skills/iterm-seats/iterm_seats.py"
+window = root / "tools/adapters/window.py"
+before = list(sys.path)
+assert sys.flags.isolated and sys.flags.no_site
+assert all(not (Path(p) / "tools/adapters/window.py").exists() for p in before)
+def reject_process(*args, **kwargs):
+    raise AssertionError("unexpected process")
+subprocess.Popen = reject_process
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+def loaded_windows():
+    return [mod for mod in tuple(sys.modules.values())
+            if str(getattr(mod, "__file__", "")).endswith("/tools/adapters/window.py")]
+
+kit = load("iterm_seats", script)
+assert not loaded_windows()
+if case in ("missing", "syntax", "exception"):
+    try:
+        kit._load_window()
+    except kit.Unreadable:
+        assert not loaded_windows()
+    else:
+        raise AssertionError("load failure lost")
+elif case == "control":
+    sys.dont_write_bytecode = False
+    load("plain_window", window)
+else:
+    if case == "bytecode":
+        sys.dont_write_bytecode = False
+    flag = sys.dont_write_bytecode
+    adapter = kit._load_window()
+    assert sys.dont_write_bytecode == flag
+    assert Path(adapter.__file__).resolve() == window.resolve()
+    assert loaded_windows() == [adapter]
+    assert sys.modules[adapter.__name__] is adapter
+    assert kit._load_window() is adapter
+    if case == "direct":
+        stamp = "Mon Jan  1 00:00:00 2024"
+        rows = {505: (404, "python3", stamp), 404: (202, "bash", stamp), 202: (1, "claude", stamp)}
+        home = Path.cwd()
+        sessions = home / "sessions"
+        sessions.mkdir()
+        (sessions / "202.json").write_text(json.dumps({"pid": 202, "procStart": stamp}), encoding="utf-8")
+        env = {"ADT_HOST": "claude-code"}
+        result = adapter.window_identity(env, 505, sessions_dir=sessions, home=home, process_table=rows.get)
+        assert result.direct_match is True and result.pid == 202 and result.host == "claude-code"
+        assert "window_record" not in sys.modules and "relay_engine" not in sys.modules
+assert sys.path == before
+print(case)
+"""
+
+    def probe_window(self, root, case):
+        with tempfile.TemporaryDirectory(dir=self.temp) as home:
+            run = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", self.probe, str(root), case],
+                                 cwd=home, env={"HOME": home, "LC_ALL": "C"}, timeout=60,
+                                 capture_output=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual((run.stdout, run.stderr), (case + "\n", ""))
+
+    def test_window_load_in_every_tree(self):
+        self.require("_load_window")
+        for tree in (ROOT, *(PLUGINS / tier for tier in TIERS)):
+            with self.subTest(tree=tree):
+                self.probe_window(tree, "direct")
+
+    def private_tree(self, case):
+        root = self.temp / case
+        script = root / SCRIPT.relative_to(ROOT)
+        window = root / "tools/adapters/window.py"
+        script.parent.mkdir(parents=True)
+        window.parent.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, script)
+        return root, window
+
+    def test_failed_load_is_unreadable(self):
+        self.require("_load_window")
+        for case, source in (("missing", None), ("syntax", "def !"), ("exception", "raise RuntimeError('bad')")):
+            with self.subTest(case=case):
+                root, window = self.private_tree(case)
+                if source is not None:
+                    window.write_text(source, encoding="utf-8")
+                self.probe_window(root, case)
+
+    def test_load_writes_no_bytecode(self):
+        self.require("_load_window")
+        for case in ("bytecode", "control"):
+            with self.subTest(case=case):
+                root, window = self.private_tree(case)
+                shutil.copyfile(ROOT / "tools/adapters/window.py", window)
+
+                def files():
+                    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+                before = files()
+                self.probe_window(root, case)
+                after = files()
+                if case == "bytecode":
+                    self.assertEqual(before, after)
+                else:
+                    cached = Path(importlib.util.cache_from_source(str(window)))
+                    self.assertEqual(after.keys() - before.keys(), {cached})
+                    self.assertTrue(after[cached])
 
 
 class TestItermProcess(ItermSeatsCase):

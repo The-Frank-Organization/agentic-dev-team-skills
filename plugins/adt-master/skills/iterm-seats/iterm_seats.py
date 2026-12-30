@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -34,6 +35,8 @@ import sys
 import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Mapping
 
 # The v3 engine's role words (relay_engine.addresses.ROLE_WORDS) and its retired aliases.
 PLANNER_ROLES = ("master-planner", "orchestrator-planner", "domain-planner", "planner")
@@ -431,6 +434,235 @@ def iterm_process() -> ItermProcess | None:
     if not match:
         raise ProcessUnreadable
     return ItermProcess(int(match[1]), match[2])
+
+
+_CHOOSE_WINDOW = "; show the table again and choose a window"
+_UNKNOWN_WINDOW = ", so the caller's window is not known" + _CHOOSE_WINDOW
+CALLER_REFUSALS: dict[str, str] = {
+    "R1": "the environment of this session names iTerm, but has no iTerm session ID" + _UNKNOWN_WINDOW,
+    "R2": "the iTerm session ID of this session is not in the expected form" + _UNKNOWN_WINDOW,
+    "R3": "the environment of this session names tmux" + _UNKNOWN_WINDOW,
+    "R4": "the environment of this session names a Codex thread, and the kit cannot yet find the iTerm "
+          "session of a Codex thread" + _CHOOSE_WINDOW,
+    "R4b": "the environment of this session names Codex, and the kit cannot yet find the iTerm "
+           "session of a Codex session" + _CHOOSE_WINDOW,
+    "R5": "the terminal of this session's client was not found" + _UNKNOWN_WINDOW,
+    "R6": "this session's own terminal and its client's terminal differ" + _UNKNOWN_WINDOW,
+    "R7": "iTerm is not present on this host, so the caller's window cannot be used; "
+          "show the table again without a window line",
+    "R8": "iTerm is not running" + _UNKNOWN_WINDOW,
+    "R9": "iTerm did not answer ({category}); check that iTerm runs and that this client may control "
+          "iTerm in System Settings, Privacy & Security, Automation; then show the table again and choose a window",
+    "R10": "iTerm has no session with the iTerm session ID of this session" + _UNKNOWN_WINDOW,
+    "R11": "the iTerm session with the ID of this session uses another terminal, so it is not this session's" + _CHOOSE_WINDOW,
+    "R12": "more than one iTerm session matches this session" + _UNKNOWN_WINDOW,
+    "R13": 'the change line "window caller" needs an iTerm session, and this session has no iTerm session ID' + _CHOOSE_WINDOW,
+    "R24": "ADT cannot verify the caller's window. It cannot read the iTerm process or found more than one. "
+           "Show the table again. Select a window.",
+}
+
+
+def _codex_refusal(environ: Mapping[str, str]) -> str | None:
+    if "CODEX_THREAD_ID" in environ:
+        return "R4"
+    return "R4b" if environ.get("ADT_HOST") == "codex" else None
+
+
+def session_uuid(environ: Mapping[str, str]) -> str:
+    """Check the position prefix, but use only the UUID for lookup."""
+    prefix, _, uuid = environ.get("ITERM_SESSION_ID", "").partition(":")
+    if not re.fullmatch(r"w[0-9]+t[0-9]+p[0-9]+", prefix) or not _SESSION_ID.fullmatch(uuid):
+        raise Refused(CALLER_REFUSALS["R2"])
+    return uuid
+
+
+def environment_refusal(window: str, environ: Mapping[str, str]) -> str | None:
+    if window != "caller":
+        return None
+    refusal = _codex_refusal(environ)
+    if refusal:
+        return refusal
+    if "TMUX" in environ:
+        return "R3"
+    if "ITERM_SESSION_ID" not in environ:
+        iterm = environ.get("TERM_PROGRAM") == "iTerm.app" or environ.get("LC_TERMINAL") == "iTerm2"
+        return "R1" if iterm else "R13"
+    try:
+        session_uuid(environ)
+    except Refused:
+        return "R2"
+    return None
+
+
+def caller_process() -> ItermProcess:
+    if not iterm_present():
+        raise Refused(CALLER_REFUSALS["R7"])
+    try:
+        process = iterm_process()
+    except (ProcessUnreadable, ProcessNotUnique) as error:
+        raise Refused(CALLER_REFUSALS["R24"]) from error
+    if process is None:
+        raise Refused(CALLER_REFUSALS["R8"])
+    return process
+
+
+class Unreadable(Exception):
+    """The caller measurement failed or was incomplete."""
+
+
+_WINDOW = None
+
+
+def _load_window():
+    """Load the adapter from this kit only when measuring a caller."""
+    global _WINDOW
+    if _WINDOW is not None:
+        return _WINDOW
+    name = f"_iterm_seats_window_{id(globals())}"
+    previous = sys.dont_write_bytecode
+    try:
+        path = Path(__file__).resolve().parents[2] / "tools" / "adapters" / "window.py"
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path)
+        module = importlib.util.module_from_spec(spec)
+        # Python 3.9 dataclasses need the module during execution.
+        sys.modules[name] = module
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+        for field in ("Window", "LinuxProcessRow", "SHELLS", "MAX_DEPTH", "process_row",
+                      "process_start_id", "window_identity", "lstart_epoch"):
+            getattr(module, field)
+        _WINDOW = module
+        return module
+    except Exception as error:
+        raise Unreadable from error
+    finally:
+        sys.dont_write_bytecode = previous
+        if _WINDOW is None:
+            sys.modules.pop(name, None)
+
+
+class ProcessReader:
+    @property
+    def pid(self) -> int:
+        return os.getpid()
+
+    def getsid(self, pid: int) -> int:
+        return os.getsid(pid)
+
+    def row(self, pid: int) -> tuple[int, str] | None:
+        adapter = _load_window()
+        try:
+            row = adapter.process_row(pid)
+        except (OSError, UnicodeError) as error:
+            raise Unreadable from error
+        if isinstance(row, adapter.LinuxProcessRow):
+            return row.ppid, row.name
+        return None if row is None else (row[0], row[1])
+
+    def process_start_id(self, pid: int) -> str | None:
+        return _load_window().process_start_id(pid)
+
+    def window_identity(self, environ: Mapping[str, str], pid: int):
+        return _load_window().window_identity(environ, pid)
+
+    def terminal(self, pid: int) -> str | None:
+        """Read the controlling terminal independently of redirected descriptors."""
+        try:
+            result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "tty="], capture_output=True,
+                                    encoding="ascii", timeout=60)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as error:
+            raise Unreadable from error
+        lines = result.stdout.splitlines()
+        if result.returncode or len(lines) != 1:
+            raise Unreadable
+        tty = lines[0].strip(" \t")
+        if tty == "??":
+            return None
+        terminal = local_terminal("/dev/" + tty)
+        if terminal is None:
+            raise Unreadable
+        return terminal
+
+
+@dataclass(frozen=True)
+class ClientFacts:
+    pid: int
+    start_id: str
+    terminal: str
+
+
+@dataclass(frozen=True)
+class Facts:
+    t_own: str | None
+    leader: tuple[int, str]
+    chain: tuple[tuple[int, str], ...]
+    client: ClientFacts | None = None
+
+
+def own_terminal(processes: ProcessReader) -> Facts:
+    """Keep the complete walk even when the script has no terminal."""
+    adapter = _load_window()
+    script = processes.pid
+    try:
+        leader = processes.getsid(script)
+    except OSError as error:
+        raise Unreadable from error
+    terminal = processes.terminal(script)
+    pid = script
+    seen = set()
+    chain = []
+    for _ in range(adapter.MAX_DEPTH):
+        if pid <= 0 or pid in seen:
+            raise Unreadable
+        seen.add(pid)
+        start = processes.process_start_id(pid)
+        if not start:
+            raise Unreadable
+        row = processes.row(pid)
+        if row is None or processes.process_start_id(pid) != start:
+            raise Unreadable
+        if pid == leader:
+            return Facts(terminal, (pid, start), tuple(chain))
+        parent, name = row
+        command = os.path.basename(name).lstrip("-")
+        if not command:
+            raise Unreadable
+        if pid != script and command not in adapter.SHELLS:
+            chain.append((pid, start))
+        pid = parent
+    raise Unreadable
+
+
+def client_facts(environ: Mapping[str, str], processes: ProcessReader) -> ClientFacts | None:
+    """Only a direct client with a stable kernel identity can supply a terminal."""
+    if _codex_refusal(environ):
+        return None
+    adapter = _load_window()
+    try:
+        window = processes.window_identity(environ, processes.pid)
+    except Exception:
+        return None
+    if not isinstance(window, adapter.Window) or window.host != "claude-code" or window.direct_match is not True:
+        return None
+    pid = window.pid
+    if type(pid) is not int or pid <= 0 or not isinstance(window.proc_start_utc, str):
+        return None
+    start = processes.process_start_id(pid)
+    match = re.fullmatch(r"darwin:([0-9]+)\.[0-9]{6}", start or "")
+    if not match:
+        return None
+    try:
+        seconds = adapter.lstart_epoch(window.proc_start_utc)
+    except (ValueError, OverflowError):
+        return None
+    if match[1] != str(seconds):
+        return None
+    terminal = processes.terminal(pid)
+    if processes.process_start_id(pid) != start:
+        raise Unreadable
+    return ClientFacts(pid, start, terminal) if terminal is not None else None
 
 
 @dataclass(frozen=True)
