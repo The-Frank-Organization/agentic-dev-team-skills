@@ -175,14 +175,52 @@ def _darwin_start(pid: int) -> tuple[int, int] | None:
                     "nfiles", "pgid", "pjobc", "tdev", "tpgid")] + [
                     ("nice", ctypes.c_int32), ("start_tvsec", ctypes.c_uint64), ("start_tvusec", ctypes.c_uint64)]
 
-            _LIBPROC.extend([ctypes.CDLL("/usr/lib/libproc.dylib"), _BsdInfo])
+            _LIBPROC.extend([ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True), _BsdInfo])
         lib, info_type = _LIBPROC
         info = info_type()
-        filled = lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info))  # PROC_PIDTBSDINFO
+        previous_errno = ctypes.set_errno(0)
+        try:
+            filled = lib.proc_pidinfo(pid, 3, ctypes.c_uint64(0),  # PROC_PIDTBSDINFO
+                                      ctypes.byref(info), ctypes.sizeof(info))
+            error = ctypes.get_errno()
+        finally:
+            ctypes.set_errno(previous_errno)
+        if filled == 0 and error == errno.EPERM:
+            return _darwin_kinfo_start(pid)
         if filled != ctypes.sizeof(info) or info.pid != pid:
             return None
         return int(info.start_tvsec), int(info.start_tvusec)
     except (OSError, AttributeError, TypeError, ValueError):
+        return None
+
+
+def _darwin_kinfo_start(pid: int) -> tuple[int, int] | None:
+    """Read the kernel start time when libproc denies access to another user's process."""
+    import ctypes
+    import struct
+
+    try:
+        sysctl = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sysctl
+        sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t,
+        ]
+        sysctl.restype = ctypes.c_int
+        mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+        info = ctypes.create_string_buffer(648)  # sizeof(struct kinfo_proc) on 64-bit Darwin
+        size = ctypes.c_size_t(ctypes.sizeof(info))
+        result = sysctl(mib, len(mib), info, ctypes.byref(size), None, 0)
+        if result != 0 or size.value != ctypes.sizeof(info):
+            return None
+        # kp_proc starts with a timeval (signed 64-bit seconds and 32-bit microseconds).
+        # The p_pid field is at byte offset 40 in struct extern_proc (<sys/proc.h>).
+        if struct.unpack_from("=i", info, 40)[0] != pid:
+            return None
+        seconds, micros = struct.unpack_from("=qi", info)
+        if seconds <= 0 or not 0 <= micros < 1_000_000:
+            return None
+        return seconds, micros
+    except (OSError, AttributeError, TypeError, ValueError, OverflowError, ctypes.ArgumentError, struct.error):
         return None
 
 
