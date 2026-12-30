@@ -44,7 +44,7 @@ class TestInstalledRulebook(KitTreeCase):
 
     def test_act_receipt_lines(self):
         pair = [
-            'To record which slip allows a commit, run this command in the worktree before the commit:',
+            'To record which slip allows a commit, run this command in the root of the worktree before the commit:',
             '`adt act --effect commit --checkout "$PWD" --ref "$(git symbolic-ref HEAD)" --host claude-code --host-session "$CLAUDE_CODE_SESSION_ID" --no-record --receipt`',
             'In Codex, use `--host codex` and `"$CODEX_SESSION_ID"`.',
             'Run it only on the branch for this work, because the first allow binds that branch to the bundle, as a commit does.',

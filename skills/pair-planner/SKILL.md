@@ -221,6 +221,11 @@ Use Managed-root setup in the `sprint-doc-setup` skill for first-project and rec
 
 In a managed project, start as the top Planner of your own pair.
 
+Choose the claim before you run step 1.
+For a new team under an existing parent, run step 1 with --parent and with --new-team at its end.
+For a vacant team of a migrated project, or after a lost window, run step 1 as it is written.
+If the claim of a new team is refused or its answer is lost, stop and report. Do not claim again.
+
 1. Run `adt seat claim planner --project NAME --team TEAM [--parent TEAM]` in a fresh session.
    Use the operator's project, team, and parent names.
    Omit `--parent` unless the operator supplies a parent.

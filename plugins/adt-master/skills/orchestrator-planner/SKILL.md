@@ -54,9 +54,20 @@ The boot relay and boot file grant no work authority.
 Use Template G in `handoff-templates.md` for this boot relay.
 
 A connected top Planner does not claim another team.
-Give the operator one launch line per pair team.
-Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
-The operator opens a fresh session for each line.
+For new pair teams under your team, choose one of these paths with the operator.
+
+- Prepare the new teams file and show the `table-new` table in “New teams” of the `iterm-seats` skill.
+  Copy your full address from your claim or connect answer.
+  Confirm the parent address and table with the operator before the dry run and `open-new`.
+  Each new Planner claims with `--parent TEAM --new-team`, where TEAM is your team name.
+- Give the operator one launch line per pair team.
+  Include that team's Planner `PLUGIN:SKILL`, its project and team names, and this team's name as parent.
+  For a new team, direct the Planner to claim once with `adt seat claim planner --project NAME --team NEW_TEAM --parent TEAM --new-team`.
+  The operator opens a fresh session for each line.
+
+On a refusal, an unknown flag or a lost answer, stop and report.
+Do not repeat the claim.
+For a vacant team of a migrated project or a lost window, use the ordinary claim from the start.
 Wait for that team's top Planner to claim before sending the first dispatch to it.
 The pair Planner claims with the `planner` role and issues that pair's Implementer.
 Use your team's own Orchestrator Reviewer for engine judgement.
