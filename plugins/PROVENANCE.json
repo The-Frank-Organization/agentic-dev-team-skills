@@ -560,7 +560,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-master/tools/adapters/window.py",
-    "sha256": "024a6fa7f3ba981faf09a74810070d70d2c27893b252cef5ab92df54cf5829cf",
+    "sha256": "932b0f61854cc9ef7f244aa46de6bae04ff90f4b158c936192eeff8d062e970b",
     "source": "tools/adapters/window.py"
   },
   {
@@ -1880,7 +1880,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-orchestrator/tools/adapters/window.py",
-    "sha256": "024a6fa7f3ba981faf09a74810070d70d2c27893b252cef5ab92df54cf5829cf",
+    "sha256": "932b0f61854cc9ef7f244aa46de6bae04ff90f4b158c936192eeff8d062e970b",
     "source": "tools/adapters/window.py"
   },
   {
@@ -3104,7 +3104,7 @@
   {
     "kit_version": "3.0.0-alpha.1",
     "path": "adt-pair/tools/adapters/window.py",
-    "sha256": "024a6fa7f3ba981faf09a74810070d70d2c27893b252cef5ab92df54cf5829cf",
+    "sha256": "932b0f61854cc9ef7f244aa46de6bae04ff90f4b158c936192eeff8d062e970b",
     "source": "tools/adapters/window.py"
   },
   {
