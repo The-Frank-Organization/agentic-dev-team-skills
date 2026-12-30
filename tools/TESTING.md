@@ -315,6 +315,13 @@ The second column names what the Linux run does not prove.
 | `test_checkout_route` | macOS sync calls, the process start and boot value from macOS calls |
 | `test_xproject_answer_entry` | macOS sync calls, the volume UUID |
 | `test_queue_ingest` | macOS sync calls |
+| `test_provisioning_claim` | macOS disk sync calls and SQLite full sync settings |
+
+For `test_provisioning_claim`, check all 26 names in order, including `ClaimTests.test_new_team_refuses_every_existing_team`.
+Run the 26 tests serially in one process in one private container for this module.
+Keep its `/tmp`, `HOME` and `XDG_RUNTIME_DIR` private.
+Two tests temporarily change `fixture.PROJECT`.
+Keep both clients in the claim race and the full native Mac checks.
 
 `test_seal_secret_messages` runs other test modules inside its one test.
 They get no separate credit.
