@@ -92,6 +92,10 @@ def window_record(number, *tabs):
 
 class ItermSeatsCase(KitTreeCase):
     def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in ("ITERM_SESSION_ID", "TERM_SESSION_ID", "TERM_PROGRAM", "LC_TERMINAL",
+                     "TMUX", "CODEX_THREAD_ID", "ADT_HOST"):
+            os.environ.pop(name, None)
         self.m = load_script()
         self.temp = Path(tempfile.mkdtemp(prefix="iterm-seats-test-"))
         self.addCleanup(shutil.rmtree, self.temp)
@@ -735,7 +739,12 @@ class TestSelection(ItermSeatsCase):
     def test_window_line(self):
         self.assertEqual(self.m.parse_window("window 7741"), self.m.Target("chosen", 7741))
         self.assertEqual(self.m.parse_window("window new"), self.m.Target("new", None))
-        for line in ("window caller", "window 0", "window x", "window", "window -1",
+        try:
+            caller = self.m.parse_window("window caller")
+        except self.m.Refused as error:
+            self.fail(f"C3 requires window caller: {error}")
+        self.assertEqual(caller, self.m.Target("caller", None))
+        for line in ("window caller 7741", "window 0", "window x", "window", "window -1",
                      "window new 7741", "other 7741", "window " + "8" * 5000):
             with self.subTest(line=line), self.assertRaises(self.m.Refused) as caught:
                 self.m.parse_window(line)
@@ -747,7 +756,12 @@ class TestSelection(ItermSeatsCase):
         for a, b in (("new", "7741"), ("7741", "new"), ("7741", "7742")):
             table = self.invoke("table", text, "--set", "window " + b, window=a)[1]
             self.assertEqual(table, self.invoke("table", text, window=b)[1])
-        for bad in ("caller", "unknown", "0"):
+        with mock.patch.dict(os.environ, ITERM_SESSION_ID="w1t1p1:" + TestSessionRead.sid), \
+                mock.patch.object(self.m, "caller_facts", side_effect=AssertionError("unexpected proof")) as proof:
+            actual = self.window_table(text, "caller", "--set", "window new")
+            self.assertEqual(actual, self.window_table(text, "new"))
+            proof.assert_not_called()
+        for bad in ("caller extra", "unknown", "0"):
             self.assertEqual(self.invoke("table", text, "--set", "window new", window=bad)[0], 2)
 
     def test_target_modes(self):
@@ -1637,7 +1651,15 @@ class TestSessionCommands(ItermSeatsCase):
                 dry = self.open_session(*check, "--dry-run")
                 opened = self.open_session(*check)
                 self.assertEqual((dry[0], opened[0]), (0, 0))
-                output = table, dry[:3], opened[:3], opened[3].call_args, self.window_table(self.text, None)
+                chosen = self.window_table(self.text, "7741")
+                chosen_check = ("--selection-check", table_value(chosen))
+                chosen_dry = self.invoke("open", self.text, *chosen_check, "--dry-run", window="7741")
+                chosen_open = self.invoke("open", self.text, *chosen_check, window="7741")
+                self.assertEqual((chosen_dry[0], chosen_open[0]), (0, 0))
+                chosen_dry[3].assert_not_called()
+                chosen_open[3].assert_called_once()
+                output = (table, dry[:3], opened[:3], opened[3].call_args,
+                          chosen, chosen_dry[:3], chosen_open[:3], chosen_open[3].call_args)
                 if baseline is None:
                     baseline = output
                 self.assertEqual(output, baseline)
@@ -2363,6 +2385,491 @@ class TestCallerProof(ItermSeatsCase):
         for change in (dict(pid=92), dict(started="Sat Dec  5 12:34:57 2026")):
             with self.subTest(process=change):
                 self.assertNotEqual(value, m.caller_pin_check(self.part1, key, m.replace(self.process, **change)))
+
+
+class TestCallerCommands(ItermSeatsCase):
+    """Drive each command with fake process rows, pane lists and launch records."""
+
+    uuid = TestCallerFacts.uuid
+    other = TestCallerProof.other
+    tty = TestCallerProof.tty
+    second = TestCallerProof.second
+    label = "caller, iTerm window ID 7741"
+    scopes = ("issued", "all teams", "each team")
+    names = ("v3-kit.planner", "v3-store.planner")
+    r17 = "the caller is not the caller that the table checked, or it cannot be checked now; show the table again"
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.temp / "input.txt"
+        self.text = self.seat_file(self.names)
+        self.reader = mock.Mock(spec=self.m.ProcessReader)
+        self.enterContext(mock.patch.object(self.m, "ProcessReader", return_value=self.reader))
+        self.writer = self.enterContext(mock.patch.object(self.m, "progress_records"))
+        self.prepare()
+
+    def prepare(self, direct=False):
+        m = self.m
+        self.env = {"ITERM_SESSION_ID": "w1t9p1:" + self.uuid, "ADT_HOST": "claude-code"}
+        self.present = True
+        self.window = 7741
+        self.session = self.uuid
+        self.pane_tty = self.tty
+        self.own = None if direct else self.tty
+        self.client_tty = self.tty
+        self.start = TestCallerFacts.start
+        self.leader_start = "darwin:1704067100.000001"
+        self.reader.reset_mock()
+        self.reader.pid = 505
+        self.reader.getsid.return_value = 101
+        self.reader.row.side_effect = {505: (404, "python3"), 404: (101, "-zsh"), 101: (1, "login")}.get
+        self.reader.terminal.side_effect = lambda pid: {505: self.own, 202: self.client_tty}[pid]
+        self.reader.process_start_id.side_effect = lambda pid: {
+            505: "darwin:1704067250.000001", 404: "darwin:1704067210.000001",
+            101: self.leader_start, 202: self.start}[pid]
+        self.reader.window_identity.return_value = None
+        if direct:
+            self.reader.window_identity.return_value = m._load_window().Window(
+                host="claude-code", key="cc-202-1704067200", pid=202, proc_start_utc=TestCallerFacts.stamp,
+                thread_id=None, source="host-record", direct_match=True)
+        m.iterm_process.side_effect = None
+        m.iterm_process.return_value = self.process
+        m.read_iterm.side_effect = self.window_reply
+
+    def window_reply(self, source, argv, timeout_s):
+        self.assertGreaterEqual(timeout_s, 60)
+        first = [self.other, "tty", self.second]
+        pane = [self.session, "tty", self.pane_tty]
+        extra = ["733DC000-55FF-421E-9FA7-620342F2EAE1", "tty", "/dev/ttys006"]
+        if source == self.m.WINDOW_SESSIONS:
+            self.assertEqual(argv, ["7741"])
+            return ["found", *first, *pane]
+        self.assertEqual(argv, [])
+        if source == self.m.LIST_WINDOWS:
+            return (window_record(self.window, ("kit", [first, pane])) +
+                    window_record(7742, ("notes", [extra])))
+        self.assertEqual(source, self.m.ALL_SESSIONS)
+        entry = self.m.SessionEntry
+        return TestSessionRead.fields(self, [entry(self.window, 1, first[0], first[2]),
+                                            entry(self.window, 1, self.session, self.pane_tty),
+                                            entry(7742, 1, extra[0], extra[2])])
+
+    def command(self, scope="issued", *, opening=False, window=None, value=None, dry=False, sessions=False,
+                reply=None, status=0, launch=False):
+        new = scope != "issued"
+        text = TestNewTeamTables.base if new else self.text
+        self.path.write_text(text, encoding="utf-8")
+        command = ("open" if opening else "table") + ("-new" if new else "")
+        args = [command, str(self.path), "--repo", self.repo]
+        if scope == "each team":
+            args.extend(["--team", "v3-kit"] if opening else ["--each-team"])
+        if window is not None:
+            args.extend(["--set", "window " + window])
+        if value is not None:
+            args.extend(["--selection-check", value])
+        if dry:
+            args.append("--dry-run")
+        if sessions:
+            args.append("--sessions")
+        self.writer.reset_mock()
+        self.writer.return_value = reply or success(1 if scope == "each team" else 2, full=not new)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(os, "environ", self.env), mock.patch.object(
+                self.m, "iterm_present", return_value=self.present), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.m.main(args)
+        if launch:
+            self.writer.assert_called_once()
+        else:
+            self.writer.assert_not_called()
+        self.assertEqual(code, status, (out.getvalue(), err.getvalue()))
+        self.assertNotIn("None", out.getvalue() + err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
+        if status:
+            if not launch:
+                self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+        self.assertEqual(err.getvalue(), "")
+        return out.getvalue()
+
+    def refused(self, reason, **options):
+        if reason == "R17":
+            message = self.r17
+        elif reason in self.m.CALLER_REFUSALS:
+            message = self.m.CALLER_REFUSALS[reason].format(category="no reply in time")
+        else:
+            message = self.m.REFUSALS[reason].format(window=7741)
+        self.assertEqual(self.command(status=2, **options), f"iterm-seats: refused: {message}\n")
+
+    def confirmed(self, scope="issued", **options):
+        with mock.patch.object(self.m, "caller_pin_check", wraps=self.m.caller_pin_check) as check:
+            listing = self.command(scope, **options)
+        prefix = f"project {PROJECT} — 2 seats" if scope == "issued" else "project p — 2 new teams"
+        self.assertEqual(listing.splitlines()[0], f"iterm-seats — {prefix} — window: {self.label}")
+        value = table_value(listing)
+        self.assertRegex(value, r"^[0-9a-f]{8}-[0-9a-f]{8}$")
+        check.assert_called_once()
+        part1, key, process = check.call_args.args
+        self.assertEqual(process, self.process)
+        self.assertEqual(value, part1 + "-" + self.m.caller_pin_check(part1, key, process))
+        return value
+
+    def unproved(self, reason=None):
+        listing = self.command()
+        self.assertTrue(listing.splitlines()[0].endswith(" — window: not chosen"))
+        if reason is None:
+            self.assertIn("Open iTerm windows:", listing.splitlines())
+            self.assertIn('  window 7742: 1 tab, "notes"', listing.splitlines())
+        else:
+            self.assertIn(reason, listing.splitlines())
+            self.assertNotIn("Open iTerm windows:", listing.splitlines())
+        self.assertEqual(table_value(listing), "none, because no window is chosen")
+
+    def launch_source(self):
+        argv, = self.writer.call_args.args
+        size = 1 + 2 * len(self.m.CHOSEN_APPLESCRIPT)
+        self.assertEqual(argv[0], "osascript")
+        self.assertEqual(argv[1:size:2], ["-e"] * len(self.m.CHOSEN_APPLESCRIPT))
+        source = tuple(argv[2:size:2])
+        self.assertEqual(source, self.m.CHOSEN_APPLESCRIPT)
+        self.assertEqual(argv[size:size + 5], [self.m.ITERM_PROCESSES, self.process.line(),
+                                              "7741", self.uuid, self.tty])
+        return source
+
+    def test_proved_caller_is_the_default(self):
+        for scope, direct in itertools.product(self.scopes, (False, True)):
+            with self.subTest(scope=scope, direct=direct):
+                self.prepare(direct)
+                value = self.confirmed(scope)
+                dry = self.command(scope, opening=True, value=value, dry=True)
+                self.assertEqual(dry.splitlines()[0], "window: " + self.label)
+                self.assertEqual(dry.splitlines()[-1], "dry run: nothing opened")
+                report = self.command(scope, opening=True, value=value, launch=True)
+                self.assertIn("in iTerm window ID 7741\n", report)
+                self.launch_source()
+
+    def test_unproved_caller_shows_the_list(self):
+        self.confirmed()
+        m = self.m
+        reasons = {
+            "no answer": "iTerm did not answer (no reply in time), so its windows are not known. "
+                         "Check that this client may control iTerm in System Settings, Privacy & Security, Automation.",
+            "no process": "iTerm is not running, so it has no open window.",
+            "two processes": "More than one iTerm process runs, so its windows are not known.",
+        }
+        for case in ("stale", "inherited", "no terminal", "Codex", "conflict", *reasons):
+            with self.subTest(case=case):
+                self.prepare(direct=case == "conflict")
+                if case == "stale":
+                    self.env["ITERM_SESSION_ID"] = "w1t9p1:04E12899-9EAB-45D3-8728-A52117DBCCBC"
+                elif case == "inherited":
+                    self.env["ITERM_SESSION_ID"] = "w1t9p1:733DC000-55FF-421E-9FA7-620342F2EAE1"
+                elif case == "no terminal":
+                    self.own = None
+                elif case == "Codex":
+                    self.env["ADT_HOST"] = "codex"
+                elif case == "conflict":
+                    self.own = self.second
+                elif case == "no answer":
+                    m.read_iterm.side_effect = m.ItermNoAnswer("no reply in time")
+                elif case == "no process":
+                    m.iterm_process.return_value = None
+                elif case == "two processes":
+                    m.iterm_process.side_effect = m.ProcessNotUnique
+                self.unproved(reasons.get(case))
+
+    def test_codex_marker_never_takes_the_caller(self):
+        for marker, code in (({"CODEX_THREAD_ID": ""}, "R4"), ({"ADT_HOST": "codex"}, "R4b"),
+                             ({"ADT_HOST": "claude-code", "CODEX_THREAD_ID": "thread"}, "R4")):
+            with self.subTest(marker=marker):
+                self.prepare(direct=True)
+                self.own = self.tty
+                self.env.pop("ADT_HOST")
+                self.env.update(marker)
+                self.unproved()
+                self.refused(code, window="caller")
+                self.reader.window_identity.assert_not_called()
+
+    def test_failed_load_shows_the_list(self):
+        with mock.patch.object(self.m, "_load_window", side_effect=self.m.Unreadable) as load:
+            self.unproved()
+            self.assertTrue(load.called)
+            load.reset_mock()
+            self.refused("R5", window="caller")
+            self.assertTrue(load.called)
+
+    def test_load_only_for_a_caller(self):
+        with mock.patch.object(self.m, "_load_window", wraps=self.m._load_window) as load:
+            self.confirmed()
+            self.assertGreater(load.call_count, 0)
+            for window in ("7741", "session " + self.uuid, "new"):
+                with self.subTest(window=window):
+                    load.reset_mock()
+                    value = table_value(self.command(window=window))
+                    self.command(opening=True, window=window, value=value, dry=True)
+                    self.command(opening=True, window=window, value=value, launch=True)
+                    load.assert_not_called()
+
+    def test_confirmed_caller_comes_first(self):
+        m = self.m
+        changes = ("Codex", "unreadable chain", "leader", "UUID", "moved tab", "absent iTerm",
+                   "no process", "no answer", "two processes", "indirect", "client start", "client terminal",
+                   "load failure")
+        for scope, change, window, dry in itertools.product(self.scopes, changes, (None, "caller"), (True, False)):
+            with self.subTest(scope=scope, change=change, window=window, dry=dry), contextlib.ExitStack() as stack:
+                self.prepare(direct=change in ("indirect", "client start", "client terminal", "unreadable chain"))
+                value = self.confirmed(scope)
+                if change == "Codex":
+                    self.env["CODEX_THREAD_ID"] = "thread"
+                elif change == "unreadable chain":
+                    self.reader.row.side_effect = m.Unreadable
+                elif change == "leader":
+                    self.leader_start = "darwin:1704067100.000002"
+                elif change == "UUID":
+                    self.session = "D89C65B9-E3C1-425E-AC4B-E5DD3301AB02"
+                    self.env["ITERM_SESSION_ID"] = "w1t9p1:" + self.session
+                elif change == "moved tab":
+                    self.window = 7743
+                elif change == "absent iTerm":
+                    self.present = False
+                elif change == "no process":
+                    m.iterm_process.return_value = None
+                elif change == "no answer":
+                    m.read_iterm.side_effect = m.ItermNoAnswer("no reply in time")
+                elif change == "two processes":
+                    m.iterm_process.side_effect = m.ProcessNotUnique
+                elif change == "indirect":
+                    identity = self.reader.window_identity
+                    identity.return_value = m.replace(identity.return_value, direct_match=False)
+                elif change == "client start":
+                    self.start = "darwin:1704067200.123457"
+                elif change == "client terminal":
+                    self.client_tty = None
+                else:
+                    stack.enter_context(mock.patch.object(m, "_load_window", side_effect=m.Unreadable))
+                self.refused("R17", scope=scope, opening=True, value=value, window=window, dry=dry)
+
+    def test_decide_caller_rows(self):
+        value = self.confirmed()
+        changed = ("1" if value[0] != "1" else "0") + value[1:]
+        part2 = value[:-1] + ("1" if value[-1] != "1" else "0")
+        for window, dry in itertools.product((None, "caller"), (True, False)):
+            for proof, check in itertools.product((True, False), (None, "bad", value[:8], changed, part2, value)):
+                with self.subTest(window=window, dry=dry, proof=proof, value=check):
+                    self.own = self.tty if proof else None
+                    opts = dict(opening=True, value=check, window=window, dry=dry)
+                    if check == value and proof:
+                        self.command(**opts, launch=not dry)
+                    elif check in (value, part2):
+                        self.refused("R17", **opts)
+                    elif proof:
+                        self.refused("R19" if check is None else "R18", **opts)
+                    else:
+                        self.refused("R5" if window else "R20", **opts)
+        for dry in (True, False):
+            with self.subTest(window="caller", dry=dry, present=False, value=None):
+                self.prepare()
+                self.present = False
+                self.refused("R7", opening=True, window="caller", dry=dry)
+
+    def test_caller_measured_again_before_launch(self):
+        measure = self.m.caller_facts
+        for scope, direct, change in itertools.product(self.scopes, (False, True), (False, True)):
+            with self.subTest(scope=scope, direct=direct, change=change):
+                self.prepare(direct)
+                value = self.confirmed(scope)
+                samples = []
+
+                def again(environ, reader):
+                    result = measure(environ, reader)
+                    samples.append(result)
+                    if change and len(samples) == 1:
+                        if direct:
+                            self.start = "darwin:1704067200.123457"
+                        else:
+                            self.leader_start = "darwin:1704067100.000002"
+                    return result
+
+                with mock.patch.object(self.m, "caller_facts", side_effect=again):
+                    if change:
+                        self.refused("R17", scope=scope, opening=True, value=value)
+                    else:
+                        self.command(scope, opening=True, value=value, launch=True)
+                        self.launch_source()
+                self.assertEqual(len(samples), 2)
+                self.assertEqual(samples[0] != samples[1], change)
+
+    def test_explicit_caller_order(self):
+        m = self.m
+        for code in ("R4", "R4b", "R3", "R1", "R2", "R13", "R7", "R8", "R24", "R5", "R6",
+                     "R9", "R10", "R11", "R12"):
+            with self.subTest(code=code):
+                self.prepare(direct=code == "R6")
+                if code in ("R4", "R4b", "R3", "R1", "R2", "R13"):
+                    self.present = False
+                    self.env = {"R4": dict(CODEX_THREAD_ID="", ADT_HOST="codex", TMUX="mux"),
+                                "R4b": dict(ADT_HOST="codex", TMUX="mux"),
+                                "R3": dict(TMUX="mux", ITERM_SESSION_ID="bad"),
+                                "R1": dict(TERM_PROGRAM="iTerm.app"),
+                                "R2": dict(ITERM_SESSION_ID="bad"), "R13": {}}[code]
+                elif code == "R7":
+                    self.present = False
+                elif code in ("R8", "R24"):
+                    m.iterm_process.return_value = None
+                    m.iterm_process.side_effect = m.ProcessNotUnique if code == "R24" else None
+                    self.own = None
+                elif code == "R5":
+                    self.own = None
+                elif code == "R6":
+                    self.own = self.second
+                elif code == "R9":
+                    m.read_iterm.side_effect = m.ItermNoAnswer("no reply in time")
+                elif code == "R10":
+                    self.session = "D89C65B9-E3C1-425E-AC4B-E5DD3301AB02"
+                elif code == "R11":
+                    self.pane_tty = "/dev/ttys005"
+                else:
+                    self.env["ITERM_SESSION_ID"] = "w1t9p1:" + self.other
+                    self.session = self.other
+                m.read_iterm.reset_mock()
+                self.refused(code, window="caller")
+                if code not in ("R9", "R10", "R11", "R12"):
+                    m.read_iterm.assert_not_called()
+
+    def check_lines(self):
+        value = self.confirmed()
+        dry = self.command(opening=True, dry=True, value=value)
+        self.assertEqual(dry.splitlines()[0], "window: caller, iTerm window ID 7741")
+        report = self.command(opening=True, value=value, launch=True)
+        self.assertIn("commands sent: 2 seat panes in 2 tabs, and the shell tab, in iTerm window ID 7741",
+                      report.splitlines())
+        return value
+
+    def test_caller_first_line_and_success(self):
+        self.check_lines()
+
+    def test_caller_texts_use_the_pin(self):
+        value = self.check_lines()
+        source = self.launch_source()
+        for number, code in ((9021, "R21"), (9023, "R23")):
+            with self.subTest(number=number):
+                events = walk_source(source, [{"window": False} if number == 9021 else {"count": 0}])
+                self.assertEqual(events[-1], "refused " + code)
+                self.assertNotIn("create in w", events)
+                self.refused(code, opening=True, value=value, launch=True, reply=(progress(events[-1]), 1))
+        for error in (self.m.ProcessUnreadable, self.m.ProcessNotUnique):
+            with self.subTest(error=error):
+                self.m.iterm_process.side_effect = error
+                self.refused("R24", window="caller")
+
+    def test_caller_later_stop(self):
+        value = self.confirmed()
+        for number, category in ((9021, "the chosen window changed"), (9023, "the chosen window changed"),
+                                 (-1712, "no reply in time"), (-1743, "not allowed to control iTerm")):
+            with self.subTest(number=number):
+                reply = progress(*writes(1), f"stop-before 2 {number}"), 1
+                report = self.command(opening=True, value=value, reply=reply, status=1, launch=True)
+                self.assertEqual(report.splitlines()[:5], [
+                    f"iterm-seats: stopped after a failure ({category})",
+                    f"commands sent: {self.names[0]}@{PROJECT}",
+                    f"not sent: {self.names[1]}@{PROJECT}",
+                    "outcome unknown: none", "shell tab: not created"])
+
+    def test_caller_is_checked_before_each_tab(self):
+        self.command(opening=True, value=self.confirmed(), launch=True)
+        source = self.launch_source()
+        steps = ["process", "window", "anchor count", "terminal"]
+        self.assertEqual(walk_source(source, [{}, {}, {}]),
+                         (steps + ["create in w"]) * 2 + steps + ["shell attempt", "create in w"])
+        for index in (1, 2):
+            with self.subTest(tab=index + 1):
+                answers = [{}, {}, {}]
+                answers[index] = {"terminal": False}
+                events = walk_source(source, answers)
+                self.assertEqual(events[-1], 9023)
+                self.assertEqual(events.count("create in w"), index)
+                self.assertNotIn("shell attempt", events)
+
+    def test_caller_table_has_one_read(self):
+        results = []
+        for sessions in (False, True):
+            with self.subTest(sessions=sessions):
+                self.m.read_iterm.reset_mock()
+                listing = self.command(sessions=sessions)
+                self.m.read_iterm.assert_called_once()
+                self.assertIn("Window:        window 7741, or window new", listing.splitlines())
+                self.assertIn("Open iTerm sessions:" if sessions else "Open iTerm windows:", listing.splitlines())
+                if sessions:
+                    self.assertIn(f"  window 7741, tab 1: {self.uuid}, {self.tty}", listing.splitlines())
+                else:
+                    self.assertIn('  window 7742: 1 tab, "notes"', listing.splitlines())
+                results.append((listing.splitlines()[0], table_value(listing)))
+                self.assertTrue(listing.splitlines()[0].endswith("window: " + self.label))
+        self.assertEqual(results[0], results[1])
+
+    def test_new_team_value_binds_the_caller(self):
+        m = self.m
+        plan = m.parse_new_teams(TestNewTeamTables.base)
+        try:
+            target = m.parse_window("window caller")
+        except m.Refused as error:
+            self.fail(f"C3 requires window caller in new teams: {error}")
+        for scope in ("all", "each team"):
+            with self.subTest(scope=scope):
+                with mock.patch.object(m, "_check_part", wraps=m._check_part) as capture:
+                    part1 = m.new_teams_check(plan, self.repo, scope, target)
+                capture.assert_called_once()
+                self.assertEqual(capture.call_args.args[0].get("window_mode"), "caller")
+                self.assertNotEqual(part1, m.new_teams_check(plan, self.repo, scope, m.Target("new", None)))
+                listing = self.confirmed("all teams" if scope == "all" else scope)
+                self.assertEqual(listing.split("-")[0], part1)
+
+    def test_environment_without_a_window_line(self):
+        class Environment(dict):
+            def __getitem__(env, key):
+                reads.add(key)
+                return super().__getitem__(key)
+
+            def get(env, key, default=None):
+                reads.add(key)
+                return super().get(key, default)
+
+            def __contains__(env, key):
+                reads.add(key)
+                return super().__contains__(key)
+
+        valid = "w1t9p1:" + self.uuid
+        for marker, value in itertools.product((False, True), (None, valid, self.uuid, "")):
+            with self.subTest(marker=marker, value=value):
+                reads = set()
+                self.env = Environment(TERM_SESSION_ID=valid)
+                if value is not None:
+                    self.env["ITERM_SESSION_ID"] = value
+                if marker:
+                    self.env["CODEX_THREAD_ID"] = "thread"
+                if not marker and value == valid:
+                    check = self.confirmed()
+                    self.command(opening=True, value=check, dry=True)
+                    self.command(opening=True, value=check, launch=True)
+                    self.assertIn("ITERM_SESSION_ID", reads)
+                else:
+                    self.unproved()
+                self.assertNotIn("TERM_SESSION_ID", reads)
+                self.env.get("TERM_SESSION_ID")
+                self.assertIn("TERM_SESSION_ID", reads)
+
+    def test_wrong_team_stops_before_the_measurement(self):
+        self.path.write_text(self.text, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(os, "environ", self.env), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.m.main(["table", str(self.path), "--repo", self.repo, "--team", "wrong"])
+        self.assertEqual((code, out.getvalue(), err.getvalue()),
+                         (2, "", "iterm-seats: refused: no team wrong in this seat file\n"))
+        self.m.iterm_process.assert_not_called()
+        self.m.ProcessReader.assert_not_called()
+        self.m.read_iterm.assert_not_called()
+        self.writer.assert_not_called()
 
 
 class TestItermProcess(ItermSeatsCase):

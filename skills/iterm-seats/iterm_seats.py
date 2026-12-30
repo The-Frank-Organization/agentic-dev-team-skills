@@ -2,6 +2,7 @@
 """Open a v3-engine project's seats in the confirmed iTerm window or a new one.
 
 The script reads one seat file and checks iTerm for the window selection.
+It uses tools/adapters/window.py to check the session that runs this script.
 The seat file's first line is ``project PROJECT``.
 A key row is ``ADDRESS KEY_PATH SKILL``.
 A boot row is ``ADDRESS BOOT_PATH SKILL RELAY_ID``.
@@ -63,6 +64,7 @@ REPEATED = "repeated address"
 REFUSALS: dict[str, str] = {
     "R7": "iTerm is not present on this host, so iTerm window ID {window} cannot be used; "
           "show the table again without a window line",
+    "R17": "the caller is not the caller that the table checked, or it cannot be checked now; show the table again",
     "R20": "no window is chosen; show the table again and choose one with the change line: window ID, or window new",
     "R9": "iTerm did not answer ({category}); check that iTerm runs and that this client may control iTerm in "
           "System Settings, Privacy & Security, Automation; then show the table again",
@@ -356,7 +358,12 @@ _SESSION_REFUSALS = {
 }
 
 
-def refusal_text(code: str, target: Target) -> str:
+def refusal_text(code: str, target: Target, pin: Pin | None = None) -> str:
+    if target.mode == "caller":
+        if code in CALLER_REFUSALS:
+            return CALLER_REFUSALS[code]
+        if code in ("R21", "R23"):
+            return REFUSALS[code].format(window=pin.window_id)
     if target.mode == "session" and code in _SESSION_REFUSALS:
         return _SESSION_REFUSALS[code].format(session=target.session_id)
     return REFUSALS[code].format(window=target.window_id)
@@ -375,8 +382,8 @@ def parse_window(line: str) -> Target:
     if words[:2] == ["window", "session"]:
         return parse_session(line)
     if len(words) == 2 and words[0] == "window":
-        if words[1] == "new":
-            return Target("new", None)
+        if words[1] in ("new", "caller"):
+            return Target(words[1], None)
         if re.fullmatch(r"[1-9][0-9]{0,18}", words[1]):
             return Target("chosen", int(words[1]))
     raise Refused(WINDOW_USAGE)
@@ -1013,7 +1020,7 @@ def _target(plan: Plan, token: str) -> list[Seat]:
 
 
 def apply_line(plan: Plan, line: str) -> None:
-    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in``, ``order TEAM ...`` or ``window ID|new|session ID``."""
+    """Apply one change line: ``N|ADDRESS|all key=value ...``, ``N out``, ``N in``, ``order TEAM ...`` or ``window ID|new|caller|session ID``."""
     words = line.split()
     if not words:
         raise Refused("an empty change line")
@@ -1210,6 +1217,13 @@ def _count(value: str) -> int:
 
 
 def list_windows() -> list[WindowEntry]:
+    windows, _ = _read_windows()
+    return windows
+
+
+def _read_windows() -> tuple[list[WindowEntry], list[SessionEntry]]:
+    """Keep every pane for caller proof, including panes after the window anchor."""
+    entries = []
     fields = iter(read_iterm(LIST_WINDOWS, [], 60))
     windows = []
     seen = set()
@@ -1226,12 +1240,13 @@ def list_windows() -> list[WindowEntry]:
                     names.append(next(fields))
                 for _ in range(_count(next(fields))):
                     session, terminal = _pane(next(fields), next(fields), next(fields))
+                    entries.append(SessionEntry(int(number), index + 1, session, terminal))
                     if anchor is None and terminal is not None:
                         anchor = session, terminal
             windows.append(WindowEntry(int(number), tabs, tuple(names), anchor))
     except StopIteration:
         raise ItermNoAnswer("error number -1700") from None
-    return windows
+    return windows, entries
 
 
 def window_sessions(window_id: int) -> list[tuple[str, str | None]] | None:
@@ -1243,8 +1258,8 @@ def window_sessions(window_id: int) -> list[tuple[str, str | None]] | None:
     return [_pane(*fields[i:i + 3]) for i in range(1, len(fields), 3)]
 
 
-def _session_table(process: ItermProcess, target: Target) -> tuple[list[str], Pin | None, str]:
-    entries = list_sessions()
+def _session_table(process: ItermProcess, target: Target,
+                   entries: list[SessionEntry]) -> tuple[list[str], Pin | None, str]:
     pin = None
     if target.mode == "session":
         pin = session_pin(process, entries, target.session_id)
@@ -1265,36 +1280,33 @@ def _session_table(process: ItermProcess, target: Target) -> tuple[list[str], Pi
     return ["Open iTerm sessions:", *(session_line(entry) for entry in entries)], pin, example
 
 
+@dataclass(frozen=True)
+class TableWindow:
+    target: Target
+    lines: list[str]
+    pin: Pin | None = None
+    example: str = "window new"
+    key: CallerKey | None = None
+
+    def value(self, part1: str) -> str:
+        if self.target.mode == "not chosen":
+            return "none, because no window is chosen"
+        if self.key is not None:
+            return part1 + "-" + caller_pin_check(part1, self.key, self.pin.process)
+        if self.pin is not None:
+            return part1 + "-" + pin_check(part1, self.pin)
+        return part1
+
+
 def window_list(target: Target) -> tuple[list[str], Pin | None]:
-    lines, pin, _ = _table_list(target, False)
-    return lines, pin
+    table = _table_list(target, False)
+    return table.lines, table.pin
 
 
-def _table_list(target: Target, sessions: bool) -> tuple[list[str], Pin | None, str]:
-    """Get the list, pin and footer from one read. Only an explicit choice requires a pin."""
-    required = target.mode in ("chosen", "session")
-    example = "window new"
-    try:
-        process = iterm_process()
-        if process is None:
-            if required:
-                raise Refused(refusal_text("R26" if target.mode == "session" else "R21", target))
-            return ["iTerm is not running, so it has no open window."], None, example
-        if sessions or target.mode == "session":
-            return _session_table(process, target)
-        windows = list_windows()
-    except (ProcessUnreadable, ProcessNotUnique) as error:
-        if required:
-            raise Refused(refusal_text("R24", target)) from None
-        reason = ("More than one iTerm process runs" if isinstance(error, ProcessNotUnique)
-                  else "The iTerm process could not be read")
-        return [reason + ", so its windows are not known."], None, example
-    except ItermNoAnswer as error:
-        if required:
-            raise Refused(REFUSALS["R9"].format(category=error)) from None
-        return [f"iTerm did not answer ({error}), so its windows are not known. "
-                "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."], None, example
+def _window_table(process: ItermProcess, target: Target,
+                  windows: list[WindowEntry]) -> tuple[list[str], Pin | None, str]:
     lines = ["Open iTerm windows:", *(window.line() for window in windows)]
+    example = "window new"
     for window in windows:
         if window.anchor is not None:
             example = f"window {window.window_id}, or window new"
@@ -1307,6 +1319,86 @@ def _table_list(target: Target, sessions: bool) -> tuple[list[str], Pin | None, 
                 raise Refused(REFUSALS["R25"].format(window=window.window_id))
             return lines, Pin(process, window.window_id, *window.anchor), example
     raise Refused(REFUSALS["R21"].format(window=target.window_id))
+
+
+def _caller_uuid() -> str:
+    refusal = environment_refusal("caller", os.environ)
+    if refusal:
+        raise Refused(CALLER_REFUSALS[refusal])
+    return session_uuid(os.environ)
+
+
+def _caller_terminal() -> tuple[Facts, str]:
+    facts = caller_facts(os.environ, ProcessReader())
+    # caller_facts requires one terminal and rejects disagreement.
+    terminal = facts.t_own if facts.t_own is not None else facts.client.terminal
+    return facts, terminal
+
+
+def _table_list(request: Target | None, sessions: bool) -> TableWindow:
+    """An implicit caller can lose proof and still use the list from the same read."""
+    explicit = request is not None and request.mode == "caller"
+    uuid = None
+    if request is None or explicit:
+        try:
+            uuid = _caller_uuid()
+        except Refused:
+            if explicit:
+                raise
+    present = iterm_present()
+    target = request or default_target(present)
+    required = target.mode in ("chosen", "session", "caller")
+    if not present:
+        if required:
+            raise Refused(refusal_text("R7", target))
+        return TableWindow(target, [])
+    try:
+        process = iterm_process()
+        if process is None:
+            if explicit:
+                raise Refused(CALLER_REFUSALS["R8"])
+            if required:
+                raise Refused(refusal_text("R26" if target.mode == "session" else "R21", target))
+            return TableWindow(target, ["iTerm is not running, so it has no open window."])
+        if uuid is not None:
+            try:
+                facts, terminal = _caller_terminal()
+            except Refused:
+                if explicit:
+                    raise
+                uuid = None
+        if sessions or target.mode == "session":
+            entries = list_sessions()
+            lines, pin, example = _session_table(process, target, entries)
+        else:
+            if uuid is None:
+                windows = list_windows()
+            else:
+                windows, entries = _read_windows()
+            lines, pin, example = _window_table(process, target, windows)
+    except (ProcessUnreadable, ProcessNotUnique) as error:
+        if required:
+            raise Refused(refusal_text("R24", target)) from None
+        reason = ("More than one iTerm process runs" if isinstance(error, ProcessNotUnique)
+                  else "The iTerm process could not be read")
+        return TableWindow(target, [reason + ", so its windows are not known."])
+    except ItermNoAnswer as error:
+        if required:
+            messages = CALLER_REFUSALS if explicit else REFUSALS
+            raise Refused(messages["R9"].format(category=error)) from None
+        return TableWindow(target, [
+            f"iTerm did not answer ({error}), so its windows are not known. "
+            "Check that this client may control iTerm in System Settings, Privacy & Security, Automation."])
+    if uuid is not None:
+        try:
+            pin = caller_pin(process, entries, uuid, terminal)
+        except Refused:
+            if explicit:
+                raise
+        else:
+            key = caller_key(facts, uuid, pin.window_id)
+            return TableWindow(Target("caller", None), lines, pin, example, key)
+    return TableWindow(target, lines, pin, example)
 
 
 def find_pin(window_id: int, part1: str, part2: str) -> Pin:
@@ -1906,11 +1998,13 @@ def classify(records: list[str], exit_code: int | None, seats: list[str], expect
 def render_outcome(result: LaunchResult, target: Target, seat_tabs: int, pin: Pin | None = None,
                    *, kind: str = "issued") -> str:
     if result.refused:
-        reason = refusal_text(result.refused, target)
+        reason = refusal_text(result.refused, target, pin)
         return "iterm-seats: refused: " + reason
     if result.complete:
         if target.mode == "session":
             destination = f"iTerm window ID {pin.window_id}, with session ID {pin.session_id}"
+        elif target.mode == "caller":
+            destination = f"iTerm window ID {pin.window_id}"
         else:
             destination = "a new iTerm window" if target.mode == "new" else f"iTerm window ID {target.window_id}"
         count = len(result.sent)
@@ -1964,6 +2058,8 @@ def _role_label(skill: str) -> str:
 
 
 def window_label(target: Target, pin: Pin | None = None) -> str:
+    if target.mode == "caller":
+        return f"caller, iTerm window ID {pin.window_id}"
     if target.mode == "session":
         return f"iTerm window ID {pin.window_id}, session ID {pin.session_id}, terminal {pin.terminal}"
     if target.mode == "chosen":
@@ -1985,10 +2081,6 @@ def _table_mode(choice: Choice) -> tuple[str, bool]:
 
 def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None,
                  sessions: bool = False) -> str:
-    present = iterm_present()
-    target = target or plan.target or default_target(present)
-    if target.mode in ("chosen", "session") and not present:
-        raise Refused(refusal_text("R7", target))
     repo = os.path.abspath(repo)
     if scope == "all":
         opens = "each seat below that is not out or left out, and a shell tab"
@@ -1997,13 +2089,9 @@ def render_table(plan: Plan, repo: str, scope: str, target: Target | None = None
     else:
         seats = team_seats(plan, scope.removeprefix("team "))
         opens = scope + ": " + " ".join(s.name for s in seats)
-    lines, pin, example = _table_list(target, sessions) if present else ([], None, "window new")
-    if target.mode == "not chosen":
-        value = "none, because no window is chosen"
-    else:
-        value = selection_check(plan, repo, scope, target)
-        if pin is not None:
-            value += "-" + pin_check(value, pin)
+    table = _table_list(target or plan.target, sessions)
+    target, lines, pin, example = table.target, table.lines, table.pin, table.example
+    value = table.value(selection_check(plan, repo, scope, target))
     placed = [s for s in plan.seats if not s.left_out]
     width = max([len(s.name) for s in plan.seats] + [24])
     out = [
@@ -2056,16 +2144,10 @@ def new_teams_check(plan: NewTeams, repo: str, scope: str, target: Target) -> st
     return _check_part(selection)
 
 
-def render_new_table(plan: NewTeams, repo: str, scope: str, target: Target,
-                     windows: tuple[list[str], Pin | None, str]) -> str:
-    lines, pin, example = windows
+def render_new_table(plan: NewTeams, repo: str, scope: str, table: TableWindow) -> str:
+    target, lines, pin, example = table.target, table.lines, table.pin, table.example
     width = max([len(row.team) for row in plan.rows] + [24])
-    if target.mode == "not chosen":
-        value = "none, because no window is chosen"
-    else:
-        value = new_teams_check(plan, repo, scope, target)
-        if pin is not None:
-            value += "-" + pin_check(value, pin)
+    value = table.value(new_teams_check(plan, repo, scope, target))
     opens = "one team for each call, with --team" if scope == "each team" else "one tab for each included team"
     out = [
         f"iterm-seats — project {plan.project} — {len(plan.rows)} new teams — window: {window_label(target, pin)}",
@@ -2135,7 +2217,58 @@ def build_plan(seat_file: str, changes: list[str]) -> Plan:
     return plan
 
 
-def _open_pin(args: argparse.Namespace, target: Target, part1: str) -> Pin | None:
+def find_caller_pin() -> tuple[Pin, CallerKey]:
+    uuid = _caller_uuid()
+    process = caller_process()
+    facts, terminal = _caller_terminal()
+    window = lookup_caller(uuid, terminal)
+    return Pin(process, window, uuid, terminal), caller_key(facts, uuid, window)
+
+
+def _open_selection(plan: Plan | NewTeams, repo: str, scope: str,
+                    value: str | None) -> tuple[Target, str, tuple[Pin, CallerKey] | None]:
+    """A confirmed caller takes priority over every fallback, even without iTerm."""
+    request = plan.selection.target if isinstance(plan, NewTeams) else plan.target
+    check = new_teams_check if isinstance(plan, NewTeams) else selection_check
+    if request is None or request.mode == "caller":
+        caller = Target("caller", None)
+        part1 = check(plan, repo, scope, caller)
+        parts = parse_value(value) if value is not None else None
+        confirmed = parts is not None and parts[0] == part1 and parts[1] is not None
+        if confirmed or request is not None or iterm_present():
+            try:
+                pin, key = find_caller_pin()
+            except Refused:
+                if confirmed:
+                    raise Refused(REFUSALS["R17"]) from None
+                if request is not None:
+                    raise
+                raise Refused(REFUSALS["R20"]) from None
+            if not confirmed:
+                raise Refused(REFUSALS["R19" if value is None else "R18"])
+            if caller_pin_check(part1, key, pin.process) != parts[1]:
+                raise Refused(REFUSALS["R17"])
+            return caller, part1, (pin, key)
+
+    target = request or default_target(False)
+    part1 = check(plan, repo, scope, target)
+    refusal = decide(target, value, part1)
+    if refusal:
+        raise Refused(refusal_text(refusal, target))
+    return target, part1, None
+
+
+def _open_pin(args: argparse.Namespace, target: Target, part1: str,
+              caller: tuple[Pin, CallerKey] | None) -> Pin | None:
+    if caller is not None:
+        if not args.dry_run:
+            try:
+                current = find_caller_pin()
+            except Refused:
+                raise Refused(REFUSALS["R17"]) from None
+            if current != caller:
+                raise Refused(REFUSALS["R17"])
+        return caller[0]
     pin = None
     if target.mode == "session":
         part2 = args.selection_check.split("-")[1]
@@ -2181,23 +2314,16 @@ def new_teams_command(args: argparse.Namespace) -> tuple[NewTeams, list[Tab], Ta
             raise Refused(WINDOW_USAGE)
         apply_line(plan.selection, line)
     repo = os.path.abspath(args.repo)
-    present = iterm_present()
-    target = plan.selection.target or default_target(present)
     if args.command == "table-new":
-        if target.mode == "chosen" and not present:
-            raise Refused(refusal_text("R7", target))
         scope = "each team" if args.each_team else "all"
-        windows = _table_list(target, False) if present else ([], None, "window new")
-        sys.stdout.write(render_new_table(plan, repo, scope, target, windows))
+        table = _table_list(plan.selection.target, False)
+        sys.stdout.write(render_new_table(plan, repo, scope, table))
         return None
 
     scope = "each team" if args.team is not None else "all"
-    part1 = new_teams_check(plan, repo, scope, target)
-    refusal = decide(target, args.selection_check, part1)
-    if refusal:
-        raise Refused(refusal_text(refusal, target))
+    target, part1, caller = _open_selection(plan, repo, scope, args.selection_check)
     tabs = new_team_layout(plan, repo, args.team)
-    pin = _open_pin(args, target, part1)
+    pin = _open_pin(args, target, part1, caller)
     return plan, tabs, target, pin
 
 
@@ -2241,13 +2367,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if args.seat is not None:
                 scope = "each seat"
-            target = plan.target or default_target(iterm_present())
-            part1 = selection_check(plan, repo, scope, target)
-            refusal = decide(target, args.selection_check, part1)
-            if refusal:
-                raise Refused(refusal_text(refusal, target))
+            target, part1, caller = _open_selection(plan, repo, scope, args.selection_check)
             tabs = layout(plan, repo, args.read, team=args.team, seat=args.seat)
-            pin = _open_pin(args, target, part1)
+            pin = _open_pin(args, target, part1, caller)
     except (Refused, OSError) as error:
         print(f"iterm-seats: refused: {error}", file=sys.stderr)
         return 2
