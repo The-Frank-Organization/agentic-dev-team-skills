@@ -511,8 +511,9 @@ Update the matching data in `tools/adapter_parts.py` in the same change.
 
 ### Kit tests and plugin checks
 
-Use this exception to the native rule only for reviewed development checks on this Mac.
-For a pull request, the integrated candidate and the release, keep the complete native Kit and checker commands.
+For reviewed development checks on this Mac, you can use the two container commands and the native Claude check below.
+For a pull request or an integrated candidate, keep both complete native commands unless the short form below applies.
+Keep complete native coverage for the guide change itself, earlier locked plans, batch and both release legs.
 
 Create a linked worktree with full Git history under umask 022.
 Use a clean checkout.
@@ -594,6 +595,109 @@ Require unchanged values, equal guard seals and exit zero for each command.
 Require no skipped test and no output line that starts with `FAIL`.
 On any failure, stop and retain all evidence.
 Do not repeat a command to obtain a pass.
+
+#### Short native checks for Kit integration
+
+Only a later ordinary pull request or integrated candidate can use this exception.
+The order must select it before the first run.
+Some macOS faults can first appear in the release check because the other Kit tests run only in the container.
+Keep every other applicable check, including the native generator checks.
+The two-host module rule does not cover these commands.
+
+Use the merge that introduced this rule as the first reference.
+Require the exact merged tree to have accepted complete Kit and checker results in the container and on this Mac.
+Require both short commands to match those native results on the same tree.
+For the complete native Kit reference, use the discovery command below without the 32 `-k` pairs.
+Keep `-v`, the same environment and input redirection.
+This counts as the complete native Kit run.
+Do not repeat the trap example.
+Require the two full verbose Kit streams to agree, including descriptions, order, counts and OK.
+Ignore only elapsed seconds on the test count line.
+Use the retained full results for comparison.
+Only another merge with the same proofs can replace the reference.
+The order names the reference commit and tree, command, environment, input and output digests, host tools, immutable image and approved validator.
+
+Compare the whole candidate with its reference ancestor, including merged and generated changes and file modes.
+Keep both complete native checks if any of these inputs changed or if you are unsure.
+
+- Any file under `tools/kit_tests`, the iTerm launcher, window, monitor, hook, account, service fixture or seal behavior.
+- The CLI entry points, their imports, parsing, lint, reference output, `llms-install.md`, executable examples or selection rules.
+- Commands extracted by `TestAlphaEngine.test_documented_command_paths_parse` from any of its sources.
+  Compare occurrences in order per file before combining identical paths.
+  Unrelated prose alone does not trigger full coverage.
+  Still check the Everyday text, guide examples and trap list.
+- Generators, checker, guard, imports, execution environment, modes, links, filesystem behavior, locale, time zone, image or validator.
+- Git settings, index rules or historical inputs used by `test_kit_b_rulebook.py` and `test_kit_stage_a.py`.
+  Verify both pinned commits, all referenced objects and the absent paths.
+
+Run the two complete container commands above on the candidate.
+Use the registered checkout for native checks.
+Use fresh private output and temporary folders for each command.
+Keep the reference environment, including the interpreter, PATH and bytecode settings.
+Use the strict guard without a barrier.
+Keep both complete native checks for any unverified input before launch.
+Never use the short form to establish its own reference.
+
+1. Require all 528 Kit IDs once in reference order.
+   Hash the UTF-8 IDs with one LF after each ID.
+   Require SHA-256 `41bba106e8b9fa6e51170d65f1f2057c48ed9e20bd4864c58a9d31d17d87cf37`.
+   Require empty standard output and the complete verbose reference on standard error, including descriptions and OK.
+   Ignore only elapsed time in the test count line.
+2. Verify the 32 literal IDs after `-k` in command order against SHA-256 `bb80908161db56df49622bb2fc40c4c7f15c9f8fe92dedf9eb5d939171560796`.
+   Each literal ID must match exactly one full ID by substring.
+   Use a new `OUT` and this command.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$OUT/guard" -- python3 -B -m unittest discover -v -s tools/kit_tests \
+  -k test_kit_b_authority_docs.TestJoinedDelivery.test_reconnect_routes \
+  -k test_kit_engine.TestAlphaEngine.test_public_command_paths_parse \
+  -k test_kit_grant_text.TestTemplateAdmission.test_direct_impl_needs_membership \
+  -k test_kit_grant_text.TestTemplateAdmission.test_membership_gives_no_authority \
+  -k test_kit_grant_text.TestTemplateAdmission.test_missing_issuer_needs_a_new_request \
+  -k test_kit_grant_text.TestTemplateAdmission.test_refusal_files_and_recovery \
+  -k test_kit_grant_text.TestTemplateAdmission.test_revised_file_with_new_name \
+  -k test_kit_grant_text.TestTemplateAdmission.test_standalone_operator_issue \
+  -k test_kit_grant_text.TestTemplateAdmission.test_template_b_ref_exists_at_submission \
+  -k test_kit_grant_text.TestTemplateAdmission.test_template_d_delegation_reaches_impl \
+  -k test_kit_iterm_seats.RealShellCase.test_boot_commands_are_broken \
+  -k test_kit_iterm_seats.RealShellCase.test_boot_launcher_controls \
+  -k test_kit_iterm_seats.RealShellCase.test_boot_pane_through_the_landed_seam \
+  -k test_kit_iterm_seats.RealShellCase.test_long_command_keeps_the_words \
+  -k test_kit_iterm_seats.RealShellCase.test_no_boot_path_as_key_operand \
+  -k test_kit_iterm_seats.RealShellCase.test_prompt_quoting \
+  -k test_kit_iterm_seats.TestCallerFacts.test_failed_load_is_unreadable \
+  -k test_kit_iterm_seats.TestCallerFacts.test_load_writes_no_bytecode \
+  -k test_kit_iterm_seats.TestCallerFacts.test_process_reader_with_a_stand_in \
+  -k test_kit_iterm_seats.TestCallerFacts.test_window_load_in_every_tree \
+  -k test_kit_iterm_seats.TestItermProcess.test_process_text_asks_for_no_arguments \
+  -k test_kit_iterm_seats.TestItermProcess.test_process_text_failures \
+  -k test_kit_iterm_seats.TestItermProcess.test_process_text_with_a_stand_in \
+  -k test_kit_iterm_seats.TestProgress.test_progress_pipe_keeps_only_complete_lines \
+  -k test_kit_iterm_seats.TestQuoting.test_prompt_reaches_the_client_unchanged_through_interactive_zsh \
+  -k test_kit_new_team_claim.TestNewTeamClaim.test_prompt_claim_on_the_service \
+  -k test_kit_retire_tools.TestColdInstall.test_battery_runs_no_old_linter \
+  -k test_kit_retire_tools.TestColdInstall.test_cold_install_without_linter \
+  -k test_kit_seat_replies.TestSeatReplies.test_cross_project_lines \
+  -k test_kit_setup_sheet.TestSheetHook.test_boot_read_passes_hook \
+  -k test_kit_setup_sheet.TestSheetHook.test_key_controls \
+  -k test_kit_setup_sheet.TestSheetHook.test_sheet_commands_pass_hook </dev/null
+```
+
+3. Require empty standard output.
+   Match standard error to those 32 native records in order, the 32-test summary and OK.
+   Include all descriptions.
+   Ignore only elapsed seconds on the test count line.
+   Run the native Claude command above with a fresh child home.
+   Require exactly the reference validator identity and Claude pass lines.
+   Insert those two lines before the final coherence line of the 46 container lines.
+   Require an exact match with the 48 native checker lines and empty checker error streams.
+4. Require zero exits, unchanged sources, index and seals, and verified cleanup of owned groups, containers and temporary paths.
+   Stop on any difference, skip, warning or failure.
+   Keep all evidence and do not repeat a failed command.
+
+The lane that adds, removes or renames a Kit test must update the counts, names, command and both digests in the same change.
+Review the full list and the native selection again.
+Require complete checks until a new reference qualifies.
 
 ## Ordinary batch driver
 
@@ -929,3 +1033,4 @@ Notes on the entries:
 - The `tools/**` row names the modules that copy the whole `tools/` tree, so they are not repeated on the other rows.
 - `test_cold_install` reads `skills/` through `ruled_manifest`, which it imports from `test_e2e_chain`, and `test_version` reads `skills/`, `shared/`, `vendor/` and `LICENSE*` through the generator's `generate_tree`.
 - The `tools/kit_tests` target is the Kit tests' directory, run as one command: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-kit-proof-<run>" -- python3 -B -m unittest discover -s tools/kit_tests`.
+  For the reviewed integration exception only, use “Short native checks for Kit integration” above instead of this native Kit command and the full native checker.
