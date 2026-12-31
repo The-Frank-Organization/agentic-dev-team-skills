@@ -243,5 +243,10 @@ Apply this scrutiny to cross-bundle routing, handoffs and received-event reconci
 
 Challenge both unnecessary ordering/idle authorized work and unsafe overlap in the corresponding Planner's decomposition, dispatch and unblock decisions.
 For each finding, name the actual prerequisite or conflicting operation or required contract/version, its reason and release, and the smallest remedy for the affected increment.
+Challenge exclusive access without a shared conflict or a native check without a specific host requirement.
+Require a separate reason for exclusive use of a computer.
+Challenge delays to authorized independent work during approval writes.
+Reject unrelated clearance requirements and any use of receipts as permission or proof of release.
+Challenge a resource return without verified cleanup, after a failure as well as after a success.
 Preserve exact authority, source holds and resource/capacity limits; require no new actor or approval gate to manufacture parallel work.
 Check readiness after received substantive events and narrow serialization of actual conflicts, with no polling or fresh Planner task acknowledgment.

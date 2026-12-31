@@ -36,6 +36,11 @@ PLANNER_RULES = {
     'holds': r'Preserve exact source holds, resource limits and bound dependencies/commit boundaries.*light work.*no automatic exemption',
 }
 REVIEW_RULES = {
+    'exclusive_reason': r'Challenge exclusive access without a shared conflict or a native check without a specific host requirement\.',
+    'host_scope': r'Require a separate reason for exclusive use of a computer\.',
+    'overlap': r'Challenge delays to authorized independent work during approval writes\.',
+    'delivery_scope': r'Reject unrelated clearance requirements and any use of receipts as permission or proof of release\.',
+    'failure_cleanup': r'Challenge a resource return without verified cleanup, after a failure as well as after a success\.',
     'balanced': r'Challenge both unnecessary ordering/idle authorized work and unsafe overlap',
     'evidence': r'For each finding.*actual prerequisite.*conflicting operation.*contract/version.*reason.*release.*smallest remedy',
     'limits': r'Preserve exact authority, source holds and resource/capacity limits.*no new actor.*approval gate',
@@ -64,6 +69,12 @@ PROTOCOL_RULES = {
     'common': r'Advance ready work; justify narrow waits/releases; reassess events and tell affected owners; review idle/unsafe work\.',
 }
 FORBIDDEN = (
+    r'Reserve the whole computer for every native check\.',
+    r'Require clearance from all seats before every reservation\.',
+    r'A delivery receipt gives permission to start\.',
+    r'A delivery receipt proves resource release\.',
+    r'Keep every reservation after a failed check\.',
+    r'Delay all private checks during approval writes\.',
     r'Serialize when teams touch:',
     r'Shared files, migrations, generated schemas, downstream contracts, or the same asserting test must serialize\.',
     r'Require a fresh Planner task acknowledgment before ready execution\.',
@@ -85,6 +96,14 @@ WAIT_LINES = (
     'End the wait when the owner finishes, defers or cancels that edit.',
     'Keep each real contract dependency.',
     'Spare capacity cannot release a required dependency.',
+    'Reserve exclusive access only for a named shared resource with incompatible operations.',
+    'For a native check, name the exact behavior that requires this host.',
+    'Before reserving the whole computer, explain why concurrent work would invalidate that check.',
+    'Use a narrower reservation whenever it protects the check.',
+    'Continue independent work on other hosts and compatible private checks during approval writes.',
+    'First verify isolation, authority and capacity for each job.',
+    'Coordinate conflicts with the resource owners only.',
+    'Require no clearance from unrelated seats.',
 )
 
 EVENT_LINES = (
@@ -92,6 +111,8 @@ EVENT_LINES = (
     'Send each affected owner in `TO` the verified base and its next permitted action.',
     'If work stays blocked, send the blocker, its owner and its release condition.',
     'A notice gives no permission to start.',
+    'A delivery receipt proves arrival only.',
+    'Verify permission and resource release separately.',
     'The owner acts only under its own current authority.',
     'Record the actual delivery reference for each owner.',
     'Check missing, stale or repeated notices against current authority, prior delivery and completion.',
@@ -100,11 +121,16 @@ EVENT_LINES = (
     'If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.',
     'If several seats share one slot, name one seat to return it.',
     'That seat returns it only after each writer has reported completion or deferral.',
+    'Return the resource after verified cleanup, even after failure or interruption.',
+    'If cleanup is uncertain, retain only the affected resources and report the missing proof.',
+    'Keep mandatory reviews, production safeguards and complete native release checks.',
 )
 
 TEMPLATE_LINES = (
     'Ready independent work: <increment, source version, owner, current authority/capacity, independence evidence and actual prerequisite edges>.',
     'Wait evidence: <resource instance, access mode, present owner and evidence for each wait>.',
+    'Exclusive use: <shared resource, incompatible operations and smallest necessary reservation, or none>.',
+    'Native check: <required host behavior and separate reason for exclusive host use, or none>.',
     'Affected owners: <event, verified base and each owner in TO>.',
     'Owner notices: <next permitted action or remaining blocker, and actual delivery reference per owner>.',
 )
@@ -115,6 +141,19 @@ NOTICE_LINES = (
 )
 
 PLANNER_CLAUSES = {
+    'exclusive': 'Reserve exclusive access only for a named shared resource with incompatible operations.',
+    'native_reason': 'For a native check, name the exact behavior that requires this host.',
+    'host_reason': 'Before reserving the whole computer, explain why concurrent work would invalidate that check.',
+    'narrower': 'Use a narrower reservation whenever it protects the check.',
+    'parallel_checks': 'Continue independent work on other hosts and compatible private checks during approval writes.',
+    'overlap_proof': 'First verify isolation, authority and capacity for each job.',
+    'clearance': 'Coordinate conflicts with the resource owners only.',
+    'unrelated': 'Require no clearance from unrelated seats.',
+    'receipt': 'A delivery receipt proves arrival only.',
+    'release_proof': 'Verify permission and resource release separately.',
+    'on_failure': 'Return the resource after verified cleanup, even after failure or interruption.',
+    'uncertain': 'If cleanup is uncertain, retain only the affected resources and report the missing proof.',
+    'preserve': 'Keep mandatory reviews, production safeguards and complete native release checks.',
     'resource': 'name the resource instance',
     'access': 'the access mode',
     'present_owner': 'the present owner',
@@ -159,6 +198,8 @@ PLANNER_CLAUSES = {
 }
 
 TEMPLATE_CLAUSES = {
+    'exclusive_use': 'Exclusive use: <shared resource, incompatible operations and smallest necessary reservation, or none>.',
+    'native_fact': 'Native check: <required host behavior and separate reason for exclusive host use, or none>.',
     'ready_source': 'source version',
     'ready_proof': 'independence evidence',
     'wait_resource': 'resource instance',
@@ -194,6 +235,10 @@ def required_carriers():
         rules = dict(PLANNER_RULES if role in PLANNERS else REVIEW_RULES)
         if role in ('pair-planner', 'pair-implementer'):
             rules.update(PAIR_RULES)
+        if role == 'pair-implementer':
+            rules['outer_check'] = r'Check the outer command for access to shared approval records before scheduling a private check\.'
+            rules['return_after_failure'] = r'Return the resource after verified cleanup, even after failure or interruption\.'
+            rules['missing_cleanup'] = r'Report incomplete cleanup and retain the affected resources\.'
         path = role_path(role)
         result[path] = rules
         for tier in TIERS[role]:
@@ -312,7 +357,7 @@ class TestParallelPlanning(KitTreeCase):
                                  [expected for expected, _ in pairs])
 
     def test_each_clause_control_is_decisive(self):
-        self.assertEqual((len(PLANNER_CLAUSES), len(TEMPLATE_CLAUSES)), (41, 12))
+        self.assertEqual((len(PLANNER_CLAUSES), len(TEMPLATE_CLAUSES)), (54, 14))
         for path, clauses in wait_and_notice_carriers():
             with self.subTest(path=path):
                 text = self.canonical_text(path)
@@ -440,6 +485,12 @@ class TestParallelPlanning(KitTreeCase):
                 del changed[path]
                 self.assertIn(f'{path}:missing-carrier', check_parallel_guidance(changed))
         for path, defect in (
+            (role_path('pair-planner'), 'Reserve the whole computer for every native check.'),
+            (role_path('orchestrator-planner'), 'Require clearance from all seats before every reservation.'),
+            (role_path('master-reviewer'), 'A delivery receipt gives permission to start.'),
+            (role_path('orchestrator-reviewer'), 'A delivery receipt proves resource release.'),
+            (role_path('pair-implementer'), 'Keep every reservation after a failed check.'),
+            (role_path('master-planner'), 'Delay all private checks during approval writes.'),
             (MOVES, 'Serialize when teams touch:'),
             (role_path('pair-planner'), 'Require a fresh Planner task acknowledgment before ready execution.'),
             (role_path('pair-implementer'), 'Ignore an exact source hold to advance light work.'),
