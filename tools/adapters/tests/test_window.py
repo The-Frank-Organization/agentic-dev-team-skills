@@ -73,6 +73,47 @@ class HostRecordTests(WindowTestCase):
         16: (1, "claude", UTC_START),
     }
 
+    def test_direct_match_on_macos(self):
+        self.record(14)
+        found = self.identity(Table(self.CHAIN), 10)
+        self.assertEqual((found.pid, found.source), (14, "host-record"))
+        self.assertIs(getattr(found, "direct_match", None), True)
+
+    def test_direct_match_of_an_outer_process(self):
+        self.record(16)
+        for case in ("absent", "wrong-pid"):
+            with self.subTest(case=case):
+                if case == "wrong-pid":
+                    self.record(14, raw=json.dumps({"pid": 15, "procStart": UTC_START, "sessionId": "s-15"}))
+                found = self.identity(Table(self.CHAIN), 10)
+                self.assertEqual((found.pid, found.source), (16, "host-record"))
+                self.assertIs(getattr(found, "direct_match", None), True)
+
+    def test_unproved_windows_have_no_direct_match(self):
+        with self.subTest(case="structural"):
+            found = self.identity(Table(self.CHAIN), 10)
+            self.assertEqual((found.pid, found.source), (14, "structural"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+        with self.subTest(case="unreadable"):
+            self.record(14, raw="{not json")
+            found = self.identity(Table(self.CHAIN), 10)
+            self.assertEqual((found.pid, found.source), (14, "host-record-unreadable"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+        with self.subTest(case="codex"):
+            found = self.identity(Table(self.CHAIN), 10, {"CODEX_THREAD_ID": "thread-1"})
+            self.assertEqual((found.thread_id, found.source), ("thread-1", "thread"))
+            self.assertIs(getattr(found, "direct_match", None), False)
+
+    def test_direct_match_keeps_comparison_and_position(self):
+        fields = ("claude-code", "cc-14", 14, UTC_START, None, "host-record", "linux:boot:30")
+        found = window.Window(*fields)
+        self.assertEqual((found.host, found.key, found.pid, found.proc_start_utc,
+                          found.thread_id, found.source, found.start_id), fields)
+        self.assertIs(getattr(found, "direct_match", None), False)
+        direct = window.Window(*fields, direct_match=True)
+        self.assertIs(found == direct, True)
+        self.assertEqual(hash(found), hash(direct))
+
     def test_host_record_picks_agent_process(self):
         self.record(14)
         w = self.identity(Table(self.CHAIN), 10)
@@ -265,6 +306,117 @@ class ProcessStartTests(unittest.TestCase):
         p = subprocess.Popen([sys.executable, "-c", "pass"])
         p.wait(timeout=60)
         self.assertIsNone(window.process_start(p.pid))
+
+    def test_start_id_of_a_process_of_another_user(self):
+        # Observe the real process_start call separately from the reference ps read.
+        spawned = []
+
+        def observe(frame, event, arg):
+            if event == "call" and frame.f_code is subprocess.Popen.__init__.__code__:
+                spawned.append(frame.f_locals.get("args"))
+
+        for case, pid in (("self", os.getpid()), ("pid 1", 1)):
+            with self.subTest(case=case):
+                identity = window.process_start_id(pid)
+                self.assertIsNotNone(identity)
+                self.assertEqual(window.process_start_id(pid), identity)
+                if os.path.isdir("/proc/self"):
+                    row = window.process_row(pid)
+                    self.assertIsNotNone(row)
+                    self.assertEqual(row.start_id, identity)
+                    continue
+
+                self.assertRegex(identity, r"^darwin:[0-9]+\.[0-9]{6}$")
+                seconds, micros = map(int, identity.split(":")[1].split("."))
+                row = window.ps_process_table(pid)
+                self.assertIsNotNone(row)
+                self.assertEqual(window.lstart_epoch(row[2]), seconds)
+                spawned.clear()
+                previous = sys.getprofile()
+                try:
+                    sys.setprofile(observe)
+                    start = window.process_start(pid)
+                finally:
+                    sys.setprofile(previous)
+                self.assertEqual(spawned, [])
+                self.assertIsNotNone(start)
+                self.assertEqual(window.lstart_epoch(start), seconds)
+                if case == "self":
+                    self.assertTrue(hasattr(window, "_darwin_kinfo_start"))
+                    self.assertEqual(window._darwin_start(pid), (seconds, micros))
+                    self.assertEqual(window._darwin_kinfo_start(pid), (seconds, micros))
+
+    def test_only_a_refused_read_uses_the_second_call(self):
+        import ctypes
+        import errno
+
+        pid = 23
+        isdir = os.path.isdir
+        self.addCleanup(ctypes.set_errno, ctypes.get_errno())
+        # Keep a valid fallback even for cases that must never use it.
+        for case, error, fallback, expected, calls in (
+            ("denied", errno.EPERM, (5, 7), "darwin:5.000007", 1),
+            ("denied twice", errno.EPERM, None, None, 1),
+            ("direct", 0, (5, 7), "darwin:8.123456", 0),
+            ("gone", errno.ESRCH, (5, 7), None, 0),
+            ("short", 0, (5, 7), None, 0),
+            ("other pid", 0, (5, 7), None, 0),
+        ):
+            with self.subTest(case=case):
+                def pidinfo(requested, flavor, arg, buffer, size):
+                    self.assertEqual((requested, flavor), (pid, 3))
+                    if error:
+                        ctypes.set_errno(error)
+                        return 0
+                    info = buffer._obj
+                    info.pid = pid + 1 if case == "other pid" else pid
+                    info.start_tvsec, info.start_tvusec = 8, 123456
+                    return size - 1 if case == "short" else size
+
+                library = mock.Mock()
+                library.proc_pidinfo.side_effect = pidinfo
+                with mock.patch.object(window, "_LIBPROC", []), \
+                        mock.patch("ctypes.CDLL", return_value=library) as load, \
+                        mock.patch("os.path.isdir", side_effect=lambda p: p != "/proc/self" and isdir(p)), \
+                        mock.patch.object(window, "_darwin_kinfo_start", create=True, return_value=fallback) as second:
+                    ctypes.set_errno(errno.EPERM)  # A stale error must not turn a short answer into a refusal.
+                    self.assertEqual(window.process_start_id(pid), expected)
+                    self.assertEqual(second.call_count, calls)
+                    if calls:
+                        second.assert_called_once_with(pid)
+                        self.assertTrue(load.call_args.kwargs.get("use_errno"))
+                    self.assertEqual(library.proc_pidinfo.call_count, 1)
+
+    def test_second_call_refuses_a_strange_answer(self):
+        import ctypes
+        import struct
+
+        self.assertTrue(hasattr(window, "_darwin_kinfo_start"))
+        pid = 23
+        for case, result, length, observed, seconds, micros, expected in (
+            ("valid", 0, 648, pid, 5, 7, (5, 7)),
+            ("failed", -1, 648, pid, 5, 7, None),
+            ("empty", 0, 0, pid, 5, 7, None),
+            ("short", 0, 647, pid, 5, 7, None),
+            ("other pid", 0, 648, pid + 1, 5, 7, None),
+            ("zero seconds", 0, 648, pid, 0, 7, None),
+            ("negative micros", 0, 648, pid, 5, -1, None),
+            ("large micros", 0, 648, pid, 5, 1000000, None),
+        ):
+            with self.subTest(case=case):
+                def sysctl(mib, count, buffer, size, new, new_size):
+                    self.assertEqual(list(mib), [1, 14, 1, pid])
+                    self.assertEqual((count, size._obj.value, new, new_size), (4, 648, None, 0))
+                    # Darwin LP64 extern_proc starts with a timeval and has p_pid at offset 40.
+                    struct.pack_into("=qi", buffer, 0, seconds, micros)
+                    struct.pack_into("=i", buffer, 40, observed)
+                    size._obj.value = length
+                    return result
+
+                with mock.patch("ctypes.CDLL") as load:
+                    load.return_value.sysctl.side_effect = sysctl
+                    self.assertEqual(window._darwin_kinfo_start(pid), expected)
+                    self.assertEqual(load.return_value.sysctl.call_count, 1)
 
 
 if __name__ == "__main__":
