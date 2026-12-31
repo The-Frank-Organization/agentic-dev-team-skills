@@ -194,6 +194,419 @@ def local_transport_for(head):
     return local_transport
 
 
+class _GuardChild:
+    """One scripted child. Once A is collected, its group number names B."""
+
+    pid = 7319
+
+    def __init__(self, case, answers, probe, *, mode="strict", before="denied",
+                 collect=None, deny_kill=False, startup="ready", injection=None):
+        self.case = case
+        self.answers = answers.split()
+        self.mode = mode
+        self.private = mode == "private"
+        self.before = before
+        self.probe = probe or ("gone" if self.private else None)
+        self.collect = collect
+        self.deny_kill = deny_kill
+        self.startup = startup
+        self.injection = injection
+        self.calls = []
+        self.owner = "A"
+        self.returncode = None
+        self.now = 0.0
+        self.legacy = []
+        self.pid_at_receipt = None
+        self.launch = None
+        self.errors = []
+        self.forbidden = []
+        self.seen = None
+        self.kills = 0
+        self.times = {}
+        self.until = 35.0
+        self.max_sleep = 0.05 if self.private else 0.01
+        self.limit = self.private or startup == "timeout"
+
+    def event(self, name):
+        self.calls.append(name)
+        self.times.setdefault(name, []).append(self.now)
+
+    def monotonic(self):
+        return self.now
+
+    def monotonic_ns(self):
+        return round(self.now * 1_000_000_000)
+
+    def sleep(self, seconds):
+        if not 0 < seconds <= self.max_sleep + 1e-9:
+            self.errors.append(("sleep", seconds))
+            seconds = self.max_sleep
+        self.event("sleep")
+        self.now += seconds
+
+    def start(self, args, *, env, start_new_session):
+        if not start_new_session or args != ["fixture"]:
+            self.errors.append(("start", args, start_new_session))
+        self.args = args
+        self.event("start")
+        if self.startup in ("spawn", "spawn-child"):
+            if self.startup == "spawn-child":
+                self.event("created")
+            raise OSError("start refused")
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        if self.returncode is None:
+            self.forbidden.append("Popen waited on exit")
+            self.wait()
+        self.event("end")
+
+    def stop(self):
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+    def install(self, patch):
+        for name, value in dict(waitid=self.waitid, P_PID=1, WEXITED=4, WNOWAIT=0x1000000,
+                                CLD_EXITED=1, CLD_KILLED=2, CLD_DUMPED=3).items():
+            patch(os, name, self.waitid if name == "waitid" else getattr(os, name, value), create=True)
+        patch(os, "waitpid", self.waitpid)
+        patch(os, "killpg", self.killpg)
+        patch(os, "kill", lambda *args: self.forbidden.append(("individual signal", args)))
+        patch(subprocess, "Popen", self.start)
+
+    def answer(self):
+        # The old poll and the new look consume the same stream. Never block
+        # when testing a missing deadline, including after a denied KILL.
+        if self.now > self.until or len(self.calls) > 10000:
+            self.forbidden.append("wait without a limit")
+            return "killed"
+        if not self.answers:
+            self.errors.append(("missing answer", len(self.calls)))
+            return "exit"
+        value = self.answers[0]
+        if value == "forever":
+            return "running"
+        answer, _, stop = self.answers.pop(0).partition("+")
+        if stop == "term":
+            self.stop()
+        elif stop:
+            self.errors.append(stop)
+        if answer in ("tick", "near", "grace", "running"):
+            self.now += {"tick": 0.05, "near": 9.999, "grace": 10.0, "running": 0.0}[answer]
+            return "running"
+        return answer
+
+    def status(self, answer):
+        import errno
+
+        if answer in ("exit", "wide", "three", "nine", "negative", "killed", "core"):
+            return self.pid, {"exit": 0, "wide": 0, "three": 3 << 8, "nine": 9 << 8,
+                              "negative": signal.SIGTERM, "killed": signal.SIGKILL,
+                              "core": signal.SIGABRT | 128}[answer]
+        if answer == "running":
+            return 0, 0
+        self.owner = "unknown"
+        if answer == "lost":
+            raise ChildProcessError(errno.ECHILD, "lost child")
+        if answer == "error":
+            raise OSError(errno.EIO, "wait failed")
+        if answer == "other":
+            return self.pid + 1, 0
+        if answer != "stopped":
+            self.errors.append(("unknown answer", answer))
+        return self.pid, (signal.SIGSTOP << 8) | 0x7f
+
+    def waitid(self, kind, pid, flags):
+        if (kind, pid, flags) != (os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG):
+            self.forbidden.append(("waitid", kind, pid, flags))
+        if self.owner != "A":
+            self.forbidden.append("look without child")
+        # An accept check is separate from the watch script. The old
+        # runner never asks for it, even when a complete proof is ready.
+        if self.injection == "end-write" and "write" not in self.calls:
+            self.event("premature")
+            return None
+        if self.writing and "publish" not in self.calls:
+            self.event("last")
+            if not self.go_stream.closed:
+                self.forbidden.append("GO stream still open")
+            self.writing = False
+            answer = self.last
+            if answer == "exit":
+                answer = self.answer()
+        elif self.seen is not None:
+            self.event("recheck")
+            answer = "lost" if self.injection == "lose-before-kill" else self.seen
+        else:
+            self.event("look")
+            answer = self.answer()
+        number, raw = self.status(answer)
+        if not number:
+            return None
+        if number == self.pid and answer != "stopped":
+            self.seen = answer
+        kind = {"stopped": 5, "killed": os.CLD_KILLED, "negative": os.CLD_KILLED,
+                "core": os.CLD_DUMPED}.get(answer, os.CLD_EXITED)
+        value = 256 if answer == "wide" else raw >> 8 if kind == os.CLD_EXITED else raw & 127
+        return SimpleNamespace(si_pid=number, si_code=kind, si_status=value)
+
+    def waitpid(self, pid, flags):
+        if pid != self.pid or flags not in (0, os.WNOHANG):
+            self.forbidden.append(("waitpid", pid, flags))
+        if self.owner != "A":
+            self.forbidden.append("second collection")
+        if not flags and self.limit:
+            self.forbidden.append("wait without a limit")
+        if self.seen is not None:
+            self.event("collect")
+            answer = self.collect or self.seen
+        else:
+            self.event("poll" if flags else "wait")
+            answer = self.answer()
+            if not flags and answer == "running":
+                # Let the base return from its unbounded wait.
+                if not self.limit:
+                    self.errors.append("running blocking wait")
+                answer = "killed"
+        number, raw = self.status(answer)
+        if number == self.pid and answer != "stopped":
+            self.owner = "B"
+        return number, raw
+
+    def killpg(self, pid, sig):
+        if pid != self.pid:
+            self.forbidden.append(("group", pid))
+        if sig:
+            self.event(f"{signal.Signals(sig).name}:{self.owner}")
+            if self.owner != "A":
+                self.forbidden.append("signal to a collected number")
+            if sig == signal.SIGKILL:
+                self.kills += 1
+                if self.deny_kill:
+                    raise PermissionError("KILL denied")
+            return
+        if not self.private:
+            self.event("probe")
+            reply = self.probe
+            if self.injection == "stop-probe":
+                self.stop()
+        else:
+            stage = "before" if self.owner == "A" else "after"
+            self.event(stage)
+            reply = self.before if stage == "before" else self.probe
+            if reply == "survivor":
+                reply = ("denied" if stage == "before" else "gone") if self.kills else "present"
+            if reply == "brief":
+                reply = "present" if len(self.times[stage]) == 1 else (
+                    "denied" if stage == "before" else "gone")
+            if reply == "delayed":
+                reply = "denied" if len(self.times[stage]) == 1 else "gone"
+            if reply == "lingers":
+                # No second KILL even when the member outlives the grace.
+                age = self.now - self.times.get("before", self.times[stage])[0]
+                reply = "present" if age < 2.5 else ("denied" if stage == "before" else "gone")
+            if self.now > self.until or len(self.calls) > 10000:
+                self.forbidden.append("wait without a limit")
+                reply = "gone"
+            if self.owner == "unknown":
+                self.forbidden.append("question after loss")
+        if reply == "gone":
+            raise ProcessLookupError
+        if reply == "denied":
+            raise PermissionError("probe denied")
+        if reply == "error":
+            raise OSError("probe failed")
+        if reply != "present":
+            self.errors.append(("unscripted probe", reply))
+
+    def verify(self):
+        self.case.assertFalse(self.errors, self.errors)
+        self.case.assertFalse(self.forbidden, self.forbidden)
+        self.case.assertIn(self.answers, ([], ["forever"]), f"missed injection: {self.calls}")
+        self.case.assertEqual(self.legacy, [], "guard delegated status collection to Popen")
+        if "start" in self.calls and not self.startup.startswith("spawn"):
+            self.case.assertIsNotNone(self.returncode)
+
+    def order(self):
+        # Check each contiguous polling interval once. Keep the time and
+        # multiplicity of each signal, look, collection and custody event.
+        events = []
+        for name in self.calls:
+            if name == "sleep":
+                continue
+            if name in ("before", "after") and events[-1:] == [name]:
+                continue
+            events.append(name)
+        return " ".join(events)
+
+    def run(self, guard, root, out, finish=None):
+        import seal_barrier as barrier
+
+        child = self
+        mode, startup = self.mode, self.startup
+        self.out = out
+        self.writing = False
+        self.go_stream = None
+        self.last = "exit" if self.injection in ("ended", "end-write") else "running"
+        self.until = 35 + (barrier.START_LIMIT + 1 if startup in
+                           ("late", "wrong", "timeout", "receipt", "receipt+term") else 0)
+        options = {"strict": [], "barrier": ["--barrier", "--quiet-project", "fixture"],
+                   "private": ["--private"]}[mode]
+        write = guard._write_json
+        read = barrier.read_receipt
+
+        close_launch = barrier.PrivateLaunch.close
+        dump, rename, lstat = json.dump, Path.rename, Path.lstat
+        tmp = out / "barrier-go.tmp"
+        go = out / "barrier-go"
+
+        def prepare(launch, *args):
+            child.launch = launch
+            launch.start, launch.env = ["fixture"], {}
+            if mode == "private":
+                launch.folders = [out / "worker", out / "canary"]
+                for folder in launch.folders:
+                    folder.mkdir()
+                if self.injection == "foreign":
+                    tmp.write_text("foreign")
+                if startup == "stop-early":
+                    self.stop()
+                if startup == "prepare":
+                    raise ValueError("prepare refused")
+
+        def receipt(path, data):
+            if path.name == "guarded-child.json":
+                child.calls.append("receipt")
+                if child.launch:
+                    child.pid_at_receipt = child.launch.pid
+                if startup in ("receipt", "receipt+term", "timeout"):
+                    child.now += barrier.START_LIMIT + 1
+                if startup.startswith("memory"):
+                    if startup == "memory+term":
+                        self.stop()
+                    raise MemoryError
+                if startup.startswith("receipt"):
+                    if startup == "receipt+term":
+                        child.stop()
+                    raise OSError("receipt refused")
+            return write(path, data)
+
+        def proof(path):
+            if path.name != "barrier-checks.json":
+                return read(path)
+            if startup in ("late", "wrong"):
+                # The read starts before the deadline and finishes after it.
+                child.now += barrier.START_LIMIT + 1
+            return None if startup in ("pending", "late") else {"pid": child.pid}
+
+        def valid(launch, checks):
+            if startup == "wrong":
+                return False
+            launch.report["checks"] = checks
+            return True
+
+        def finish_checks(launch):
+            child.calls.append("finish")
+            if finish == "raise":
+                raise OSError("finish raised")
+            if finish == "return":
+                return "finish returned"
+
+        def close(launch):
+            self.event("close")
+            return close_launch(launch)
+
+        def custody(launch):
+            self.event("custody")
+            if self.injection == "custody":
+                return "custody refused"
+
+        def write_go(data, stream, **options):
+            if Path(stream.name) != tmp:
+                return dump(data, stream, **options)
+            self.event("write")
+            if self.injection == "write-error":
+                stream.write("{")
+                raise OSError("write failed")
+            dump(data, stream, **options)
+            self.go_stream = stream
+            self.writing = True
+            if self.injection == "stop-write":
+                self.stop()
+
+        def publish(path, target):
+            if path != tmp:
+                return rename(path, target)
+            self.event("publish")
+            if self.injection == "end-rename":
+                self.event("end-at-rename")
+            if self.injection == "stop-rename":
+                self.stop()
+            if self.injection in ("rename", "unknown"):
+                raise OSError("rename failed")
+            moved = rename(path, target)
+            if self.injection == "moved":
+                raise OSError("rename failed")
+            return moved
+
+        def inspect(path):
+            if path == go and self.injection == "unknown" and "publish" in self.calls:
+                self.event("lstat")
+                raise PermissionError("unknown publication")
+            return lstat(path)
+
+        cls = barrier.PrivateLaunch if mode == "private" else barrier.Launch
+        with contextlib.ExitStack() as stack:
+            def patch(*args, **kw):
+                stack.enter_context(mock.patch.object(*args, **kw))
+
+            patch(barrier, "preflight", return_value=None)
+            patch(barrier, "denied_paths", return_value=(root,))
+            patch(cls, "prepare", prepare)
+            patch(cls, "valid", valid)
+            patch(cls, "finish", finish_checks)
+            patch(barrier.PrivateLaunch, "close", close)
+            if self.private:
+                patch(barrier.PrivateLaunch, "_custody", custody)
+                patch(json, "dump", write_go)
+                patch(Path, "rename", publish)
+                patch(Path, "lstat", inspect)
+            patch(barrier, "read_receipt", proof)
+            patch(guard, "_write_json", receipt)
+            patch(guard, "time", self)
+            patch(barrier, "time", self)
+            self.install(patch)
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            code = guard.main(["guarded", *options, "--out", str(out), "--", "fixture"])
+        self.result = json.loads((out / "result.json").read_bytes())
+        self.case.assertEqual(code, self.result["exit"])
+        return self
+
+    # Model Popen on the base. Both paths must reach the same injected waitpid.
+    def _collect(self, flags):
+        self.legacy.append(flags)
+        if self.returncode is None:
+            try:
+                pid, status = self.waitpid(self.pid, flags)
+            except ChildProcessError:
+                self.returncode = 0
+            else:
+                if pid == self.pid:
+                    self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def poll(self):
+        return self._collect(os.WNOHANG)
+
+    def wait(self, timeout=None):
+        code = self._collect(0 if timeout is None else os.WNOHANG)
+        if code is None:
+            raise subprocess.TimeoutExpired(["fixture"], timeout)
+        return code
+
+
 class SealGuard(unittest.TestCase):
 
     def setUp(self):
@@ -313,6 +726,231 @@ class SealGuard(unittest.TestCase):
     def guarded(self, evidence, code):
         return rc.main(["guarded", "--out", str(evidence), "--",
                         sys.executable, "-B", "-c", code])
+
+    def _guard_case(self, mode, answers, *, startup="ready", finish=None, probe=None, **script):
+        child = _GuardChild(self, answers, probe, mode=mode, startup=startup, **script)
+        return child.run(rc, self.root, self.scratch.resolve() / uuid.uuid4().hex, finish)
+
+    def _order(self, child, events):
+        child.verify()
+        if child.private:
+            proof = "write last publish " if child.startup == "ready" else ""
+            self.assertEqual(child.order(), f"start receipt {proof}{events} finish close")
+            return
+        expected = ["start", "receipt", *events.split(), "end"]
+        if child.launch:
+            expected.append("finish")
+        self.assertEqual(child.calls, expected)
+
+    def _unverified(self, child, first, finish, *, removed=False):
+        result = child.result
+        self.assertEqual(result["exit"], 2, result)
+        self.assertIsNone(result["command_exit"])
+        self.assertTrue((result["error"] or "").startswith(first), result)
+        if finish:
+            reason = "finish raised" if finish == "raise" else "finish returned"
+            self.assertIn(reason, result["error"])
+        if "private" in result:
+            self.assertEqual(child.calls[-2:], ["finish", "close"])
+            self.assertIs(result["private"]["group_empty"], removed)
+            self.assertIs(result["private"]["removed"], removed)
+            for path in child.launch.folders:
+                self.assertEqual(path.is_dir(), not removed)
+                if removed:
+                    self.assertNotIn(str(path), result["error"])
+                else:
+                    self.assertIn(str(path), result["error"])
+
+    def test_guard_completion_and_stop_order(self):
+        for mode, raw in (("strict", 0), ("barrier", None)):
+            child = self._guard_case(mode, "exit+term", startup="pending")
+            self.assertNotIn("SIGTERM:B", child.calls, "signal to reused group B")
+            self._order(child, "poll")
+            self.assertEqual((child.result["command_exit"], child.result["signal"],
+                              child.result["exit"]), (raw, signal.SIGTERM, 143))
+
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected start")):
+            self.assertIsNone(rc._bounded_child(["fixture"], {}, [signal.SIGTERM], self.scratch))
+
+        for answers, events, raw in (
+            ("negative", "poll", -signal.SIGTERM),
+            ("tick+term exit", "poll poll", 0),
+            ("tick+term running exit", "poll poll SIGTERM:A poll", 0),
+            # A final poll before KILL cannot substitute for either wait step.
+            ("tick+term running running running exit", "poll poll SIGTERM:A poll sleep poll sleep poll", 0),
+            ("tick+term running near exit", "poll poll SIGTERM:A poll sleep poll", 0),
+            ("tick+term running grace exit", "poll poll SIGTERM:A poll poll", 0),
+            ("tick+term running grace running killed", "poll poll SIGTERM:A poll poll SIGKILL:A wait",
+             -signal.SIGKILL),
+        ):
+            with self.subTest(answers=answers):
+                child = self._guard_case("strict", answers)
+                self._order(child, events)
+                self.assertEqual((child.result["command_exit"], child.result["exit"]), (raw, 143))
+                self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in answers else None)
+
+    def test_guard_tracks_before_receipt(self):
+        for mode in ("private", "barrier"):
+            for startup, answers, events in (
+                ("receipt", "exit", "poll"),
+                ("receipt+term", "running killed", "poll SIGKILL:A wait"),
+            ):
+                for finish in ("return", "raise"):
+                    with self.subTest(mode=mode, startup=startup, finish=finish):
+                        child = self._guard_case(mode, answers, startup=startup, finish=finish)
+                        self.assertEqual(child.pid_at_receipt, child.pid, "PID not set before receipt")
+                        if mode == "private":
+                            self.assertNotIn("wait without a limit", child.forbidden)
+                            self.assertTrue(child.result["private"]["removed"],
+                                            "folders remain after a known end")
+                            events = ("look SIGKILL:A " + ("look " if "+" in startup else "")
+                                      + "before collect after")
+                        self._unverified(child, "receipt refused", finish, removed=child.private)
+                        self._order(child, events)
+                        self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in startup else None)
+
+        for startup in ("memory+term", "memory"):
+            for mode, finish in (("barrier", None), ("barrier", "return"), ("barrier", "raise"), ("strict", None)):
+                with self.subTest(mode=mode, startup=startup, finish=finish):
+                    child = self._guard_case(mode, "exit", startup=startup, finish=finish)
+                    if mode == "barrier":
+                        self.assertEqual(child.pid_at_receipt, child.pid, "PID not set before receipt")
+                    else:
+                        self.assertIsNone(child.launch)
+                    self._unverified(child, "MemoryError", finish)
+                    if finish is None:
+                        self.assertEqual(child.result["error"], "MemoryError")
+                    self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in startup else None)
+                    self._order(child, "poll")
+
+    def test_guard_refuses_ignored_sigchld(self):
+        import seal_barrier as barrier
+
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGCHLD, signal.SIGHUP, signal.SIGINT)}
+        try:
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGCHLD):
+                signal.signal(sig, signal.SIG_IGN)
+            out = self.scratch / "real"
+            with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start, \
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    code = self.guarded(out, "raise SystemExit(3)")
+                except SystemExit as exc:
+                    self.assertEqual(exc.code, 2)
+                else:
+                    self.assertFalse(start.called, f"real command started with SIGCHLD ignored, result {code}")
+                    self.fail("expected a parser refusal")
+                start.assert_not_called()
+                self.assertIn("SIGCHLD", err.getvalue())
+                self.assertFalse(out.exists())
+
+            for handler in (signal.SIG_IGN, lambda *_: None):
+                signal.signal(signal.SIGCHLD, handler)
+                for options in ([], ["--barrier", "--quiet-project", "fixture"], ["--private"]):
+                    with self.subTest(handler=handler, options=options):
+                        out = self.scratch / uuid.uuid4().hex
+                        with mock.patch.object(barrier, "preflight") as preflight, \
+                             mock.patch.object(subprocess, "Popen", side_effect=AssertionError("started")), \
+                             contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as ex:
+                            rc.main(["guarded", *options, "--out", str(out), "--", "fixture"])
+                        self.assertEqual(ex.exception.code, 2)
+                        self.assertIn("SIGCHLD", err.getvalue())
+                        preflight.assert_not_called()
+                        self.assertFalse(out.exists())
+                        self.assertEqual(signal.getsignal(signal.SIGCHLD), handler)
+                        for sig in (signal.SIGHUP, signal.SIGINT):
+                            self.assertEqual(signal.getsignal(sig), signal.SIG_IGN)
+        finally:
+            for sig, handler in saved.items():
+                signal.signal(sig, handler)
+
+    def test_guard_lost_child_status(self):
+        loss = "child status lost"
+
+        def check(mode, answers, events, *, startup="ready", first=loss, finish=None, probe=None):
+            child = self._guard_case(mode, answers, startup=startup, finish=finish, probe=probe)
+            self.assertEqual(child.result["exit"], 2, f"lost status accepted: {child.result}")
+            self._unverified(child, first, finish)
+            self.assertIn(loss, child.result["error"])
+            if startup != "timeout":
+                self.assertNotIn("barrier startup timeout", child.result["error"])
+            self.assertEqual(child.result.get("signal"), signal.SIGTERM if "+" in answers else None)
+            self.assertNotEqual(child.returncode, 0)
+            if child.limit:
+                self.assertNotIn("wait without a limit", child.forbidden)
+            if child.private:
+                events = events.replace("poll", "look").replace("wait", "look")
+                if startup == "timeout":
+                    events = "look"
+            self._order(child, events)
+
+        # Run the false-success control first, without a signal or a secondary error.
+        check("strict", "lost", "poll")
+        for mode in ("strict", "barrier", "private"):
+            for answers, events in (
+                ("lost+term", "poll"),
+                ("other", "poll"),
+                ("error", "poll"),
+                ("stopped", "poll"),
+                ("tick+term lost", "poll poll"),
+                ("tick+term running lost", "poll poll SIGTERM:A poll"),
+                ("tick+term running grace lost", "poll poll SIGTERM:A poll poll"),
+                ("tick+term running grace running lost", "poll poll SIGTERM:A poll poll SIGKILL:A wait"),
+            ):
+                with self.subTest(mode=mode, answers=answers):
+                    check(mode, answers, events)
+            if mode == "strict":
+                continue
+            for finish in (None, "return", "raise"):
+                with self.subTest(mode=mode, finish=finish):
+                    check(mode, "lost", "poll", finish=finish)
+                with self.subTest(mode=mode, finish=finish, startup="pending"):
+                    check(mode, "lost+term", "poll", startup="pending", finish=finish)
+                with self.subTest(mode=mode, finish=finish, startup="receipt"):
+                    check(mode, "lost", "poll", startup="receipt", first="receipt refused", finish=finish)
+            for startup in ("pending", "late"):
+                with self.subTest(mode=mode, startup=startup):
+                    check(mode, "lost", "poll", startup=startup)
+            for startup, first in (("receipt", "receipt refused"), ("wrong", "incomplete barrier startup checks")):
+                with self.subTest(mode=mode, after_kill=startup):
+                    check(mode, "running lost", "poll SIGKILL:A wait", startup=startup, first=first)
+            for probe in ("gone", "present", "denied"):
+                with self.subTest(mode=mode, probe=probe):
+                    check(mode, "lost", "SIGKILL:A poll", startup="timeout",
+                          first="barrier startup timeout", probe=probe)
+
+        timeout = "barrier startup timeout"
+        for denied in (False, True):
+            for ended in (False, True):
+                with self.subTest(kill_denied=denied, ended=ended):
+                    child = self._guard_case("barrier", "near killed" if ended else "grace forever",
+                                             startup="timeout", probe="gone", deny_kill=denied)
+                    self.assertNotIn("wait without a limit", child.forbidden)
+                    self.assertEqual(child.result["exit"], 2)
+                    self.assertIsNone(child.result["command_exit"])
+                    self.assertEqual(child.kills, 1)
+                    self.assertAlmostEqual(child.now - child.times["SIGKILL:A"][0], 10)
+                    if ended:
+                        self.assertEqual(child.result["error"], timeout)
+                        self._order(child, "SIGKILL:A poll sleep poll probe")
+                    else:
+                        self.assertEqual(child.result["error"],
+                                         timeout + "; child did not end within 10 s after KILL attempt")
+                        self.assertNotEqual(child.returncode, 0)
+                        self._order(child, "SIGKILL:A poll")
+
+        for reply, stop in (("present", True), ("denied", True), ("denied", False)):
+            with self.subTest(group=reply, stop=stop):
+                child = self._guard_case("barrier", "killed", startup="timeout", probe=reply,
+                                         injection="stop-probe" if stop else None)
+                result = child.result
+                if stop:
+                    self.assertEqual(result["exit"], 2, "a stop cleared the group failure")
+                    self.assertEqual(result["signal"], signal.SIGTERM)
+                self.assertIn(timeout, result["error"] or "", "a refused question replaced the timeout text")
+                self.assertEqual(result["exit"], 2)
+                self.assertIsNone(result["command_exit"])
+                self._order(child, "SIGKILL:A poll probe")
 
     def test_guarded_keeps_command_exit(self):
         for code in (0, 3):
@@ -3071,7 +3709,7 @@ class TestingDoc(unittest.TestCase):
 
 class PageToolchainRecipe(unittest.TestCase):
     RECIPE = Path(__file__).resolve().parents[1] / "release-check.Dockerfile"
-    BASE_SHA256 = "5ac9796fa9ca56d64dc5462f892b71b4e7e6cc4e24606031b2ed1c685b0f5d07"
+    BASE_SHA256 = "a89e79707b53f3b3d1f7ab93dc90622074453ddec8dc2d550cca76cd7bd47b69"
     TARBALLS = (
         ("playwright.tgz", "https://registry.npmjs.org/playwright/-/playwright-1.62.1.tgz",
          "0M+L3LAD8/nm554LOla9Ayx0j0tmFZ0FBcoQ7F1VuVHpM/XpiC8RcDzBQB8W5+hA8L22THxELzeF+2WcUzvcLg=="),
@@ -3085,6 +3723,14 @@ class PageToolchainRecipe(unittest.TestCase):
         ("amd64", "https://cdn.playwright.dev/builds/cft/151.0.7922.34/linux64/chrome-headless-shell-linux64.zip",
          "3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14"),
     )
+
+    def test_first_layer_installs_and_runs_ps(self):
+        first = re.search(r"(?m)^RUN (?:.*\\\n)*.*$", self.RECIPE.read_text())[0]
+        steps = [" ".join(step.split()) for step in first.replace("\\\n", " ").split("&&")]
+        self.assertEqual(steps[1:3], [
+            "apt-get install -y --no-install-recommends git bash zsh openssh-client procps",
+            "/bin/ps -ww -U 0 -o pid=,args=",
+        ])
 
     def test_page_toolchain_urls_each_once(self):
         text = self.RECIPE.read_text()

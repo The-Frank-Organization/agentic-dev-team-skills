@@ -500,7 +500,8 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
         self.assertEqual(delivery, FILES[-1])
         counts = {MODULE: 3, "tools.adapters.tests.test_shell_lex": 8,
                   "test_kit_requirements": 4, "relay_engine.tests.test_no_bridge_runtime": 18,
-                  "relay_engine.tests.test_store_create_request": 26, SERVICE: 171, JOIN: 62}
+                  "relay_engine.tests.test_store_create_request": 26,
+                  "relay_engine.tests.test_provisioning_claim": 26, SERVICE: 171, JOIN: 62}
         import fnmatch
         modules = (
             MODULE, "tools.adapters.tests.test_shell_lex", "test_kit_requirements",
@@ -515,9 +516,11 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
             "relay_engine.tests.test_checkout_route",
             "relay_engine.tests.test_xproject_answer_entry",
             "relay_engine.tests.test_queue_ingest",
+            "relay_engine.tests.test_provisioning_claim",
             SERVICE, JOIN,
         )
         for module in modules:
+            self.assertIn(module, self.host.APPROVED.keys())
             row = self.host.APPROVED[module]
             self.host.check_row(module, row)
             files = git(ROOT, "ls-files", "-z", "--", *row.patterns).split("\0")
@@ -553,6 +556,7 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
             "relay_engine.tests.test_checkout_route",
             "relay_engine.tests.test_xproject_answer_entry",
             "relay_engine.tests.test_queue_ingest",
+            "relay_engine.tests.test_provisioning_claim",
             SERVICE, JOIN,
         })
         path = self.repo / FILES[1]
@@ -570,6 +574,75 @@ checks['validate_plugin_metadata']('adt-orchestrator', plugin)
             self.assertEqual(row["blob"], git(self.repo, "rev-parse", "HEAD:" + row["path"]))
             self.assertEqual(stat.S_IMODE(staged.stat().st_mode),
                              0o755 if row["path"] == FILES[1] else 0o644)
+
+    def test_px39_provisioning_claim_row(self):
+        module = "relay_engine.tests.test_provisioning_claim"
+        self.assertIn(module, self.host.APPROVED.keys())
+        row = self.host.APPROVED[module]
+        names = (module, "relay_engine.api_provisioning_service", "relay_engine.api_writer",
+                 "relay_engine.provisioning_cli", "relay_engine.tests.test_api_relay_read",
+                 "relay_engine.tests.relay_reads_fixtures")
+        origins = tuple((name, "tools/" + name.replace(".", "/") + ".py") for name in names)
+        patterns = ("tools/relay_engine/*", "tools/adapters/*.py", "tools/adt",
+                    "tools/adt-operator-check", "tools/relay")
+        warnings = (("PYTHONWARNINGS", "error::ResourceWarning"),)
+        self.assertEqual(row, self.host.Row(origins[0][1], patterns, origins, warnings, ()))
+
+        # Keep the reviewed post-K27 order independent of the runner's discovery.
+        expected = [module + "." + name for name in (
+            "ClaimTests.test_adt_seat_group_claim_success",
+            "ClaimTests.test_claim_actor_is_new_occupant",
+            "ClaimTests.test_claim_checks_before_rules",
+            "ClaimTests.test_claim_held_route",
+            "ClaimTests.test_claim_post_commit_delete_fault_keeps_success",
+            "ClaimTests.test_claim_role_mismatch_precedes_occupied_rules",
+            "ClaimTests.test_claim_rule5_index_order",
+            "ClaimTests.test_claim_rules",
+            "ClaimTests.test_migrated_vacant_top_seat_claimed",
+            "ClaimTests.test_new_team_refuses_every_existing_team",
+            "ClaimTests.test_rule4_clock_set_back",
+            "ClaimTests.test_rule4_ten_minute_boundary_on_fixed_clock",
+            "ClaimTests.test_rule5_signed_in_before_replaces_at_once",
+            "ClaimTests.test_run_seat_claim_success",
+            "CreateRouteFaultTests.test_foreign_pointer_stays_internal",
+            "CreateRouteFaultTests.test_held_route_stays_internal",
+            "CreateRouteFaultTests.test_join_fault_stays_internal",
+            "CreateRouteFaultTests.test_other_mapped_cause_stays_internal",
+            "CreateRouteFaultTests.test_read_raise_reports_one_diagnostic",
+            "CreateRouteFaultTests.test_seal_read_fault_stays_internal",
+            "CreateRouteFaultTests.test_seal_unreadable_folder_stays_internal",
+            "CreateRouteFaultTests.test_seal_unusable_after_link_stays_internal",
+            "CreateRouteFaultTests.test_seal_unusable_unbound_unavailable",
+            "CreateRouteFaultTests.test_store_reverted_pointer_bound_stays_internal",
+            "CreateRouteFaultTests.test_store_reverted_refused",
+            "CreateRouteFaultTests.test_unmapped_records_cause_stays_internal",
+        )]
+        tree = git(ROOT, "rev-parse", "HEAD^{tree}")
+        plan = dict(run="px39", start=1, folder=str(self.home), tree=tree, cap=1200, slots=[])
+        self.host.prepare(plan, ROOT, {module: 26}, self.host.APPROVED)
+        slot, = read(self.home / "plan.json")["slots"]
+        self.assertEqual(read(self.home / "1/input.json"), slot)
+        self.assertEqual(slot["origins"], {name: "/source/" + path for name, path in origins})
+        self.assertEqual(slot["env"], dict(warnings))
+        self.assertEqual(slot["differences"], [])
+        self.assertEqual(slot["count"], 26)
+        self.assertEqual(slot["ids"], expected)
+
+        def results(ids):
+            return dict(origins=slot["origins"], loaded=ids, outcomes=[[name, "pass"] for name in ids])
+
+        self.assertEqual(self.host.test_result(slot, results(expected)), 0)
+        # Both lists in each result agree with each other, but differ from the staged IDs.
+        added = module + ".ClaimTests.test_new_team_refuses_every_existing_team"
+        stale = expected.copy()
+        stale.remove(added)
+        renamed = expected.copy()
+        renamed[expected.index(added)] = added + "_renamed"
+        for case, ids, count in (("pre-K27", stale, 25), ("renamed", renamed, 26)):
+            with self.subTest(case=case):
+                self.assertEqual(len(ids), count)
+                with self.assertRaisesRegex(ValueError, "^wrong test IDs$"):
+                    self.host.test_result(slot, results(ids))
 
     def test_guard_files_come_from_the_running_checkout(self):
         (self.repo / "tools/release-check.py").write_text("raise AssertionError\n")

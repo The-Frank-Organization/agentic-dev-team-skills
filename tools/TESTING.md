@@ -16,6 +16,16 @@ Run every test through a guarded runner on every host.
 Use `release-check.py batch` for a batch stage and `release-check.py full` for a full leg.
 For a bounded run on debianHome, the main Mac or the Mac mini, use `PYTHONDONTWRITEBYTECODE=1 python3 -B tools/release-check.py guarded --out DIR -- COMMAND...`.
 On debianHome, invoke the wrapper through `remote-run` so the metadata comes from the account that runs the tests.
+`remote-run` sets a long `TMPDIR`, and a test that opens a Unix socket below it can fail with `AF_UNIX path too long`.
+For tests on debianHome, make a short private folder with `mktemp -d /tmp/adt.XXXXXX` in the remote command and set `TMPDIR` to it.
+Before the first test, measure the resolved path of this folder plus the longest socket name of the selected tests.
+Count the bytes, and include each folder that a test makes itself.
+Linux permits 107 bytes and macOS permits 103 bytes.
+Do not measure only one socket of a module: in `test_identity_matrix` the longest name needs 34 bytes below `TMPDIR`, and the first one needs 25.
+Check the free space of `/tmp` first, because it is small on debianHome.
+Keep `--out` and all evidence in the folder that `remote-run` assigns.
+After the run, remove the short folder with `rmdir`.
+If it is not empty, keep it and report it.
 Choose a new evidence directory outside the approval-seal folder.
 Except with `--private`, the runner records metadata only before and after the tests.
 It never opens files in the seal folder and never lists `keys`.
@@ -58,6 +68,13 @@ The test never names the native package, so a missing one shows as tsc failing, 
 `$ADT_TOOLCHAINS` replaces the default folder rather than adding to it, and an empty value resolves to the current directory.
 Without the toolchains `test_api_schema` fails or errors; no other test module needs them.
 The linux leg installs the same versions, with pinned digests, in its image (`tools/release-check.Dockerfile`), so only the mac leg and a contributor's machine need a local install.
+The copy that `remote-run` makes has no Git history.
+These five engine modules read commit `cbc8f07` and fail in such a copy: `test_finding_tags`, `test_fold_contract`, `test_history_audit`, `test_judgment_store` and `test_routed_notice`.
+Run them in a checkout with full history on this Mac, natively or in the container form of "Kit tests and plugin checks" below.
+A container program that clears the environment also removes the settings of the image.
+Set `ADT_TOOLCHAINS=/opt/adt-toolchains` again before `test_api_schema`.
+Before you assign a host, compare what each module needs with what the host has: Git history, the pinned toolchains, `ps`, a folder with a default ACL and a private account home.
+A module that fails because one of these is missing gets no credit, and its record stays.
 The Linux image also carries Playwright and playwright-core 1.62.1 and Chromium headless shell 151.0.7922.34 (revision 1234) at `/opt/adt-toolchains/page-toolchain-1.62.1`, with npm tarballs checked against their SHA-512 integrity values and browser archives pinned by architecture to SHA-256 values measured for this image.
 After any change to the API registry, its definitions or `tools/generate-api.py` itself, run `python3 -B tools/generate-api.py --write` first and `python3 -B tools/generate-plugins.py` second, because the plugin generator copies the four generated API files into `plugins/`; in the other order the plugin copies stay stale and `generate-plugins.py --check` fails.
 `python3 -B tools/generate-api.py --check` verifies the generated files without writing them.
@@ -65,6 +82,94 @@ After any change to the API registry, its definitions or `tools/generate-api.py`
 Run the release runner's own tests (they need Docker):
 
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools python3 -B tools/release-check.py guarded --out "$HOME/.cache/adt-runner-proof-<run>" -- python3 -B -m unittest discover -s tools/release_check_tests -v
+
+### Checks on two hosts before the release
+
+For a module in `tools/host_coverage.json`, a complete run on debianHome and the named tests on this Mac can replace the complete run on this Mac.
+Use this for a combined integration and for the combined tree before a pull request, if the order selects the row before the first run.
+Do not use it for `full`, a release check or a plan that was locked before this rule.
+
+1. Run `python3 -B tools/release_check_integration.py plan --reference COMMIT --module MODULE --linux-out DIR --out OUT` in the clean checkout of the candidate.
+   DIR is a new folder on debianHome, in the folder that `remote-run` assigns and outside the copy of the source.
+   The order names COMMIT, the reference. This is a commit with an accepted complete run of the module on this Mac.
+   The command refuses the row if a path in `full_on_mac` differs from the reference, or if there is no reference.
+   If it refuses, or if you are not sure about a change, select the complete run of the module on this Mac and leave this procedure.
+   The order names the digest that the command prints.
+2. Run the three printed commands once, each on its host and in the printed order.
+   Start the next command only after exit 0.
+   Each command uses `guarded` without `--barrier` and without `--private`.
+   On debianHome it runs the complete module, on this Mac the names in `mac` and then the names in `mac_support`.
+   At its end, each command also shows that no process of the run remains.
+3. Copy DIR unchanged from debianHome to `OUT/linux`, without a second folder level.
+   Do not use `remote-run --pull`, because it writes into the checkout.
+4. Run `python3 -B tools/release_check_integration.py check --plan DIGEST --reference COMMIT --linux-close DIGEST --out OUT`.
+   The plan digest and the reference are in the order.
+   The other digest is in the output of the command on debianHome.
+   Accept the row only with exit 0.
+
+The printed commands for this Mac set a soft limit of 256 open files, because one test checks that the limit grows.
+The hard limit must permit 2048 open files.
+A failure on one host is a failure of the row.
+Do not repeat it and do not replace it with a run on the other host.
+A result of `isolated` or `--private` gives no credit here.
+Some faults on macOS can first show in the release check, because the other tests of the module run only on debianHome.
+
+### Review command output
+
+Before a run, compare the reader with saved successes and failures for the same command and host when available.
+For missing samples or changed inputs, check the source, including called programs and host conditions.
+Record any gaps.
+Check stdout and stderr separately, including the driver's start and completion lines.
+Match each test ID once in order, including any second header line from its docstring.
+Check the producer, order and count of diagnostics within each stream, including text between `...` and `ok`.
+Assign a diagnostic to a test method only when the evidence identifies that method.
+Never infer the method from the relative arrival times of buffered stdout and stderr.
+Check variable fields against their source and limits.
+
+Keep the exact summary, exit, guard, seal, source and cleanup checks.
+Stop for unexpected failures, warnings, exceptions or resource changes.
+Report unknown output separately from test failures and retain all reasons.
+Withhold credit until the output is explained and the applicable checks pass.
+Preserve both streams and the original verdict.
+Compare the saved records with the source before anyone orders another run.
+An output review cannot override a required check or authorize a repeat.
+
+Keep every required host check and both complete release legs.
+For unknown effects, select full coverage before the run.
+Use only the output forms approved for the command.
+Match each test ID and any recorded short description to one header.
+Require exactly one final `ok` for each passing test.
+It follows the last header separator or stands alone after the required diagnostic output.
+Reject a missing, repeated or unassigned result.
+Reject missing or misplaced diagnostics, warnings, tracebacks and extra output in a split check.
+For combined logs, never infer the producer from the position of buffered output.
+Do not repeat a passing test solely to correct a reader.
+
+### Schedule development runs
+
+Follow the approved plan, timer and run order.
+A scheduling rule does not authorize a run or prove isolation.
+Identify the resources each job uses and check for conflicts before it starts.
+Use one immutable source per job, separate worktrees and private paths.
+Never sync into a running job or change a shared worktree during a run.
+Run independent jobs concurrently within the four-worker limit.
+Keep private reviews and independent work active during strict runs unless a dependency or the approved protocol prevents them.
+
+For a verified private guard, independent Debian job or isolated Docker job, omit the global wait and seat notices.
+Do not reserve the Mac or its approval records for these jobs.
+Check the outer command even when the tests start containers.
+On this Mac, `guarded` without `--private` or `--barrier` compares approval metadata before and after the tests.
+Treat it as a strict native guard.
+Reserve shared Git only for conflicting writes.
+Reserve only the Docker resources that conflict.
+Name each conflicting resource and arrange a direct handoff with its owner.
+For strict native guards, exclude changes to approval records and keep all required checks.
+If an approved plan or fixed timer requires more, report the exact clause once.
+Follow that clause until an explicit correction applies.
+
+Keep all host restrictions, commands, admission checks, evidence, failure stops and cleanup checks.
+Keep each command's records and verify closure even when commands share one interval.
+Keep both complete release legs.
 
 ## Approval protection for a bounded Mac run
 
@@ -167,6 +272,7 @@ Each run has its own account home with its own approval folder below `/private/t
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tools "$PY" -B tools/release-check.py guarded --private --out "$OUT" -- "$PY" -B -m unittest -v relay_engine.tests.test_catalogue.TestCatalogue.test_catalogue_opens_wal </dev/null
 
 Set `PY` as described above and use it in both places.
+Use a Python interpreter with `os.waitid` and its exit constants for `--private`.
 The guard refuses another path to the same interpreter.
 Set `OUT` to a new folder outside the account's approval folder and its `.adt` folder.
 Its path must not contain a symbolic link.
@@ -188,9 +294,43 @@ Then read the cause on standard error.
 The `private` record in `result.json` gives the row, macOS build, checks, profile digest, worker folder and cleanup.
 There is no `seal-before.json`, `seal-after.json` or `seal_difference`, because the guard does not look at the account's folder.
 So a private result cannot replace a required strict check, an integrated candidate or a release check.
-Exit 2 can also mean that a process of the test stayed or that the worker folder was not removed.
-The record then names the folder.
+The guard checks the group before it collects the child.
+After collection, only "no such process" proves the group empty.
+If the guard cannot prove this after a start attempt, it exits with code 2 and names the folders it kept.
+
+After a stop or a startup error, the guard can need up to 34 seconds to finish.
+Allow more than 34 seconds before a supervisor stops the guard.
+Exit 2 also applies if a process survived the grace period or the guard could not remove a folder.
 Before you add a name to `PRIVATE`, review its files, imports, child processes and account lookups.
+
+### A private test with a detached child
+
+For each new name, check the source for starts outside the test group.
+A child in another session can outlive a green test.
+An undeclared detached child can still leave exit 0, as `test_private_detached_descendant_stays_denied` shows.
+The sandbox continues to deny that child access to the protected folders.
+
+For a declared custodian, list the exact stages in order on its row.
+The fixture records one start and passes a shared lock to the child.
+Only a successful retirement after a real wait permits the fixture to record the PID and exit code.
+Each session leader records its own account check and stage.
+The guard compares the stages with the row and the PID with the wait record.
+A free lock alone cannot prove that the child ended.
+
+After GO the guard must verify that the original group is empty.
+It must also get an exclusive lock and verify both original files before removal.
+A row without a custodian requires empty files.
+An incomplete proof gives exit 2 and leaves the worker folders in place.
+The result keeps the original command status and any signal.
+
+Read `private.custody` in `result.json`.
+Each file record includes at most 65536 bytes in `raw`, mapped one byte per character with Latin-1.
+For an unknown fixture, a folder can remain without a known name.
+For a known fixture, only a missing path gives `named, gone`.
+A failed metadata check gives `named, unchecked`.
+The guard never removes that fixture.
+After independent verification that no child can use a retained folder, a person can remove the exact named folder by hand.
+Do not infer a folder name from raw records.
 
 ## Isolated Linux development checks
 
@@ -280,6 +420,13 @@ The second column names what the Linux run does not prove.
 | `test_checkout_route` | macOS sync calls, the process start and boot value from macOS calls |
 | `test_xproject_answer_entry` | macOS sync calls, the volume UUID |
 | `test_queue_ingest` | macOS sync calls |
+| `test_provisioning_claim` | macOS disk sync calls and SQLite full sync settings |
+
+For `test_provisioning_claim`, check all 26 names in order, including `ClaimTests.test_new_team_refuses_every_existing_team`.
+Run the 26 tests serially in one process in one private container for this module.
+Keep its `/tmp`, `HOME` and `XDG_RUNTIME_DIR` private.
+Two tests temporarily change `fixture.PROJECT`.
+Keep both clients in the claim race and the full native Mac checks.
 
 `test_seal_secret_messages` runs other test modules inside its one test.
 They get no separate credit.
@@ -655,6 +802,7 @@ The rows were measured on the tree against the v3 test audit's reverse map.
 - `tools/relay_engine/errors.py`, `tools/relay_engine/strings.py` → `test_errors`, `test_strings_gate`, `test_api_registry`
 - `tools/relay-engine-fixtures/**` → `test_bootstrap_tools`, `test_draft_shape`, `test_draft_shape_admission`, `test_draft_shape_lint`, `test_finding_tags`, `test_fold_contract`, `test_history_audit`, `test_human_gate`, `test_jcs`, `test_judging`, `test_judging_agreement`, `test_lint_relay_root_record`, `test_migrate`, `test_plan_contract`, `test_plan_shape_warnings`, `test_projections`, `test_root_lint_corrections`, `test_routed_notice`, `test_rules_order`, `test_show_diagnostics`
 - `tools/measure-plan-shape.py` → `test_plan_shape_warnings`
+- `tools/relay_engine/tests/test_api_service.py`, `tools/host_coverage.json` → `tools/release_check_tests/test_integration.py`
 - `README.md`, `llms-install.md`, every other README.md outside the top-level plugins and docs folders and outside any folder whose name starts with a dot, `CHANGELOG.md`, `tools/TESTING.md`, `tools/check-generate-plugins.py` → `tools/kit_tests`
 
 Notes on the entries:

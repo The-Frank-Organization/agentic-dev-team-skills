@@ -228,6 +228,61 @@ def seal_guard(out, outcome=None):
             raise
 
 
+class Unverified(SetupError):
+    """The guard cannot verify its child or the child's exit status."""
+
+
+class _Child:
+    """Collect only our child. Popen can report success when waitpid loses it."""
+
+    def __init__(self, process: subprocess.Popen):
+        self.process = process
+        self.pid = process.pid
+        self.lost = False
+
+    @property
+    def returncode(self) -> int | None:
+        return self.process.returncode
+
+    def _collect(self, flags):
+        if self.returncode is not None:
+            return self.returncode
+        try:
+            pid, status = os.waitpid(self.pid, flags)
+            if pid == 0 and flags == os.WNOHANG:
+                return None
+            if pid == self.pid:
+                self.process.returncode = os.waitstatus_to_exitcode(status)
+                return self.returncode
+        except (OSError, ValueError):
+            # A stopped child has no exit code either.
+            pass
+        self.give_up("child status lost")
+        return self.returncode
+
+    def give_up(self, reason):
+        self.lost = reason
+        # Prevent a second collection on context exit or in Popen.__del__.
+        # This value never leaves the guard.
+        self.process.returncode = 1
+
+    def poll(self) -> int | None:
+        return self._collect(os.WNOHANG)
+
+    def wait(self, timeout: float | None = None) -> int:
+        if timeout is None:
+            return self._collect(0)
+        deadline = time.monotonic() + timeout
+        while True:
+            code = self.poll()
+            if code is not None:
+                return code
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(self.process.args, timeout)
+            time.sleep(min(0.01, remaining))
+
+
 def _bounded_child(command, environ, pending, out, launch=None):
     if pending:
         return None
@@ -235,37 +290,62 @@ def _bounded_child(command, environ, pending, out, launch=None):
     if launch is not None:
         start = launch.start
         launch.begin()
-    with subprocess.Popen(start, env=environ, start_new_session=True) as child:
+    with subprocess.Popen(start, env=environ, start_new_session=True) as process:
+        child = _Child(process)
+        recorded = False
         try:
             # start_new_session makes the child's PID its process group ID.
             receipt = {"pid": child.pid, "pgid": child.pid, "argv": command}
             if launch is not None:
+                launch.pid = child.pid
                 receipt["start"] = start
             _write_json(out / "guarded-child.json", receipt)
+            recorded = True
             if launch is not None:
                 launch.wait_for_checks(child, pending)
-        except BaseException:
-            if child.returncode is None:
+        except BaseException as problem:
+            first = str(problem) or type(problem).__name__
+            if child.poll() is None:
                 _signal(child.pid, signal.SIGKILL, group=True)
+            child.wait()
+            if child.lost:
+                raise Unverified(f"{first}; {child.lost}") from problem
+            if not recorded:
+                raise Unverified(first) from problem
             raise
-        while not pending:
+        while child.returncode is None and not pending:
             try:
-                code = child.wait(timeout=POLL_SECONDS)
+                child.wait(timeout=POLL_SECONDS)
             except subprocess.TimeoutExpired:
                 continue
-            if not pending:
-                return code
-        _signal(child.pid, pending[0], group=True)
-        try:
-            return child.wait(timeout=KILL_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            _signal(child.pid, signal.SIGKILL, group=True)
-            return child.wait()
+        # Once collected, the group number can already belong to another child.
+        if child.returncode is None and child.poll() is None:
+            _signal(child.pid, pending[0], group=True)
+            try:
+                child.wait(timeout=KILL_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                if child.poll() is None:
+                    _signal(child.pid, signal.SIGKILL, group=True)
+                    child.wait()
+        if child.lost:
+            raise Unverified(child.lost)
+        return child.returncode
+
+
+def _finish_launch(launch, failure, unverified):
+    try:
+        final = launch.finish()
+    except (OSError, ValueError) as problem:
+        final = str(problem)
+    if unverified and final:
+        return f"{failure}; {final}"
+    return final or failure
 
 
 def _run_barrier(barrier, out, quiet, command, environ, pending):
     launch = barrier.Launch(out, quiet)
     code = failure = seal_error = None
+    unverified = False
     changes = []
     try:
         _seal_output(out)
@@ -275,11 +355,9 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
             code = _bounded_child(command, launch.env, pending, out, launch)
         except (OSError, ValueError, SetupError) as problem:
             failure = str(problem)
+            unverified = isinstance(problem, Unverified)
         finally:
-            try:
-                failure = launch.finish() or failure
-            except (OSError, ValueError) as problem:
-                failure = str(problem)
+            failure = _finish_launch(launch, failure, unverified)
             after = _seal_snapshot(out, "after")
         changes = barrier.foreign_changes(before, after, quiet)
     except (OSError, SetupError) as problem:
@@ -288,8 +366,9 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
         seal_error = dict(kind=kind, message=str(problem))
 
     signum = pending[0] if pending else None
-    # Cases 8 and 9 keep the guard signal unless the final exec failed.
-    if signum and not launch.report["checks"] and not launch.exec_failed:
+    # A stop before the checks cannot clear an exec, status or group failure.
+    if (signum and not launch.report["checks"] and not launch.exec_failed
+            and not unverified and not launch.group_failed):
         failure = None
     result = barrier.decision(code, signum, launch.report["checks"], failure, changes)
     result.update(argv=command, start=launch.start, barrier=launch.report)
@@ -299,6 +378,34 @@ def _run_barrier(barrier, out, quiet, command, environ, pending):
         print(f"release-check guarded: {result['error']}", file=sys.stderr)
     _write_json(out / "result.json", result)
     return result["exit"]
+
+
+def _private_child(command, launch, pending, out):
+    if pending:
+        return None
+    launch.begin()
+    launch.attempted = True
+    process = subprocess.Popen(launch.start, env=launch.env, start_new_session=True)
+    child = _Child(process)
+    launch.hold(child)
+    # A Popen context would collect the leader before the group decision.
+    try:
+        try:
+            receipt = dict(pid=child.pid, pgid=child.pid, argv=command, start=launch.start)
+            _write_json(out / "guarded-child.json", receipt)
+            launch.wait_for_checks(child, pending)
+        except BaseException as problem:
+            first = str(problem) or type(problem).__name__
+            if not child.lost:
+                try:
+                    launch.abort()
+                except (OSError, ValueError) as cleanup:
+                    first = f"{first}; {cleanup}"
+            raise Unverified(first) from problem
+        return launch.watch(pending)
+    finally:
+        if child.returncode is None:
+            child.give_up("child status lost")
 
 
 def _run_private(barrier, out, command, environ, pending):
@@ -312,15 +419,12 @@ def _run_private(barrier, out, command, environ, pending):
     code = failure = None
     try:
         launch.prepare(command, environ)
-        code = _bounded_child(command, launch.env, pending, out, launch)
-        launch.report["end_ns"] = time.monotonic_ns()
+        code = _private_child(command, launch, pending, out)
     except (OSError, ValueError, SetupError) as problem:
-        failure = str(problem)
+        failure = str(problem) or type(problem).__name__
     finally:
         try:
-            failure = launch.finish() or failure
-        except (OSError, ValueError) as problem:
-            failure = str(problem)
+            failure = _finish_launch(launch, failure, failure is not None)
         finally:
             cleanup = launch.close()
     signum = pending[0] if pending else None
@@ -355,6 +459,8 @@ def _run_bounded(args, parser, environ):
         parser.error("--private cannot be combined with --barrier or --quiet-project")
     if args.barrier != bool(args.quiet_project):
         parser.error("--barrier and --quiet-project must be used together")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+        parser.error("guarded requires the default SIGCHLD action")
     if args.barrier or args.private:
         import seal_barrier
         try:

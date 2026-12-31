@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 import unicodedata
@@ -25,6 +26,7 @@ import uuid
 CHECKOUT = Path(__file__).resolve().parents[1]
 SANDBOX = Path("/usr/bin/sandbox-exec")
 START_LIMIT = 10
+NO_END = "child did not end within 10 s after KILL attempt"
 FIXED = {"launchctl": "/bin/launchctl", "open": "/usr/bin/open", "ssh": "/usr/bin/ssh",
          "osascript": "/usr/bin/osascript", "tmutil": "/usr/bin/tmutil"}
 
@@ -34,6 +36,7 @@ class Row:
     file: str
     digests: tuple[tuple[str, str], ...]
     starts: tuple[str, ...]
+    stages: tuple[str, ...] = ()
 
 
 APPROVED = {
@@ -54,6 +57,12 @@ PRIVATE = {
         Row("tools/relay_engine/tests/test_catalogue.py", (), ()),
     "relay_engine.tests.test_store_layout.TestStoreLayout.test_open_darwin_full_syncs":
         Row("tools/relay_engine/tests/test_store_layout.py", (), ()),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_slow_custodian_start_within_window_enables_notices":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("delay", "adt")),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_closed_channel_fails_acknowledgement_at_once":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("pass",)),
+    "relay_engine.tests.test_api_service.ApiServiceTests.test_custodian_ready_buffered_before_deadline_is_read_after_deadline":
+        Row("tools/relay_engine/tests/test_api_service.py", (), (), ("adt",)),
 }
 
 
@@ -124,6 +133,11 @@ def preflight(option="--barrier"):
         raise ValueError(prefix + "sandbox-exec is unavailable")
     if in_sandbox() is not False:
         raise ValueError(prefix + "cannot establish an unsandboxed guard")
+    if option == "--private":
+        required = ("waitid", "P_PID", "WEXITED", "WNOWAIT", "WNOHANG", "CLD_EXITED",
+                    "CLD_KILLED", "CLD_DUMPED")
+        if not all(hasattr(os, name) for name in required):
+            raise ValueError("--private requires Python with os.waitid and its exit constants")
 
 
 def quiet_projects(before, ids):
@@ -400,7 +414,51 @@ def private_profile(denied: tuple[Path, ...], own: Path, docker: DockerPaths) ->
     return "\n".join(dict.fromkeys(rules))
 
 
-def _worker_env(env, worker):
+# usercustomize runs again after exec. Record only session leaders, including
+# the test itself. The guard knows the test PID and filters that line.
+_BINDING = """
+def _bind():
+    import hashlib, json, stat, sys
+    pid = os.getpid()
+    sid = os.getsid(0)
+    if sid != pid:
+        return
+    args = sys.orig_argv[1:]
+    stage = 'other'
+    if args[:1] == ['-c'] and len(args) > 1:
+        if args[1] == 'pass':
+            stage = 'pass'
+        elif (hashlib.sha256(args[1].encode()).hexdigest() ==
+              '3a9cbf93ea58896074c0767b4ca2c86e8ce112fd19cd1c1579b69ce55783c7df'
+              and len(args) >= 4 and os.path.basename(args[2]) == 'adt'
+              and args[3] == '--private-notifier-custodian'):
+            stage = 'delay'
+    elif (len(args) >= 2 and os.path.basename(args[0]) == 'adt'
+          and args[1] == '--private-notifier-custodian'):
+        stage = 'adt'
+    account = pwd.getpwuid(os.getuid()).pw_dir == _worker_home
+    row = dict(run=_binding['run'], stage=stage, pid=pid, sid=sid,
+               account='yes' if account else 'no')
+    data = json.dumps(row, sort_keys=True).encode() + b'\\n'
+    fd = os.open(_binding['path'], os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if ((st.st_dev, st.st_ino) == (_binding['dev'], _binding['ino'])
+                and st.st_nlink == 1 and st.st_uid == os.getuid()
+                and st.st_mode == stat.S_IFREG | 0o600 and len(data) <= 4096):
+            os.write(fd, data)
+    finally:
+        os.close(fd)
+
+try:
+    _bind()
+except OSError:
+    # Missing evidence must stop removal. Keep the original command status.
+    pass
+"""
+
+
+def _worker_env(env, worker, binding=None):
     home, tmp, site = (worker / name for name in ("home", "tmp", "site"))
     library = home / "Library"
     support = library / "Application Support"
@@ -408,7 +466,7 @@ def _worker_env(env, worker):
         path.mkdir(mode=0o700)
     # Keep the interpreter's sitecustomize. A Python child which ignores the
     # site directory still inherits the kernel policy.
-    (site / "usercustomize.py").write_text(
+    customize = (
         "import os, pwd\n"
         "_lookup = pwd.getpwuid\n"
         "def _private_home(uid):\n"
@@ -416,7 +474,10 @@ def _worker_env(env, worker):
         "    if row.pw_uid != os.getuid():\n"
         "        return row\n"
         f"    return pwd.struct_passwd((*row[:5], {str(home)!r}, *row[6:]))\n"
-        "pwd.getpwuid = _private_home\n", encoding="utf-8")
+        "pwd.getpwuid = _private_home\n")
+    if binding is not None:
+        customize += f"_worker_home = {str(home)!r}\n_binding = {binding!r}\n" + _BINDING
+    (site / "usercustomize.py").write_text(customize, encoding="utf-8")
     paths = env["PYTHONPATH"].split(os.pathsep)
     paths.insert(1, str(site))
     env.update(HOME=str(home), PYTHONPATH=os.pathsep.join(paths))
@@ -457,10 +518,14 @@ def launch_argv(direct, profile, source):
             str(Path(__file__).resolve()), str(source), *direct]
 
 
+def _write_json(stream, data):
+    with stream:
+        json.dump(data, stream, sort_keys=True)
+
+
 def atomic(path, data):
     tmp = path.with_suffix(".tmp")
-    with tmp.open("x", encoding="utf-8") as stream:
-        json.dump(data, stream, sort_keys=True)
+    _write_json(tmp.open("x", encoding="utf-8"), data)
     tmp.rename(path)
 
 
@@ -708,6 +773,7 @@ class Launch:
         self.report = dict(quiet=quiet, row=None, build=None, checks=None, profile_sha256=None)
         self.start = None
         self.pid = None
+        self.group_failed = False
         self.exec_failed = False
 
     def prepare(self, root, before, command, environ):
@@ -737,29 +803,48 @@ class Launch:
         self.started = time.monotonic_ns()
         self.limit = self.started + START_LIMIT * 1_000_000_000
 
+    def finished(self, child):
+        return child.poll() is not None
+
+    def expired(self, child):
+        failure = "barrier startup timeout"
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except OSError:
+            # No failure of KILL can justify waiting without a deadline.
+            pass
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.give_up(NO_END)
+        if not child.lost:
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                raise ValueError(failure) from None
+            except PermissionError:
+                pass
+            except OSError as problem:
+                self.group_failed = True
+                raise ValueError(f"{failure}: {problem}") from problem
+            self.group_failed = True
+            failure += ": group still present"
+        raise ValueError(failure)
+
     def wait_for_checks(self, child, pending):
-        """Stop waiting on exit or a guard signal. The original waits reap the child."""
+        """Stop waiting on exit or a guard signal."""
         self.pid = child.pid
         path = self.out / "barrier-checks.json"
         while not pending:
             remaining = self.limit - time.monotonic_ns()
             if remaining <= 0:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                child.wait()
-                try:
-                    os.killpg(child.pid, 0)
-                except ProcessLookupError:
-                    raise ValueError("barrier startup timeout") from None
-                raise ValueError("barrier startup timeout: group still present")
+                self.expired(child)
             checks = read_receipt(path)
             if checks is not None:
                 if not self.valid(checks):
                     raise ValueError("incomplete barrier startup checks")
                 return
-            if child.poll() is not None:
+            if self.finished(child):
                 return
             time.sleep(min(0.01, remaining / 1_000_000_000))
 
@@ -799,18 +884,66 @@ class Launch:
         return None
 
 
-def _empty_group(pid, seconds):
-    limit = time.monotonic() + seconds
-    while True:
-        try:
-            os.killpg(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            pass
-        if time.monotonic() >= limit:
+_RAW_LIMIT = 65536
+
+
+def _unique_fields(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate custody field")
+    return result
+
+
+def _lines(data):
+    """Keep the position of each bad line. A partial line cannot name a fixture."""
+    rows = []
+    for line in data.splitlines(keepends=True):
+        row = None
+        if len(line) <= 4096 and line.endswith(b"\n"):
+            try:
+                row = json.loads(line.decode("utf-8"), object_pairs_hook=_unique_fields)
+            except (ValueError, RecursionError):
+                pass
+        rows.append(row if isinstance(row, dict) else {})
+    return rows
+
+
+def _fixture(rows, run, name):
+    unknown = {"state": "unknown"}
+    if not rows or sum(row.get("kind") == "start" for row in rows) != 1:
+        return unknown
+    path = rows[0].get("fixture")
+    if rows[0] != dict(kind="start", run=run, row=name, fixture=path):
+        return unknown
+    if not isinstance(path, str) or not re.fullmatch(r"/private/tmp/as-[a-zA-Z0-9_.-]+", path):
+        return unknown
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        state = "named, gone"
+    except OSError:
+        state = "named, unchecked"
+    else:
+        state = "named, present"
+    return {"state": state, "path": path}
+
+
+def _waited(rows, name, run, bindings, stages, test_pid):
+    if len(rows) != 2:
+        return False
+    pid = rows[1].get("pid")
+    if type(pid) is not int or pid <= 0 or pid == test_pid or type(rows[1].get("exit")) is not int:
+        return False
+    if rows[1] != dict(kind="wait", run=run, row=name, pid=pid, exit=0):
+        return False
+    leaders = []
+    for record in bindings:
+        if type(record.get("pid")) is not int or type(record.get("sid")) is not int:
             return False
-        time.sleep(0.02)
+        if record.get("pid") != test_pid:
+            leaders.append(record)
+    return leaders == [dict(run=run, stage=stage, pid=pid, sid=pid, account="yes")
+                       for stage in stages]
 
 
 class PrivateLaunch(Launch):
@@ -820,8 +953,16 @@ class PrivateLaunch(Launch):
         super().__init__(out, ())
         self.denied = denied
         self.folders = []
+        self.witnesses = {}
+        self.run = uuid.uuid4().hex
+        self.report["custody"] = dict(state="not required", files={}, lock="not checked",
+                                      fixture={"state": "unknown"})
         del self.report["quiet"]
-        self.report.update(worker=None, go_ns=None, end_ns=None, group_empty=False, removed=False)
+        self.attempted = False
+        self.aborting = False
+        self.group = dict(ended=False, before=[], survivor=False, kill=False, collected=None, after=[])
+        self.report.update(worker=None, go_ns=None, end_ns=None, group_empty=False, removed=False,
+                           group=self.group)
 
     def _folder(self):
         folder = _WORKER_PARENT / f"adt-private-{os.getuid()}-{uuid.uuid4().hex[:12]}"
@@ -834,13 +975,18 @@ class PrivateLaunch(Launch):
         names = direct[5:] if direct[4:5] == ["-v"] else direct[4:]
         if len(names) != 1 or names[0] not in PRIVATE:
             raise ValueError("--private requires exactly one listed test")
-        row_for(direct, self.env, Path.cwd(), PRIVATE, CHECKOUT)
+        row = row_for(direct, self.env, Path.cwd(), PRIVATE, CHECKOUT)
+        self.stages = row.stages
         self.report.update(row=names[0], build=os_build())
         worker = self._folder()
         self.report["worker"] = str(worker)
         canary = self._folder()
         (canary / "item").write_bytes(b"private")
-        _worker_env(self.env, worker)
+        files = self.report["custody"]["files"]
+        files["custody"] = self._witness("custody")
+        files["binding"] = self._witness("binding")
+        self.env["ADT_TEST_CUSTODY"] = json.dumps(dict(files["custody"], row=names[0]))
+        _worker_env(self.env, worker, files["binding"] if self.stages else None)
         docker = _private_docker(account_home(), self.env, self.denied)
         policy = private_profile(self.denied, worker, docker)
         digest = hashlib.sha256(policy.encode()).hexdigest()
@@ -852,7 +998,150 @@ class PrivateLaunch(Launch):
         atomic(source, self.config)
         self.start = launch_argv(direct, policy, source)
 
+    def hold(self, child):
+        self.pid = child.pid
+        self.child = child
+
+    def finished(self, child):
+        return self.ended()
+
+    def expired(self, child):
+        raise ValueError("barrier startup timeout")
+
+    def _lose(self, reason="child status lost"):
+        self.child.give_up(reason)
+        raise ValueError(reason)
+
+    def ended(self):
+        """Observe only our leader, without releasing its process number."""
+        if self.child.returncode is not None:
+            raise ValueError(self.child.lost or "child already collected")
+        try:
+            row = os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except (OSError, ValueError):
+            self._lose()
+        if row is None:
+            if self.group["ended"]:
+                self._lose()
+            return False
+        if row.si_pid != self.pid:
+            self._lose()
+        if row.si_code == os.CLD_EXITED:
+            code = row.si_status & 255
+        elif row.si_code in (os.CLD_KILLED, os.CLD_DUMPED) and row.si_status > 0:
+            code = -row.si_status
+        else:
+            self._lose()
+        if not self.group["ended"]:
+            self.report["end_ns"] = time.monotonic_ns()
+            self.group["ended"] = True
+            self.observed = code
+        elif self.observed != code:
+            self._lose()
+        return True
+
+    def send(self, signum):
+        """A stopped command needs no signal once it ends. Its group can still need KILL."""
+        kill = signum == signal.SIGKILL
+        if kill and self.group["kill"]:
+            return False
+        if self.ended() and not (kill and (self.aborting or self.group["survivor"])):
+            return False
+        if kill:
+            self.group["kill"] = True
+        try:
+            os.killpg(self.pid, signum)
+        except (PermissionError, ProcessLookupError):
+            # Even a denied attempt starts the deadline and consumes the one KILL.
+            pass
+        return True
+
+    def _wait_end(self, seconds):
+        deadline = time.monotonic() + seconds
+        while not self.group["ended"]:
+            if self.ended():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.05, remaining))
+        return True
+
+    def _kill_and_wait(self):
+        self.send(signal.SIGKILL)
+        if not self._wait_end(10):
+            self._lose(NO_END)
+
+    def abort(self):
+        self.aborting = True
+        self._kill_and_wait()
+        self.settle()
+
+    def watch(self, pending):
+        while not pending and not self.group["ended"]:
+            if self.ended() or pending:
+                break
+            time.sleep(0.05)
+        if pending and not self.group["ended"]:
+            if self.send(pending[0]) and not self._wait_end(10):
+                self._kill_and_wait()
+        return self.settle()
+
+    def _probe(self, stage, seconds):
+        """Before collection, denial can end the wait. Afterwards only ESRCH proves absence."""
+        history = self.group[stage]
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                os.killpg(self.pid, 0)
+                answer = "present"
+            except ProcessLookupError:
+                answer = "no such process"
+            except PermissionError:
+                answer = "permission denied"
+            except OSError as problem:
+                answer = f"error {problem.errno}"
+            if not history or answer != history[-1]:
+                history.append(answer)
+            remaining = deadline - time.monotonic()
+            if answer != "present" and not (stage == "after" and answer == "permission denied"):
+                return answer
+            if remaining <= 0:
+                return answer
+            time.sleep(min(0.02, remaining))
+
+    def settle(self):
+        if not self.group["ended"] or self.child.returncode is not None:
+            raise ValueError("child status lost")
+        before = self._probe("before", 2)
+        if before == "present":
+            self.group["survivor"] = True
+            if not self.group["kill"]:
+                self.send(signal.SIGKILL)
+            before = self._probe("before", 10)
+
+        # This is the only collection. From here on the number can belong
+        # to someone else. No signal except the final existence check.
+        try:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+        except (OSError, ValueError):
+            self._lose()
+        if pid != self.pid:
+            self._lose()
+        self.group["collected"] = status
+        try:
+            code = os.waitstatus_to_exitcode(status)
+        except ValueError:
+            self._lose()
+        self.child.process.returncode = code
+        if code != self.observed:
+            raise ValueError("child status changed at collection")
+        absent = self._probe("after", 2) == "no such process"
+        self.report["group_empty"] = absent and before in ("permission denied", "present")
+        return code
+
     def wait_for_checks(self, child, pending):
+        self.pending = pending
         super().wait_for_checks(child, pending)
         if self.report["checks"] and not pending:
             self.accept()
@@ -886,8 +1175,35 @@ class PrivateLaunch(Launch):
         return True
 
     def accept(self):
-        self.report["go_ns"] = time.monotonic_ns()
-        atomic(self.out / "barrier-go", {"pid": self.pid})
+        path = self.out / "barrier-go"
+        tmp = path.with_suffix(".tmp")
+        # An existing file belongs to someone else. Enter cleanup only
+        # after the exclusive open succeeds.
+        stream = tmp.open("x", encoding="utf-8")
+        published = False
+        try:
+            _write_json(stream, {"pid": self.pid})
+            if self.ended() or self.pending:
+                return
+            try:
+                tmp.rename(path)
+                published = True
+            except OSError:
+                # The rename may have published GO before reporting an
+                # error. Only a confirmed absence rules out a command start.
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    self.report["go_ns"] = time.monotonic_ns()
+                else:
+                    self.report["go_ns"] = time.monotonic_ns()
+                raise
+            self.report["go_ns"] = time.monotonic_ns()
+        finally:
+            if not published:
+                tmp.unlink(missing_ok=True)
 
     def finish(self):
         if self.pid is None:
@@ -910,22 +1226,102 @@ class PrivateLaunch(Launch):
             return "private startup checks changed"
         return None
 
-    def close(self):
+    def _witness(self, name):
+        path = self.folders[0] / name
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        self.witnesses[name] = fd
+        st = os.fstat(fd)
+        return dict(path=str(path), dev=st.st_dev, ino=st.st_ino, run=self.run)
+
+    def _custody(self) -> str | None:
+        proof = self.report["custody"]
         problems = []
-        empty = self.pid is None or _empty_group(self.pid, 2)
-        if not empty:
-            problems.append(f"private group {self.pid} survived the test")
+        try:
+            fcntl.flock(self.witnesses["custody"], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proof["lock"] = "exclusive"
+        except OSError as error:
+            proof["lock"] = "unavailable"
+            problems.append(f"custody lock unavailable ({error.errno})")
+
+        # Inspect the original descriptors even if a name has changed. Never
+        # reopen a worker-supplied path to read the evidence.
+        data = {}
+        for name, fd in self.witnesses.items():
+            info = proof["files"][name]
             try:
-                os.killpg(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except PermissionError as error:
-                problems.append(str(error))
-            empty = _empty_group(self.pid, 10)
+                st = os.fstat(fd)
+                path = os.lstat(info["path"])
+                valid = (os.path.samestat(st, path)
+                         and (st.st_dev, st.st_ino) == (info["dev"], info["ino"])
+                         and st.st_mode == path.st_mode == stat.S_IFREG | 0o600
+                         and st.st_uid == path.st_uid == os.getuid()
+                         and st.st_nlink == path.st_nlink == 1)
+            except OSError:
+                valid = False
+            info["matches"] = valid
+            if not valid:
+                problems.append(f"{name} identity changed")
+            try:
+                size = os.fstat(fd).st_size
+                raw = os.pread(fd, _RAW_LIMIT, 0)
+                if size != len(raw) or os.fstat(fd).st_size != size:
+                    problems.append(f"{name} incomplete or too large")
+            except OSError as error:
+                raw = b""
+                problems.append(f"{name} read failed ({error.errno})")
+            data[name] = raw
+            # Latin-1 is a reversible one-to-one mapping, including bad UTF-8.
+            info["raw"] = raw.decode("latin-1")
+
+        if self.stages:
+            records = _lines(data["custody"])
+            name = self.report["row"]
+            fixture = _fixture(records, self.run, name)
+            proof["fixture"] = fixture
+            if fixture["state"] == "unknown" or not _waited(
+                    records, name, self.run, _lines(data["binding"]), self.stages, self.pid):
+                problems.append("incomplete custody records or binding")
+        elif any(data.values()):
+            problems.append("unexpected custody data")
+        if problems:
+            state = proof["fixture"]
+            message = ("a fixture folder may remain at an unknown path" if state["state"] == "unknown"
+                       else f"fixture {state['state']}: {state['path']}")
+            return "; ".join(["custodian exit not verified", *problems, message])
+        proof["state"] = "complete" if self.stages else "not required"
+        return None
+
+    def close(self):
+        try:
+            return self._cleanup()
+        finally:
+            # Closing the original descriptors releases the lock only after
+            # the removal decision and any attempted removal of both folders.
+            for fd in self.witnesses.values():
+                os.close(fd)
+            self.witnesses.clear()
+
+    def _cleanup(self):
+        problems = []
+        empty = not self.attempted or self.report["group_empty"]
+        if self.group["survivor"]:
+            problems.append(f"private group {self.pid} survived the test")
+        if not empty:
+            problems.append("private group exit not verified")
         self.report["group_empty"] = empty
+        remove = empty
+        if self.report["go_ns"] is not None:
+            self.report["custody"]["state"] = "unresolved"
+            if empty:
+                refusal = self._custody()
+                if refusal:
+                    problems.append(refusal)
+                    remove = False
+            else:
+                problems.append("custodian exit not verified; a fixture folder may remain at an unknown path")
         remaining = []
         for folder in self.folders:
-            if empty:
+            if remove:
                 try:
                     shutil.rmtree(folder)
                 except FileNotFoundError:

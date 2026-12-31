@@ -282,8 +282,33 @@ Identify readiness and edges in the plan and route actual changes when received;
 At decomposition, dispatch and each received substantive unblock, identify ready independent authorized work and its actual prerequisite edges in existing plans/tasks.
 Advance ready independent work within current scope, authority and available capacity; no missing prerequisite is guessed and no new capacity is implied.
 For every wait, name the conflicting operation or required artifact/contract version, why it blocks this dependent increment, and its release condition.
+Also name the resource instance, the access mode, the present owner and the evidence.
+A shared host alone cannot justify a wait.
+A container, private path or job label alone cannot prove isolation.
+Check isolation for the current source, environment and outer command.
+Include mounts, ports, account records, observers, outputs, load and cleanup scope.
+If the isolation evidence is missing or expires, hold only the affected operation.
+If that operation cannot be separated from its run, hold that run.
+Name the missing evidence and who can supply it.
+Waiting for another owner to edit a shared file affects only the conflicting write.
+This wait creates no functional dependency.
+End the wait when the owner finishes, defers or cancels that edit.
+Keep each real contract dependency.
+Spare capacity cannot release a required dependency.
 Serialize only the affected increment; unaffected work may advance when separately authorized.
 Reassess relevant readiness on received dependency, collision or capacity events; do not poll, use a timer, survey capacity or add a reporting ceremony.
+After a verified merge, release or deferral, check base, prerequisites, authority and capacity at once.
+Send each affected owner in `TO` the verified base and its next permitted action.
+If work stays blocked, send the blocker, its owner and its release condition.
+A notice gives no permission to start.
+The owner acts only under its own current authority.
+Record the actual delivery reference for each owner.
+Check missing, stale or repeated notices against current authority, prior delivery and completion.
+If a notice is missing, send it once with the present base.
+Never restart completed work.
+If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.
+If several seats share one slot, name one seat to return it.
+That seat returns it only after each writer has reported completion or deferral.
 Preserve exact source holds, resource limits and bound dependencies/commit boundaries; nominally light work has no automatic exemption.
 
 The Implementer owns execution of ready authorized increments under a valid dispatched plan without a fresh Planner task acknowledgment or task go-ahead.
