@@ -167,6 +167,40 @@ For strict native guards, exclude changes to approval records and keep all requi
 If an approved plan or fixed timer requires more, report the exact clause once.
 Follow that clause until an explicit correction applies.
 
+Before reserving this Mac, name the behavior that requires this Mac.
+For example, a macOS process identity check needs the native process interface.
+Reserve the whole Mac only when a narrower reservation cannot protect the result.
+Name the competing operation and how it would invalidate the result.
+Coordinate only with the owners of the affected resources.
+Keep required notices, receipt checks and timers.
+A receipt proves delivery only.
+Verify authority and the previous owner's return separately.
+Require no clearance from unrelated seats.
+
+Use this table for an authorized development check during an approval write on this Mac.
+Verify the host, outer command, inputs, mounts, outputs, capacity and cleanup scope first.
+Keep all other restrictions on each command.
+
+| Check | Can it overlap the write? |
+|---|---|
+| Independent debianHome job | Yes. Keep the remote account's own guard and its approval records stable. |
+| Approved `isolated` module | Yes. The worker uses a synthetic seal. |
+| Reviewed Kit or checker container below | Yes. Its inner guard uses a private home. Keep both Git mounts stable. |
+| Native `--private` | Yes, even in the same project. Require one exact name from `PRIVATE` and successful isolation checks. |
+| Native `--barrier` | Only for an authorized unrelated project outside the quiet set. Use one approved row. Only existing unrelated project directories may change `mtime_ns`. |
+| Strict native guard, including a strict outer wrapper | No. Keep the account's approval records stable even for an unrelated project. |
+
+Keep an unlisted native command strict.
+A private temporary folder or child home alone cannot remove a strict outer guard's dependency.
+A new private command needs reviewed runner support and isolation evidence before it can use that exception.
+Keep mandatory reviews, production protections and complete native release checks.
+
+After success, failure or interruption, preserve the verdict and evidence.
+Verify process exit, descendant cleanup, protected inputs and the required removal of owned resources.
+Return each resource as soon as its cleanup and required handoff checks are complete.
+If proof is incomplete, retain the affected resources and report the missing evidence.
+A return gives no test credit or permission to retry.
+
 Keep all host restrictions, commands, admission checks, evidence, failure stops and cleanup checks.
 Keep each command's records and verify closure even when commands share one interval.
 Keep both complete release legs.
@@ -511,7 +545,12 @@ Update the matching data in `tools/adapter_parts.py` in the same change.
 
 ### Kit tests and plugin checks
 
-For reviewed development checks on this Mac, you can use the two container commands and the native Claude check below.
+This default applies only to reviewed development checks on this Mac.
+By default, use the two container commands and the native Claude check below.
+Run the containers concurrently when the order permits it and two workers are available.
+Give each container separate evidence and private scratch space.
+Use the guard inside each container without a second native guard.
+Keep the native Claude check strict.
 For a pull request or an integrated candidate, keep both complete native commands unless the short form below applies.
 Keep complete native coverage for the guide change itself, earlier locked plans, batch and both release legs.
 

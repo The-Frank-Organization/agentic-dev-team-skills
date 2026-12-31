@@ -262,9 +262,17 @@ Apply this scrutiny during PLAN-REVIEW to task dependencies, bound commit bounda
 
 Challenge both unnecessary ordering/idle authorized work and unsafe overlap in the corresponding Planner's decomposition, dispatch and unblock decisions.
 For each finding, name the actual prerequisite or conflicting operation or required contract/version, its reason and release, and the smallest remedy for the affected increment.
+Challenge exclusive access without a shared conflict or a native check without a specific host requirement.
+Require a separate reason for exclusive use of a computer.
+Challenge delays to authorized independent work during approval writes.
+Reject unrelated clearance requirements and any use of receipts as permission or proof of release.
+Challenge a resource return without verified cleanup, after a failure as well as after a success.
 Preserve exact authority, source holds and resource/capacity limits; require no new actor or approval gate to manufacture parallel work.
 Check readiness after received substantive events and narrow serialization of actual conflicts, with no polling or fresh Planner task acknowledgment.
 
 The Implementer owns execution of ready authorized increments under a valid dispatched plan without a fresh Planner task acknowledgment or task go-ahead.
 Do not reorder bound dependencies or commit boundaries; scope/lock/grant/resource changes follow the existing blocker/reissue route.
 One authorized execution capacity does not imply simultaneous tasks or authorize a second capacity; there is no second Implementer to invent.
+Check the outer command for access to shared approval records before scheduling a private check.
+Return the resource after verified cleanup, even after failure or interruption.
+Report incomplete cleanup and retain the affected resources.
