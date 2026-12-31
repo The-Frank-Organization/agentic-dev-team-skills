@@ -1828,7 +1828,8 @@ def deliverable_page(conn, seat_id: str, generation: int, limit: int, *,
         raise ValueError("excluded relay ids must be strings")
 
     params = {"seat": seat_id, "gen": generation, "after": after_handle, "limit": limit}
-    scope = (" WHERE " + party_sql("c.") + " = :seat AND c.role = 'to' AND c.opened_at IS NULL"
+    # Delivery serves seats. The plain column lets SQLite use the seat index.
+    scope = (" WHERE c.seat_id = :seat AND c.role = 'to' AND c.opened_at IS NULL"
              " AND (c.delivered_at IS NULL OR c.delivered_generation < :gen)")
     eligible = "(:after IS NULL OR r.handle > :after)"
     if exclude:

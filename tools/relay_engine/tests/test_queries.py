@@ -1889,6 +1889,123 @@ class TestDeliverySteps(Store):
                          1, statements)
         self.assertFalse(self.conn.in_transaction)
 
+    def _page_fixture(self, cases):
+        with self.conn:
+            for handle, sender, target, state in cases:
+                rid = f"page-{handle}"
+                seat = {"open": PLANNER, "closed": OTHER}.get(sender)
+                self.conn.execute(
+                    "INSERT INTO relays (id, handle, project_id, team_instance_id, kind, needs,"
+                    " subject, sender_seat_id, sender_role, sender_special, created_at,"
+                    " body_sha256, meta_sha256, body_bytes, header_bytes)"
+                    " VALUES (?, ?, ?, ?, ?, 'none', ?, ?, ?, ?, ?, ?, ?, 0, 10)",
+                    (rid, handle, PROJECT, seat.team_instance_id if seat else None,
+                     "BOOT" if sender == "system" else "SITREP", f"subject {handle}",
+                     seat.seat_id if seat else None, seat.role if seat else None,
+                     None if seat else sender, 100 + handle, "a" * 64, "b" * 64))
+                if target in ("to", "both", "cc"):
+                    self.conn.execute(
+                        "INSERT INTO recipients (relay_id, seat_id, role, delivered_at,"
+                        " delivered_generation, opened_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (rid, IMPL.seat_id, "cc" if target == "cc" else "to",
+                         200 if state in ("gen2", "unknown") else None,
+                         2 if state == "gen2" else None, 201 if state == "opened" else None))
+                if target in ("cc", "other"):
+                    self.conn.execute(
+                        "INSERT INTO recipients (relay_id, seat_id, role) VALUES (?, ?, 'to')",
+                        (rid, ORCH.seat_id))
+                if target in ("operator", "both"):
+                    self.conn.execute(
+                        "INSERT INTO recipients (relay_id, special, role) VALUES (?, 'operator', 'to')",
+                        (rid,))
+            if any(sender == "closed" for _, sender, _, _ in cases):
+                self.conn.execute("UPDATE team_instances SET closed_at = 300 WHERE id = ?",
+                                  (OTHER.team_instance_id,))
+
+    def test_deliverable_page_special_parties(self):
+        self._page_fixture(((1, "open", "both", "new"),
+                            (2, "open", "operator", "new"),
+                            (3, "operator", "to", "new"),
+                            (4, "system", "to", "new")))
+        page = queries.deliverable_page(self.conn, IMPL.seat_id, 1, 10)
+        self.assertEqual([(r.handle, r.sender_address) for r in page.rows],
+                         [(1, PLANNER.address), (3, "operator"), (4, "system")])
+        self.assertEqual(page.operator_pending, 1)
+        boot = queries.deliverable_page(self.conn, IMPL.seat_id, 1, 10, after_handle=3)
+        self.assertEqual([r.handle for r in boot.rows], [4])
+        self.assertEqual(boot.operator_pending, 0)
+        self.assertEqual(queries.deliverable_page(self.conn, "operator", 1, 10),
+                         ([], 0, None, None, 0))
+
+    def test_deliverable_page_seat_oracle(self):
+        cases = ((1, "open", "both", "new"),
+                 (2, "operator", "to", "gen2"),
+                 (4, "open", "to", "unknown"),
+                 (5, "operator", "to", "opened"),
+                 (6, "closed", "to", "new"),
+                 (7, "open", "cc", "new"),
+                 (8, "system", "to", "new"),
+                 (9, "operator", "other", "new"),
+                 (11, "operator", "to", "new"))
+        self._page_fixture(cases)
+
+        def expected(generation, limit, after=None, exclude=frozenset()):
+            senders = {"open": "v3-engine.planner", "closed": None,
+                         "operator": "operator", "system": "system"}
+            rows = []
+            held = None if after is None else 0
+            for handle, sender, target, state in cases:
+                if target not in ("to", "both") or state in ("opened", "unknown"):
+                    continue
+                if state == "gen2" and generation != 3:
+                    continue
+                if after is not None and handle <= after:
+                    held += 1
+                    continue
+                rid = f"page-{handle}"
+                if rid not in exclude:
+                    kind = "BOOT" if sender == "system" else "SITREP"
+                    rows.append((rid, handle, kind, 100 + handle, senders[sender],
+                                 f"subject {handle}", state == "gen2"))
+            return (rows[:limit], max(0, len(rows) - limit), rows[-1][1] if rows else None,
+                    held, sum(row[4] == "operator" for row in rows))
+
+        def check(generation, limit, after=None, exclude=frozenset()):
+            page = queries.deliverable_page(self.conn, IMPL.seat_id, generation, limit,
+                                            after_handle=after, exclude=exclude)
+            self.assertEqual(page, expected(generation, limit, after, exclude),
+                             (generation, limit, after, exclude))
+            for row in page.rows:
+                self.assertIs(type(row.reoffer), bool)
+            return page
+
+        for generation in (1, 2, 3):
+            full = check(generation, 20)
+            self.assertFalse(self.conn.in_transaction)
+            self.conn.execute("BEGIN")
+            try:
+                self.assertEqual(check(generation, 20), full)
+                self.assertTrue(self.conn.in_transaction)
+            finally:
+                self.conn.rollback()
+
+            ids = [row[0] for row in expected(generation, 20)[0]]
+            for limit in (1, 20):
+                for after in (None, 0, 3, 6, 11):
+                    for exclude in (frozenset(), frozenset({"page-1", "page-8"}),
+                                    frozenset({"page-11"}), frozenset({"absent"}), frozenset(ids)):
+                        with self.subTest(gen=generation, limit=limit, after=after, exclude=exclude):
+                            check(generation, limit, after, exclude)
+
+            walked = []
+            after = None
+            for _ in ids:
+                row, = check(generation, 1, after).rows
+                walked.append(row.relay_id)
+                after = row.handle
+            self.assertEqual(walked, ids)
+            self.assertEqual(check(generation, 1, after).rows, [])
+
     def test_deliverable_page_operator_pending(self):
         seat_relay = self.submit(draft(to=IMPL.address))
 
@@ -3411,6 +3528,88 @@ class TestQueryCost(unittest.TestCase):
             call()
             best = min(best, time.perf_counter() - start)
         return best * 1000
+
+    def test_deliverable_page_other_seats_cost(self):
+        # The seat's own history still costs. Only unrelated history grows here.
+        class Probe:
+            def __init__(self, conn):
+                self.conn = conn
+                self.records = []
+
+            @property
+            def in_transaction(self):
+                return self.conn.in_transaction
+
+            def execute(self, sql, parameters=()):
+                if not sql.lstrip().upper().startswith(("SELECT", "WITH")):
+                    return self.conn.execute(sql, parameters)
+                self.sql, self.params = sql, dict(parameters)
+                return self
+
+            def read(self, method):
+                def fetch():
+                    cursor = self.conn.execute(self.sql, self.params)
+                    return method(cursor)
+
+                rows = []
+                steps = vm_steps(self.conn, lambda: rows.append(fetch()))
+                self.records.append({"sql": self.sql, "params": self.params, "steps": steps})
+                return rows[0]
+
+            def fetchall(self):
+                return self.read(sqlite3.Cursor.fetchall)
+
+            def fetchone(self):
+                return self.read(sqlite3.Cursor.fetchone)
+
+        evidence = {}
+        pages = {}
+        for size in (400, 4000):
+            conn, _ = self.store(0)
+            with conn:
+                conn.execute("INSERT INTO seats VALUES ('s3', 't', 'reviewer', 'occupied')")
+                for handle in range(1, 41):
+                    rid = f"target-{handle}"
+                    _seed_addressed(conn, rid, handle, "s")
+                    conn.execute(
+                        "INSERT INTO recipients (relay_id, seat_id, role, opened_at,"
+                        " delivered_at, delivered_generation) VALUES (?, 's2', 'to', ?, ?, ?)",
+                        (rid, handle if handle <= 36 else None,
+                         50 if handle == 39 else None, 1 if handle == 39 else None))
+                for handle in range(41, 41 + size):
+                    rid = f"other-{handle}"
+                    _seed_addressed(conn, rid, handle, None)
+                    conn.execute(
+                        "INSERT INTO recipients (relay_id, seat_id, special, role)"
+                        " VALUES (?, 's', NULL, 'to'), (?, 's3', NULL, 'cc'),"
+                        " (?, NULL, 'operator', 'to')", (rid, rid, rid))
+
+            control = queries.deliverable_page(conn, "s2", 2, 10, after_handle=37)
+            self.assertEqual([row.handle for row in control.rows], [38, 39, 40])
+            evidence[size] = {}
+            for case, after, exclude in (("parked", 40, frozenset()),
+                                         ("filtered", 37, frozenset({"target-38"}))):
+                probe = Probe(conn)
+                page = queries.deliverable_page(probe, "s2", 2, 10, after_handle=after, exclude=exclude)
+                self.assertEqual(len(probe.records), 2)
+                for record in probe.records:
+                    self.assertGreater(record["steps"], 0)
+                    record["plan"] = conn.execute(
+                        "EXPLAIN QUERY PLAN " + record["sql"], record["params"]).fetchall()
+                evidence[size][case] = probe.records
+                pages[size, case] = page
+            self.assertEqual(pages[size, "parked"].rows, [])
+            self.assertEqual([(r.handle, r.reoffer) for r in pages[size, "filtered"].rows],
+                             [(39, True), (40, False)])
+
+        retain_query_evidence("deliverable-page-other-seats", evidence)
+        for case in ("parked", "filtered"):
+            self.assertEqual(pages[400, case], pages[4000, case])
+            for i, statement in enumerate(("rows", "bounds")):
+                with self.subTest(case=case, statement=statement):
+                    small = evidence[400][case][i]["steps"]
+                    large = evidence[4000][case][i]["steps"]
+                    self.assertLess(large, 2 * small, (small, large))
 
     def test_addressed_count_linear(self):
         class CountProbe:
