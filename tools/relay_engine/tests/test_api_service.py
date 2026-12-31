@@ -104,6 +104,1031 @@ def _custody_wait(custody, retired):
     child._record_retirement(child)
 
 
+def _px61_bind_account(lookup, uid, home):
+    """Bind only the supplied lookup in this interpreter."""
+    original = lookup.getpwuid
+
+    def bound(request):
+        row = original(request)
+        if request != uid:
+            return row
+        if row.pw_uid != uid:
+            raise AssertionError('PX61: unexpected lookup UID')
+        return type(row)((*row[:5], home, *row[6:]))
+
+    lookup.getpwuid = bound
+
+
+def _px61_require_account(uid, expected, before, direct, lookup):
+    # Never interpret a returned path before checking both records.
+    records = (direct(uid), lookup.getpwuid(uid))
+    if before.pw_uid != uid or any(row.pw_uid != uid for row in records):
+        raise AssertionError('PX61: unexpected lookup UID')
+    if any(row.pw_dir != expected for row in records):
+        raise AssertionError('PX61: unbound password home before path use')
+    for row in records:
+        if type(row) is not type(before) or row[:5] != before[:5] or row[6:] != before[6:]:
+            raise AssertionError('PX61: changed password record')
+    return records[0].pw_dir
+
+
+def _px61_lookup_twins(case):
+    """Exercise the child functions without changing this interpreter's pwd module."""
+    import pwd
+    from types import SimpleNamespace
+
+    uid = os.getuid()
+    untouched = pwd.getpwuid
+    keys = ('HOME', 'TMPDIR', 'XDG_RUNTIME_DIR')
+    runtime = case.home, case.temp, case.xdg
+
+    def identity(path, kind):
+        info = path.lstat()
+        case.assertEqual(stat.S_IFMT(info.st_mode), kind)
+        case.assertEqual(info.st_uid, uid)
+        if kind == stat.S_IFDIR:
+            case.assertEqual(stat.S_IMODE(info.st_mode), 0o700)
+        else:
+            case.assertEqual(info.st_nlink, 1)
+        return info.st_dev, info.st_ino
+
+    base_pin = identity(case.base, stat.S_IFDIR)
+    pins = tuple(identity(path, stat.S_IFDIR) for path in runtime)
+    with tempfile.TemporaryDirectory(dir=case.base, prefix='px61-') as scratch:
+        root = Path(scratch)
+        entries = []
+        for label in ("owner's", 'sibling\nB'):
+            site = root / label
+            site.mkdir(mode=0o700)
+            home = site / 'H'
+            home.mkdir(mode=0o700)
+            canary = site / 'canary'
+            with canary.open('xb') as stream:
+                stream.write(label.encode())
+            entries.append((site, home, canary, label.encode()))
+
+        def snapshot():
+            case.assertIs(pwd.getpwuid, untouched)
+            case.assertEqual(identity(case.base, stat.S_IFDIR), base_pin)
+            case.assertEqual(tuple(os.environ[k] for k in keys), tuple(map(str, runtime)))
+            case.assertEqual(tuple(identity(p, stat.S_IFDIR) for p in runtime), pins)
+            result = [identity(root, stat.S_IFDIR)]
+            case.assertEqual(set(root.iterdir()), {entry[0] for entry in entries})
+            for site, home, canary, value in entries:
+                result.extend((identity(site, stat.S_IFDIR), identity(home, stat.S_IFDIR),
+                               identity(canary, stat.S_IFREG)))
+                case.assertEqual(set(site.iterdir()), {home, canary})
+                case.assertEqual(list(home.iterdir()), [])
+                case.assertEqual(canary.read_bytes(), value)
+            case.assertEqual(len(set([base_pin, *pins, *result])), 4 + len(result))
+            return result
+
+        before = snapshot()
+        intended, other = (str(entry[1]) for entry in entries)
+        source = pwd.struct_passwd(('fixture', 'x', uid, os.getgid(), '', other, ''))
+        foreign = pwd.struct_passwd(('other', 'x', uid + 1, os.getgid(), '', other, ''))
+        changed_uid = pwd.struct_passwd((*source[:2], uid + 1, *source[3:]))
+        wrong_home = 'PX61: unbound password home before path use'
+        faults = (
+            ('unbound', wrong_home),
+            ('stale direct', wrong_home),
+            ('foreign module home', wrong_home),
+            ('runtime home', wrong_home),
+            ('wrong UID', 'PX61: unexpected lookup UID'),
+            ('changed field', 'PX61: changed password record'),
+            ('swallowed error', 'PX61: missing lookup error'),
+            ('redirected UID', 'PX61: redirected other UID'),
+            ('wrong first UID', 'PX61: unexpected lookup UID'),
+            ('wrong later UID', 'PX61: unexpected lookup UID'),
+            ('changed shell', 'PX61: changed password record'),
+        )
+
+        def probe(fault, reason):
+            stage = 'lookup'
+            calls, attempted, markers = [], [], []
+            missing = KeyError(uid + 2)
+
+            def original(request):
+                calls.append(request)
+                if request == uid:
+                    if fault == 'wrong first UID' and len(calls) == 1:
+                        return changed_uid
+                    if fault == 'wrong later UID' and len(calls) == 2:
+                        return changed_uid
+                    return source
+                if request == uid + 1:
+                    return foreign
+                raise missing
+
+            lookup = SimpleNamespace(getpwuid=original)
+            prior = lookup.getpwuid(uid)
+            if fault != 'unbound':
+                _px61_bind_account(lookup, uid, intended)
+            bound = lookup.getpwuid
+            direct = original if fault == 'stale direct' else bound
+
+            def module(request):
+                try:
+                    row = bound(request)
+                except KeyError:
+                    if fault == 'swallowed error':
+                        return foreign
+                    raise
+                if request == uid + 1 and fault == 'redirected UID':
+                    return source
+                if request == uid:
+                    if fault == 'foreign module home':
+                        return source
+                    if fault == 'runtime home':
+                        return pwd.struct_passwd((*row[:5], str(case.home), *row[6:]))
+                    if fault == 'wrong UID':
+                        return pwd.struct_passwd((*row[:2], uid + 1, *row[3:]))
+                    if fault == 'changed shell':
+                        return pwd.struct_passwd((*row[:6], 'changed'))
+                    if fault == 'changed field':
+                        return pwd.struct_passwd(('changed', *row[1:]))
+                return row
+
+            if fault not in (None, 'unbound', 'stale direct', 'wrong first UID', 'wrong later UID'):
+                lookup.getpwuid = module
+            observed = None
+            try:
+                home = _px61_require_account(uid, intended, prior, direct, lookup)
+                for read in (direct, lookup.getpwuid):
+                    if read(uid + 1) is not foreign:
+                        raise AssertionError('PX61: redirected other UID')
+                    try:
+                        read(uid + 2)
+                    except KeyError as error:
+                        if error is not missing:
+                            raise AssertionError('PX61: changed lookup error') from error
+                    else:
+                        raise AssertionError('PX61: missing lookup error')
+            except AssertionError as error:
+                observed = str(error)
+            else:
+                attempted.append(home)
+                markers.append('synthetic-workload')
+            finally:
+                siblings_unchanged = snapshot() == before
+                case.assertTrue(siblings_unchanged, (stage, fault))
+            expected_calls = [uid] * (2 if fault == 'wrong later UID' else 3)
+            if fault in (None, 'swallowed error', 'redirected UID'):
+                expected_calls.extend((uid + 1, uid + 2, uid + 1))
+                if fault != 'redirected UID':
+                    expected_calls.append(uid + 2)
+            case.assertEqual(calls, expected_calls, (stage, fault))
+            if fault is None:
+                case.assertEqual((attempted, markers), ([intended], ['synthetic-workload']))
+            else:
+                case.assertEqual((attempted, markers), ([], []))
+            case.assertEqual(observed, reason)
+            return observed, len(attempted), len(markers)
+
+        results = []
+        for fault, reason in faults:
+            case.assertEqual(snapshot(), before)
+            results.append((fault, probe(fault, reason), probe(None, None)))
+        case.assertEqual(results, [(name, (reason, 0, 0), (None, 1, 1)) for name, reason in faults])
+
+
+class _Px61Account:
+    """Shared source for one child, its parent and the synthetic controls."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.base = Path(spec['base'])
+        self.site = self.base / spec['directory']
+        self.home = self.site / 'H'
+        self.pins = spec['pins']
+
+    @staticmethod
+    def require(condition, reason):
+        if not condition:
+            raise AssertionError('PX61: ' + reason)
+
+    @staticmethod
+    def identity(info):
+        return (info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+
+    @staticmethod
+    def normalized(path):
+        import unicodedata
+
+        return tuple(unicodedata.normalize('NFD', item.casefold()) for item in path.parts)
+
+    def separate(self, path):
+        # Reserve the whole launch directory, including prospective account paths.
+        path = Path(path)
+        self.require(path.is_absolute() and '..' not in path.parts, 'invalid path')
+        first, second = self.normalized(self.site), self.normalized(path)
+        n = min(len(first), len(second))
+        self.require(first[:n] != second[:n], 'account overlap')
+        self.require(path.is_relative_to(self.base), 'outside fixture')
+
+    @contextmanager
+    def directory(self, path, *, prospective=False):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        trusted = Path('/private/tmp' if sys.platform == 'darwin' else '/tmp')
+        self.require(self.base.parent == trusted and self.base.name.startswith('as-'), 'fixture root')
+        self.require(path.is_relative_to(self.base) and '..' not in path.parts, 'outside fixture')
+        fd = os.open('/', flags)
+        try:
+            here = Path('/')
+            for part in path.parts[1:]:
+                here = here / part
+                try:
+                    info = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    if prospective and here != self.base and here.is_relative_to(self.base):
+                        yield None
+                        return
+                    raise AssertionError('PX61: missing directory') from None
+                pin = self.identity(info)
+                self.require(stat.S_ISDIR(info.st_mode), 'linked or non-directory component')
+                if here == trusted or here == trusted.parent:
+                    self.require(info.st_uid == 0, 'temporary root owner')
+                    if here == trusted:
+                        self.require(info.st_mode & stat.S_ISVTX, 'temporary root mode')
+                if here.is_relative_to(self.base):
+                    self.require(pin[2] == self.spec['uid'], 'directory owner')
+                    if here in (self.base, self.site, self.home) or str(here) in self.pins:
+                        self.require(stat.S_IMODE(info.st_mode) == 0o700, 'directory mode')
+                    if here not in (self.site, self.home):
+                        for reserved in (self.site, self.home):
+                            held = self.pins.get(str(reserved))
+                            self.require(not held or held[:2] != pin[:2], 'account alias')
+                    if str(here) in self.pins:
+                        self.require(pin == self.pins[str(here)], 'directory identity')
+                child = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                self.require(self.identity(os.fstat(fd)) == pin, 'directory changed while opening')
+            yield fd
+        finally:
+            os.close(fd)
+
+    def pin(self, path):
+        with self.directory(path) as fd:
+            info = os.fstat(fd)
+            self.require(stat.S_IMODE(info.st_mode) == 0o700, 'directory mode')
+            self.pins[str(path)] = self.identity(info)
+
+    def paths(self, environment, *, empty):
+        self.require(os.getuid() == self.spec['uid'], 'process UID')
+        for key, path in self.spec['runtime'].items():
+            self.separate(Path(path))
+            self.require(environment.get(key) == path, 'runtime ' + key)
+            with self.directory(Path(path)):
+                pass
+        for path in self.spec['targets']:
+            self.separate(Path(path))
+            with self.directory(Path(path), prospective=True):
+                pass
+        with self.directory(self.home) as fd:
+            self.require(not os.listdir(fd), 'account not empty')
+        with self.directory(self.site) as fd:
+            members = set(os.listdir(fd))
+            if empty:
+                self.require('proof' not in members, 'proof collision')
+            self.require(members <= {'H', 'proof'} and 'H' in members, 'unexpected member')
+
+    def scratch(self, path):
+        tmp = Path(self.spec['runtime']['TMPDIR'])
+        path = Path(path)
+        self.require(os.environ.get('TMPDIR') == str(tmp), 'runtime TMPDIR')
+        self.require(path.parent == tmp and path.name not in ('', '.', '..'), 'scratch parent')
+        self.separate(path)
+        with self.directory(path) as fd:
+            self.require(stat.S_IMODE(os.fstat(fd).st_mode) == 0o700, 'scratch mode')
+            self.require(not os.listdir(fd), 'scratch not empty')
+        for leaf in ('unused', 'seal'):
+            self.separate(path / leaf)
+
+    def origin(self, modules, find, password):
+        from importlib.machinery import BuiltinImporter, SourceFileLoader
+
+        self.require(not any(k == 'relay_engine' or k.startswith('relay_engine.')
+                             for k in modules), 'preloaded engine')
+        self.require(password is modules.get('pwd') and password.__name__ == 'pwd'
+                     and password.__spec__.origin == 'built-in'
+                     and password.__spec__.loader is BuiltinImporter
+                     and password.struct_passwd.__module__ == 'pwd', 'password origin')
+        package = Path(self.spec['tools']) / 'relay_engine'
+        spec = find('relay_engine')
+        self.require(spec is not None and isinstance(spec.loader, SourceFileLoader)
+                     and spec.origin == str(package / '__init__.py')
+                     and list(spec.submodule_search_locations or ()) == [str(package)], 'tools origin')
+
+    def encode(self, observed, publication):
+        row = dict(self.spec, version=1, expected=str(self.home), observed=observed,
+                   publication=publication)
+        data = json.dumps(row, sort_keys=True, ensure_ascii=True, allow_nan=False,
+                          separators=(',', ':')).encode('ascii')
+        self.require(0 < len(data) <= 16384, 'proof size')
+        return data
+
+    def file_identity(self, info):
+        self.require(stat.S_ISREG(info.st_mode), 'proof type')
+        self.require(self.identity(info)[2] == self.spec['uid'], 'proof owner')
+        self.require(stat.S_IMODE(info.st_mode) == 0o600, 'proof mode')
+        self.require(info.st_nlink == 1, 'proof links')
+        return self.identity(info)
+
+    def named(self, fd):
+        try:
+            info = os.stat('proof', dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise AssertionError('PX61: missing proof') from None
+        return self.file_identity(info)
+
+    @staticmethod
+    def write(fd, data):
+        return os.write(fd, data)
+
+    def publish(self, observed):
+        self.require(observed == str(self.home), 'unverified home')
+        with self.directory(self.site) as parent:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            try:
+                fd = os.open('proof', flags, 0o600, dir_fd=parent)
+            except FileExistsError:
+                raise AssertionError('PX61: proof collision') from None
+            try:
+                pin = self.file_identity(os.fstat(fd))
+                data = self.encode(observed, pin)
+                self.require(self.write(fd, data) == len(data), 'short publication')
+                self.require(os.fstat(fd).st_size == len(data), 'publication size')
+                self.require(self.file_identity(os.fstat(fd)) == self.named(parent) == pin, 'proof identity')
+            finally:
+                os.close(fd)
+
+    def bind(self, lookup):
+        uid = self.spec['uid']
+        prior = lookup.getpwuid(uid)
+        _px61_bind_account(lookup, uid, str(self.home))
+        direct = lookup.getpwuid
+        observed = _px61_require_account(uid, str(self.home), prior, direct, lookup)
+        seal = ('Library/Application Support/adt-approval-seal' if sys.platform == 'darwin'
+                else '.local/share/adt-approval-seal')
+        store_path, seal_path = self.home / '.adt/store', self.home / seal
+        self.require((str(store_path), str(seal_path)) == self.spec['derived'], 'account roots')
+        return observed, store_path, seal_path
+
+    def enter(self):
+        import importlib.util
+        import pwd
+
+        self.origin(sys.modules, importlib.util.find_spec, pwd)
+        self.paths(os.environ, empty=True)
+        observed, store_path, seal_path = self.bind(pwd)
+        self.paths(os.environ, empty=True)
+        if self.spec['site'] == 5953:
+            from relay_engine import approval_seal, store_layout
+
+            self.require(store_layout.production_root() == store_path, 'store root')
+            self.require(approval_seal.production_root() == seal_path, 'seal root')
+        self.publish(observed)
+        return self.scratch
+
+
+class _Px61Launch:
+    """Keep the independent expectation until all original observations end."""
+
+    def __init__(self, case, site, variant, ordinal, targets):
+        name = 'px61-' + uuid4().hex
+        self.spec = dict(base=str(case.base), directory=name, pins={}, uid=os.getuid(),
+                         test=case.id(), site=site, variant=variant, ordinal=ordinal,
+                         once=uuid4().hex, tools=str(Path(__file__).resolve().parents[2]),
+                         runtime=dict(HOME=str(case.home), TMPDIR=str(case.temp),
+                                      XDG_RUNTIME_DIR=str(case.xdg)),
+                         targets=tuple(map(str, targets)))
+        self.account = _Px61Account(self.spec)
+        account = self.account
+        seal = ('Library/Application Support/adt-approval-seal' if sys.platform == 'darwin'
+                else '.local/share/adt-approval-seal')
+        self.spec['derived'] = (str(account.home / '.adt/store'), str(account.home / seal))
+        self.resources = ExitStack()
+        self.process = None
+        self.consumed = False
+        self.verified = None
+        try:
+            account.pin(account.base)
+            self.resources.enter_context(account.directory(account.base))
+            for path in self.spec['runtime'].values():
+                account.pin(Path(path))
+                self.resources.enter_context(account.directory(Path(path)))
+            with account.directory(account.base) as base_fd:
+                os.mkdir(name, 0o700, dir_fd=base_fd)
+            account.pin(account.site)
+            parent = self.resources.enter_context(account.directory(account.site))
+            os.mkdir('H', 0o700, dir_fd=parent)
+            account.pin(account.home)
+            self.resources.enter_context(account.directory(account.home))
+            account.paths(os.environ, empty=True)
+        except BaseException:
+            self.resources.close()
+            raise
+
+    def program(self, script):
+        import inspect
+        import textwrap
+
+        source = '\n'.join(inspect.getsource(item) for item in (
+            _px61_bind_account, _px61_require_account, _Px61Account))
+        prelude = (
+            'def _px61_enter():\n'
+            '    import json, os, stat, sys\n'
+            '    from contextlib import contextmanager\n'
+            '    from pathlib import Path\n'
+            + textwrap.indent(source, '    ')
+            + f'    return _Px61Account({ascii(self.spec)}).enter()\n'
+            + '_px61_scratch = _px61_enter()\ndel _px61_enter\n')
+        if self.spec['site'] == 5162:
+            marker = f"sys.path.insert(0, {self.spec['tools']!r})\n"
+            self.account.require(script.count(marker) == 1, 'isolated tools insertion')
+            start, _, script = script.partition(marker)
+            return start + marker + prelude + script
+        return prelude + script
+
+    def read_proof(self, parent):
+        account = self.account
+        pin = account.named(parent)
+        fd = os.open('proof', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=parent)
+        try:
+            account.require(account.file_identity(os.fstat(fd)) == pin, 'proof identity')
+            # Rebuild the complete record from the parent pins and the opened object.
+            # A byte-for-byte copy still names the publisher's original device and inode.
+            expected = account.encode(str(account.home), pin)
+            data = os.read(fd, len(expected) + 1)
+            account.require(data == expected and os.read(fd, 1) == b'', 'proof content')
+            account.require(account.file_identity(os.fstat(fd)) == account.named(parent) == pin, 'proof identity')
+        finally:
+            os.close(fd)
+        return pin
+
+    def verify(self):
+        account = self.account
+        account.require(not self.consumed, 'proof replay')
+        waited = self.process is not None and self.process.returncode is not None
+        account.paths(os.environ, empty=False)
+        with account.directory(account.site) as parent:
+            if not waited:
+                account.named(parent)  # Report a missing proof independently of the launch failure.
+                raise AssertionError('PX61: unconfirmed wait')
+            pin = self.read_proof(parent)
+        self.verified = pin
+        self.consumed = True
+
+    def cleanup(self):
+        account = self.account
+        account.require(self.consumed and self.verified is not None, 'unverified cleanup')
+        account.paths(os.environ, empty=False)
+        with account.directory(account.base) as base_fd, account.directory(account.site) as parent:
+            account.require(account.named(parent) == self.verified, 'proof replaced')
+            account.require(self.read_proof(parent) == self.verified, 'proof replaced')
+            account.require(set(os.listdir(parent)) == {'H', 'proof'}, 'unexpected member')
+            account.require(account.named(parent) == self.verified, 'proof replaced')
+            os.unlink('proof', dir_fd=parent)
+            with account.directory(account.home) as fd:
+                account.require(not os.listdir(fd), 'account not empty')
+                account.require(account.identity(os.stat('H', dir_fd=parent, follow_symlinks=False))
+                             == account.identity(os.fstat(fd)), 'directory identity')
+                os.rmdir('H', dir_fd=parent)
+            account.require(not os.listdir(parent), 'unexpected member')
+            account.require(account.identity(os.stat(account.site.name, dir_fd=base_fd, follow_symlinks=False))
+                         == account.identity(os.fstat(parent)), 'directory identity')
+            os.rmdir(account.site.name, dir_fd=base_fd)
+
+    def finish(self, original):
+        try:
+            self.verify()
+            self.cleanup()
+        except Exception as error:
+            if original is None:
+                raise
+            original.add_note(f'PX61 site {self.spec["site"]} ordinal {self.spec["ordinal"]}: {error}')
+        finally:
+            self.resources.close()
+
+
+@contextmanager
+def _px61_proofs(case, site, count):
+    launches = []
+    case._px61_launches = launches
+    original = None
+    try:
+        yield
+    except BaseException as error:
+        original = error
+        raise
+    finally:
+        del case._px61_launches
+        failures = []
+        for launch in launches:
+            try:
+                launch.finish(original)
+            except Exception as error:
+                if original is None:
+                    failures.append(error)
+                else:
+                    original.add_note(f'PX61: launch cleanup failed: {error}')
+        if failures:
+            raise ExceptionGroup('PX61: launch verification', failures)
+        accepted = [(item.spec['site'], item.spec['ordinal']) for item in launches if item.consumed]
+        required = [(site, i) for i in range(1, count + 1)]
+        if original is None:
+            case.assertEqual(accepted, required)
+            case.assertEqual(len({item.spec['once'] for item in launches}), count)
+        elif accepted != required:
+            original.add_note(f'PX61: accepted {accepted!r}, required {required!r}')
+
+
+def _px61_prepare(case, site, variant, script, *targets):
+    launches = case._px61_launches
+    launch = _Px61Launch(case, site, variant, len(launches) + 1, targets)
+    launches.append(launch)
+    return launch, launch.program(script)
+
+
+def _px61_fault_tables(case):
+    """Exercise local fixture data only. Never start a process for a synthetic case."""
+    import copy
+    import importlib.util
+    import pwd
+    from types import SimpleNamespace
+
+    cases = (
+        ('import', 'preloaded', 'PX61: preloaded engine'),
+        ('import', 'different tools', 'PX61: tools origin'),
+        ('import', 'password module', 'PX61: password origin'),
+        ('directory', 'H missing', 'PX61: missing directory'),
+        ('directory', 'H owner', 'PX61: directory owner'),
+        ('directory', 'H mode', 'PX61: directory mode'),
+        ('directory', 'H extras', 'PX61: account not empty'),
+        ('directory', 'H link', 'PX61: linked or non-directory component'),
+        ('directory', 'H replace', 'PX61: directory identity'),
+        ('directory', 'site missing', 'PX61: missing directory'),
+        ('directory', 'site owner', 'PX61: directory owner'),
+        ('directory', 'site mode', 'PX61: directory mode'),
+        ('directory', 'site extras', 'PX61: unexpected member'),
+        ('directory', 'site link', 'PX61: linked or non-directory component'),
+        ('directory', 'site replace', 'PX61: directory identity'),
+        ('runtime', 'HOME redirect', 'PX61: runtime HOME'),
+        ('runtime', 'HOME replace', 'PX61: directory identity'),
+        ('runtime', 'TMPDIR redirect', 'PX61: runtime TMPDIR'),
+        ('runtime', 'TMPDIR replace', 'PX61: directory identity'),
+        ('runtime', 'XDG_RUNTIME_DIR redirect', 'PX61: runtime XDG_RUNTIME_DIR'),
+        ('runtime', 'XDG_RUNTIME_DIR replace', 'PX61: directory identity'),
+        ('separation', 'store same', 'PX61: account overlap'),
+        ('separation', 'store parent', 'PX61: account overlap'),
+        ('separation', 'store missing leaf', 'PX61: account overlap'),
+        ('separation', 'store case', 'PX61: account overlap'),
+        ('separation', 'store normalization', 'PX61: account overlap'),
+        ('separation', 'store inode', 'PX61: account alias'),
+        ('separation', 'seal same', 'PX61: account overlap'),
+        ('separation', 'seal parent', 'PX61: account overlap'),
+        ('separation', 'seal missing leaf', 'PX61: account overlap'),
+        ('separation', 'seal case', 'PX61: account overlap'),
+        ('separation', 'seal normalization', 'PX61: account overlap'),
+        ('separation', 'seal inode', 'PX61: account alias'),
+        ('separation', 'HOME same', 'PX61: account overlap'),
+        ('separation', 'HOME parent', 'PX61: account overlap'),
+        ('separation', 'HOME missing leaf', 'PX61: account overlap'),
+        ('separation', 'HOME case', 'PX61: account overlap'),
+        ('separation', 'HOME normalization', 'PX61: account overlap'),
+        ('separation', 'HOME inode', 'PX61: account alias'),
+        ('separation', 'TMPDIR same', 'PX61: account overlap'),
+        ('separation', 'TMPDIR parent', 'PX61: account overlap'),
+        ('separation', 'TMPDIR missing leaf', 'PX61: account overlap'),
+        ('separation', 'TMPDIR case', 'PX61: account overlap'),
+        ('separation', 'TMPDIR normalization', 'PX61: account overlap'),
+        ('separation', 'TMPDIR inode', 'PX61: account alias'),
+        ('separation', 'XDG_RUNTIME_DIR same', 'PX61: account overlap'),
+        ('separation', 'XDG_RUNTIME_DIR parent', 'PX61: account overlap'),
+        ('separation', 'XDG_RUNTIME_DIR missing leaf', 'PX61: account overlap'),
+        ('separation', 'XDG_RUNTIME_DIR case', 'PX61: account overlap'),
+        ('separation', 'XDG_RUNTIME_DIR normalization', 'PX61: account overlap'),
+        ('separation', 'XDG_RUNTIME_DIR inode', 'PX61: account alias'),
+        ('separation', 'scratch redirect', 'PX61: scratch parent'),
+        ('separation', 'scratch contents', 'PX61: scratch not empty'),
+        ('creation', 'preexisting file', 'PX61: proof collision'),
+        ('creation', 'preexisting link', 'PX61: proof collision'),
+        ('creation', 'short write', 'PX61: short publication'),
+        ('envelope', 'missing', 'PX61: missing proof'),
+        ('envelope', 'truncated', 'PX61: proof content'),
+        ('envelope', 'extra byte', 'PX61: proof content'),
+        ('envelope', 'duplicate key', 'PX61: proof content'),
+        ('envelope', 'second record', 'PX61: proof content'),
+        ('envelope', 'type', 'PX61: proof content'),
+        ('envelope', 'version', 'PX61: proof content'),
+        ('envelope', 'once', 'PX61: proof content'),
+        ('envelope', 'uid', 'PX61: proof content'),
+        ('envelope', 'test', 'PX61: proof content'),
+        ('envelope', 'site', 'PX61: proof content'),
+        ('envelope', 'variant', 'PX61: proof content'),
+        ('envelope', 'ordinal', 'PX61: proof content'),
+        ('envelope', 'expected', 'PX61: proof content'),
+        ('envelope', 'observed', 'PX61: proof content'),
+        ('envelope', 'pins', 'PX61: proof content'),
+        ('envelope', 'publication', 'PX61: proof content'),
+        ('envelope', 'runtime', 'PX61: proof content'),
+        ('envelope', 'targets', 'PX61: proof content'),
+        ('envelope', 'derived', 'PX61: proof content'),
+        ('file', 'symlink', 'PX61: proof type'),
+        ('file', 'hardlink', 'PX61: proof links'),
+        ('file', 'directory', 'PX61: proof type'),
+        ('file', 'owner', 'PX61: proof owner'),
+        ('file', 'mode', 'PX61: proof mode'),
+        ('file', 'copy before observation', 'PX61: proof content'),
+        ('file', 'switched', 'PX61: proof identity'),
+        ('freshness', 'replay consumed', 'PX61: proof replay'),
+        ('freshness', 'swap launches', 'PX61: proof content'),
+        ('freshness', 'previous run', 'PX61: proof content'),
+        ('freshness', 'second signal reuse', 'PX61: proof content'),
+        ('freshness', 'replace H after', 'PX61: directory identity'),
+        ('freshness', 'replace site after', 'PX61: directory identity'),
+        ('freshness', 'replace runtime after', 'PX61: directory identity'),
+        ('freshness', 'no wait', 'PX61: unconfirmed wait'),
+        ('failure order', 'launch exception', 'PX61: missing proof'),
+        ('failure order', 'child timeout', 'PX61: missing proof'),
+        ('failure order', 'original assertion', 'PX61: missing proof'),
+        ('cleanup', 'residue', 'PX61: unexpected member'),
+        ('cleanup', 'substitute sibling', 'PX61: proof replaced'),
+        ('cleanup', 'replace directory', 'PX61: directory identity'),
+    )
+
+    # One or more representative outcomes per original launch row.
+    launches = {
+        '2292 preflight': (2292, 'preflight', 75),
+        '2589 one': (2589, 'one', 0),
+        '2958 abandoning': (2958, 'abandoning', 0),
+        '2958 s21-record-error-owner': (2958, 's21-record-error-owner', 23),
+        '2958 clean-signal': (2958, 'clean-signal', 75),
+        '2958 start-armed-control': (2958, 'start-armed-control', 91),
+        '3231 owner signal': (3231, 'owner signal', 0),
+        '3231 managed signal': (3231, 'managed signal', 75),
+        '3231 owner store': (3231, 'owner store', 0),
+        '3231 managed store': (3231, 'managed store', 0),
+        '3231 pre-writer signal': (3231, 'pre-writer signal', 0),
+        '3362 live_epoch': (3362, 'live_epoch', 0),
+        '4078 accept terminate': (4078, 'accept terminate', 75),
+        '4499 gate': (4499, 'gate', 75),
+        '5953 released': (5953, 'released', 0),
+        '5953 blocked': (5953, 'blocked', 75),
+    }
+
+    def snapshot():
+        pins = []
+        for path, value in canaries:
+            for component in (path.parent, path.parent / 'H', path):
+                info = component.lstat()
+                pins.append(_Px61Account.identity(info))
+                case.assertEqual(info.st_uid, os.getuid())
+                if component == path:
+                    case.assertTrue(stat.S_ISREG(info.st_mode))
+                    case.assertEqual(info.st_nlink, 1)
+                else:
+                    case.assertEqual(info.st_mode, stat.S_IFDIR | 0o700)
+            case.assertEqual(path.read_bytes(), value)
+            case.assertEqual(set(path.parent.iterdir()), {path, path.parent / 'H'})
+            case.assertEqual(list((path.parent / 'H').iterdir()), [])
+        case.assertEqual(len(set(pins)), 6)
+        return pins
+
+    def move(stack, path, *, mode='replace'):
+        backup = path.with_name('held-' + uuid4().hex)
+        path.rename(backup)
+        stack.callback(backup.rename, path)
+        if mode == 'link':
+            path.symlink_to(canaries[0][0].parent / 'H')
+            stack.callback(path.unlink)
+        elif mode == 'replace':
+            path.mkdir(mode=0o700)
+            stack.callback(path.rmdir)
+
+    def touch(stack, path):
+        path.touch(exist_ok=False)
+        stack.callback(path.unlink)
+
+    def change_owner(item, path, stack):
+        # Simulate foreign ownership without changing the host account.
+        original = item.identity
+        target = original(path.lstat())
+
+        def changed(info):
+            pin = original(info)
+            return (*pin[:2], pin[2] + 1, pin[3]) if pin == target else pin
+
+        stack.callback(setattr, item, 'identity', original)
+        item.identity = changed
+
+    def corrupt(item, fault):
+        data = (item.site / 'proof').read_bytes()
+        if fault == 'truncated':
+            return data[:-1]
+        if fault == 'extra byte':
+            return data + b'\n'
+        if fault == 'duplicate key':
+            return b'{"version":1,' + data[1:]
+        if fault == 'second record':
+            return data + data
+        row = json.loads(data)
+        if fault == 'type':
+            row['version'] = True
+        elif fault == 'pins':
+            row['pins'][str(item.home)][1] += 1
+        elif fault == 'publication':
+            row['publication'][1] += 1
+        elif fault == 'runtime':
+            row['runtime']['HOME'] = str(case.temp)
+        elif fault == 'targets':
+            row['targets'][0] += '-other'
+        elif fault == 'derived':
+            row['derived'][1] += '-other'
+        elif fault in ('version', 'uid', 'site', 'ordinal'):
+            row[fault] += 1
+        else:
+            row[fault] += '-other'
+        return json.dumps(row, sort_keys=True, separators=(',', ':')).encode('ascii')
+
+    def exercise(launch, stack, stage, fault, attempted, markers, status):
+        item = launch.account
+        proof = item.site / 'proof'
+        token = canaries[0][0]
+        modules = {'pwd': pwd}
+        package = copy.copy(importlib.util.find_spec('relay_engine'))
+        if fault == 'preloaded':
+            modules['relay_engine.api_service'] = object()
+        elif fault == 'different tools':
+            package.origin = str(token)
+        elif fault == 'password module':
+            modules['pwd'] = object()
+        item.origin(modules, lambda name: package, pwd)
+        environment = dict(os.environ)
+        if stage == 'directory' and fault:
+            key, change = fault.split()
+            path = item.home if key == 'H' else item.site
+            if change == 'owner':
+                change_owner(item, path, stack)
+            elif change == 'mode':
+                path.chmod(0o750)
+                stack.callback(path.chmod, 0o700)
+            elif change == 'extras':
+                touch(stack, path / 'extra')
+            else:
+                move(stack, path, mode=change)
+        if stage == 'runtime' and fault:
+            key, change = fault.split()
+            if change == 'redirect':
+                environment[key] = str(canaries[1][0].parent / 'H')
+            else:
+                move(stack, Path(item.spec['runtime'][key]))
+        if stage == 'separation' and fault and not fault.startswith('scratch'):
+            key, change = fault.split(' ', 1)
+            alternate = _Px61Account(copy.deepcopy(item.spec))
+            path = alternate.home
+            if change == 'parent':
+                path = path.parent
+            elif change == 'missing leaf':
+                path = path / 'missing' / 'prospective'
+            elif change == 'case':
+                path = path.parent.with_name(path.parent.name.upper()) / 'h'
+            elif change == 'normalization':
+                alternate.site = alternate.base / 'caf\u00e9'
+                path = alternate.base / 'cafe\u0301' / 'H'
+            elif change == 'inode':
+                path = canaries[1][0].parent / 'H'
+                alternate.pins[str(alternate.home)] = alternate.identity(path.lstat())
+            if key in ('store', 'seal'):
+                targets = list(alternate.spec['targets'])
+                targets[int(key == 'seal')] = str(path)
+                alternate.spec['targets'] = tuple(targets)
+            else:
+                alternate.spec['runtime'][key] = str(path)
+                environment[key] = str(path)
+            alternate.paths(environment, empty=True)
+        item.paths(environment, empty=True)
+        with tempfile.TemporaryDirectory(dir=case.temp) as scratch:
+            if fault == 'scratch contents':
+                (Path(scratch) / 'extra').touch()
+            item.scratch(case.home if fault == 'scratch redirect' else scratch)
+
+        if stage == 'failure order' and fault:
+            failures = {'launch exception': OSError('launch'),
+                        'child timeout': subprocess.TimeoutExpired(['synthetic'], 1),
+                        'original assertion': AssertionError('original')}
+            primary = failures[fault]
+            try:
+                try:
+                    raise primary
+                finally:
+                    launch.finish(sys.exception())
+            except (OSError, subprocess.TimeoutExpired, AssertionError) as error:
+                case.assertIs(error, primary)
+                case.assertEqual(error.__notes__, ['PX61 site 2370 ordinal 1: PX61: missing proof'])
+                raise AssertionError(error.__notes__[0].split(': ', 1)[1]) from None
+
+        if fault == 'preexisting file':
+            touch(stack, proof)
+        elif fault == 'preexisting link':
+            proof.symlink_to(token)
+            stack.callback(proof.unlink)
+        elif fault == 'short write':
+            item.write = lambda fd, data: os.write(fd, data[:-1])
+        def synthetic(uid):
+            return pwd.struct_passwd(('fixture', 'x', uid, os.getgid(), '', str(token.parent / 'H'), ''))
+
+        if stage == 'launch' and fault:
+            class Interrupted:
+                # Drop only the attempted installation on this synthetic object.
+                @property
+                def getpwuid(self):
+                    return synthetic
+
+                @getpwuid.setter
+                def getpwuid(self, function):
+                    pass
+
+            try:
+                item.bind(Interrupted())
+            except AssertionError:
+                launch.process = SimpleNamespace(returncode=status)
+                with case.assertRaises(AssertionError) as missing:
+                    launch.verify()
+                case.assertEqual(str(missing.exception), 'PX61: missing proof')
+                case.assertFalse(launch.consumed)
+                raise
+            raise AssertionError('PX61: interrupted binding passed')
+        observed, _, _ = item.bind(SimpleNamespace(getpwuid=synthetic))
+        item.paths(environment, empty=False)
+        item.publish(observed)
+        attempted.append('synthetic path')
+        markers.append('synthetic workload')
+        launch.process = SimpleNamespace(returncode=status)
+        if item.spec['site'] == 2370:
+            launch.process.stdout = b'intake\n'
+        elif item.spec['site'] == 5162:
+            launch.process.stdout = 'drain-entered\nlock-held\nstopped\n'
+        if stage == 'envelope' and fault:
+            if fault == 'missing':
+                proof.unlink()
+            else:
+                proof.write_bytes(corrupt(item, fault))
+        if stage == 'file' and fault:
+            if fault == 'symlink':
+                proof.unlink()
+                proof.symlink_to(token)
+                stack.callback(proof.unlink)
+            elif fault == 'hardlink':
+                second = item.base / ('second-' + uuid4().hex)
+                os.link(proof, second)
+                stack.callback(second.unlink)
+            elif fault == 'directory':
+                proof.unlink()
+                proof.mkdir()
+                stack.callback(proof.rmdir)
+            elif fault == 'owner':
+                change_owner(item, proof, stack)
+            elif fault == 'mode':
+                proof.chmod(0o640)
+            elif fault == 'copy before observation':
+                # Keep the publisher's inode allocated until its exact copy exists.
+                data = proof.read_bytes()
+                pin = item.file_identity(proof.lstat())
+                other = item.site / 'copy'
+                with other.open('xb') as stream:
+                    stream.write(data)
+                other.chmod(0o600)
+                case.assertNotEqual(item.file_identity(other.lstat()), pin)
+                other.replace(proof)
+                case.assertEqual(proof.read_bytes(), data)
+            elif fault == 'switched':
+                real = item.named
+
+                def switch(fd):
+                    pin = real(fd)
+                    item.named = real
+                    replacement = item.site / 'replacement'
+                    with replacement.open('xb') as stream:
+                        stream.write(proof.read_bytes())
+                    replacement.chmod(0o600)
+                    replacement.replace(proof)
+                    return pin
+
+                item.named = switch
+        if stage == 'freshness' and fault:
+            if fault == 'replay consumed':
+                launch.verify()
+            elif fault in ('swap launches', 'previous run', 'second signal reuse'):
+                ordinal = 2 if fault == 'swap launches' else 1
+                variant = 'SIGTERM' if fault == 'second signal reuse' else item.spec['variant']
+                other = _Px61Launch(case, item.spec['site'], variant, ordinal, item.spec['targets'])
+                stack.callback(discard, other)
+                previous_home, _, _ = other.account.bind(SimpleNamespace(getpwuid=synthetic))
+                other.account.publish(previous_home)
+                peer = other.account.site / 'proof'
+                previous = peer.read_bytes()
+                other.process = SimpleNamespace(returncode=launch.process.returncode)
+                if fault == 'swap launches':
+                    peer.write_bytes(proof.read_bytes())
+                    with case.assertRaises(AssertionError) as caught:
+                        other.verify()
+                    case.assertEqual(str(caught.exception), 'PX61: proof content')
+                else:
+                    other.verify()
+                    other.cleanup()
+                proof.write_bytes(previous)
+            elif fault == 'no wait':
+                launch.process = None
+            else:
+                path = {'replace H after': item.home, 'replace site after': item.site,
+                        'replace runtime after': case.xdg}[fault]
+                move(stack, path)
+        launch.verify()
+        if stage == 'cleanup' and fault:
+            if fault == 'residue':
+                touch(stack, item.site / 'extra')
+            elif fault == 'replace directory':
+                move(stack, item.home)
+            elif fault == 'substitute sibling':
+                sibling = item.site / 'sibling'
+                sibling.write_bytes(proof.read_bytes())
+                sibling.chmod(0o600)
+                sibling.replace(proof)
+        launch.cleanup()
+
+    def discard(launch):
+        item = launch.account
+        # Only remove the synthetic fixtures after all substitutions are undone.
+        try:
+            if os.path.lexists(item.site):
+                with item.directory(item.site) as parent:
+                    if 'proof' in os.listdir(parent):
+                        info = os.stat('proof', dir_fd=parent, follow_symlinks=False)
+                        case.assertTrue(stat.S_ISREG(info.st_mode))
+                        case.assertEqual((info.st_uid, info.st_nlink), (os.getuid(), 1))
+                        os.unlink('proof', dir_fd=parent)
+                    case.assertEqual(os.listdir(parent), ['H'])
+                    with item.directory(item.home) as fd:
+                        case.assertFalse(os.listdir(fd))
+                        os.rmdir('H', dir_fd=parent)
+                with item.directory(item.base) as base_fd:
+                    os.rmdir(item.site.name, dir_fd=base_fd)
+        finally:
+            launch.resources.close()
+
+    def probe(stage, fault, reason, route):
+        site, variant, status = route
+        before = snapshot()
+        attempted, markers = [], []
+        observed = None
+        with ExitStack() as stack:
+            item = _Px61Launch(case, site, variant, 2 if site == 5162 else 1,
+                               (case.root, case.base / 'fixture-seal'))
+            stack.callback(discard, item)
+            try:
+                exercise(item, stack, stage, fault, attempted, markers, status)
+            except AssertionError as error:
+                observed = str(error)
+            if stage == 'launch':
+                case.assertEqual((item.spec['site'], item.spec['variant'], item.process.returncode), route)
+            if fault == 'missing':
+                case.assertEqual((item.process.returncode, item.process.stdout), (75, b'intake\n'))
+            if fault == 'second signal reuse':
+                case.assertEqual((item.process.returncode, item.process.stdout.splitlines()),
+                                 (0, ['drain-entered', 'lock-held', 'stopped']))
+            if stage == 'cleanup' and fault:
+                case.assertTrue(os.path.lexists(item.account.site / 'proof'))
+                if fault == 'residue':
+                    case.assertTrue(os.path.lexists(item.account.site / 'extra'))
+        siblings_unchanged = snapshot() == before
+        case.assertTrue(siblings_unchanged, (stage, fault))
+        case.assertEqual(observed, reason, (stage, fault))
+        reached = int(fault is None or stage in ('envelope', 'file', 'freshness', 'cleanup'))
+        case.assertEqual((len(attempted), len(markers)), (reached, reached))
+        return observed, len(attempted), len(markers)
+
+    with tempfile.TemporaryDirectory(dir=case.base, prefix='twins-') as folder:
+        canaries = []
+        for label in ("owner's", 'sibling\nB'):
+            parent = Path(folder) / label
+            parent.mkdir(mode=0o700)
+            (parent / 'H').mkdir(mode=0o700)
+            canary = parent / 'canary'
+            canary.write_bytes(label.encode())
+            canaries.append((canary, label.encode()))
+        broken = tuple(('launch', key, 'PX61: unbound password home before path use') for key in launches)
+        for stage, fault, reason in cases + broken:
+            with case.subTest(stage=stage, fault=fault):
+                route = (5162, 'SIGINT', 0) if fault == 'second signal reuse' else (2370, 'synthetic', 75)
+                if stage == 'launch':
+                    route = launches[fault]
+                probe(stage, fault, reason, route)
+                probe(stage, None, None, route)
+
+
 @dataclass(frozen=True)
 class AdmissionFixture:
     idle: store_layout.IncumbentRecord
@@ -2219,17 +3244,20 @@ class ApiServiceTests(QuietStderrTestCase):
         self.assertEqual(record.read_bytes(), idle)
 
     def test_parked_kind_preflight_honors_hard_stop(self):
-        self._check_incomplete_startup_stop('preflight', None)
+        with _px61_proofs(self, 2292, 1):
+            self._check_incomplete_startup_stop('preflight', None)
 
     def test_early_stop_member_substitution_preserves_fence(self):
-        for port in (None, 0):
-            with self.subTest(bridge=port):
-                self._check_incomplete_startup_stop('early-substitution', port)
+        with _px61_proofs(self, 2292, 2):
+            for port in (None, 0):
+                with self.subTest(bridge=port):
+                    self._check_incomplete_startup_stop('early-substitution', port)
 
     def test_unresolved_armed_admission_stop_preserves_fence(self):
-        for port in (None, 0):
-            with self.subTest(bridge=port):
-                self._check_incomplete_startup_stop('unresolved', port)
+        with _px61_proofs(self, 2292, 2):
+            for port in (None, 0):
+                with self.subTest(bridge=port):
+                    self._check_incomplete_startup_stop('unresolved', port)
 
     def _check_incomplete_startup_stop(self, phase, port):
         root = self.base / f'{phase}-{port}'
@@ -2289,10 +3317,12 @@ assert service.start() is None
 raise SystemExit(service.stop())
 """
         try:
+            launch, script = _px61_prepare(self, 2292, (phase, port), script, root)
             with private_idle(admission) as (fd, env), subprocess.Popen(
                 [sys.executable, '-c', script], pass_fds=(fd, writer),
                 env=dict(env, PYTHONPATH=str(tools)), stdout=subprocess.PIPE, stderr=subprocess.PIPE
             ) as proc:
+                launch.process = proc
                 os.close(writer)
                 writer = None
                 try:
@@ -2350,9 +3380,11 @@ raise SystemExit(service.stop())
                 print(json.dumps({'receipt_transport': case, 'refusal': reason, 'ordinary_opens': 0}))
 
     def test_stop_while_receipt_intake_parked(self):
-        tools = Path(__file__).resolve().parents[2]
-        reader, writer = os.pipe()
-        script = f"""
+        with _px61_proofs(self, 2370, 1):
+            _px61_lookup_twins(self)
+            tools = Path(__file__).resolve().parents[2]
+            reader, writer = os.pipe()
+            script = f"""
 import sys, threading
 from relay_engine import api_service, store_layout
 def park(fd, **kwargs):
@@ -2366,21 +3398,23 @@ service = api_service.ApiService({str(self.root)!r}, clock=lambda: 1, idle_fd={r
 service.arm_foreground()
 service.start()
 """
-        try:
-            with subprocess.Popen([sys.executable, '-c', script], pass_fds=(reader,),
-                                  env=dict(os.environ, PYTHONPATH=str(tools)),
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-                self._wait_for_child_start(proc)
-                self.assertEqual(proc.stdout.readline().strip(), b'intake')
-                started = time.monotonic()
-                proc.terminate()
-                output, diagnostic = proc.communicate(timeout=5)
-                self.assertEqual((proc.returncode, output), (75, b''), diagnostic)
-                self.assertLess(time.monotonic() - started, 5)
-                self.assertFalse((self.root / lifecycle_paths._LIVE_LOCATOR).exists())
-        finally:
-            os.close(reader)
-            os.close(writer)
+            try:
+                launch, script = _px61_prepare(self, 2370, 'parked', script, self.root)
+                with subprocess.Popen([sys.executable, '-c', script], pass_fds=(reader,),
+                                      env=dict(os.environ, PYTHONPATH=str(tools)),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                    launch.process = proc
+                    self._wait_for_child_start(proc)
+                    self.assertEqual(proc.stdout.readline().strip(), b'intake')
+                    started = time.monotonic()
+                    proc.terminate()
+                    output, diagnostic = proc.communicate(timeout=5)
+                    self.assertEqual((proc.returncode, output), (75, b''), diagnostic)
+                    self.assertLess(time.monotonic() - started, 5)
+                    self.assertFalse((self.root / lifecycle_paths._LIVE_LOCATOR).exists())
+            finally:
+                os.close(reader)
+                os.close(writer)
 
     def test_stop_after_admitted_catalogue_before_ready_withdraws_publication(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
@@ -2586,21 +3620,26 @@ finally:
     if not case.doCleanups():
         sys.exit(1)
 """
+        launch, script = _px61_prepare(self, 2589, mode, script, self.base / 'child')
         result = subprocess.run(
             [sys.executable, '-B', '-c', script, str(self.base / 'child'), mode],
             env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2])),
             timeout=CHILD_START_S + 8, text=True, capture_output=True)
+        launch.process = result
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('retired ' + mode, result.stdout)
 
     def test_stop_with_parked_delivery_wait_retires_in_time(self):
-        self._run_parked_stop('one')
+        with _px61_proofs(self, 2589, 1):
+            self._run_parked_stop('one')
 
     def test_stop_with_several_parked_waits_retires_in_time(self):
-        self._run_parked_stop('several')
+        with _px61_proofs(self, 2589, 1):
+            self._run_parked_stop('several')
 
     def test_stop_releases_queued_writer_client(self):
-        self._run_parked_stop('writer')
+        with _px61_proofs(self, 2589, 1):
+            self._run_parked_stop('writer')
 
     def _park_writer_client(self, client, epoch):
         # Keep a real client request queued until the foreground stop fences it.
@@ -2737,19 +3776,21 @@ finally:
         expected_diagnostics.append(self._stop_line(self.service))
 
     def test_foreground_watchdog_exits_with_original_work_parked(self):
-        for phase in ('cleanup', 'report', 'accept', 'record-sync'):
-            with self.subTest(phase=phase):
-                self.check_hard_stop_with_parked_owner(phase)
+        with _px61_proofs(self, 4078, 4):
+            for phase in ('cleanup', 'report', 'accept', 'record-sync'):
+                with self.subTest(phase=phase):
+                    self.check_hard_stop_with_parked_owner(phase)
 
     def test_foreground_watchdog_observes_signal_sent_to_another_thread(self):
-        for name in ('adt-stop-observer', 'adt-store-fence', 'main'):
-            with self.subTest(thread=name):
-                try:
-                    self.check_hard_stop_with_parked_owner('accept', deliver='thread:' + name)
-                except subprocess.TimeoutExpired:
-                    self.fail(f'child alive 5 s after SIGTERM to {name}')
-                finally:
-                    (self.base / 'accept').unlink(missing_ok=True)
+        with _px61_proofs(self, 4078, 3):
+            for name in ('adt-stop-observer', 'adt-store-fence', 'main'):
+                with self.subTest(thread=name):
+                    try:
+                        self.check_hard_stop_with_parked_owner('accept', deliver='thread:' + name)
+                    except subprocess.TimeoutExpired:
+                        self.fail(f'child alive 5 s after SIGTERM to {name}')
+                    finally:
+                        (self.base / 'accept').unlink(missing_ok=True)
 
     def _stop_report_child(self, scenario, *, root=None):
         # Real foreground epoch and timeout, with real or substituted S21 reports.
@@ -2955,10 +3996,12 @@ else:
         tools = Path(__file__).resolve().parents[2]
         if root is None:
             root = self.base / f'stop-report-{scenario}'
+        launch, script = _px61_prepare(self, 2958, scenario, script, root)
         result = subprocess.run([sys.executable, '-c', script, str(root), scenario],
                                 env=dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1'),
                                 capture_output=True, text=True, timeout=CHILD_START_S + 8)
         returned_at = time.monotonic()
+        launch.process = result
         lines = result.stdout.splitlines()
         for index, line in enumerate(lines):
             if line.startswith('run '):
@@ -2968,146 +4011,157 @@ else:
         return result, root
 
     def test_stop_exit_line_from_report(self):
-        result, root = self._stop_report_child('abandoning')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        _ready, run, _origin, *events = result.stdout.splitlines()
-        instance = run.removeprefix('run ')
-        record = root / 'writer' / f'stop-{instance}.json'
-        self.assertEqual(events, ['report'])
-        self.assertEqual(result.stderr.splitlines(), [
-            f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
-        ])
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('abandoning')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            _ready, run, _origin, *events = result.stdout.splitlines()
+            instance = run.removeprefix('run ')
+            record = root / 'writer' / f'stop-{instance}.json'
+            self.assertEqual(events, ['report'])
+            self.assertEqual(result.stderr.splitlines(), [
+                f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
+            ])
 
     def test_abandoning_stop_exits_at_once(self):
-        result, root = self._stop_report_child('abandoning')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        ready, run, origin, *events = result.stdout.splitlines()
-        self.assertLess(time.monotonic() - float(origin), 3.5)
-        self.assertEqual(events, ['report'])
-        instance = run.removeprefix('run ')
-        record = root / 'writer' / f'stop-{instance}.json'
-        self.assertEqual(result.stderr.splitlines(), [
-            f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
-        ])
-        self.assertFalse(Path(ready).exists())
-        self.assertFalse(Path(ready).with_name('api.sock').exists())
-        self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
-        with store_layout.IncumbentGuard.acquire(root) as guard:
-            self.assertEqual(guard.read().phase, 'idle')
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('abandoning')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ready, run, origin, *events = result.stdout.splitlines()
+            self.assertLess(time.monotonic() - float(origin), 3.5)
+            self.assertEqual(events, ['report'])
+            instance = run.removeprefix('run ')
+            record = root / 'writer' / f'stop-{instance}.json'
+            self.assertEqual(result.stderr.splitlines(), [
+                f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}',
+            ])
+            self.assertFalse(Path(ready).exists())
+            self.assertFalse(Path(ready).with_name('api.sock').exists())
+            self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+            with store_layout.IncumbentGuard.acquire(root) as guard:
+                self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_report_on_fence_incomplete(self):
-        for scenario in ('fence-incomplete', 'fence-raises'):
-            with self.subTest(scenario=scenario):
-                result, _ = self._stop_report_child(scenario)
-                self.assertEqual(result.returncode, 75, result.stderr)
-                ready, _run, _origin, *events = result.stdout.splitlines()
-                self.assertEqual(events, ['diagnostic'])
-                self.assertTrue(Path(ready).exists(), 'incomplete retirement cleaned up ready')
+        with _px61_proofs(self, 2958, 2):
+            for scenario in ('fence-incomplete', 'fence-raises'):
+                with self.subTest(scenario=scenario):
+                    result, _ = self._stop_report_child(scenario)
+                    self.assertEqual(result.returncode, 75, result.stderr)
+                    ready, _run, _origin, *events = result.stdout.splitlines()
+                    self.assertEqual(events, ['diagnostic'])
+                    self.assertTrue(Path(ready).exists(), 'incomplete retirement cleaned up ready')
 
     def test_no_stop_report_before_settle(self):
-        result, root = self._stop_report_child('held-before-settle')
-        self.assertEqual(result.returncode, 75, result.stderr)
-        _ready, _run, origin, *events = result.stdout.splitlines()
-        self.assertGreaterEqual(time.monotonic() - float(origin), 3.9)
-        self.assertEqual((events, result.stderr, api_writer.read_stop_records(root)),
-                         (['writer-held-past-active', 'diagnostic'], '', ()))
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('held-before-settle')
+            self.assertEqual(result.returncode, 75, result.stderr)
+            _ready, _run, origin, *events = result.stdout.splitlines()
+            self.assertGreaterEqual(time.monotonic() - float(origin), 3.9)
+            self.assertEqual((events, result.stderr, api_writer.read_stop_records(root)),
+                             (['writer-held-past-active', 'diagnostic'], '', ()))
 
     def test_raising_settle_never_reads_or_writes_a_stop_report(self):
-        result, root = self._stop_report_child('settle-raises')
-        self.assertEqual(result.returncode, 75, result.stderr)
-        ready, _run, origin, *events = result.stdout.splitlines()
-        self.assertGreaterEqual(time.monotonic() - float(origin), 3.9)
-        self.assertEqual((events, result.stderr, api_writer.read_stop_records(root)),
-                         (['settle-raised', 'diagnostic'], '', ()))
-        self.assertTrue(Path(ready).exists(), 'incomplete retirement cleaned up ready')
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('settle-raises')
+            self.assertEqual(result.returncode, 75, result.stderr)
+            ready, _run, origin, *events = result.stdout.splitlines()
+            self.assertGreaterEqual(time.monotonic() - float(origin), 3.9)
+            self.assertEqual((events, result.stderr, api_writer.read_stop_records(root)),
+                             (['settle-raised', 'diagnostic'], '', ()))
+            self.assertTrue(Path(ready).exists(), 'incomplete retirement cleaned up ready')
 
     def test_record_error_lines_on_stderr(self):
-        result, _ = self._stop_report_child('record-error')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        lines = result.stderr.splitlines()
-        instance = result.stdout.splitlines()[1].removeprefix('run ')
-        self.assertEqual(lines[1:], [
-            f'Writer stop {instance} at 2026-12-03T00:00:00Z',
-            f'job worker job-1 projects={P} files=-: not committed',
-        ])
-        self.assertIn('exit 0, 1 abandoned, stop record', lines[0])
+        with _px61_proofs(self, 2958, 1):
+            result, _ = self._stop_report_child('record-error')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = result.stderr.splitlines()
+            instance = result.stdout.splitlines()[1].removeprefix('run ')
+            self.assertEqual(lines[1:], [
+                f'Writer stop {instance} at 2026-12-03T00:00:00Z',
+                f'job worker job-1 projects={P} files=-: not committed',
+            ])
+            self.assertIn('exit 0, 1 abandoned, stop record', lines[0])
 
     def test_reads_cached_record_error_after_diagnostic_cutoff(self):
-        for scenario, status in (('late-report-settled', 0), ('late-report-unsettled', 75)):
-            with self.subTest(scenario=scenario):
-                result, _ = self._stop_report_child(scenario)
-                self.assertEqual(result.returncode, status, result.stderr)
-                ready, _run, _origin, *events = result.stdout.splitlines()
-                self.assertEqual(events, ['report'])
-                instance = _run.removeprefix('run ')
-                self.assertEqual(result.stderr.splitlines()[1:], [
-                    f'Writer stop {instance} at 2026-12-03T00:00:00Z',
-                    f'job worker job-1 projects={P} files=-: not committed',
-                ])
-                self.assertIn(f'exit {status}, 1 abandoned', result.stderr)
-                self.assertTrue(Path(ready).exists())
+        with _px61_proofs(self, 2958, 2):
+            for scenario, status in (('late-report-settled', 0), ('late-report-unsettled', 75)):
+                with self.subTest(scenario=scenario):
+                    result, _ = self._stop_report_child(scenario)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    ready, _run, _origin, *events = result.stdout.splitlines()
+                    self.assertEqual(events, ['report'])
+                    instance = _run.removeprefix('run ')
+                    self.assertEqual(result.stderr.splitlines()[1:], [
+                        f'Writer stop {instance} at 2026-12-03T00:00:00Z',
+                        f'job worker job-1 projects={P} files=-: not committed',
+                    ])
+                    self.assertIn(f'exit {status}, 1 abandoned', result.stderr)
+                    self.assertTrue(Path(ready).exists())
 
     def test_real_s21_stop_record_written(self):
-        result, root = self._stop_report_child('s21-record-written')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        instance = result.stdout.splitlines()[1].removeprefix('run ')
-        record = root.resolve(strict=True) / 'writer' / f'stop-{instance}.json'
-        self.assertEqual(result.stderr, (
-            f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}\n'
-        ))
-        stored, = api_writer.read_stop_records(root)
-        self.assertEqual(stored.runtime_instance_id, instance)
-        self.assertEqual(stored.abandoned, (
-            api_writer.AbandonedWork('job', 'worker', 'job-1', (P,), (), 'not_committed'),
-        ))
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('s21-record-written')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            instance = result.stdout.splitlines()[1].removeprefix('run ')
+            record = root.resolve(strict=True) / 'writer' / f'stop-{instance}.json'
+            self.assertEqual(result.stderr, (
+                f'adt engine: run {instance} stopped, exit 0, 1 abandoned, stop record {record}\n'
+            ))
+            stored, = api_writer.read_stop_records(root)
+            self.assertEqual(stored.runtime_instance_id, instance)
+            self.assertEqual(stored.abandoned, (
+                api_writer.AbandonedWork('job', 'worker', 'job-1', (P,), (), 'not_committed'),
+            ))
 
     def test_real_s21_stop_record_path_stays_on_one_line(self):
-        result, root = self._stop_report_child('s21-record-written', root=self.base / 'stop\nrecord')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        run, = (line.removeprefix('run ') for line in result.stdout.splitlines()
-                if line.startswith('run '))
-        record = root.resolve(strict=True) / 'writer' / f'stop-{run}.json'
-        self.assertTrue(record.is_file())
-        raw = os.fsencode(record)
-        digest = hashlib.sha256(raw).hexdigest()[:12]
-        self.assertEqual(result.stderr, (
-            f'adt engine: run {run} stopped, exit 0, 1 abandoned, '
-            f'stop record unrecognized-input (sha256:{digest}, length {len(raw)})\n'
-        ))
+        with _px61_proofs(self, 2958, 1):
+            result, root = self._stop_report_child('s21-record-written', root=self.base / 'stop\nrecord')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run, = (line.removeprefix('run ') for line in result.stdout.splitlines()
+                    if line.startswith('run '))
+            record = root.resolve(strict=True) / 'writer' / f'stop-{run}.json'
+            self.assertTrue(record.is_file())
+            raw = os.fsencode(record)
+            digest = hashlib.sha256(raw).hexdigest()[:12]
+            self.assertEqual(result.stderr, (
+                f'adt engine: run {run} stopped, exit 0, 1 abandoned, '
+                f'stop record unrecognized-input (sha256:{digest}, length {len(raw)})\n'
+            ))
 
     def test_real_s21_stop_record_error_and_cutoff(self):
-        for scenario, status in (('s21-record-error', 0), ('s21-record-cutoff', 75)):
-            with self.subTest(scenario=scenario):
-                result, root = self._stop_report_child(scenario)
-                self.assertEqual(result.returncode, status, result.stderr)
-                instance = result.stdout.splitlines()[1].removeprefix('run ')
-                summary, header, item = result.stderr.splitlines()
-                self.assertEqual(summary, (
-                    f'adt engine: run {instance} stopped, exit {status}, 1 abandoned, stop record none'
-                ))
-                self.assertRegex(header, rf'^Writer stop {instance} at .+\+00:00$')
-                self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
-                self.assertEqual(api_writer.read_stop_records(root), ())
+        with _px61_proofs(self, 2958, 2):
+            for scenario, status in (('s21-record-error', 0), ('s21-record-cutoff', 75)):
+                with self.subTest(scenario=scenario):
+                    result, root = self._stop_report_child(scenario)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    instance = result.stdout.splitlines()[1].removeprefix('run ')
+                    summary, header, item = result.stderr.splitlines()
+                    self.assertEqual(summary, (
+                        f'adt engine: run {instance} stopped, exit {status}, 1 abandoned, stop record none'
+                    ))
+                    self.assertRegex(header, rf'^Writer stop {instance} at .+\+00:00$')
+                    self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
+                    self.assertEqual(api_writer.read_stop_records(root), ())
 
     def test_abandoned_stop_only_exits_a_process_owner(self):
-        for mode, child_status in (('owner', 23), ('embedded', 0)):
-            with self.subTest(mode=mode):
-                result, root = self._stop_report_child(f's21-record-error-{mode}')
-                ready, run, _origin, *events = result.stdout.splitlines()
-                instance = run.removeprefix('run ')
-                summary, header, item = result.stderr.splitlines()
-                self.assertEqual(summary, (
-                    f'adt engine: run {instance} stopped, exit 23, 1 abandoned, stop record none'
-                ))
-                self.assertRegex(header, rf'^Writer stop {instance} at .+\+00:00$')
-                self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
-                self.assertEqual(events, [] if mode == 'owner' else ['returned 23'])
-                self.assertEqual(result.returncode, child_status, result.stderr)
-                self.assertFalse(Path(ready).exists())
-                self.assertFalse(Path(ready).with_name('api.sock').exists())
-                self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
-                with store_layout.IncumbentGuard.acquire(root) as guard:
-                    self.assertEqual(guard.read().phase, 'idle')
+        with _px61_proofs(self, 2958, 2):
+            for mode, child_status in (('owner', 23), ('embedded', 0)):
+                with self.subTest(mode=mode):
+                    result, root = self._stop_report_child(f's21-record-error-{mode}')
+                    ready, run, _origin, *events = result.stdout.splitlines()
+                    instance = run.removeprefix('run ')
+                    summary, header, item = result.stderr.splitlines()
+                    self.assertEqual(summary, (
+                        f'adt engine: run {instance} stopped, exit 23, 1 abandoned, stop record none'
+                    ))
+                    self.assertRegex(header, rf'^Writer stop {instance} at .+\+00:00$')
+                    self.assertEqual(item, f'job worker job-1 projects={P} files=-: not committed')
+                    self.assertEqual(events, [] if mode == 'owner' else ['returned 23'])
+                    self.assertEqual(result.returncode, child_status, result.stderr)
+                    self.assertFalse(Path(ready).exists())
+                    self.assertFalse(Path(ready).with_name('api.sock').exists())
+                    self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+                    with store_layout.IncumbentGuard.acquire(root) as guard:
+                        self.assertEqual(guard.read().phase, 'idle')
 
     def test_stop_order_listener_then_writer(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
@@ -3153,29 +4207,34 @@ else:
         return events
 
     def test_settle_miss_with_abandoned_report_exits_75(self):
-        result, _ = self._stop_report_child('settle-false')
-        self.assertEqual(self._assert_cutoff(result, 75), ['report', 'diagnostic'])
+        with _px61_proofs(self, 2958, 1):
+            result, _ = self._stop_report_child('settle-false')
+            self.assertEqual(self._assert_cutoff(result, 75), ['report', 'diagnostic'])
 
     def test_settle_never_returns_exits_75(self):
-        for scenario in ('settle-blocked', 'settle-blocked-signal'):
-            with self.subTest(scenario=scenario):
-                result, _ = self._stop_report_child(scenario)
-                self.assertEqual(self._assert_cutoff(result, 75), [])
+        with _px61_proofs(self, 2958, 2):
+            for scenario in ('settle-blocked', 'settle-blocked-signal'):
+                with self.subTest(scenario=scenario):
+                    result, _ = self._stop_report_child(scenario)
+                    self.assertEqual(self._assert_cutoff(result, 75), [])
 
     def test_retired_then_blocked_write_ends_with_stop_status(self):
-        result, _ = self._stop_report_child('blocked-write')
-        self.assertEqual(self._assert_cutoff(result, 0), ['report', 'exit-line-blocked'])
+        with _px61_proofs(self, 2958, 1):
+            result, _ = self._stop_report_child('blocked-write')
+            self.assertEqual(self._assert_cutoff(result, 0), ['report', 'exit-line-blocked'])
 
     def test_clean_sigterm_exits_promptly(self):
-        result, _ = self._stop_report_child('clean-signal')
-        self.assertEqual(result.returncode, 75, result.stderr)
-        ready, _run, origin, *events = result.stdout.splitlines()
-        self.assertLess(time.monotonic() - float(origin), 3.5)
-        self.assertEqual(events, ['report'])
-        self.assertFalse(Path(ready).exists(), 'clean SIGTERM left ready published')
+        with _px61_proofs(self, 2958, 1):
+            result, _ = self._stop_report_child('clean-signal')
+            self.assertEqual(result.returncode, 75, result.stderr)
+            ready, _run, origin, *events = result.stdout.splitlines()
+            self.assertLess(time.monotonic() - float(origin), 3.5)
+            self.assertEqual(events, ['report'])
+            self.assertFalse(Path(ready).exists(), 'clean SIGTERM left ready published')
 
     def test_stop_status_distinguishes_owner_started_and_managed_service(self):
-        script = """
+        with _px61_proofs(self, 3231, 5):
+            script = """
 import os
 from pathlib import Path
 import signal
@@ -3215,71 +4274,76 @@ if trigger == 'signal':
     assert service._foreground._stopped.wait(60)
 raise SystemExit(service.stop())
 """
-        tools = Path(__file__).resolve().parents[2]
-        env = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
-        # Erratum 11 E1: the parent requires status zero for a clean retirement receipt.
-        cases = (('owner', 'signal', 0), ('managed', 'signal', 75),
-                 ('owner', 'store', 0), ('managed', 'store', 0),
-                 ('pre-writer', 'signal', 0))
-        for mode, trigger, status in cases:
-            with self.subTest(mode=mode, trigger=trigger):
-                root = self.base / f'stop-mode-{mode}-{trigger}'
-                read_fd, write_fd = os.pipe()
-                with os.fdopen(read_fd, 'rb') as reader:
-                    try:
-                        pass_fds = (write_fd,) if mode == 'owner' else ()
-                        result = subprocess.run([
-                            sys.executable, '-c', script, str(root), mode, trigger,
-                            str(write_fd) if pass_fds else '',
-                        ], pass_fds=pass_fds, env=env, capture_output=True, text=True, timeout=60)
-                    finally:
-                        os.close(write_fd)
-                    frame = reader.read()
-                self.assertEqual(result.returncode, status, result.stderr)
-                if mode == 'pre-writer':
-                    self.assertEqual((result.stdout, result.stderr, frame),
-                                     ('pre-writer cleanup\n', '', b''))
-                    continue
-                self.assertIn(f'stopped, exit {status}, 0 abandoned, stop record none', result.stderr)
-                ready, = result.stdout.splitlines()
-                self.assertFalse(Path(ready).exists())
-                if mode == 'owner':
-                    idle, proof = store_layout._decode_idle_receipt(frame)
-                    self.assertEqual((idle.project, proof.kind), (P, 'retirement'))
-                    with store_layout.IncumbentGuard.acquire(root, expected_lock=idle.lock) as guard:
-                        guard.verify_idle(idle, proof)
-                else:
-                    self.assertEqual(frame, b'')
+            tools = Path(__file__).resolve().parents[2]
+            env = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
+            # Erratum 11 E1: the parent requires status zero for a clean retirement receipt.
+            cases = (('owner', 'signal', 0), ('managed', 'signal', 75),
+                     ('owner', 'store', 0), ('managed', 'store', 0),
+                     ('pre-writer', 'signal', 0))
+            original_script = script
+            for mode, trigger, status in cases:
+                with self.subTest(mode=mode, trigger=trigger):
+                    root = self.base / f'stop-mode-{mode}-{trigger}'
+                    launch, script = _px61_prepare(self, 3231, (mode, trigger), original_script, root)
+                    read_fd, write_fd = os.pipe()
+                    with os.fdopen(read_fd, 'rb') as reader:
+                        try:
+                            pass_fds = (write_fd,) if mode == 'owner' else ()
+                            result = subprocess.run([
+                                sys.executable, '-c', script, str(root), mode, trigger,
+                                str(write_fd) if pass_fds else '',
+                            ], pass_fds=pass_fds, env=env, capture_output=True, text=True, timeout=60)
+                            launch.process = result
+                        finally:
+                            os.close(write_fd)
+                        frame = reader.read()
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if mode == 'pre-writer':
+                        self.assertEqual((result.stdout, result.stderr, frame),
+                                         ('pre-writer cleanup\n', '', b''))
+                        continue
+                    self.assertIn(f'stopped, exit {status}, 0 abandoned, stop record none', result.stderr)
+                    ready, = result.stdout.splitlines()
+                    self.assertFalse(Path(ready).exists())
+                    if mode == 'owner':
+                        idle, proof = store_layout._decode_idle_receipt(frame)
+                        self.assertEqual((idle.project, proof.kind), (P, 'retirement'))
+                        with store_layout.IncumbentGuard.acquire(root, expected_lock=idle.lock) as guard:
+                            guard.verify_idle(idle, proof)
+                    else:
+                        self.assertEqual(frame, b'')
 
     def test_stop_passes_exit_status(self):
-        def check(result):
-            self.assertEqual(result.returncode, 75, result.stderr)
-            self.assertIn('stopped, exit 75, 0 abandoned', result.stderr)
+        with _px61_proofs(self, 2958, 2):
+            def check(result):
+                self.assertEqual(result.returncode, 75, result.stderr)
+                self.assertIn('stopped, exit 75, 0 abandoned', result.stderr)
 
-        result, _ = self._stop_report_child('clean-signal')
-        check(result)
-        control, _ = self._stop_report_child('drop-signal-status')
-        self.assertEqual(control.returncode, 0, control.stderr)
-        with self.assertRaises(AssertionError):
-            check(control)
+            result, _ = self._stop_report_child('clean-signal')
+            check(result)
+            control, _ = self._stop_report_child('drop-signal-status')
+            self.assertEqual(control.returncode, 0, control.stderr)
+            with self.assertRaises(AssertionError):
+                check(control)
 
     def test_start_continues_past_read_watchdog(self):
-        def check(result):
-            self.assertEqual(result.returncode, 0, result.stderr)
-            empty, ready, past, _run, stop_origin, *events = result.stdout.splitlines()
-            self.assertEqual((empty, past), ('open-stops-empty', 'past-read-deadline'))
-            self.assertEqual(events, ['report'])
-            self.assertLess(time.monotonic() - float(stop_origin), 4.0)
-            self.assertIn('stopped, exit 0, 0 abandoned', result.stderr)
-            self.assertFalse(Path(ready).exists(), 'the later real stop left ready published')
+        with _px61_proofs(self, 2958, 2):
+            def check(result):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                empty, ready, past, _run, stop_origin, *events = result.stdout.splitlines()
+                self.assertEqual((empty, past), ('open-stops-empty', 'past-read-deadline'))
+                self.assertEqual(events, ['report'])
+                self.assertLess(time.monotonic() - float(stop_origin), 4.0)
+                self.assertIn('stopped, exit 0, 0 abandoned', result.stderr)
+                self.assertFalse(Path(ready).exists(), 'the later real stop left ready published')
 
-        result, _ = self._stop_report_child('start-isolated')
-        check(result)
-        control, _ = self._stop_report_child('start-armed-control')
-        self.assertEqual(control.returncode, 91, control.stderr)
-        self.assertIn('open-stops-empty', control.stdout)
-        with self.assertRaises(AssertionError):
-            check(control)
+            result, _ = self._stop_report_child('start-isolated')
+            check(result)
+            control, _ = self._stop_report_child('start-armed-control')
+            self.assertEqual(control.returncode, 91, control.stderr)
+            self.assertIn('open-stops-empty', control.stdout)
+            with self.assertRaises(AssertionError):
+                check(control)
 
     def test_stop_before_writer_keeps_landed_cleanup(self):
         service = self.service
@@ -3339,7 +4403,7 @@ assert results == [loser] and epoch.attempt is loser
         self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def check_watchdog_child(self, script, *, case=None, expected=0, hard_stop=False,
-                             timeout=WATCHDOG_CHILD_TIMEOUT_S, expected_stdout=None):
+                             timeout=WATCHDOG_CHILD_TIMEOUT_S, expected_stdout=None, private_cli=False):
         tools = Path(__file__).resolve().parents[2]
         env = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
         prelude = """
@@ -3359,8 +4423,12 @@ def fd_open(fd):
     return True
 """
         args = [] if case is None else [case]
+        if private_cli:
+            launch, prelude = _px61_prepare(self, 3362, 'live_epoch', prelude)
         result = subprocess.run([sys.executable, '-c', prelude + script, *args],
                                 capture_output=True, env=env, timeout=timeout)
+        if private_cli:
+            launch.process = result
         self.assertEqual(result.returncode, expected, result.stderr.decode())
         if expected_stdout is not None:
             self.assertEqual(result.stdout.decode(), expected_stdout)
@@ -3904,7 +4972,8 @@ else:
                     self.check_watchdog_child(script, case=case + ':hard', expected=75, hard_stop=True)
 
     def test_foreground_stale_handler_and_cli_cleanup(self):
-        self.check_watchdog_child(f"CHILD_START_S = {CHILD_START_S}\n" """
+        with _px61_proofs(self, 3362, 1):
+            self.check_watchdog_child(f"CHILD_START_S = {CHILD_START_S}\n" """
 import tempfile
 from relay_engine import adt_cli
 from unittest.mock import Mock, patch
@@ -3934,6 +5003,7 @@ blocker.arm_foreground()
 idle, retired = os.pipe()
 with (tempfile.TemporaryDirectory() as scratch,
       patch.object(adt_cli, '_private_store_channels', return_value=(idle, retired))):
+    _px61_scratch(scratch)
     scratch = os.path.realpath(scratch)
     errors = []
     with patch.object(adt_cli.strings, 'report_diagnostic', side_effect=errors.append):
@@ -3946,10 +5016,11 @@ blocker.stop()
 target = service()
 target.arm_foreground(process_owner=True)
 target.stop()
-""")
+""", private_cli=True)
 
     def test_saturated_signal_pipe_still_stops(self):
-        self.check_hard_stop_with_parked_owner('accept', deliver='thread:saturated')
+        with _px61_proofs(self, 4078, 1):
+            self.check_hard_stop_with_parked_owner('accept', deliver='thread:saturated')
 
     def check_hard_stop_with_parked_owner(self, phase, *, deliver='terminate'):
         root = self.base / ('guard-' + phase + ('' if deliver == 'terminate' else '-' + deliver[7:]))
@@ -4074,10 +5145,12 @@ threading.Thread(target=deliver_signal, daemon=True).start()
             script = script.replace(accept_setup, accept_setup + helper, 1)
         environment = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
         lock = root / 'api-service.lock'
+        launch, script = _px61_prepare(self, 4078, (phase, deliver), script, root)
         with (private_idle(admission, environment) as (idle_fd, child_env),
               subprocess.Popen([sys.executable, '-c', script], env=child_env,
                                pass_fds=(idle_fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child,
               socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer):
+            launch.process = child
             try:
                 self._wait_for_child_start(child)
                 endpoint = child.stdout.readline().decode().strip()
@@ -4473,11 +5546,12 @@ close(reader)
                 os.close(fd)
 
     def test_published_clock_reaps_foreground_with_gate_retirement_parked(self):
-        tools = Path(__file__).resolve().parents[2]
-        marker = self.base / 'retiring'
-        reader, writer = os.pipe()
-        os.set_blocking(reader, False)
-        script = f"""
+        with _px61_proofs(self, 4499, 1):
+            tools = Path(__file__).resolve().parents[2]
+            marker = self.base / 'retiring'
+            reader, writer = os.pipe()
+            os.set_blocking(reader, False)
+            script = f"""
 import threading
 from pathlib import Path
 from relay_engine.api_service import ApiService, _NotifierGate
@@ -4493,43 +5567,45 @@ service.start()
 print('ready', flush=True)
 service.serve_forever()
 """
-        env = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
-        try:
-            with private_idle(self.admitted, env) as (idle_fd, child_env):
-                child = subprocess.Popen([sys.executable, '-c', script], env=child_env,
-                                         pass_fds=(writer, idle_fd), stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE)
-        finally:
-            os.close(writer)
-        with child:
+            env = dict(os.environ, PYTHONPATH=str(tools), PYTHONDONTWRITEBYTECODE='1')
             try:
-                self._wait_for_child_start(child)
-                self.assertEqual(child.stdout.readline(), b'ready\n')
-                began = time.monotonic()
-                child.terminate()
-                while not marker.exists():
-                    self.assertLess(time.monotonic() - began, 2)
-                    time.sleep(0.01)
-                with self.assertRaises(BlockingIOError):
-                    os.read(reader, 1)
-                with (self.root / 'api-service.lock').open('rb') as lock:
-                    inode = os.fstat(lock.fileno()).st_ino
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    _, error = child.communicate(timeout=60)
-                    elapsed = time.monotonic() - began
-                    self.assertEqual(child.returncode, 75, error)
-                    self.assertLess(elapsed, 5)
-                    self.assertEqual(os.read(reader, 1), b'')
-                    self.assertEqual((self.root / 'api-service.lock').stat().st_ino, inode)
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                print(json.dumps({'parked_gate_retirement': True, 'status': 75,
-                                  'seconds': round(elapsed, 3), 'post_teardown_eof': True}))
+                launch, script = _px61_prepare(self, 4499, 'gate', script, self.root)
+                with private_idle(self.admitted, env) as (idle_fd, child_env):
+                    child = subprocess.Popen([sys.executable, '-c', script], env=child_env,
+                                             pass_fds=(writer, idle_fd), stdout=subprocess.PIPE,
+                                             stderr=subprocess.PIPE)
+                    launch.process = child
             finally:
-                os.close(reader)
-                if child.poll() is None:
-                    child.kill()
-                    child.communicate(timeout=3)
+                os.close(writer)
+            with child:
+                try:
+                    self._wait_for_child_start(child)
+                    self.assertEqual(child.stdout.readline(), b'ready\n')
+                    began = time.monotonic()
+                    child.terminate()
+                    while not marker.exists():
+                        self.assertLess(time.monotonic() - began, 2)
+                        time.sleep(0.01)
+                    with self.assertRaises(BlockingIOError):
+                        os.read(reader, 1)
+                    with (self.root / 'api-service.lock').open('rb') as lock:
+                        inode = os.fstat(lock.fileno()).st_ino
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        _, error = child.communicate(timeout=60)
+                        elapsed = time.monotonic() - began
+                        self.assertEqual(child.returncode, 75, error)
+                        self.assertLess(elapsed, 5)
+                        self.assertEqual(os.read(reader, 1), b'')
+                        self.assertEqual((self.root / 'api-service.lock').stat().st_ino, inode)
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    print(json.dumps({'parked_gate_retirement': True, 'status': 75,
+                                      'seconds': round(elapsed, 3), 'post_teardown_eof': True}))
+                finally:
+                    os.close(reader)
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate(timeout=3)
 
     def test_writer_admission_and_permit_while_original_timestamp_is_unpublished(self):
         diagnostic = self.enterContext(redirect_stderr(StringIO()))
@@ -5115,17 +6191,19 @@ with daemon.prepare_socket(str(endpoint)):
         self.assertLess(order.index(ready.name), order.index(Path(data['socket']).name))
 
     def test_second_signal_during_drain_finishes_stop(self):
-        import fcntl
-        import subprocess
-        import sys
-        import time
+        with _px61_proofs(self, 5162, 2):
+            _px61_fault_tables(self)
+            import fcntl
+            import subprocess
+            import sys
+            import time
 
-        tools = Path(__file__).resolve().parents[2]
-        for first in (signal.SIGTERM, signal.SIGINT):
-            with self.subTest(first=first.name):
-                root = self.base / first.name
-                admitted_store_fixture(root, P, project_name='service')
-                script = f'''
+            tools = Path(__file__).resolve().parents[2]
+            for first in (signal.SIGTERM, signal.SIGINT):
+                with self.subTest(first=first.name):
+                    root = self.base / first.name
+                    admitted_store_fixture(root, P, project_name='service')
+                    script = f'''
 import os, signal, sys, threading
 sys.path.insert(0, {str(tools)!r})
 from relay_engine import api_service
@@ -5156,25 +6234,27 @@ os.kill(os.getpid(), {int(first)})
 assert writer.calls == 1, writer.calls
 print('stopped', flush=True)
 '''
-                started = time.monotonic()
-                timed_out = False
-                try:
-                    result = subprocess.run([sys.executable, '-I', '-B', '-c', script],
-                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-                except subprocess.TimeoutExpired as error:
-                    timed_out = True
-                    self.fail(f'child timed out: {error.stdout!r}')
-                finally:
-                    if target := os.environ.get('RELAY_ENGINE_RESULTS_ROOT'):
-                        with (Path(target) / 'second-signal-timings.jsonl').open('a') as stream:
-                            stream.write(json.dumps({'first': first.name,
-                                'seconds': time.monotonic() - started,
-                                'timed_out': timed_out}) + '\n')
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.splitlines(), ['drain-entered', 'lock-held', 'stopped'])
-                with (root / 'api-service.lock').open('r+b') as stream:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    fcntl.flock(stream, fcntl.LOCK_UN)
+                    launch, script = _px61_prepare(self, 5162, first.name, script, root)
+                    started = time.monotonic()
+                    timed_out = False
+                    try:
+                        result = subprocess.run([sys.executable, '-I', '-B', '-c', script],
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                    except subprocess.TimeoutExpired as error:
+                        timed_out = True
+                        self.fail(f'child timed out: {error.stdout!r}')
+                    finally:
+                        if target := os.environ.get('RELAY_ENGINE_RESULTS_ROOT'):
+                            with (Path(target) / 'second-signal-timings.jsonl').open('a') as stream:
+                                stream.write(json.dumps({'first': first.name,
+                                    'seconds': time.monotonic() - started,
+                                    'timed_out': timed_out}) + '\n')
+                    launch.process = result
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), ['drain-entered', 'lock-held', 'stopped'])
+                    with (root / 'api-service.lock').open('r+b') as stream:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(stream, fcntl.LOCK_UN)
 
     def test_connection_bindings_are_independent(self):
         self.start()
@@ -5910,13 +6990,14 @@ print('stopped', flush=True)
         self.assertEqual(waited, [True])
 
     def test_wait_ends_before_blocked_hook(self):
-        tools = Path(__file__).resolve().parents[2]
-        for released in (True, False):
-            with self.subTest(released=released):
-                root = self.base / f'blocked-{released}'
-                admission = admitted_store_fixture(root, P, project_name='blocked')
-                reader, writer = os.pipe()
-                script = """
+        with _px61_proofs(self, 5953, 2):
+            tools = Path(__file__).resolve().parents[2]
+            for released in (True, False):
+                with self.subTest(released=released):
+                    root = self.base / f'blocked-{released}'
+                    admission = admitted_store_fixture(root, P, project_name='blocked')
+                    reader, writer = os.pipe()
+                    script = """
 import os
 import sys
 import threading
@@ -5949,41 +7030,44 @@ ingest.startup_callback = lambda _log_path: hook
 raise SystemExit(adt_cli.main(['engine', 'serve', '--store-root', sys.argv[1],
                               '--seal-root', sys.argv[1] + '-seal']))
 """
-                try:
-                    with private_idle(admission) as (fd, env), subprocess.Popen(
-                        [sys.executable, '-c', script, str(root), P], pass_fds=(fd, writer),
-                        env=dict(env, PYTHONPATH=str(tools), ADT_PRIVATE_RETIREMENT_FD=str(writer)),
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    ) as child:
-                        os.close(writer)
-                        writer = None
-                        try:
-                            self._wait_for_child_start(child)
-                            self.assertEqual(child.stdout.readline().strip(), 'hook')
-                            child.terminate()
-                            self.assertTrue(select.select([child.stdout], [], [], 60)[0])
-                            self.assertEqual(child.stdout.readline().strip(), 'wait:closed:released=False')
-                            if released:
-                                child.stdin.write('release\n')
-                                child.stdin.flush()
-                            self.assertTrue(select.select([child.stdout], [], [], 60)[0])
-                            self.assertEqual(child.stdout.readline().strip(), f'settle:{released}')
-                            _out, err = child.communicate(timeout=60)
-                            # Owner-started true settle uses status 0 even if the
-                            # incomplete admission cannot issue a receipt.
-                            self.assertEqual(child.returncode, 0 if released else 75, err)
-                        finally:
-                            if child.poll() is None:
-                                child.kill()
-                                child.communicate(timeout=5)
-                    self.assertEqual(os.read(reader, 1), b'')
-                finally:
-                    os.close(reader)
-                    if writer is not None:
-                        os.close(writer)
-                self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
-                with store_layout.IncumbentGuard.acquire(root, expected_lock=admission.idle.lock) as guard:
-                    self.assertEqual(guard.read().phase, 'armed')
+                    try:
+                        launch, script = _px61_prepare(self, 5953, released, script, root,
+                                                        root.with_name(root.name + '-seal'))
+                        with private_idle(admission) as (fd, env), subprocess.Popen(
+                            [sys.executable, '-c', script, str(root), P], pass_fds=(fd, writer),
+                            env=dict(env, PYTHONPATH=str(tools), ADT_PRIVATE_RETIREMENT_FD=str(writer)),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        ) as child:
+                            launch.process = child
+                            os.close(writer)
+                            writer = None
+                            try:
+                                self._wait_for_child_start(child)
+                                self.assertEqual(child.stdout.readline().strip(), 'hook')
+                                child.terminate()
+                                self.assertTrue(select.select([child.stdout], [], [], 60)[0])
+                                self.assertEqual(child.stdout.readline().strip(), 'wait:closed:released=False')
+                                if released:
+                                    child.stdin.write('release\n')
+                                    child.stdin.flush()
+                                self.assertTrue(select.select([child.stdout], [], [], 60)[0])
+                                self.assertEqual(child.stdout.readline().strip(), f'settle:{released}')
+                                _out, err = child.communicate(timeout=60)
+                                # Owner-started true settle uses status 0 even if the
+                                # incomplete admission cannot issue a receipt.
+                                self.assertEqual(child.returncode, 0 if released else 75, err)
+                            finally:
+                                if child.poll() is None:
+                                    child.kill()
+                                    child.communicate(timeout=5)
+                        self.assertEqual(os.read(reader, 1), b'')
+                    finally:
+                        os.close(reader)
+                        if writer is not None:
+                            os.close(writer)
+                    self.assertFalse((root / lifecycle_paths._LIVE_LOCATOR).exists())
+                    with store_layout.IncumbentGuard.acquire(root, expected_lock=admission.idle.lock) as guard:
+                        self.assertEqual(guard.read().phase, 'armed')
 
     def test_idle_receipt_for_wrong_project_refuses_before_arm(self):
         wrong_idle = replace(self.admitted.idle, project=str(uuid4()))
