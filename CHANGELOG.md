@@ -73,6 +73,7 @@ The README's "Migrating existing installs" section lists its migration steps.
 - The `orchestrator-reviewer` and `master-reviewer` skills tell these roles to oversee development passively and to give one independent review with an explicit verdict immediately before a merge.
   The engine still holds some acts until a reviewer answers its verification request.
 - In a v3 run, the Orchestrator Planner files no review request for an audit round and waits for no reply.
+- The iterm-seats skill proposes the iTerm window of the session that runs it, if the script can prove that window. The operator still confirms the table. A Codex session still asks for the window.
 
 ### Fixed
 
