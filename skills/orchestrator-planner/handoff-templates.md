@@ -322,6 +322,8 @@ Fold into the plan:
 Ready independent work: <increment, source version, owner, current authority/capacity, independence evidence and actual prerequisite edges>.
 Actual waits: <conflicting operation or required artifact/contract version, reason, dependent increment and release; serialize only the affected increment>.
 Wait evidence: <resource instance, access mode, present owner and evidence for each wait>.
+Exclusive use: <shared resource, incompatible operations and smallest necessary reservation, or none>.
+Native check: <required host behavior and separate reason for exclusive host use, or none>.
 Affected owners: <event, verified base and each owner in TO>.
 Owner notices: <next permitted action or remaining blocker, and actual delivery reference per owner>.
 Received-event reassessment: <dependency/collision/capacity changes in existing records; no polling or fresh task-ack gate>.

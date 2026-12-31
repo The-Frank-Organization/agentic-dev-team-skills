@@ -221,12 +221,22 @@ This wait creates no functional dependency.
 End the wait when the owner finishes, defers or cancels that edit.
 Keep each real contract dependency.
 Spare capacity cannot release a required dependency.
+Reserve exclusive access only for a named shared resource with incompatible operations.
+For a native check, name the exact behavior that requires this host.
+Before reserving the whole computer, explain why concurrent work would invalidate that check.
+Use a narrower reservation whenever it protects the check.
+Continue independent work on other hosts and compatible private checks during approval writes.
+First verify isolation, authority and capacity for each job.
+Coordinate conflicts with the resource owners only.
+Require no clearance from unrelated seats.
 Serialize only the affected increment; unaffected work may advance when separately authorized.
 Reassess relevant readiness on received dependency, collision or capacity events; do not poll, use a timer, survey capacity or add a reporting ceremony.
 After a verified merge, release or deferral, check base, prerequisites, authority and capacity at once.
 Send each affected owner in `TO` the verified base and its next permitted action.
 If work stays blocked, send the blocker, its owner and its release condition.
 A notice gives no permission to start.
+A delivery receipt proves arrival only.
+Verify permission and resource release separately.
 The owner acts only under its own current authority.
 Record the actual delivery reference for each owner.
 Check missing, stale or repeated notices against current authority, prior delivery and completion.
@@ -235,4 +245,7 @@ Never restart completed work.
 If an owner took the resource, verify the cleanup of that owner before another owner gets the resource.
 If several seats share one slot, name one seat to return it.
 That seat returns it only after each writer has reported completion or deferral.
+Return the resource after verified cleanup, even after failure or interruption.
+If cleanup is uncertain, retain only the affected resources and report the missing proof.
+Keep mandatory reviews, production safeguards and complete native release checks.
 Preserve exact source holds, resource limits and bound dependencies/commit boundaries; nominally light work has no automatic exemption.
