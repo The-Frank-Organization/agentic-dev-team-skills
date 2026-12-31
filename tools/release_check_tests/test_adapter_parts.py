@@ -1910,16 +1910,64 @@ class Check(Evidence):
 
 
 class Guide(unittest.TestCase):
+    def test_table_equals_the_program(self):
+        text = (REPO / "tools/TESTING.md").read_text()
+        heading = "### Adapter modules with a short Mac list\n"
+        self.assertEqual(text.count(heading), 1)
+        section = text.split(heading)[1].split("\n### ", 1)[0]
+
+        def rows(header):
+            self.assertEqual(section.count(header), 1, f"missing or repeated {header}")
+            table = section.split(header)[1].split("\n\n", 1)[0].splitlines()
+            self.assertEqual(table[:2], ["", "|---|---|"])
+            result = {}
+            for line in table[2:]:
+                match = re.fullmatch(r"\| `(test_\w+)` \| (.+) \|", line)
+                self.assertIsNotNone(match, line)
+                module = "tools.adapters.tests." + match[1]
+                self.assertNotIn(module, result)
+                result[module] = match[2]
+            self.assertEqual(set(result), set(ap.SPLIT))
+            return result
+
+        for module, cell in rows("| Module in `tools.adapters.tests` | On this Mac |").items():
+            names = []
+            owner = None
+            items = [] if cell == "none" else cell.split(", ")
+            for item in items:
+                match = re.fullmatch(r"(?:in `(\w+)`: )?`(?:(\w+)\.)?(test_\w+)`", item)
+                self.assertIsNotNone(match, item)
+                group, single, method = match.groups()
+                self.assertFalse(group and single, item)
+                if group or single:
+                    owner = group
+                self.assertTrue(single or owner, item)
+                names.append(f"{single or owner}.{method}")
+            self.assertEqual(tuple(names), ap.SPLIT[module].mac, module)
+
+        rule = "| Module | Files for an integration check |"
+        self.assertTrue(rule in section, "missing integration file rule")
+        for module, cell in rows(rule).items():
+            paths = ", ".join(f"`{path}`" for path in ap.SPLIT[module].files)
+            self.assertEqual(cell, paths, module)
+
     def test_note_commands_work(self):
         text = (REPO / "tools/TESTING.md").read_text()
         note = text.split("- The parts of `test-adapter.sh`", 1)[1]
         note = note.split("\n- ", 1)[0]
-        commands = re.findall(r"\x60python3 -B tools/adapter_parts.py ([^\x60]+)\x60", note)
-        self.assertEqual(commands, ["plan --out OUT", "bytecode --out OUT before", "check --out OUT"])
+        commands = re.findall(r"\x60python3 -B tools/adapter_parts\.py ([^\x60]+)\x60", note)
+        default = ["plan --out OUT", "bytecode --out OUT before", "check --out OUT"]
+        split = ["plan --out OUT --select FILE", "server --out SERVER_OUT --plan DIGEST 4"]
+        self.assertEqual(commands[:3], default)
+        self.assertEqual(commands[3:], split, "missing split plan and server commands")
         for args in commands + ["bytecode --out OUT client", "bytecode --out OUT after"]:
             parsed = ap.parser().parse_args(shlex.split(args))
             self.assertEqual(parsed.command, args.split()[0])
-            self.assertEqual(Path(parsed.out), Path("OUT"))
+            self.assertEqual(parsed.out, Path("SERVER_OUT" if parsed.command == "server" else "OUT"))
+            if parsed.command == "plan":
+                self.assertEqual(parsed.select, Path("FILE") if args == split[0] else None)
+            if parsed.command == "server":
+                self.assertEqual((parsed.plan, parsed.part), ("DIGEST", 4))
 
 
 if __name__ == "__main__":

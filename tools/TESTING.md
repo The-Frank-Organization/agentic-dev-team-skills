@@ -450,8 +450,9 @@ When an interval is missing or test clocks differ, both records are null and `ov
 For Adapter, keep the shell portion of `test-adapter.sh` native.
 Also keep `test_window`, `test_hook_files` and `test_hooks_cli` native.
 Keep `test_connect` and `test_window_key_upgrade` native because they start real followers or processes.
-The complete native checks for a pull request, the integrated candidate and the release stay unchanged.
-For a pull request and an integrated candidate, the parts can replace the complete script.
+For a pull request or an integrated candidate, a complete set of parts can replace the complete script.
+Use a split set only if the order selects it and the integration rules below permit it.
+Keep all other native checks unchanged.
 See the note on test-adapter.sh in the trap list.
 Each release check keeps the complete script.
 
@@ -472,7 +473,7 @@ Require every name of the module in the Linux log, no skip and equal seals.
 These tests use the real macOS form of the process start, `ps`, kqueue, pipes, signals, process groups, the approval folder path, the service identity or the installed Git and shell.
 The list of `test_relay_monitor` relies on `test_window`, which stays complete on this Mac.
 
-Run the complete module on this Mac when a change touches one of its files:
+For development checks, run the complete module on this Mac if a change affects any file in the following list.
 
 - `test_relay_monitor`: `tools/adapters/window.py`, `tools/adapters/window_record.py`, `tools/adapters/doorbell_note.py`, or the signal, wait or output code of `tools/adapters/relay-monitor.py`.
 - `test_pre_tool_use` and `test_authority_hooks`: `tools/adapters/authority_hooks.py`, `authority-hook.py`, `pre_tool_use.py` or `hook_files.py` in the same folder, or `tools/relay_engine/approval_seal.py`.
@@ -481,6 +482,32 @@ If you are not sure, run the complete module on this Mac.
 A test that fails on Linux and passes on this Mac needs a review of its cause and may join the list.
 Do not repeat it to get a pass.
 When you add or change a test in these modules, say if it needs macOS and update the list.
+
+#### Integration checks
+
+For a pull request or an integrated candidate, use this table instead of the development file list.
+Each row includes the test file itself.
+For `test_relay_monitor`, the entire `relay-monitor.py` file counts.
+
+| Module | Files for an integration check |
+|---|---|
+| `test_authority_hooks` | `tools/adapters/tests/test_authority_hooks.py`, `tools/adapters/authority_hooks.py`, `tools/adapters/authority-hook.py`, `tools/adapters/pre_tool_use.py`, `tools/adapters/hook_files.py`, `tools/adapters/window.py`, `tools/relay_engine/approval_seal.py` |
+| `test_pre_tool_use` | `tools/adapters/tests/test_pre_tool_use.py`, `tools/adapters/authority_hooks.py`, `tools/adapters/authority-hook.py`, `tools/adapters/pre_tool_use.py`, `tools/adapters/hook_files.py`, `tools/adapters/window.py`, `tools/relay_engine/approval_seal.py` |
+| `test_act_contract` | `tools/adapters/tests/test_act_contract.py` |
+| `test_relay_monitor` | `tools/adapters/tests/test_relay_monitor.py`, `tools/adapters/window.py`, `tools/adapters/window_record.py`, `tools/adapters/doorbell_note.py`, `tools/adapters/relay-monitor.py` |
+
+The order must name an accepted complete Mac run of each selected module.
+The reference commit must be an ancestor of the candidate.
+A split run cannot serve as a reference.
+Before first use, both Console seats and Adapter must verify the reference run, its commit and the listed files.
+The program checks ancestry and requires the same Git type, mode and blob for each file in both commits.
+It cannot verify acceptance of the reference run.
+If a file is missing or changed, run the complete module on this Mac.
+The same rule applies if only the file mode or type changed.
+The author of the order must also check the macOS branches in the engine files that the module uses.
+If a macOS branch changed or you have any doubt, run the complete module on this Mac.
+If a listed test or its expected output changes, review the Mac list with Adapter.
+Update the matching data in `tools/adapter_parts.py` in the same change.
 
 ### Kit tests and plugin checks
 
@@ -825,6 +852,8 @@ Notes on the entries:
   Keep the complete script for `full`, `batch`, each release check and each change that edits the script.
   The checker accepts only a complete set of all parts.
   For a development check of single modules, use the selection rules for ordinary runs and not this checker.
+  The following procedure is the default when you omit `--select FILE`.
+
   1. Run `python3 -B tools/adapter_parts.py plan --out OUT`.
      It prints the commands of this tree.
      If it has no shell reference for this script, use the complete script.
@@ -837,17 +866,61 @@ Notes on the entries:
   3. Run `python3 -B tools/adapter_parts.py check --out OUT`.
      Accept the set only with exit 0.
 
-  Stop at the first failure.
+  For a split set, replace the default procedure with the following steps.
+  `OUT` is the folder on this Mac and `SERVER_OUT` is the folder on debianHome.
+  Use the strict guard on both hosts without `--barrier` or `--private`.
+  Keep the checkout unchanged throughout the set.
+  Use a new `OUT` outside the checkout and `/tmp`.
+  Keep `FILE` outside the checkout.
+
+  1. Prepare a JSON file `FILE` with exactly three fields.
+     Set `tree` to the candidate Git tree ID.
+     Set `server` to an object with `host` (`debianHome`), `user`, `path` (the exact server PATH), `repo` and `out`.
+     Set `repo` and `out` to separate absolute paths in the assigned area for the source copy and `SERVER_OUT`, respectively.
+     Set `modules` to an object keyed by the full names of one to four eligible modules, such as `tools.adapters.tests.test_authority_hooks`.
+     Each value must contain exactly `reference` and `record`.
+     Use the full reference commit ID and the SHA-256 of the accepted run’s `plan.json`, respectively.
+  2. On this Mac, use `python3 -B tools/adapter_parts.py plan --out OUT --select FILE` instead of the default plan command.
+     The first line of standard output gives the SHA-256 of the new `plan.json`.
+     Record this value as `DIGEST` in the order or its verified handoff before the first server command.
+  3. Copy the exact candidate files to the server source folder with their recorded modes.
+     Keep the runner stamp, Git metadata and evidence outside this folder.
+     Copy `plan.json` to `SERVER_OUT`.
+     Verify its digest.
+     On debianHome, use Python 3.13 or later.
+     Run each printed server command once from the source copy.
+     For example, part 4 uses `python3 -B tools/adapter_parts.py server --out SERVER_OUT --plan DIGEST 4`.
+     Use the printed part number from 4 through 7.
+     Each command runs the complete module and must exit 0.
+     Never repeat a failed or interrupted server half in the same set.
+  4. Copy each `NN-linux` folder to `OUT` on this Mac and verify the file digests.
+     Keep `host.json`, the guard records, the witness and both streams.
+     For each split attempt on either host, keep stderr in `log` and stdout in `stdout`, even when empty.
+     Add `--plan DIGEST` after `--out OUT` in each `bytecode` command and in `check`.
+     Run the `before` check of all server records on this Mac.
+     Require exit 0 before the first Mac part.
+  5. Run the printed Mac commands once in order, with the same `client` and `after` checks as above.
+     A selected module runs only its Mac list here.
+     Run all other parts in full on this Mac.
+     A split part 6 has no Mac command or Mac attempt folder.
+     Finally, run `check` and require exit 0 for the complete set.
+     A good result on one host cannot replace a missing or failed result on the other.
+
+  For either procedure, stop at the first failure or interruption.
   Do not repeat a part and do not change to the complete script in the same run.
-  The one exception needs a separate order for this one part.
+  Only a Mac part can have a second attempt, and it needs a separate order for that part.
   Its first attempt had exit 0 inside and exit 2 from the guard.
   Its result has the matching seal_stop, and its only difference is one changed time (mtime_ns) below projects in the approval seal records.
   All other checks of this part are good.
   Then run the second attempt from `plan.json` once.
   Run the client group, `test_authority_hooks`, `test_pre_tool_use` and `test_act_contract` alone.
   Do not run the client group or `test_relay_monitor` beside a check that lists `/tmp` or watches the whole account.
-  The tool deletes nothing.
-  The owner of the run removes the private root and `OUT` after the evidence is no longer needed.
+  The server command removes its two temporary loader folders, including after a loader error.
+  Keep all other records after a stop.
+  The owner of the server run must verify the copied folders on this Mac.
+  Wait for `check` to finish.
+  Only then can that owner remove the server’s private roots, source copy and `SERVER_OUT`.
+  On this Mac, the owner removes the private root and `OUT` when the evidence is no longer needed.
 
 - A new or removed engine module also changes the engine roster (`version.py` `ROSTER`) and `LOCKED_ENGINE_SET` in `check-generate-plugins.py`, which those tests compare.
 - A new error code also joins `_CODE_VALUES` (`tools/relay_engine/strings.py`), the all-members list the string gate checks.
