@@ -6,15 +6,19 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+import pwd
 import re
+import select
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import adapter_parts as ap
@@ -431,7 +435,1096 @@ class Sample(unittest.TestCase):
         self.reasons()
 
 
+# A second, independent checkout. Keep the four eligible modules in positions 4..7.
+SPLIT_MODULES = {i: "tools.adapters.tests.test_" + name for i, name in enumerate(
+    ("authority_hooks", "pre_tool_use", "act_contract", "relay_monitor"), 4)}
+HOOK_FILES = ("authority_hooks", "authority-hook", "pre_tool_use", "hook_files", "window")
+MONITOR_FILES = ("window", "window_record", "doorbell_note", "relay-monitor")
+KEY = "KeyFolderTests.test_key_folders_supplied"
+CHAT = "ReturningChatPassTests."
+INHERITED = CHAT + "test_key_folders_supplied"
+DESCRIPTION = "C2 replaces the former own-folder Read pass with a refusal."
+BELL = "DoorbellExitTests.test_sigterm_during_startup_prints_one_line"
+PHASE = "A2_PHASE primary-import-hold spawn=3.000000001 signal=5.000000001 hold=2.0"
+REFUSAL = "release-check guarded: " + MESSAGE
+LABELS = ("answer-A callback claim-relay-1 partial flush-1 ack-relay-1 answer-B "
+          "claim-relay-2 flush-2 ack-relay-2 saved claim-relay-3 flush-3 ack-relay-3 saved next").split()
+DOORBELL = ("adt connect --doorbell", "adt inbox fixture.implementer",
+            "adt read c1234567-89ab-4def-8123-456789abcdef")
+CONNECT = "adt connect --key /tmp/jack's key"
+READER = "CodexReaderExitTests.test_closed_reader_ends_without_a_relay"
+PROBE = "BoundedStatusTests.test_combined_worst_case_fits_status_budget"
+WAITS = [["ps", 0.25], ["run", "version", 1.0]]
+OPERATOR = "OperatorTests.test_notifier_failure_is_recorded_and_does_not_stall"
+LOCK = "LockHomeCensusTests.test_lock_users_run_under_the_scratch_home"
+
+
+def ordinary(method, commands):
+    return [f"ReturningChatPassTests ordinary pass: {method} {host} {tool} " + repr({key: command})
+            for host, tool, key in (("claude-code", "Bash", "command"), ("codex", "exec_command", "cmd"))
+            for command in commands]
+
+
+OUTPUT = {
+    CHAT + "test_doorbell_inbox_read_classification":
+        ordinary("test_doorbell_inbox_read_classification", DOORBELL),
+    CHAT + "test_home_limits": ordinary("test_home_limits", ["adt connect --key /tmp/key"])
+        + ordinary("test_home_limits", ["adt connect --key '/tmp/key'"]),
+    CHAT + "test_pass_home_with_space_quoted": ordinary("test_pass_home_with_space_quoted", [CONNECT]),
+    PROBE: ["STATUS_BUDGET_PROBE " + json.dumps(dict(mode=m, elapsed=0.5, waits=WAITS))
+            for m in ("status", "session-start")],
+    "BoundedStatusTests.test_root_reads_stay_inside_the_status_deadline":
+        ["ROOT_CAP_PROBE " + json.dumps(dict(mode=m, elapsed=0.5, waits=WAITS + [["root", 0.5]]))
+         for m in ("status", "session-start")],
+    READER: ["reader exit observation 123 1 0.05", "reader exit observation 456 1 1e-05"],
+    "CompletedPageTests.test_queued_read_keeps_first_page_time":
+        ["A7 completed writes 2 elapsed_ns " + repr(list(zip(LABELS, range(16))))],
+    LOCK: ['LOCK_HOME_HELPER_USERS {"helper": ["WindowTests"]}'],
+    OPERATOR: [],  # Populated with the private root of each checkout.
+    "StatusEvidenceTests.test_plain_status_mismatch_word":
+        [f"A29_COLD_STATUS host={host} elapsed_s=0.25" for host in ("codex", "claude-code")],
+}
+# Include diagnostics on the small Mac side too, to exercise both readers.
+SMALL = {
+    4: ["GitHookTests.test_one_deadline_git", "GitHookTests.test_section_9_git_rows", "Other.test_z"],
+    5: sorted([KEY, INHERITED, *(s for s in OUTPUT if s.startswith(CHAT))]),
+    6: ["Contract.test_a", "Contract.test_b"],
+    7: sorted([BELL, "Other.test_z", *(s for s in OUTPUT if not s.startswith(CHAT))]),
+}
+MAC = {4: SMALL[4][1::-1], 5: [KEY], 6: [], 7: list(reversed(SMALL[7]))}
+GROUPS = [(), ("one",), ("two",), *((m,) for m in SPLIT_MODULES.values())]
+
+
+def rule_files(i):
+    yield SPLIT_MODULES[i].replace(".", "/") + ".py"
+    for name in (HOOK_FILES if i in (4, 5) else MONITOR_FILES if i == 7 else ()):
+        yield "tools/adapters/" + name + ".py"
+    if i in (4, 5):
+        yield "tools/relay_engine/approval_seal.py"
+
+
+def small_module(i, trace):
+    code = ["import os, sys, unittest, json",
+            f"with open({str(trace)!r}, 'a') as f:",
+            "    print(json.dumps(dict(os.environ)), file=f)"]
+    previous = None
+    for name in SMALL[i]:
+        cls, method = name.split(".")
+        if cls != previous:
+            parent = "KeyFolderTests" if cls == "ReturningChatPassTests" else "unittest.TestCase"
+            code.append(f"class {cls}({parent}):")
+            previous = cls
+        if name == INHERITED:
+            continue
+        code.append(f"    def {method}(self):")
+        if name == KEY:
+            code.append(f"        {DESCRIPTION!r}")
+        if name == BELL:
+            code.append(f"        print({PHASE!r}, file=sys.stderr)")
+        for line in OUTPUT.get(name, ()):
+            code.append(f"        print({line!r})")
+        code.append("        pass")
+    return "\n".join(code) + "\n"
+
+
+def inventory(folder):
+    return {p.relative_to(folder).as_posix(): digest(p.read_bytes())
+            for p in folder.rglob("*") if p.is_file()}
+
+
+def vectors(spec, i, modules):
+    """Build expected commands without calling commands(), _env() or _printed()."""
+    pair, printed = [], []
+    for k in (1, 2):
+        tag = f"{i:02}-{k}"
+        dest = Path(spec["out"]) / tag
+        root = Path(spec["root"]) / tag
+        tmp = str(root / "tmp")
+        env = dict(spec["env"], HOME=str(root / "home"), TMPDIR=tmp, TEMP=tmp, TMP=tmp,
+                   PYTHONDONTWRITEBYTECODE="1")
+        cmd = ["bash", str(SCRIPT), "shell"]
+        if modules:
+            env["PYTHONPATH"] = str(Path(spec["repo"]) / "tools")
+            cmd = ["python3", "-B", "-m", "tools.adapter_parts", "witness", str(dest / "witness"), *modules]
+        argv = ["/usr/bin/env", "-i", *(f"{a}={b}" for a, b in sorted(env.items())), *cmd]
+        pair.append(argv)
+        guard = ["python3", "-B", "tools/release-check.py", "guarded", "--out", str(dest / "guard"),
+                 "--", *argv]
+        log = shlex.quote(str(dest / "log"))
+        redir = (f"> {shlex.quote(str(dest / 'stdout'))} 2> {log}"
+                 if i >= 4 and GROUPS[i-1][0] in spec.get("selection", {}).get("modules", {})
+                 else f"> {log} 2>&1")
+        printed.append(f"cd {shlex.quote(spec['repo'])} && {shlex.join(guard)} {redir}")
+    return pair, printed
+
+
+def server_env(server, root, marker):
+    tmp = str(root / "tmp")
+    return dict(HOME=str(root / "home"), TMPDIR=tmp, TMP=tmp, TEMP=tmp, PATH=server["path"],
+                USER=server["user"], LOGNAME=server["user"], LANG="C.UTF-8", PYTHON_COLORS="0",
+                PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", ADT_RELEASE_STEP=marker,
+                PYTHONPATH=str(Path(server["repo"]) / "tools"))
+
+
+class SplitFixture(unittest.TestCase):
+    git = Fixture.git
+    attempt = Fixture.attempt
+
+    def setUp(self):
+        parent = Path(tempfile.gettempdir()).resolve()
+        if parent.is_relative_to(Path("/tmp").resolve()):
+            parent = Path("/var/tmp")
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=parent))).resolve()
+        self.repo = self.base / "repo"
+        self.out = self.base / "output ' one"
+        self.file = self.out / "plan.json"
+        self.copy = self.base / "source"
+        self.remote = self.base / "server out"
+        self.trace = self.base / "imports"
+        operator = {"dispatch": "d2", "file": "lane/r2.md", "root": str(self.base), "cc": None,
+                    "from": "a.planner", "parent": None, "phase": "SITREP", "role": "Pair Planner",
+                    "status": None, "time": "20260912-000002", "to": "operator"}
+        self.enterContext(patch.dict(OUTPUT, {OPERATOR: [json.dumps(operator)]}))
+        self.choice = self.base / "choice.json"
+        self.private = self.base / "private"
+        self.private.mkdir()
+        self.enterContext(patch.object(ap, "PRIVATE_PARENT", self.private))
+        self.enterContext(patch.dict(ap.REFERENCES))
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.defpath]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }))
+        os.environ.pop("ADT_RELEASE_STEP", None)
+        if "PX38_SOURCE_SHA256" in os.environ:
+            self.assertEqual(SOURCE, Path(os.environ["PYTHONPATH"].split(os.pathsep)[0]).resolve()
+                             / "adapter_parts.py")
+            self.assertEqual(digest(SOURCE.read_bytes()), os.environ["PX38_SOURCE_SHA256"])
+        self.tools = self.repo / "tools"
+        self.script = self.repo / SCRIPT
+        self.script.parent.mkdir(parents=True)
+        self.script.write_text(script("one", "two", " ".join(SPLIT_MODULES.values())))
+        ap.REFERENCES[digest(self.script.read_bytes())] = (2, digest(b"PASS alpha\nPASS beta\n"))
+        for name in ("release_check_integration.py", "release-check.py"):
+            shutil.copyfile(REPO / "tools" / name, self.tools / name)
+        shutil.copyfile(SOURCE, self.tools / "adapter_parts.py")
+        for name in ("one", "two"):
+            (self.tools / f"{name}.py").write_text(PROGRAM)
+        for i in SPLIT_MODULES:
+            for j, name in enumerate(rule_files(i)):
+                path = self.repo / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# dependency\n" if j else small_module(i, self.trace))
+                path.chmod(0o644)
+        for name in ("", "adapters", "adapters/tests"):
+            (self.tools / name / "__init__.py").touch()
+        (self.repo / "top").write_text("root file\n")
+        self.git("init", "-q")
+        self.git("config", "core.filemode", "true")
+        self.git("add", ".")
+        self.git("commit", "-qm", "reference")
+        self.ref = self.git("rev-parse", "HEAD")
+        self.git("commit", "--allow-empty", "-qm", "candidate")
+        self.head = self.git("rev-parse", "HEAD")
+        self.tree = self.git("rev-parse", "HEAD^{tree}")
+        self.server = dict(host="debianHome", user=pwd.getpwuid(os.getuid()).pw_name,
+                           path=os.environ["PATH"], repo=str(self.copy), out=str(self.remote))
+        if hasattr(ap, "SPLIT") and self._testMethodName != "test_output_tables_name_real_tests":
+            self.enterContext(patch.dict(ap.SPLIT, {
+                m: replace(ap.SPLIT[m], mac=tuple(MAC[i])) for i, m in SPLIT_MODULES.items()
+            }))
+
+    def selection(self, indices):
+        return dict(tree=self.tree, server=self.server.copy(), modules={
+            SPLIT_MODULES[i]: dict(reference=self.ref, record="a" * 64) for i in indices})
+
+    def call(self, command, *args):
+        server = command == "server"
+        target = self.remote if server else self.out
+        with contextlib.chdir(self.copy if server else self.repo), \
+                contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                status = ap.main([command, "--out", str(target), *map(str, args)])
+            except SystemExit as exc:
+                if exc.code != 2 or "usage:" not in err.getvalue():
+                    raise
+                # An unknown CLI option cannot count as a domain refusal.
+                status = None
+        self.output, self.error = out.getvalue(), err.getvalue()
+        return status
+
+    def planned(self, indices):
+        args = []
+        if indices:
+            write(self.choice, self.selection(indices))
+            args = ["--select", self.choice]
+        status = self.call("plan", *args)
+        self.assertEqual(status, 0, f"{self.id()}: plan for {list(indices)}: {self.error}")
+        self.spec = read(self.file)
+        self.pin = digest(self.file.read_bytes())
+
+    def reject_selection(self, obj, reason):
+        write(self.choice, obj)
+        status = self.call("plan", "--select", self.choice)
+        self.assertIn(reason, self.error, f"{self.id()}: selection must identify {reason}")
+        self.assertEqual(status, 2, self.error)
+        self.assertFalse(self.file.exists())
+        if self.out.exists():
+            shutil.rmtree(self.out)
+
+    def assert_vectors(self, indices):
+        printed = []
+        if indices:
+            self.assertEqual(self.spec["selection"], self.selection(indices))
+            printed.append(self.pin)
+            for i in sorted(indices):
+                argv = ["python3", "-B", "tools/adapter_parts.py", "server", "--out",
+                        str(self.remote), "--plan", self.pin, str(i)]
+                printed.append(f"cd {shlex.quote(str(self.copy))} && {shlex.join(argv)}")
+        for i, (part, modules) in enumerate(zip(self.spec["parts"], GROUPS, strict=True), 1):
+            self.assertEqual(part["modules"], list(modules))
+            if i >= 4:
+                names = [modules[0] + "." + s for s in SMALL[i]]
+                self.assertEqual(part["names"], names)
+            if i in indices:
+                modules = [n for n in names if n.removeprefix(modules[0] + ".") in MAC[i]]
+                self.assertEqual(part["mac"], modules)
+                if not modules:
+                    self.assertEqual(part["commands"], [])
+                    continue
+            else:
+                self.assertEqual(set(part), {"modules", "names", "commands"})
+            pair, lines = vectors(self.spec, i, modules)
+            self.assertEqual(list(ap.commands(self.spec)[i-1]), pair)
+            self.assertEqual(part["commands"], lines)
+            printed.append(lines[0])
+        self.assertEqual(self.output, "".join(s + "\n" for s in printed))
+
+
+class Selection(SplitFixture):
+    def test_default_plan_is_unchanged(self):
+        self.planned([])
+        self.assertEqual(set(self.spec), set("commit tree script repo out root identity programs "
+                                             "env version executable parts lines".split()))
+        self.assert_vectors([])
+
+    def test_split_commands_are_exact(self):
+        self.planned([7, 5, 4, 6])
+        self.assert_vectors([4, 5, 6, 7])
+        expected = []
+        for entry in self.git("ls-tree", "-r", "HEAD").splitlines():
+            mode, kind, blob, path = entry.split(maxsplit=3)
+            self.assertEqual(kind, "blob")
+            expected.append([path, mode, blob])
+        self.assertEqual(self.spec["manifest"], sorted(expected))
+
+    def test_part_without_mac_names(self):
+        self.planned([6])
+        self.assert_vectors([6])
+        self.assertEqual(self.output.count("tools/adapter_parts.py server "), 1)
+        for k in (1, 2):
+            self.assertFalse(self.attempt(6, k).exists())
+            self.assertFalse((Path(self.spec["root"]) / f"06-{k}").exists())
+
+    def test_one_split_beside_complete_parts(self):
+        self.planned([5])
+        self.assert_vectors([5])
+
+    def test_inherited_name_is_another_test(self):
+        prefix = SPLIT_MODULES[5] + "."
+        self.planned([5])
+        part = self.spec["parts"][4]
+        self.assertIn(prefix + INHERITED, part["names"])
+        self.assertEqual(part["mac"], [prefix + KEY])
+
+    def test_absent_listed_name_is_refused(self):
+        missing = SPLIT_MODULES[5] + "." + KEY
+        load = ap._load
+
+        def omit(*args):
+            return [n for n in load(*args) if n != missing]
+
+        with patch.object(ap, "_load", omit):
+            self.reject_selection(self.selection([5]), missing)
+
+    def test_each_rule_file_requires_the_complete_module(self):
+        for i, module in SPLIT_MODULES.items():
+            for name in rule_files(i):
+                for fault in ("mode", "byte", "type", "candidate missing", "reference missing"):
+                    path = self.repo / name
+                    self.git("checkout", "-q", "--detach", self.head)
+                    if fault == "mode":
+                        path.chmod(0o755)
+                    elif fault == "byte":
+                        with path.open("a") as stream:
+                            stream.write("#\n")
+                    else:
+                        path.unlink()
+                        if fault == "type":
+                            path.symlink_to("missing")
+                    self.git("add", "--", name)
+                    self.git("commit", "-qm", fault)
+                    obj = self.selection([i])
+                    if fault == "reference missing":
+                        obj["modules"][module]["reference"] = self.git("rev-parse", "HEAD")
+                        self.git("checkout", self.head, "--", name)
+                        self.git("commit", "-qm", "restore")
+                    obj["tree"] = self.git("rev-parse", "HEAD^{tree}")
+                    self.reject_selection(obj, name)
+                    self.assertIn("complete", self.error)
+
+    def test_invalid_selection_is_refused(self):
+        side = self.git("commit-tree", self.tree, "-m", "other history")
+        module = SPLIT_MODULES[5]
+        for ref, reason in (("0" * 40, "commit"), (side, "ancestor")):
+            obj = self.selection([5])
+            obj["modules"][module]["reference"] = ref
+            self.reject_selection(obj, reason)
+        self.reject_selection(dict(self.selection([5]), tree="0" * 40), "tree")
+        self.reject_selection(self.selection([]), "modules")
+        for name in ("tools.adapters.tests.test_window", "invented"):
+            obj = self.selection([5])
+            obj["modules"][name] = obj["modules"].pop(module)
+            self.reject_selection(obj, name)
+        for level in ((), ("server",), ("modules", module)):
+            obj = self.selection([5])
+            row = obj
+            for key in level:
+                row = row[key]
+            for key in list(row):
+                saved = row.pop(key)
+                self.reject_selection(obj, "field")
+                row[key] = saved
+            row["extra"] = True
+            self.reject_selection(obj, "field")
+
+    def test_output_tables_name_real_tests(self):
+        tables = getattr(ap, "SPLIT", {})
+        self.assertEqual(set(tables), set(SPLIT_MODULES.values()), "four real output tables")
+        env = dict(os.environ, PYTHONPATH=str(REPO / "tools"))
+        for i, module in SPLIT_MODULES.items():
+            names = ap._load(REPO, env, [module])
+            row = tables[module]
+            self.assertEqual(set(row.files), set(rule_files(i)))
+            self.assertEqual(len(row.mac), (6, 1, 0, 18)[i-4])
+            self.assertTrue({module + "." + n for n in row.mac} <= set(names))
+            for table, count in zip((row.descriptions, row.stderr, row.stdout),
+                                    ((0, 0, 0), (2, 0, 5), (0, 0, 0), (0, 6, 13))[i-4]):
+                owners = [module + "." + n for n in table]
+                self.assertEqual(len(owners), count)
+                self.assertEqual(owners, [n for n in names if n in owners])
+
+    def test_foreign_namesake_is_refused(self):
+        foreign = self.tools / "release_check_integration.py"
+        fake = types.ModuleType("release_check_integration")
+        fake.__file__ = str(foreign)
+        with patch.dict(sys.modules, {fake.__name__: fake, "tools." + fake.__name__: fake}):
+            with self.assertRaisesRegex(ValueError, re.escape(str(foreign))):
+                if hasattr(ap, "_shared"):
+                    ap._shared()
+
+    def test_shared_functions_are_loaded_late(self):
+        source = Path(os.environ.get("PX64_CHILD_SOURCE", self.tools / "adapter_parts.py")).resolve()
+        expected = os.environ.get("PX64_CHILD_SHA256", digest(SOURCE.read_bytes()))
+        self.assertEqual("PX64_CHILD_SOURCE" in os.environ, "PX64_CHILD_SHA256" in os.environ)
+        env = dict(os.environ, PYTHONPATH=str(source.parent))
+        probe = r"""
+import contextlib, hashlib, importlib, io, json, runpy, sys
+from pathlib import Path
+src, form, action, private, out, script = sys.argv[1:]
+sys.path[:0] = [str(Path(src).parent), str(Path(src).parent.parent)]
+shared = "release_check_integration"
+def loaded():
+    return any(n.split(".")[-1] == shared for n in sys.modules)
+if action == "first":
+    importlib.import_module(("tools." if form.startswith("tools.") else "") + shared)
+if form == "script":
+    ns = runpy.run_path(src)
+else:
+    ns = vars(importlib.import_module(form))
+actual = Path(ns["__file__"]).resolve()
+print(json.dumps([str(actual), hashlib.sha256(actual.read_bytes()).hexdigest(), loaded()]), flush=True)
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    if action == "plan":
+        ns["plan"].__globals__["PRIVATE_PARENT"] = Path(private)
+        ns["REFERENCES"][script] = (2, "x")
+        ns["plan"](Path.cwd(), Path(out))
+    elif action == "names":
+        ns["_names"](["one"])
+    elif action == "witness":
+        try:
+            ns["witness"](Path(out), ["one"])
+        except SystemExit as exc:
+            if exc.code != 0:
+                raise
+before = loaded()
+file = str(Path(ns["_shared"]().__file__).resolve()) if "_shared" in ns else None
+print(json.dumps([before, file]))
+"""
+        for form in ("adapter_parts", "tools.adapter_parts", "script"):
+            for action in ("names", "witness", "plan", "first"):
+                dest = self.base / (form + "-" + action)
+                # For the package form put the changed checkout first, too.
+                tmp = self.base / (dest.name + "-tmp")
+                tmp.mkdir(mode=0o700)
+                child = dict(env, TMPDIR=str(tmp), PYTHONPATH=os.pathsep.join((str(source.parent),
+                                                               str(source.parent.parent), str(self.tools))))
+                result = launch([sys.executable, "-B", "-c", probe, str(source), form, action,
+                                 str(self.private), str(dest), digest(self.script.read_bytes())],
+                                self.repo, child)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                identity, timing = map(json.loads, result.stdout.splitlines())
+                self.assertEqual(identity[:2], [str(source), expected])
+                self.assertEqual(identity[2], action == "first", "early PX62 import")
+                self.assertEqual(timing, [action == "first", str(source.with_name("release_check_integration.py"))],
+                                 f"{form} {action}: late local PX62")
+
+
+def receipts(dest, argv, pid, refused=False):
+    guard = dest / "guard"
+    guard.mkdir()
+    write(guard / "guarded-child.json", dict(pid=pid, pgid=pid, argv=argv))
+    result = dict(argv=argv, command_exit=0, exit=0, error=None, seal_difference=False)
+    after = json.loads(json.dumps(SEAL))
+    if refused:
+        result.update(exit=2, seal_difference=True, error=MESSAGE,
+                      seal_stop=dict(kind="seal-difference", message=MESSAGE))
+        after["projects"]["sample"]["mtime_ns"] += 1
+    write(guard / "seal-before.json", SEAL)
+    write(guard / "seal-after.json", after)
+    write(guard / "result.json", result)
+
+
+class RecordFixture(SplitFixture):
+    @contextlib.contextmanager
+    def short_tmp(self):
+        with tempfile.TemporaryDirectory(dir=self.base) as name:
+            path = Path(name).resolve()
+            with patch.object(ap, "SHORT_TMP", re.compile(re.escape(str(path)))), \
+                    patch.dict(os.environ, TMPDIR=str(path)):
+                yield path
+
+    def prepare(self, indices):
+        """Construct a transported plan independently of plan --select."""
+        self.indices = indices
+        root = self.private / "ap-local"
+        root.mkdir(mode=0o700)
+        info = root.stat()
+        env = {k: os.environ[k] for k in ("PATH", "LANG", "USER", "LOGNAME") if k in os.environ}
+        spec = self.spec = dict(repo=str(self.repo), out=str(self.out), root=str(root),
+                                identity=[info.st_dev, info.st_ino], executable=sys.executable,
+                                version=sys.version, env=env, programs=ap._programs(env["PATH"]),
+                                tree=self.tree, commit=self.head, script=digest(self.script.read_bytes()),
+                                parts=[])
+        if indices:
+            manifest = []
+            for row in self.git("ls-tree", "-r", "HEAD").splitlines():
+                mode, kind, blob, path = row.split(maxsplit=3)
+                manifest.append([path, mode, blob])
+            spec.update(selection=self.selection(indices), manifest=sorted(manifest))
+        self.out.mkdir(mode=0o700)
+        self.pairs = {}
+        for i, modules in enumerate(GROUPS, 1):
+            names = ([modules[0] + "." + n for n in SMALL[i]] if i >= 4 else
+                     [m + ".Sample.test_" + suffix for m in modules for suffix in "ab"])
+            part = dict(modules=list(modules), names=names)
+            spec["parts"].append(part)
+            if i in indices:
+                modules = part["mac"] = [n for n in names if n.removeprefix(modules[0] + ".") in MAC[i]]
+                if not modules:
+                    part["commands"] = []
+                    continue
+            self.pairs[i], part["commands"] = vectors(spec, i, modules)
+            for k in (1, 2):
+                dest = self.attempt(i, k)
+                dest.mkdir(mode=0o700)
+                for leaf in ("home", "tmp"):
+                    (root / dest.name / leaf).mkdir(mode=0o700, parents=True)
+        rows = [part["names"] for part in spec["parts"]]
+        spec["lines"] = [rows[1], rows[2], sum(rows[3:], [])]
+        write(self.file, spec)
+        self.pin = digest(self.file.read_bytes())
+        self.remote.mkdir()
+        shutil.copyfile(self.file, self.remote / "plan.json")
+        shutil.copytree(self.repo, self.copy, ignore=shutil.ignore_patterns(".git"))
+        self.assertFalse((self.copy / ".git").exists())
+
+    def pinned(self, command, *args):
+        pin = ["--plan", self.pin] if self.indices else []
+        return self.call(command, *pin, *args)
+
+    def stage(self, stage):
+        self.assertEqual(self.pinned("bytecode", stage), 0, f"{self.owner}: record {stage}: {self.error}")
+
+    def check_rules(self, rules=(), *reasons):
+        status = self.pinned("check")
+        lines = self.error.splitlines()
+        found = {int(m[1]) for line in lines if (m := re.match(r"^(\d+):", line))}
+        self.assertEqual(found, set(rules), (self.owner, reasons, lines))
+        self.assertEqual(status, int(bool(rules)), f"{self.owner}: check {rules} {reasons}: {self.error}")
+        for reason in reasons:
+            self.assertIn(reason, self.error)
+
+
+@contextlib.contextmanager
+def living_child(env):
+    """Signal readiness after exec. Never signal a group or a PID from evidence."""
+    code = "import sys; print('ready', flush=True); sys.stdin.read()"
+    with subprocess.Popen([sys.executable, "-B", "-c", code], env=env, start_new_session=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            if not select.select([child.stdout], [], [], 60)[0] or child.stdout.readline() != b"ready\n":
+                raise AssertionError("owned child did not become ready")
+            yield child.pid
+        finally:
+            child.kill()
+            child.wait(timeout=60)
+
+
+class Server(RecordFixture):
+    def setUp(self):
+        super().setUp()
+        self.prepare([4])
+        self.dest = self.remote / "04-linux"
+        self.started = []
+        self.fault = None
+        self.mutate = None
+        self.host = dict(host="debianHome", system="Linux", machine="x86_64", release="fixture",
+                         interpreter=sys.executable, version=list(sys.version_info[:3]),
+                         python3=str(Path(sys.executable).resolve()), executable=str(Path(sys.executable).resolve()))
+        if hasattr(ap, "_shared"):
+            shared = ap._shared()
+            self.enterContext(patch.object(shared, "host_fields", side_effect=lambda: self.host.copy()))
+        self.enterContext(patch.object(ap, "_run_guard", self.guard, create=True))
+
+    def guard(self, repo, dest, argv, env):
+        """Replace only the outer guard. Run the real witness in the transported tree."""
+        self.assertEqual((repo, dest), (self.copy, self.dest))
+        self.assertNotIn("ADT_RELEASE_STEP", env)
+        self.assertNotIn("ADT_RELEASE_STEP", os.environ)
+        self.assertEqual(argv[:2], ["/usr/bin/env", "-i"])
+        self.assertEqual(argv[-7:], ["python3", "-B", "-m", "tools.adapter_parts", "witness",
+                                    str(dest / "witness"), SPLIT_MODULES[4]])
+        child = dict(x.split("=", 1) for x in argv[2:-7])
+        self.started.append(child)
+        with (dest / "log").open("xb") as err, (dest / "stdout").open("xb") as out:
+            with subprocess.Popen(argv, env=env, cwd=repo, start_new_session=True, stdin=subprocess.DEVNULL,
+                                  stdout=out, stderr=err) as proc:
+                try:
+                    status = proc.wait(timeout=60)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        self.assertEqual(status, 0, (dest / "log").read_text())
+        pid = proc.pid
+        proof = dest / "witness"
+        rows = list(map(json.loads, proof.read_text().splitlines()))
+        if self.fault == "group":
+            pid = self.enterContext(living_child(dict(env)))
+            rows[0].update(pid=pid, pgid=pid)
+        elif self.fault == "marked":
+            self.enterContext(living_child(child))
+        elif self.fault == "folder":
+            path = self.base / "leftover"
+            path.mkdir()
+            rows.insert(-1, dict(path=str(path)))
+        elif self.fault == "bytecode":
+            (repo / "tools" / "new.pyc").touch()
+        elif self.fault == "Python":
+            rows[0]["version"] = "another Python"
+        elif self.fault == "marker":
+            argv = [s for s in argv if not s.startswith("ADT_RELEASE_STEP=")]
+        proof.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        receipts(dest, argv, pid)
+        if self.mutate:
+            self.mutate()
+        return status
+
+    def run_part(self, status=0, reason="", pin=None):
+        actual = self.call("server", "--plan", self.pin if pin is None else pin, "4")
+        self.assertEqual(actual, status, f"{self.id()}: server 04 {reason}: {self.error}")
+        if status == 2:
+            self.assertIn(reason, self.error)
+            if reason != "exists":
+                self.assertFalse(self.dest.exists())
+                self.assertFalse(self.started)
+        else:
+            record = read(self.dest / "host.json")
+            self.assertEqual(record["exit"], status)
+            if status:
+                self.assertIn(reason, str(record["errors"]))
+            return record
+
+    def test_good_half_is_recorded(self):
+        row = self.check_environment()
+        self.assertEqual(row["plan"], self.pin)
+        self.assertEqual(row["host"], self.host)
+        self.assertEqual(row["version"], sys.version)
+        self.assertTrue(Path(row["root"]).is_absolute())
+        self.assertTrue(row["marker"])
+        self.assertEqual(row["marker"], self.started[0]["ADT_RELEASE_STEP"])
+        self.assertEqual(row["errors"], [])
+        self.assertEqual(row["files"], {p: h for p, h in inventory(self.dest).items() if p != "host.json"})
+        self.assertTrue({"log", "stdout", "witness", "guard/result.json"} <= row["files"].keys())
+        self.assertEqual((self.dest / "stdout").read_bytes(), b"")
+
+    def test_environment_is_exact(self):
+        with self.short_tmp() as tmp:
+            self.check_environment(tmp)
+
+    def check_environment(self, tmp=None):
+        with contextlib.ExitStack() as scope:
+            if hasattr(ap, "_shared"):
+                shared = ap._shared()
+                marked = shared.marked
+
+                def observe(marker):
+                    self.assertNotIn("ADT_RELEASE_STEP", os.environ)
+                    return marked(marker)
+
+                search = scope.enter_context(patch.object(shared, "marked", side_effect=observe))
+            row = self.run_part()
+            search.assert_called_with(row["marker"])
+        expected = server_env(self.server, Path(row["root"]) / self.dest.name, row["marker"])
+        if tmp is not None:
+            self.assertEqual(row["tmpdir"], str(tmp))
+            expected.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
+        else:
+            self.assertNotIn("tmpdir", row)
+        self.assertEqual(self.started, [expected])
+        loader, witness = map(json.loads, self.trace.read_text().splitlines())
+        self.assertNotIn("ADT_RELEASE_STEP", loader)
+        if tmp is not None:
+            for key in ("HOME", "TMPDIR", "TMP", "TEMP"):
+                self.assertNotEqual(loader[key], str(tmp))
+        if sys.platform == "darwin":
+            witness.pop("__CF_USER_TEXT_ENCODING", None)
+        self.assertEqual(witness, expected)
+        return row
+
+    def test_wrong_plan_digest(self):
+        self.run_part(2, "digest", wrong_pin(self.pin))
+
+    def test_wrong_system_or_host(self):
+        with self.short_tmp() as tmp:
+            tmp.chmod(0o755)
+            self.run_part(2, "private directory permissions")
+            tmp.chmod(0o700)
+            (tmp / "existing").touch()
+            self.run_part(2, "invalid short TMPDIR")
+            self.assertTrue((tmp / "existing").is_file())
+        for field, bad in (("system", "Darwin"), ("host", "other"), ("version", [3, 12, 9])):
+            with patch.dict(self.host, {field: bad}):
+                self.run_part(2, "Python" if field == "version" else field)
+        for field in ("user", "path", "repo", "out"):
+            obj = read(self.file)
+            obj["selection"]["server"][field] += "-other"
+            path = self.remote / "plan.json"
+            write(path, obj)
+            self.run_part(2, "PATH" if field == "path" else field, digest(path.read_bytes()))
+
+    def change(self, fault):
+        path = self.copy / "top"
+        if fault == "mode":
+            path.chmod(0o755)
+        elif fault == "missing":
+            path.unlink()
+        elif fault == "extra":
+            (self.copy / "extra").touch()
+        else:
+            path.write_text("changed")
+
+    def restore_copy(self):
+        shutil.rmtree(self.copy)
+        shutil.copytree(self.repo, self.copy, ignore=shutil.ignore_patterns(".git"))
+
+    def test_changed_copy_is_refused(self):
+        for fault in ("mode", "missing", "extra", "blob"):
+            self.change(fault)
+            self.run_part(2, fault)
+            self.assertIn("extra" if fault == "extra" else "top", self.error)
+            self.restore_copy()
+        self.run_part()
+
+    def test_copy_changed_during_the_run(self):
+        for fault in ("mode", "missing", "extra", "blob"):
+            self.mutate = lambda: self.change(fault)
+            record = self.run_part(1, fault)
+            self.assertIn("extra" if fault == "extra" else "top", str(record["errors"]))
+            self.dest.rename(self.base / fault)
+            self.restore_copy()
+
+    def test_loader_difference_is_refused(self):
+        load = ap._load
+        for change in (lambda ns: ns[1:], lambda ns: ns + [ns[0] + "_added"], lambda ns: ns[::-1]):
+            with patch.object(ap, "_load", side_effect=lambda *args: change(load(*args))):
+                self.run_part(2, "loader")
+
+    def test_loader_has_its_own_private_folders(self):
+        def imports():
+            return [[Path(env["HOME"]), Path(env["TMPDIR"])]
+                    for env in map(json.loads, self.trace.read_text().splitlines())]
+
+        load = ap._load
+
+        def failed(*args):
+            load(*args)
+            raise ValueError("loader failure")
+
+        with patch.object(ap, "_load", failed):
+            self.run_part(2, "loader failure")
+        self.assertFalse(any(path.exists() for path in imports()[-1]))
+        with patch.object(shutil, "rmtree", return_value=None):
+            self.run_part(2, "loader")
+        self.assertTrue(any(path.exists() for path in imports()[-1]))
+        self.run_part()
+        loader, witness = imports()[-2:]
+        self.assertEqual(len(set(loader + witness)), 4)
+        for path in loader:
+            self.assertFalse(path.exists())
+            self.assertTrue(path.is_absolute())
+
+    def test_one_python_for_loader_and_witness(self):
+        self.fault = "Python"
+        self.run_part(1, "witness")
+
+    def test_remaining_group_and_folder(self):
+        for fault in ("group", "marked", "marker", "process list", "folder", "bytecode"):
+            self.fault = fault
+            with contextlib.ExitStack() as scope:
+                if fault == "process list":
+                    scope.enter_context(patch.object(ap._shared(), "marked", side_effect=OSError(fault)))
+                self.run_part(1, fault)
+            self.dest.rename(self.base / fault)
+            self.restore_copy()
+
+        with self.short_tmp() as tmp:
+            self.fault = None
+            self.mutate = lambda: (tmp / "leftover").touch()
+            self.run_part(1, "folder remains in short TMPDIR")
+            self.assertTrue((tmp / "leftover").is_file())
+
+    def test_part_runs_once(self):
+        for fault in (None, "Python", "interrupted"):
+            self.fault = fault
+            if fault == "interrupted":
+                self.dest.mkdir()
+                (self.dest / "log").write_bytes(b"partial")
+            else:
+                self.run_part(int(bool(fault)), "witness" if fault else "")
+            before = tree_state(self.dest)
+            count = len(self.started)
+            self.run_part(2, "exists")
+            self.assertEqual(len(self.started), count)
+            self.assertEqual(tree_state(self.dest), before)
+            self.dest.rename(self.base / (fault or "success"))
+
+
+def wrong_pin(pin):
+    return ("0" if pin[0] != "0" else "1") + pin[1:]
+
+
+def output_pair(names, refused=False):
+    log, stdout = [], []
+    for full in names:
+        short = full.split(".")[-1]
+        suffix = ".".join(full.split(".")[-2:])
+        header = f"{short} ({full})"
+        if suffix in (KEY, INHERITED):
+            header += "\n" + DESCRIPTION
+        log.append(header + " ... " + (PHASE + "\n" if suffix == BELL else "") + "ok")
+        stdout.extend(OUTPUT.get(suffix, ()))
+    count = len(names)
+    log.extend(["", "-" * 70, f"Ran {count} test{'s' if count != 1 else ''} in 0.012s", "", "OK"])
+    if refused:
+        log.append(REFUSAL)
+    return "\n".join(log) + "\n", "".join(line + "\n" for line in stdout)
+
+
+class SplitRows(RecordFixture):
+    """Raw records produced without the reader, including its three separate inventories."""
+
+    def linux(self, i):
+        return self.out / f"{i:02}-linux"
+
+    def row(self, i, k=1, *, server=False, refused=False, tmp=None):
+        part = self.spec["parts"][i-1]
+        names, modules = part["names"], part["modules"]
+        if server:
+            dest = self.linux(i)
+            dest.mkdir()
+            marker = f"{i:032x}"
+            root = self.base / f"absent-{i}"
+            env = server_env(self.server, root / dest.name, marker)
+            if tmp is not None:
+                env.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
+            argv = ["/usr/bin/env", "-i", *(f"{key}={v}" for key, v in sorted(env.items())),
+                    "python3", "-B", "-m", "tools.adapter_parts", "witness",
+                    str(self.remote / dest.name / "witness"), *modules]
+        else:
+            dest = self.attempt(i, k)
+            argv = self.pairs[i][k-1]
+            root = Path(self.spec["root"])
+            if i in self.indices:
+                names = modules = part["mac"]
+        pid = (8000 if server else 7000) + i * 10 + k
+        receipts(dest, argv, pid, refused)
+        if i == 1:
+            (dest / "log").write_bytes(SHELL)
+            return
+        log, stdout = output_pair(names, refused)
+        (dest / "log").write_text(log)
+        if i in self.indices:
+            (dest / "stdout").write_text(stdout)
+        probe = str((tmp or root / dest.name / "tmp") / "probe")
+        rows = [dict(pid=pid, pgid=pid, executable=sys.executable, version=sys.version,
+                     modules=modules), {"path": probe}, {"probe": probe}, {"end": True}]
+        (dest / "witness").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        if server:
+            host = dict(host=self.server["host"], system="Linux", machine="x86_64", release="fixture",
+                        interpreter=sys.executable, version=list(sys.version_info[:3]),
+                        python3=str(Path(sys.executable).resolve()), executable=str(Path(sys.executable).resolve()))
+            record = dict(plan=self.pin, host=host, version=sys.version, root=str(root),
+                          marker=marker, exit=0, errors=[], files=inventory(dest))
+            if tmp is not None:
+                record["tmpdir"] = str(tmp)
+            write(dest / "host.json", record)
+
+    def files(self, stage):
+        paths = [self.linux(i) for i in self.indices]
+        count = {"before": 0, "client": 2, "after": len(GROUPS)}[stage]
+        paths.extend(self.attempt(i, k) for i in self.pairs if i <= count for k in (1, 2))
+        return {f"{p.name}/{file}": sha for p in paths for file, sha in inventory(p).items()}
+
+    def fill(self, retry=False, *, real_stages=False, short=None):
+        for i in self.indices:
+            self.row(i, server=True, tmp=short if i == 4 else None)
+        for stage, numbers in (("before", ()), ("client", (1, 2)), ("after", range(3, 8))):
+            for i in numbers:
+                if i in self.pairs:
+                    refused = retry and i == 5
+                    self.row(i, refused=refused)
+                    if refused:
+                        self.row(i, 2)
+            if real_stages:
+                self.stage(stage)
+            else:
+                write(self.out / (stage + ".json"),
+                      dict(stage=stage, plan=self.pin, pyc=[], files=self.files(stage)))
+
+    def reseal(self, dest, *, host=True):
+        path = dest / "host.json"
+        if host and path.exists():
+            record = read(path)
+            record["files"] = {p: h for p, h in inventory(dest).items() if p != "host.json"}
+            write(path, record)
+        for stage in ("before", "client", "after"):
+            path = self.out / (stage + ".json")
+            if path.exists():
+                record = read(path)
+                record.update(files=self.files(stage), plan=digest(self.file.read_bytes()))
+                write(path, record)
+
+    @contextlib.contextmanager
+    def change(self, path, data, *, host=True):
+        original = path.read_bytes()
+        dest = self.out / path.relative_to(self.out).parts[0]
+        if data is None:
+            path.unlink()
+        elif isinstance(data, str):
+            path.write_text(data)
+        else:
+            write(path, data)
+        self.reseal(dest, host=host)
+        try:
+            yield
+        finally:
+            path.write_bytes(original)
+            self.reseal(dest)
+
+    def remove_name(self, i):
+        obj = read(self.file)
+        removed = obj["parts"][i-1]["names"].pop()
+        obj["lines"][2].remove(removed)
+        write(self.file, obj)
+        shutil.copyfile(self.file, self.remote / "plan.json")
+        for index in self.indices:
+            dest = self.linux(index)
+            path = dest / "host.json"
+            row = read(path)
+            row.update(plan=digest(self.file.read_bytes()))
+            write(path, row)
+            self.reseal(dest)
+
+
+def prepared(case, indices=(4, 5, 6, 7)):
+    f = SplitRows()
+    f.owner = case.id()
+    def cleanup():
+        case.assertTrue(f.doCleanups(), "inner fixture cleanup failed")
+
+    case.addCleanup(cleanup)
+    f.setUp()
+    f.prepare(indices)
+    return f
+
+
+def loose_faults(log):
+    """Cases 20..23, applicable to complete records as well as split ones."""
+    first = log.index(" ... ") + 5
+    for token in (" ... ok\n", PHASE + "\nok\n"):
+        if token in log:
+            yield 20, log.replace(token, token + "ok\n", 1)
+            yield 21, log.replace(token, token[:-3] + "\n", 1)
+    if log.count(" ... ok\n") >= 2:
+        yield 22, log.replace(" ... ok\n", " ... \n", 1).replace(" ... ok\n", " ... ok\nok\n", 1)
+    for line in ("Warning: fixture", "Exception ignored", "Traceback (most recent call last):",
+                 "ok", "invented text ... ok"):
+        for pos in (0, first, len(log)):
+            yield 23, log[:pos] + line + "\n" + log[pos:]
+    yield 23, log + "\n"
+    yield 23, log[:-1]
+
+
+def log_faults(log):
+    yield from loose_faults(log)
+    if PHASE in log:
+        yield 24, log.replace(PHASE + "\n", "")
+        for value in (PHASE + "\n" + PHASE, PHASE + " more",
+                      PHASE.replace("5.000000001", "3.000000000"),
+                      PHASE.replace("5.000000001", "5.000000002"),
+                      PHASE.replace("3.000000001", "3.00000000")):
+            yield 24, log.replace(PHASE, value)
+        yield 24, log.replace(PHASE + "\n", "").replace(" ... ok", " ... " + PHASE + "\nok", 1)
+    if DESCRIPTION in log:
+        yield 26, log.replace("\n" + DESCRIPTION, "", 1)
+        yield 26, log.replace(DESCRIPTION, "changed", 1)
+    if ") ... " in log:
+        yield 26, log.replace(") ... ", ")\n" + DESCRIPTION + " ... ", 1)
+    yield 27, log + REFUSAL + "\n"
+
+
+def stdout_faults(text):
+    for line in ("Warning: fixture", "Exception ignored", "Traceback (most recent call last):"):
+        yield 23, text + line + "\n"
+    yield 25, text + "unknown\n"
+    if not text:
+        return
+    lines = text.splitlines(keepends=True)
+    yield 25, "".join(lines[1:])
+    yield 25, "".join([lines[1], lines[0], *lines[2:]])
+    yield 25, text + lines[-1]
+    yield 25, text + "\n"
+    yield 25, text[:-1]
+    if "STATUS_BUDGET_PROBE" in text:
+        a7 = next(line for line in lines if line.startswith("A7 completed writes "))
+        yield 25, text.replace(a7, a7[:-1] + " # Warning: text\n", 1)
+        for ending in (" ", "\r"):
+            yield 25, lines[0][:-1] + ending + "\n" + "".join(lines[1:])
+        replacements = [
+            ("writes 2 ", "writes 3 "), ("answer-A", "answer-Z"), ('"elapsed": 0.5', '"elapsed": 1e999'),
+            ("0.25", "0.26"), ("123 1 ", "123 2 "), ('"d2"', '"d4"'), ("lane/r2.md", "lane/r7.md"),
+            ('["WindowTests"]', "[]"), ("'answer-A', 0", "'answer-A', -1"),
+            ('{"mode":', '{"extra": 0, "mode":'), ('{"dispatch":', '{"extra": 0, "dispatch":'),
+            ('{"mode":', '{"mode": "status", "mode":'),
+        ]
+    else:
+        yield 25, lines[0][:-1] + " # Warning: text\n" + "".join(lines[1:])
+        replacements = [
+            ("'command':", "'cmd':"), ("'cmd':", "'command':"),
+            ("{'cmd':", "{'extra': 0, 'cmd':"), ("--key /tmp/", "--key tmp/"),
+            ("--key '/tmp/key'", "--key /tmp/key"),
+        ]
+        yield 25, text.replace(DOORBELL[0], "placeholder").replace(DOORBELL[1], DOORBELL[0]).replace(
+            "placeholder", DOORBELL[1])
+    for initial, bad in replacements:
+        if initial not in text:
+            raise AssertionError(f"missing fixture token {initial}")
+        yield 25, text.replace(initial, bad, 1)
+
+
+def name_faults(log):
+    headers = list(re.finditer(r"^test\w+ \([\w.]+\)", log, re.MULTILINE))
+    start = headers[0].group()
+    yield (6,), log.replace(start, "", 1)
+    yield (6,), start + " ... ok\n" + log
+    yield (8,), log.replace(" ... ok", " ... skipped 'reason'", 1)
+    if len(headers) >= 2:
+        other = headers[1].group()
+        yield (6,), log.replace(start, "placeholder").replace(other, start).replace("placeholder", other)
+
+
+def check_stream_faults(case, f, dest, refused=False):
+    original = (dest / "log").read_text()
+    for stream, faults in (("log", log_faults), ("stdout", stdout_faults)):
+        path = dest / stream
+        for number, changed in faults(path.read_text()):
+            if refused and number != 27:
+                continue
+            case.assertNotEqual(changed, path.read_text(), (number, dest))
+            with f.change(path, changed):
+                f.check_rules((8,), dest.name, stream)
+                case.assertRegex(f.error, r"line \d+")
+                case.assertNotIn("invented text", f.error)
+                if number == 27 or (number == 23 and changed.startswith(original)):
+                    case.assertIn("expected end of file", f.error)
+    with f.change(dest / "stdout", None):
+        f.check_rules((8,), dest.name, "stdout")
+    if not refused:
+        with f.change(dest / "log", (dest / "stdout").read_text()), f.change(dest / "stdout", original):
+            f.check_rules((6, 7), dest.name, "wrong name or order", "missing or incorrect summary")
+
+
 class Bytecode(Evidence):
+    def test_plan_digest_is_pinned(self):
+        f = prepared(self, [4])
+        f.fill()
+        commands = [("server", ["4"]), ("bytecode", ["before"]), ("check", [])]
+
+        def reject(case, pin, reason):
+            for command, args in commands:
+                status = case.call(command, *pin, *args)
+                self.assertIn(reason, case.error, f"{command} must refuse {reason}")
+                self.assertEqual(status, 1 if command == "check" else 2, case.error)
+                self.assertFalse((case.remote / "04-linux").exists())
+                if command == "check":
+                    self.assertRegex(case.error, r"^1: ")
+        reject(f, ["--plan", wrong_pin(f.pin)], "digest")
+        reject(f, [], "required")
+        complete = prepared(self, [])
+        reject(complete, ["--plan", complete.pin], "without a split")
+        for i in (4, 5):
+            row = prepared(self, [4])
+            row.fill()
+            row.remove_name(i)
+            reject(row, ["--plan", row.pin], "digest")
+
+    def test_server_halves_come_first(self):
+        f = prepared(self, [4, 5])
+
+        def reject(reason):
+            status = f.pinned("bytecode", "before")
+            self.assertIn(reason, f.error, f"before must refuse {reason}")
+            self.assertEqual(status, 2, f.error)
+            self.assertFalse((f.out / "before.json").exists())
+        f.row(4, server=True)
+        reject("05-linux")
+        dest = f.linux(5)
+        dest.mkdir()
+        reject("host.json")
+        dest.rmdir()
+        f.row(5, server=True)
+        result = dest / "guard/result.json"
+        with f.change(result, dict(read(result), command_exit=1)):
+            reject("wrong guard result")
+        child = dest / "guard/guarded-child.json"
+        with f.change(child, dict(read(child), argv=["wrong"])):
+            reject("wrong child")
+        with f.change(dest / "log", (dest / "log").read_text() + "warning\n"):
+            reject("log")
+        f.row(1)
+        reject("already started")
+
     def test_order_and_walk(self):
         def reject(stage, case):
             with self.subTest(case=case):
@@ -487,6 +1580,149 @@ class Bytecode(Evidence):
 
 
 class Check(Evidence):
+    def test_split_set_is_accepted(self):
+        for indices, retry in (([5], False), ([4, 5, 6, 7], False), ([4, 5, 6, 7], True)):
+            f = prepared(self, indices)
+            f.fill(retry)
+            f.check_rules()
+            if retry:
+                self.assertIn("refused first attempts 05-1", f.output)
+
+    def test_good_split_output_is_accepted(self):
+        f = prepared(self)
+        f.fill(retry=True)
+        self.assertIn(PHASE, (f.linux(7) / "log").read_text())
+        self.assertIn("'/tmp/key'", (f.linux(5) / "stdout").read_text())
+        self.assertIn(CONNECT, (f.linux(5) / "stdout").read_text())
+        self.assertEqual((f.linux(6) / "stdout").read_bytes(), b"")
+        self.assertTrue((f.attempt(5) / "log").read_text().endswith(REFUSAL + "\n"))
+        f.check_rules()
+        copied = prepared(self, [4])
+        with copied.short_tmp() as tmp:
+            copied.fill(short=tmp)
+            self.assertEqual(read(copied.linux(4) / "host.json")["tmpdir"], str(tmp))
+            copied.check_rules()
+
+    def test_no_local_probe_for_the_server(self):
+        f = prepared(self, [4])
+        f.fill()
+        record = read(f.linux(4) / "host.json")
+        outside = f.base / "server-only-path"
+        outside.mkdir()
+        witness = f.linux(4) / "witness"
+        rows = witness.read_text().splitlines()
+        rows.insert(-1, json.dumps({"path": str(outside)}))
+        witness.write_text("\n".join(rows) + "\n")
+        f.reseal(f.linux(4))
+        roots = [f.copy, f.remote, Path(record["root"]), outside]
+        shutil.rmtree(f.copy)
+        shutil.rmtree(f.remote)
+        def local(original):
+            def probe(path, *args, **kwargs):
+                if not isinstance(path, int):
+                    candidate = Path(os.path.abspath(os.fsdecode(path)))
+                    self.assertFalse(any(candidate.is_relative_to(root) for root in roots), path)
+                return original(path, *args, **kwargs)
+            return probe
+
+        def group(pgid):
+            self.assertLess(pgid, 8000, "local probe of server process group")
+            raise ProcessLookupError
+
+        with contextlib.ExitStack() as scope:
+            scope.enter_context(patch.object(os, "stat", local(os.stat)))
+            scope.enter_context(patch.object(os, "lstat", local(os.lstat)))
+            scope.enter_context(patch.object(ap.os, "killpg", side_effect=lambda pgid, sig: group(pgid)))
+            if hasattr(ap, "_shared"):
+                scope.enter_context(patch.object(ap._shared(), "marked", side_effect=self.fail))
+            f.check_rules()
+
+    def test_each_stage_binds_the_server_files(self):
+        f = prepared(self)
+        f.fill(real_stages=True)
+        for stage in ("before", "client", "after"):
+            path = f.out / (stage + ".json")
+            record = read(path)
+            self.assertEqual(record["files"], f.files(stage))
+            self.assertEqual(record["plan"], f.pin)
+            for i in f.indices:
+                for name in ("host.json", "stdout", "log"):
+                    key = f"{i:02}-linux/{name}"
+                    files = record["files"].copy()
+                    del files[key]
+                    write(path, dict(record, files=files))
+                    f.check_rules((10,), f"stale {stage} record")
+                    write(path, record)
+
+    def test_complete_parts_keep_their_log_rules(self):
+        for selected in ([5], []):
+            f = prepared(self, selected)
+            f.fill()
+            path = f.attempt(7) / "log"
+            for number, changed in loose_faults(path.read_text()):
+                with f.change(path, changed):
+                    f.check_rules()
+                    self.assertIn(number, range(20, 24))
+
+    def test_each_split_fault_is_refused(self):
+        f = prepared(self)
+        f.fill()
+        server = f.linux(4)
+        # Cases 11 and 12. The one stale host digest is intentional.
+        saved = f.base / "missing"
+        server.rename(saved)
+        f.reseal(server)
+        f.check_rules((2,), "04-linux", "missing")
+        saved.rename(server)
+        f.reseal(server)
+        host = server / "host.json"
+        with f.short_tmp() as tmp:
+            with f.change(host, dict(read(host), tmpdir=str(tmp) + "-other"), host=False):
+                f.check_rules((12,), "04-linux", "host.json", "wrong short TMPDIR")
+        for bad in (None, dict(read(host), plan=wrong_pin(f.pin)), dict(read(host), exit=1),
+                    dict(read(host), host=dict(read(host)["host"], system="Darwin"))):
+            with f.change(host, bad, host=False):
+                f.check_rules((12,), "04-linux", "host.json")
+        with f.change(server / "log", (server / "log").read_text().replace("0.012s", "0.013s"), host=False):
+            f.check_rules((12,), "04-linux", "host.json")
+        child = server / "guard/guarded-child.json"
+        with f.change(child, dict(read(child), argv=["wrong"])):
+            f.check_rules((3,), server.name, "wrong child")
+        # Cases 13..16. Keep the other half correct.
+        for dest in (server, f.attempt(4)):
+            path = dest / "log"
+            for rules, changed in name_faults(path.read_text()):
+                with f.change(path, changed):
+                    f.check_rules(rules, dest.name, "wrong name" if rules == (6,) else "unsuccessful test")
+            result = dest / "guard/result.json"
+            with f.change(result, dict(read(result), command_exit=1)):
+                f.check_rules((3,), dest.name, "wrong guard result")
+            seal = dest / "guard/seal-after.json"
+            bad = read(seal)
+            bad["projects"]["sample"]["mtime_ns"] += 1
+            with f.change(seal, bad):
+                f.check_rules((3,), dest.name, "wrong seal comparison")
+        path = f.attempt(5) / "log"
+        with f.change(path, path.read_text().replace(KEY, INHERITED)):
+            f.check_rules((6,), "05-1", "wrong name")
+        # Cases 17 and 18. Empty forbidden directories count.
+        for name in ("04-linux-2", "06-1", "06-2", "03-linux"):
+            dest = f.out / name
+            dest.mkdir()
+            f.check_rules((2,), "unexpected", name)
+            dest.rmdir()
+        # Cases 20..29, including the refused first Mac attempt.
+        for i in f.indices:
+            check_stream_faults(self, f, f.linux(i))
+            if i != 6:
+                check_stream_faults(self, f, f.attempt(i))
+        retry = prepared(self, [5])
+        retry.fill(retry=True)
+        check_stream_faults(self, retry, retry.attempt(5), refused=True)
+        # Case 19. Renew the inner bindings, never the pin held by the caller.
+        f.remove_name(4)
+        f.check_rules((1,), "digest")
+
     def test_complete_set_is_accepted(self):
         for retry in (False, True):
             with self.subTest(retry=retry):
@@ -660,18 +1896,78 @@ class Check(Evidence):
         self.root.symlink_to(self.sentinel, target_is_directory=True)
         check(1)
 
+        split = prepared(self)
+        split.fill(retry=True)
+        paths = split.out, Path(split.spec["root"]), split.copy, split.remote
+        for error in (False, True):
+            if error:
+                path = split.linux(7) / "stdout"
+                path.write_text("unexpected\n")
+                split.reseal(path.parent)
+            before = [tree_state(path) for path in paths]
+            split.check_rules((8,) if error else ())
+            self.assertEqual(before, [tree_state(path) for path in paths])
+
 
 class Guide(unittest.TestCase):
+    def test_table_equals_the_program(self):
+        text = (REPO / "tools/TESTING.md").read_text()
+        heading = "### Adapter modules with a short Mac list\n"
+        self.assertEqual(text.count(heading), 1)
+        section = text.split(heading)[1].split("\n### ", 1)[0]
+
+        def rows(header):
+            self.assertEqual(section.count(header), 1, f"missing or repeated {header}")
+            table = section.split(header)[1].split("\n\n", 1)[0].splitlines()
+            self.assertEqual(table[:2], ["", "|---|---|"])
+            result = {}
+            for line in table[2:]:
+                match = re.fullmatch(r"\| `(test_\w+)` \| (.+) \|", line)
+                self.assertIsNotNone(match, line)
+                module = "tools.adapters.tests." + match[1]
+                self.assertNotIn(module, result)
+                result[module] = match[2]
+            self.assertEqual(set(result), set(ap.SPLIT))
+            return result
+
+        for module, cell in rows("| Module in `tools.adapters.tests` | On this Mac |").items():
+            names = []
+            owner = None
+            items = [] if cell == "none" else cell.split(", ")
+            for item in items:
+                match = re.fullmatch(r"(?:in `(\w+)`: )?`(?:(\w+)\.)?(test_\w+)`", item)
+                self.assertIsNotNone(match, item)
+                group, single, method = match.groups()
+                self.assertFalse(group and single, item)
+                if group or single:
+                    owner = group
+                self.assertTrue(single or owner, item)
+                names.append(f"{single or owner}.{method}")
+            self.assertEqual(tuple(names), ap.SPLIT[module].mac, module)
+
+        rule = "| Module | Files for an integration check |"
+        self.assertTrue(rule in section, "missing integration file rule")
+        for module, cell in rows(rule).items():
+            paths = ", ".join(f"`{path}`" for path in ap.SPLIT[module].files)
+            self.assertEqual(cell, paths, module)
+
     def test_note_commands_work(self):
         text = (REPO / "tools/TESTING.md").read_text()
         note = text.split("- The parts of `test-adapter.sh`", 1)[1]
         note = note.split("\n- ", 1)[0]
-        commands = re.findall(r"\x60python3 -B tools/adapter_parts.py ([^\x60]+)\x60", note)
-        self.assertEqual(commands, ["plan --out OUT", "bytecode --out OUT before", "check --out OUT"])
+        commands = re.findall(r"\x60python3 -B tools/adapter_parts\.py ([^\x60]+)\x60", note)
+        default = ["plan --out OUT", "bytecode --out OUT before", "check --out OUT"]
+        split = ["plan --out OUT --select FILE", "server --out SERVER_OUT --plan DIGEST 4"]
+        self.assertEqual(commands[:3], default)
+        self.assertEqual(commands[3:], split, "missing split plan and server commands")
         for args in commands + ["bytecode --out OUT client", "bytecode --out OUT after"]:
             parsed = ap.parser().parse_args(shlex.split(args))
             self.assertEqual(parsed.command, args.split()[0])
-            self.assertEqual(Path(parsed.out), Path("OUT"))
+            self.assertEqual(parsed.out, Path("SERVER_OUT" if parsed.command == "server" else "OUT"))
+            if parsed.command == "plan":
+                self.assertEqual(parsed.select, Path("FILE") if args == split[0] else None)
+            if parsed.command == "server":
+                self.assertEqual((parsed.plan, parsed.part), ("DIGEST", 4))
 
 
 if __name__ == "__main__":
