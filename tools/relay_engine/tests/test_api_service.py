@@ -1181,17 +1181,85 @@ def admitted_store_fixture(root, project_id, *, project_name, seed=None, seal_ro
     return AdmissionFixture(idle, proof)
 
 
+@contextmanager
+def short_folder(prefix, test):
+    """Remove only the original private folder and optionally record its lifetime."""
+    record = os.environ.get('RELAY_ENGINE_FOLDER_RECORD')
+    if record is not None:
+        record = os.path.abspath(record)
+    test_id = getattr(test, '_folder_test_id', None) or test.id()
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=Path('/tmp').resolve()))
+    created = folder.lstat()
+    if (not stat.S_ISDIR(created.st_mode) or created.st_uid != os.getuid()
+            or stat.S_IMODE(created.st_mode) != 0o700):
+        raise OSError(f'Expected a private directory at {folder}')
+
+    def note(event):
+        if record is None:
+            return
+        row = dict(event=event, test=test_id, path=str(folder), device=created.st_dev,
+                   inode=created.st_ino, owner=created.st_uid, mode=stat.S_IMODE(created.st_mode))
+        line = (json.dumps(row) + '\n').encode()
+        fd = os.open(record, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.write(fd, line) != len(line):
+                raise OSError(f'Incomplete folder record at {record}')
+        finally:
+            os.close(fd)
+
+    try:
+        note('created')
+        yield folder
+    finally:
+        current = folder.lstat()
+        if (not os.path.samestat(created, current) or current.st_uid != created.st_uid
+                or current.st_mode != created.st_mode):
+            raise OSError(f'Refusing to remove a changed directory at {folder}')
+        try:
+            shutil.rmtree(folder)
+        except OSError as exc:
+            # A descriptor-relative failure can name only the child entry.
+            raise OSError(f'Could not remove {folder}: {exc}') from exc
+        try:
+            folder.lstat()
+        except FileNotFoundError:
+            note('removed')
+        else:
+            raise OSError(f'Directory still present at {folder}')
+
+
 def runtime_home(testcase):
     """Give a test its own short, private HOME and XDG_RUNTIME_DIR, so its serves use a fixture runtime folder."""
-    scratch = Path(tempfile.mkdtemp(prefix='rh-', dir='/tmp')).resolve()
-    testcase.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+    scratch = testcase.enterContext(short_folder('rh-', testcase))
     home, xdg = scratch / 'home', scratch / 'xdg'
     home.mkdir(mode=0o700)
     xdg.mkdir(mode=0o700)
-    environment = patch.dict(os.environ, {'HOME': str(home), 'XDG_RUNTIME_DIR': str(xdg)})
-    environment.start()
-    testcase.addCleanup(environment.stop)
+    testcase.enterContext(patch.dict(os.environ, {'HOME': str(home), 'XDG_RUNTIME_DIR': str(xdg)}))
     return home, xdg
+
+
+def nested_case(outer, case):
+    """Run each borrowed cleanup in the outer result at the original doCleanups position."""
+    case._folder_test_id = outer.id()
+    pending = []
+
+    def register(function, /, *args, **kwargs):
+        if pending is None:
+            # A cleanup can register another cleanup on the borrowed case.
+            outer.addCleanup(function, *args, **kwargs)
+        else:
+            pending.append((function, args, kwargs))
+
+    def transfer():
+        nonlocal pending
+        callbacks, pending = pending, None
+        # unittest pops the callbacks in reverse order and reports each error separately.
+        for function, args, kwargs in callbacks:
+            outer.addCleanup(function, *args, **kwargs)
+
+    case.addCleanup = register
+    outer.addCleanup(transfer)
+    return case
 
 
 def wait_for_served(service, project):

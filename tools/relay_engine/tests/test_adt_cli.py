@@ -1713,8 +1713,7 @@ class RunningEngineTests(unittest.TestCase):
 
         from relay_engine import account_paths
 
-        store = ClaimTests()
-        self.addCleanup(store.doCleanups)
+        store = fixture.nested_case(self, ClaimTests())
         store.setUp()
         self.enterContext(patch.object(account_paths, 'account_home', return_value=str(Path.home())))
         store.start_claim()
@@ -1880,8 +1879,7 @@ class EngineServeJoinTests(unittest.TestCase):
         from relay_engine import store_layout
         from relay_engine.tests import records_seal
 
-        case = fixture.ApiServiceTests()
-        self.addCleanup(case.doCleanups)
+        case = fixture.nested_case(self, fixture.ApiServiceTests())
         case.setUp()
         projects = [fixture.P]
         if second:

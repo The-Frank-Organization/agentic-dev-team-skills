@@ -3,8 +3,12 @@ from contextlib import closing
 from dataclasses import replace
 import base64
 import itertools
+import json
+import os
 from pathlib import Path
+import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -383,3 +387,230 @@ assert not forbidden & sys.modules.keys(), forbidden & sys.modules.keys()
         outcome = subprocess.run([sys.executable, '-I', '-B', '-c', script, tools],
                                  capture_output=True, text=True, check=False)
         self.assertEqual(outcome.returncode, 0, outcome.stdout + outcome.stderr)
+
+
+class ShortFolderTests(unittest.TestCase):
+    """Run the fixture in an inner case so the outer test can inspect cleanup errors."""
+
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
+        self.record = self.work / 'events.jsonl'
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop('RELAY_ENGINE_FOLDER_RECORD', None)
+
+    def _own(self, path):
+        # Only remove leftovers of this probe, after its injected fault has ended.
+        identity = path.lstat()
+
+        def discard():
+            try:
+                current = path.lstat()
+            except FileNotFoundError:
+                return
+            if not os.path.samestat(identity, current) or current.st_mode != identity.st_mode:
+                self.fail(f'Unexpected replacement at {path}')
+            if path.is_symlink():
+                path.unlink()
+            else:
+                shutil.rmtree(path)
+
+        self.addCleanup(discard)
+        return identity
+
+    @staticmethod
+    def _environment():
+        return os.environ.get('HOME'), os.environ.get('XDG_RUNTIME_DIR')
+
+    def _probe(self, fault=None, *, record=None):
+        observed = SimpleNamespace()
+        mkdtemp, mkdir, rmdir = tempfile.mkdtemp, Path.mkdir, os.rmdir
+
+        def create(*args, **kwargs):
+            name = mkdtemp(*args, **kwargs)
+            observed.folder = Path(name).resolve()
+            observed.identity = self._own(observed.folder)
+            return name
+
+        def make_directory(path, *args, **kwargs):
+            if fault == 'setup' and path == observed.folder / 'xdg':
+                observed.trigger = fault
+                raise OSError('injected xdg creation failure')
+            return mkdir(path, *args, **kwargs)
+
+        def remove_directory(path, *, dir_fd=None):
+            # The fd-based rmtree passes only the child name to rmdir.
+            if fault == 'remove' and Path(path).name == 'home':
+                relative = (Path(path) == Path('home') and dir_fd is not None
+                            and os.path.samestat(observed.identity, os.fstat(dir_fd)))
+                if relative or Path(path) == observed.folder / 'home':
+                    observed.trigger = fault
+                    raise PermissionError(13, 'injected child removal failure', 'home')
+            return rmdir(path, dir_fd=dir_fd)
+
+        def exercise():
+            home, xdg = runtime_home(case)
+            folder = observed.folder
+            self.assertEqual((home, xdg), (folder / 'home', folder / 'xdg'))
+            if fault == 'missing':
+                shutil.rmtree(folder)
+            elif fault in ('directory', 'link'):
+                # Keep the original inode alive so the replacement cannot reuse it.
+                saved = self.work / folder.name
+                folder.rename(saved)
+                if fault == 'directory':
+                    folder.mkdir(mode=0o700)
+                else:
+                    folder.symlink_to(saved, target_is_directory=True)
+                observed.replacement = self._own(folder)
+                (folder / 'marker').write_bytes(b'preserve')
+            if fault != 'remove':
+                observed.trigger = fault
+
+        case = unittest.FunctionTestCase(exercise)
+        observed.test = case.id()
+        with patch.dict(os.environ):
+            if record is not None:
+                os.environ['RELAY_ENGINE_FOLDER_RECORD'] = str(record)
+            with (patch.object(tempfile, 'mkdtemp', create),
+                  patch.object(Path, 'mkdir', make_directory),
+                  patch.object(os, 'rmdir', remove_directory)):
+                result = case.run(unittest.TestResult())
+            observed.environment = self._environment()
+        self.assertEqual(result.testsRun, 1)
+        self.assertEqual(result.failures, [])
+        self.assertEqual(result.skipped, [])
+        observed.errors = [message for _, message in result.errors]
+        return observed
+
+    def _absent(self, path):
+        with self.assertRaises(FileNotFoundError):
+            path.lstat()
+
+    def test_folder_is_gone(self):
+        probe = self._probe()
+        self.assertEqual(probe.errors, [])
+        self._absent(probe.folder)
+
+    def test_failed_removal_is_an_error(self):
+        probe = self._probe('remove')
+        self.assertEqual(probe.trigger, 'remove')
+        self.assertTrue((probe.folder / 'home').is_dir())
+        self.assertEqual(len(probe.errors), 1, 'failed child removal reported success')
+        self.assertIn('injected child removal failure', probe.errors[0])
+        self.assertIn(str(probe.folder), probe.errors[0])
+
+    def test_partial_setup_is_removed(self):
+        probe = self._probe('setup')
+        self.assertEqual(len(probe.errors), 1)
+        self.assertIn('injected xdg creation failure', probe.errors[0])
+        self._absent(probe.folder)
+
+    def test_replaced_folder_stays(self):
+        probes = [self._probe(kind) for kind in ('directory', 'link')]
+        for probe in probes:
+            self.assertEqual(len(probe.errors), 1, 'replacement reported success')
+            self.assertTrue(os.path.samestat(probe.replacement, probe.folder.lstat()))
+            self.assertEqual((probe.folder / 'marker').read_bytes(), b'preserve')
+
+    def test_missing_folder_is_an_error(self):
+        probe = self._probe('missing')
+        self._absent(probe.folder)
+        self.assertEqual(len(probe.errors), 1, 'missing folder reported success')
+
+    def test_two_homes(self):
+        initial = self._environment()
+        homes, witness = [], []
+
+        def exercise():
+            first = runtime_home(case)
+            homes.append(first)
+            self._own(first[0].parent)
+            case.addCleanup(lambda: witness.append(self._environment()))
+            second = runtime_home(case)
+            homes.append(second)
+            self._own(second[0].parent)
+            self.assertEqual(self._environment(), tuple(map(str, second)))
+            self.assertTrue(all(path.is_dir() for path in first + second))
+
+        case = unittest.FunctionTestCase(exercise)
+        result = case.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertNotEqual(homes[0][0].parent, homes[1][0].parent)
+        self.assertEqual(witness, [tuple(map(str, homes[0]))])
+        self.assertEqual(self._environment(), initial)
+        for home, _ in homes:
+            self._absent(home.parent)
+
+    def test_environment_returns(self):
+        for initial in ((str(self.work), str(self.work / 'runtime')), (None, None)):
+            for fault in (None, 'remove', 'setup', 'directory', 'link', 'missing'):
+                with self.subTest(initial=initial, fault=fault), patch.dict(os.environ):
+                    for key, value in zip(('HOME', 'XDG_RUNTIME_DIR'), initial):
+                        if value is None:
+                            os.environ.pop(key, None)
+                        else:
+                            os.environ[key] = value
+                    probe = self._probe(fault)
+                    self.assertEqual(probe.trigger, fault)
+                    self.assertEqual(probe.environment, initial)
+
+    def test_nested_cleanup_error(self):
+        from relay_engine.tests import test_api_service
+
+        nested_case = getattr(test_api_service, 'nested_case', None)
+        self.assertIsNotNone(nested_case, 'nested_case is missing')
+        order = []
+
+        def fail(name):
+            order.append(name)
+            raise OSError(name)
+
+        class Nested(unittest.TestCase):
+            def setUp(inner):
+                home, _ = runtime_home(inner)
+                self._own(home.parent)
+                inner.addCleanup(order.append, 'inner first')
+                inner.addCleanup(fail, 'early failure')
+
+        def exercise():
+            case.addCleanup(order.append, 'before')
+            inner = nested_case(case, Nested())
+            inner.setUp()
+            case.addCleanup(order.append, 'after')
+            inner.addCleanup(fail, 'late failure')
+            inner.addCleanup(lambda: inner.addCleanup(order.append, 'during cleanup'))
+
+        case = unittest.FunctionTestCase(exercise)
+        with patch.dict(os.environ, RELAY_ENGINE_FOLDER_RECORD=str(self.record)):
+            result = case.run(unittest.TestResult())
+        self.assertEqual(result.failures, [])
+        self.assertEqual([text.strip().splitlines()[-1] for _, text in result.errors],
+                         ['OSError: late failure', 'OSError: early failure'])
+        self.assertEqual(order, ['after', 'during cleanup', 'late failure',
+                                 'early failure', 'inner first', 'before'])
+        rows = [json.loads(line) for line in self.record.read_bytes().splitlines()]
+        self.assertEqual([(row['event'], row['test']) for row in rows],
+                         [('created', case.id()), ('removed', case.id())])
+        self._absent(Path(rows[0]['path']))
+
+    def test_folder_record(self):
+        probe = self._probe(record=self.record)
+        self.assertEqual(probe.errors, [])
+        self._absent(probe.folder)
+        self.assertTrue(self.record.is_file(), 'folder record is missing')
+        data = self.record.read_bytes()
+        self.assertTrue(data.endswith(b'\n'))
+        identity = probe.identity
+        self.assertEqual([json.loads(line) for line in data.splitlines()], [
+            dict(event=event, test=probe.test, path=str(probe.folder),
+                 device=identity.st_dev, inode=identity.st_ino,
+                 owner=identity.st_uid, mode=stat.S_IMODE(identity.st_mode))
+            for event in ('created', 'removed')])
+        silent = self._probe()
+        self.assertEqual(silent.errors, [])
+        self._absent(silent.folder)
+        self.assertEqual(self.record.read_bytes(), data)
+        broken = self._probe(record=self.work / 'absent' / 'events.jsonl')
+        self.assertTrue(broken.errors)
+        self.assertIn('events.jsonl', broken.errors[0])
+        self._absent(broken.folder)
