@@ -25,7 +25,7 @@ from uuid import UUID, uuid4
 
 from relay_engine import operator_terminal
 from relay_engine.tests import owner_home
-from relay_engine.tests.test_api_service import runtime_home
+from relay_engine.tests.test_api_service import runtime_home, short_folder
 
 setUpModule = owner_home.guard_module
 
@@ -1432,7 +1432,7 @@ with (owner_home.selected(Path(root).parent),
 
         original = Path(__file__).resolve().parents[2]
         python = str(Path(sys.executable).absolute())
-        with tempfile.TemporaryDirectory(prefix='g12-', dir='/tmp') as scratch:
+        with short_folder('g12-', self) as scratch:
             area = Path(scratch).resolve()
             candidate, workspace, home, xdg = (area / name for name in ('c', 'w', 'h', 'x'))
             for folder in (workspace, home, xdg):
@@ -2371,7 +2371,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
     def test_isolated_start_with_bridge_port(self):
         from urllib.parse import urlsplit
 
-        with tempfile.TemporaryDirectory(prefix='ibs-', dir='/tmp') as scratch:
+        with short_folder('ibs-', self) as scratch:
             fixture = self.fixture(Path(scratch).resolve())
             status_before = fixture.git('status', '--porcelain', '--untracked-files=all')
             bytecode_before = self.bytecode(fixture.tools)
@@ -2410,7 +2410,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
         from contextlib import closing
         from relay_engine import store_layout
 
-        with tempfile.TemporaryDirectory(prefix='ibn-', dir='/tmp') as scratch:
+        with short_folder('ibn-', self) as scratch:
             fixture = self.fixture(Path(scratch).resolve())
 
             def projects():
@@ -2430,7 +2430,7 @@ class IsolatedBridgeStartTests(unittest.TestCase):
         import re
         from relay_engine.tests.test_submit import draft
 
-        with tempfile.TemporaryDirectory(prefix='ibp-', dir='/tmp') as scratch:
+        with short_folder('ibp-', self) as scratch:
             fixture = self.fixture(Path(scratch).resolve())
             with self.serving(fixture, '--bridge-port', '0') as (ready_path, ready, outcome):
                 origin = ready['bridge_origin']
